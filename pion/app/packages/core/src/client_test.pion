@@ -476,6 +476,34 @@ test "a refreshed subscription still ends when its last graph reader leaves" {
 }
 
 ///|
+test "refresh_topic after error advances version and wakes follow_topic on first new-id delivery" {
+  let (c, sent) = recorder()
+  let seen = signals::computed(fn(_) {
+    let s = c.follow_topic("chatListPluginData")
+    (s.version, s.error is Some(_), s.value is Some(_))
+  }, loc="src/core/client_test.pion:refresh_error_wake@stillfail")
+  let init = seen.get()
+  if !(init == (0, false, false)) { panic("init state: " + init.0.to_string()) }
+  let old_id = collections::opt_unwrap(c.peek_topic("chatListPluginData")).id
+  if !c.receive("{\"id\":\{old_id},\"error\":{\"code\":\"payload_too_large\"}}") { panic("deliver error") }
+  let after_err = seen.get()
+  if !(after_err == (1, true, false)) { panic("after error: " + after_err.0.to_string()) }
+  c.refresh_topic("chatListPluginData")
+  let after_refresh = seen.get()
+  if !(after_refresh == (2, false, false)) { panic("after refresh: " + after_refresh.0.to_string()) }
+  let new_id = collections::opt_unwrap(c.peek_topic("chatListPluginData")).id
+  if !(new_id != old_id && sent.length() >= 3) { panic("expected new subscription id") }
+  // Late delivery on old_id must be ignored
+  if !c.receive("{\"id\":\{old_id},\"value\":{\"stale\":true}}") { panic("deliver stale old_id JSON") }
+  if !(seen.get() == (2, false, false)) { panic("stale delivery mutated state") }
+  // First valid delivery on new_id must wake the reader immediately (version 2 -> 3)
+  if !c.receive("{\"id\":\{new_id},\"value\":{\"ok\":true}}") { panic("deliver new value") }
+  let after_ok = seen.get()
+  if !(after_ok == (3, false, true)) { panic("first new-id delivery did not wake follow_topic: " + after_ok.0.to_string()) }
+  seen.dispose()
+}
+
+///|
 test "a deferred retirement cannot end a subscription made after reset" {
   let (c, sent) = recorder()
   let direct = c.subscribe("accounts")

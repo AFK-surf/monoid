@@ -484,9 +484,27 @@ struct Members {
   closing_why : Map[Int64,(Int64,String)]
   mut busy_warn_at : Int64
   mut busy_suppressed : Int
+  mut behind_warn_at : Int64
+  mut behind_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0,behind_warn_at:-1L,behind_suppressed:0} }
+
+fn Plane::warn_stream_behind(self : Plane, via : String, queued : Int, limit : Int, now_ms : Int64 = -1L) -> Unit {
+  let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+  if self.members.behind_warn_at < 0L || at - self.members.behind_warn_at >= MEMBER_BUSY_WARN_INTERVAL_MS {
+    self.emit_mesh_log("WARN", "member stream cut behind", [
+      ("via", base_codec::json_str(via)),
+      ("queued", base_codec::json_int(queued)),
+      ("limit", base_codec::json_int(limit)),
+      ("suppressed", base_codec::json_int(self.members.behind_suppressed)),
+    ])
+    self.members.behind_warn_at = at
+    self.members.behind_suppressed = 0
+  } else {
+    self.members.behind_suppressed += 1
+  }
+}
 
 fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }

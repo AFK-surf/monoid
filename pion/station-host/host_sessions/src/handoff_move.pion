@@ -1,0 +1,797 @@
+// Backend Path B (`activeJobs: "move"`): single-chat full migration with files & background jobs
+// via `MoveHandle`, with strict off-actor target capacity precheck, fail-closed repo scan,
+// atomic actor-thread reservation handoff into `hold_for_move`, durable `handoff_move_pending`
+// recovery (never placing plain commands in `move/jobs.log`), and Guardrail #3.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let HANDOFF_MOVE_POST_METHOD : String = "session.handoff.movePost"
+let HANDOFF_MOVE_POST_GUARDS_FLAG : String = "handoffMovePostGuards"
+
+pub struct HandoffMoveSpec {
+  pub to : String
+  pub to_name : String
+  pub ws : String
+  pub key : String
+  pub by : String
+  pub viewer_manages : Bool
+  pub repo_urls : ImmArray[String]
+  pub unlock_auto : Bool
+  pub resume_unanswered : Bool
+  pub subscription_only : Bool
+  pub expected_active_jobs : ExpectedActiveJobs
+  pub restart_plain_jobs : Bool
+  pub skip_accounts : Bool
+}
+
+struct HandoffMovePrecheckJob {
+  ask : host_mesh::MemberAsk
+  moves : MoveHandle
+  plane : host_mesh::PlaneInbox
+  stop : host_runtime::CancelToken
+  data : String
+  ws : String
+  to : String
+  key : String
+  by : String
+  viewer_manages : Bool
+  runtime : String
+  model : String
+  speed : String
+  subscription_only : Bool
+  expected_active_jobs : ExpectedActiveJobs
+  unlock_auto : Bool
+  resume_unanswered : Bool
+}
+
+fn new_handoff_move_reserve_token() -> Int64 {
+  let raw = match station_sys::random_hex(7) { Ok(h) => h; Err(_) => "" }
+  let mut acc = 0L
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int()
+    let v = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 0 }
+    acc = (acc * 16L) + v.to_int64()
+  }
+  if acc <= 0L { acc = (clock_monotonic_us() & 0x00ff_ffff_ffff_ffffL) + 1L }
+  -acc
+}
+
+/// Recursively inspects `session`'s workspace for linked worktree repository dependencies
+/// (1:1 with `move_chat_repos.pion`), failing closed on any non-ENOENT stat or read error.
+fn handoff_move_repo_entries(db : sql_db::Db, key : String) -> Result[Array[(String, String, String)], String] {
+  let ws_dir = match db.first("SELECT COALESCE(workspace,'') AS workspace FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "workspace")
+    Ok(None) => ""
+    Err(e) => return Err("failed to verify workspace repository dependencies: " + e.message)
+  }
+  if ws_dir == "" { return Ok([]) }
+  match station_sys::stat_raw_err(ws_dir) {
+    Ok(_) => verify_workspace_repo_tree_readable(ws_dir)?
+    Err(-2) => return Ok([])
+    Err(code) => return Err("failed to stat workspace directory " + ws_dir + " (errno " + code.to_string() + ")")
+  }
+  Ok(host_upkeep::workspace_repo_entries(ws_dir, to_bottom=true))
+}
+
+/// Checks whether caller is allowed to move a session that depends on workspace vaults or repos.
+/// Returns `Ok(repo_entries)` if allowed, or `Err(reason)` before any job is stopped or file touched.
+fn handoff_move_permission_check_at(
+  db : sql_db::Db,
+  key : String,
+  viewer_manages : Bool,
+) -> Result[Array[(String, String, String)], String] {
+  let repos = handoff_move_repo_entries(db, key)?
+  if viewer_manages { return Ok(repos) }
+  match station_store::session_vault_owners_json(db, key) {
+    Ok(Some(v)) if v.trim() != "" && v.trim() != "[]" && v.trim() != "{}" => {
+      return Err("moving a chat that depends on workspace vault credentials requires an owner or admin")
+    }
+    Err(e) => return Err("failed to verify vault dependencies: " + e.message)
+    _ => ()
+  }
+  if repos.length() > 0 {
+    return Err("moving a chat that depends on workspace repositories requires an owner or admin")
+  }
+  Ok(repos)
+}
+
+/// Pure testable precheck against target station `to` BEFORE stopping any job or touching any file.
+fn handoff_move_precheck_with(
+  ws : String,
+  to : String,
+  runtime : String,
+  model : String,
+  speed : String,
+  ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  repo_urls~ : Array[String] = [],
+  subscription_only~ : Bool = false,
+) -> Result[base_codec::Json, String] {
+  let desc = ask_fn(to, build_connect_describe_request(ws))?
+  if !(prop(desc, "sessionChatHandoff") is Bool(true)) || !(prop(desc, HANDOFF_CHAT_ACTIVE_JOBS_FLAG) is Bool(true)) {
+    return Err("target station " + to + " does not support active-jobs migration (" + HANDOFF_CHAT_ACTIVE_JOBS_FLAG + ")")
+  }
+  if !(prop(desc, HANDOFF_MOVE_POST_GUARDS_FLAG) is Bool(true)) {
+    return Err("target station " + to + " needs an update for active-jobs migration (" + HANDOFF_MOVE_POST_GUARDS_FLAG + ")")
+  }
+  let cap = peer_summary_capacity(desc, runtime, optional(model), subscription_only=subscription_only, speed=speed)
+  if cap != "usable" {
+    return Err("target station " + to + " has no usable account or capacity for this chat (" + cap + ")")
+  }
+  let open_ans = ask_fn(to, base_codec::json_obj([
+    ("method", base_codec::json_str("move.open")),
+    ("workspace", base_codec::json_str(ws)),
+  ]))?
+  if !(prop(open_ans, "on") is Bool(true)) {
+    return Err("target station " + to + " is not open to receive moved chats")
+  }
+  if repo_urls.length() > 0 {
+    let there = repos_there(repo_urls, fn(some : Array[String]) -> Result[base_codec::Json, String] {
+      ask_fn(to, base_codec::json_obj([
+        ("method", base_codec::json_str("move.repo.have")),
+        ("workspace", base_codec::json_str(ws)),
+        ("urls", station_common::json_str_arr(some)),
+      ]))
+    })?
+    let missing : Array[String] = []
+    for u in repo_urls { if !there.contains(u) { missing.push(u) } }
+    if missing.length() > 0 {
+      return Err("target station " + to + " is missing required workspace repositories; move them first: " + missing.join(", "))
+    }
+  }
+  Ok(open_ans)
+}
+
+fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
+  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.ask.cancel) {
+    self.ask.answer(503, "application/json", "{\"error\":\"cancelled\"}")
+    return
+  }
+  let urls : Array[String] = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let perm_res = handoff_move_permission_check_at(db, self.key, self.viewer_manages)
+      db.close()
+      match perm_res {
+        Ok(repos) => {
+          let arr : Array[String] = []
+          for r in repos { let u = repo_url(r.0); if u != "" && !arr.contains(u) { arr.push(u) } }
+          arr
+        }
+        Err(e) => {
+          if e.starts_with("moving a chat that depends") {
+            let body = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e)), ("code", base_codec::json_str("station.refused.workspace.managersOnly"))]))
+            self.ask.answer(403, "application/json", body)
+          } else {
+            self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+          }
+          return
+        }
+      }
+    }
+    Err(e) => {
+      self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("failed to open station db: " + e.message))])))
+      return
+    }
+  }
+  let check = handoff_move_precheck_with(
+    self.ws, self.to, self.runtime, self.model, self.speed,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let rep = self.plane.ask_cancel_reply(self.stop, Some(self.ws), dest, req, None)
+      match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+    },
+    repo_urls=urls,
+    subscription_only=self.subscription_only,
+  )
+  match check {
+    Err(e) => {
+      self.ask.answer(409, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+      return
+    }
+    Ok(_) => ()
+  }
+  if let Some(rep) = handoff_move_pre202_drift_reply(self.data, self.key, self.expected_active_jobs) {
+    self.ask.answer(rep.status, "application/json", rep.body)
+    return
+  }
+  let to_name = match station_of(self.plane, self.ws, self.to) { Some((_, n)) if n != "" => n; _ => self.to }
+  if !self.moves.take(self.ws) {
+    self.ask.answer(409, "application/json", "{\"error\":\"another move is already in progress on this station\"}")
+    return
+  }
+  let spec = HandoffMoveSpec::{
+    to: self.to,
+    to_name,
+    ws: self.ws,
+    key: self.key,
+    by: self.by,
+    viewer_manages: self.viewer_manages,
+    repo_urls: ImmArray::from_array(urls),
+    unlock_auto: self.unlock_auto,
+    resume_unanswered: self.resume_unanswered,
+    subscription_only: self.subscription_only,
+    expected_active_jobs: self.expected_active_jobs,
+    restart_plain_jobs: false,
+    skip_accounts: true,
+  }
+  if !self.moves.turns.send(MoveTurn::HandoffMove(spec)) {
+    self.moves.release_turn()
+    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    return
+  }
+  self.ask.answer(202, "application/json", base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("moving", base_codec::json_bool(true)),
+    ("to", base_codec::json_str(self.to)),
+    ("activeJobs", base_codec::json_str("move")),
+  ])))
+}
+
+fn HandoffMovePrecheckJob::refuse(self : HandoffMovePrecheckJob) -> Unit {
+  self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+}
+
+/// Entry point from `POST /sessions/:key/handoff` when `activeJobs == "move"`.
+fn handle_member_handoff_move(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  ask : host_mesh::MemberAsk,
+  key : String,
+  to : String,
+  unlock_auto : Bool,
+  resume_unanswered : Bool,
+  jobs~ : Option[station_jobs::JobManager] = None,
+  subscription_only~ : Bool = true,
+  expected_active_jobs~ : ExpectedActiveJobs,
+) -> host_http::Reply {
+  let _ = jobs
+  if to == "" {
+    return said(400, "target station is required when activeJobs is \"move\"")
+  }
+  if owner.failover.handoff_in_flight.contains(key) || station_moving_here(owner, key) || owner.rooms.is_exclusive(key) {
+    return unmoved_refused("session is already moving")
+  }
+  if host_upkeep::handover_together(db, key).length() != 1 {
+    return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
+  }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => return unmoved_refused("native chat has active relayed external thread(s)")
+    Err(e) => return said(500, e.message)
+    Ok(None) => ()
+  }
+  let moves = match owner.moves {
+    Some(m) => m
+    None => return said(503, "moving chats is not available on this station")
+  }
+  let plane = match owner.failover.handoff_plane {
+    Some(p) => p
+    None => return said(503, "mesh plane unavailable")
+  }
+  let pool = match owner.failover.handoff_pool {
+    Some(p) => p
+    None => return said(503, "handoff pool unavailable")
+  }
+  let srow = match db.first("SELECT * FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return coded(404, "unknown session " + key, "station.refused.chat.gone")
+  }
+  if !(sql_db::row_val(srow, "archived_at") is Null) {
+    return coded(409, "archived session cannot be moved", "station.refused.chat.gone")
+  }
+  let ws_raw = text_column(srow, "ws")
+  if ws_raw.starts_with("handed:") || ws_raw.starts_with("coming:") {
+    return unmoved_refused("session is already handed over or moving")
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return unmoved_refused("session is already handed over")
+    Err(e) => return said(500, e.message)
+    Ok(None) => ()
+  }
+  let cloud = read_cloud_doc(w, owner.data)
+  let home_ws = field(cloud, "workspace")
+  let ws = if ws_raw != "" { ws_raw } else { home_ws }
+  let runtime = { let r = text_column(srow, "runtime"); if r != "" { r } else { "claude" } }
+  let model = text_column(srow, "model")
+  let speed = handoff_speed(runtime, handoff_row_to_json(srow))
+  let by = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
+  if !pool.submit(Job::HandoffMovePrecheck(HandoffMovePrecheckJob::{
+    ask, moves, plane, stop: owner.stop, data: owner.data, ws, to, key, by, viewer_manages: ask.viewer.manages(), runtime, model, speed, subscription_only, expected_active_jobs, unlock_auto, resume_unanswered,
+  })) {
+    return said(503, "station is busy; retry shortly")
+  }
+  later_reply(owner.data)
+}
+
+/// Actor-thread atomic readiness check + reservation using caller-chosen `tok` BEFORE stopping any job.
+fn check_handoff_move_ready_reply(w : World, db : sql_db::Db, owner : TurnOwner, key : String, expected_ws : String, tok : Int64, expected_active_jobs~ : Option[ExpectedActiveJobs] = None, jobs~ : Option[station_jobs::JobManager] = None) -> host_http::Reply {
+  if tok == 0L { return unmoved_refused("invalid reservation token") }
+  if owner.active.contains(key) || owner.failover.handoff_in_flight.contains(key) || owner.rooms.is_exclusive(key) || owner.rooms.held(key) || owner.rooms.writing(key) {
+    return unmoved_refused("session is busy or already moving")
+  }
+  let sr = match db.first("SELECT ws, archived_at, running FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return unmoved_refused("session no longer exists on this station")
+    Err(e) => return said(500, e.message)
+  }
+  if !(sql_db::row_val(sr, "archived_at") is Null) { return unmoved_refused("session was archived before migration") }
+  if int_column(sr, "running") != 0L { return unmoved_refused("session is currently running a turn") }
+  let sws = text_column(sr, "ws")
+  if sws.starts_with("handed:") || sws.starts_with("coming:") { return unmoved_refused("session is already handed over or moving") }
+  let home_ws = field(read_cloud_doc(w, owner.data), "workspace")
+  let eff_ws = if sws != "" { sws } else { home_ws }
+  if expected_ws != "" && eff_ws != expected_ws { return unmoved_refused("session workspace changed before migration") }
+  match db.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return unmoved_refused("session is already handed over")
+    Err(e) => return said(500, e.message)
+    Ok(None) => ()
+  }
+  if host_upkeep::handover_together(db, key).length() != 1 { return unmoved_refused("a linked chat cannot move alone") }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => return unmoved_refused("native chat has active relayed external thread(s)")
+    Err(e) => return said(500, e.message)
+    Ok(None) => ()
+  }
+  if let Some(exp) = expected_active_jobs {
+    match session_active_jobs_summary(db, key, jobs=jobs) {
+      Ok(sum) => if active_jobs_drifted(sum, exp) { return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum) }
+      Err(e) => return said(500, e)
+    }
+  }
+  owner.failover.handoff_in_flight.set(key, tok)
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("token", sql_db::int64_to_json(tok))])))
+}
+
+/// Clears a `CheckHandoffMoveReady` reservation if the stored token matches; returns true iff removed.
+fn release_handoff_move_reserve_clear(owner : TurnOwner, key : String, tok : Int64) -> Bool {
+  if owner.failover.handoff_in_flight.get(key) == Some(tok) {
+    let _ = owner.failover.handoff_in_flight.remove(key)
+    true
+  } else {
+    false
+  }
+}
+
+/// Executes `session.handoff.movePost` + `handoff_move_post_jobs_with` for a given `handover_id` and payload.
+/// Returns `Ok(true)` only when both `movePost` and every required post-move job notice succeeded.
+fn run_handoff_move_post_and_jobs(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  here : String,
+  home : String,
+  handover_id : String,
+  session : String,
+  ws : String,
+  to : String,
+  payload : base_codec::Json,
+) -> Result[Bool, String] {
+  let subscription_only = match base_codec::json_get(payload, "subscriptionOnly") {
+    Some(Bool(b)) => b
+    _ => true
+  }
+  let post_req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_MOVE_POST_METHOD)),
+    ("workspace", base_codec::json_str(ws)),
+    ("session", base_codec::json_str(session)),
+    ("moveId", base_codec::json_str(handover_id)),
+    ("sourceStation", base_codec::json_str(here)),
+    ("unlockAuto", base_codec::json_bool(prop(payload, "unlockAuto") is Bool(true))),
+    ("resumeUnanswered", base_codec::json_bool(prop(payload, "resumeUnanswered") is Bool(true))),
+    ("subscriptionOnly", base_codec::json_bool(subscription_only)),
+    ("leftJobSources", prop(payload, "leftJobSources")),
+  ])
+  let mut post_res : Result[base_codec::Json, String] = Err("movePost not attempted")
+  let mut attempt = 0
+  while attempt < 3 {
+    post_res = ask_station(lang, plane, ws, to, post_req, None)
+    if post_res is Ok(_) || host_runtime::cancelled(self.stop_token) { break }
+    attempt = attempt + 1
+    if attempt < 3 { sleep_ms(w, 500) }
+  }
+  let target_data = match post_res {
+    Ok(j) => field(j, "dataDir")
+    Err(e) => return Err("post-move setup failed: " + e)
+  }
+  let send_notice = fn(nid : String, text : String) -> Bool {
+    let at = clock_now_ms(w)
+    let full_id = here + ":" + nid
+    let persisted = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(db) => {
+        let r = enqueue_left_job_notice(db, here, home, session, text, at, "", job_id=nid, kind="move", notice_id=full_id) is Ok(true)
+        db.close()
+        r
+      }
+      Err(_) => false
+    }
+    let ans = ask_station(lang, plane, ws, to, base_codec::json_obj([
+      ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
+      ("workspace", base_codec::json_str(ws)),
+      ("noticeId", base_codec::json_str(full_id)),
+      ("session", base_codec::json_str(session)),
+      ("sourceStation", base_codec::json_str(here)),
+      ("sourceStationName", base_codec::json_str(here_name(w, data))),
+      ("kind", base_codec::json_str("move")),
+      ("text", base_codec::json_str(text)),
+      ("at", sql_db::int64_to_json(at)),
+    ]), None)
+    let acked = match ans { Ok(j) => prop(j, "ok") is Bool(true); Err(_) => false }
+    if acked && persisted {
+      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        Ok(db) => {
+          let _ = db.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(clock_now_ms(w)), base_codec::json_str(full_id)])
+          db.close()
+        }
+        Err(_) => ()
+      }
+    }
+    persisted || acked
+  }
+  let read_tail = fn(jid : String) -> String {
+    if jid == "" { return "" }
+    match read_job_log_tail_ro(data + "/jobs/logs/" + jid + ".log", 12) { Ok(t) => t; Err(_) => "" }
+  }
+  let schedules = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let r = load_handoff_stopped_schedules(db, handover_id, session)
+      db.close()
+      match r {
+        Ok(xs) => xs
+        Err(e) => return Err("failed to load stopped schedules: " + e.message)
+      }
+    }
+    Err(e) => return Err("failed to open station db: " + e.message)
+  }
+  let stopped_plains = values(prop(payload, "stoppedCommands"))
+  let post_jobs_ok = handoff_move_post_jobs_with(
+    data,
+    target_data,
+    handover_id,
+    schedules,
+    stopped_plains,
+    clock_now_ms(w),
+    false,
+    fn(carried : base_codec::Json) -> Result[base_codec::Json, ScheduleStartErr] {
+      classify_move_job_start_reply(ask_peer(lang, plane, ws, to, base_codec::json_obj([
+        ("method", base_codec::json_str("move.job.start")),
+        ("workspace", base_codec::json_str(ws)),
+        ("fromData", base_codec::json_str(data)),
+        ("job", restoring(with_handoff_move_id(carried, handover_id))),
+      ])))
+    },
+    send_notice,
+    read_tail,
+  )
+  if post_jobs_ok { Ok(true) } else { Err("failed to deliver post-move job notices") }
+}
+
+/// Settles any pending `handoff_move_pending` entries after `handover_out_recovery::settle` runs.
+fn MoveHandle::settle_handoff_move_pending(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+) -> Unit {
+  let lang = host_upkeep::config_lang(w, data)
+  let (here, home) = here_of(plane)
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(_) => return
+  }
+  let read_tail = fn(jid : String) -> String {
+    if jid == "" { return "" }
+    match read_job_log_tail_ro(data + "/jobs/logs/" + jid + ".log", 12) { Ok(t) => t; Err(_) => "" }
+  }
+  let _ = settle_handoff_move_pending_with(
+    db,
+    fn(hid : String) -> HandoffOutStatus { handoff_out_status(data, hid) },
+    fn(hid : String, session : String, ws : String, to : String, payload : base_codec::Json) -> Result[Bool, String] {
+      run_handoff_move_post_and_jobs(self, w, data, lang, plane, here, home, hid, session, ws, to, payload)
+    },
+    fn(rb_id : String, schedules : Array[base_codec::Json]) -> Array[String] {
+      restore_stopped_schedules_with(Some(db), schedules, fn(c : base_codec::Json) -> Result[Unit, String] { start_carried_or(box, c) }, handoff_move_id=rb_id)
+    },
+    fn(session : String, plains : Array[base_codec::Json]) -> Bool {
+      notify_local_stopped_with(Some(db), session, plains, read_tail, fn(s : String, text : String) -> Bool {
+        ask_jobs(box, Command::PushLocalNotice(s, text)).status == 200
+      })
+    },
+  )
+  db.close()
+}
+
+/// Executes a single-chat `activeJobs: "move"` turn inside `MoveHandle::turn_loop`.
+fn MoveHandle::run_handoff_move(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  spec : HandoffMoveSpec,
+) -> Unit {
+  let (here, home) = here_of(plane)
+  let handover_id = "h-" + host_upkeep::random_hex(8)
+  let reserve_tok = new_handoff_move_reserve_token()
+  let release_reserve = fn() -> Bool {
+    let mut attempt = 0
+    while attempt < 5 {
+      let ch : Channel[Bool] = Channel::new(1)
+      if box.send(Request::ReleaseHandoffMoveReserve(spec.key, reserve_tok, ch)) {
+        wake()
+        if ch.recv_timeout(2000L) is Ok(Some(true)) { return true }
+      }
+      attempt = attempt + 1
+      if attempt < 5 { sleep_ms(w, 50) }
+    }
+    false
+  }
+  // 1) Atomic actor-thread readiness check & reservation BEFORE touching any job.
+  let ready_rep = ask_jobs_timeout(box, Command::CheckHandoffMoveReady(spec.key, spec.ws, reserve_tok, Some(spec.expected_active_jobs)), 10000L)
+  if ready_rep.status != 200 {
+    // Always attempt bounded release in case CheckHandoffMoveReady timed out after being enqueued.
+    let _ = release_reserve()
+    self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, reply_error(ready_rep)), [], asked_module="chats")
+    return
+  }
+  // 2) Re-verify permissions, repo URL drift, and capture inherited leftJobSources BEFORE stopping any job.
+  let (left_sources_arr, new_repo_urls) : (Array[base_codec::Json], Array[String]) = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let perm_res = handoff_move_permission_check_at(db, spec.key, spec.viewer_manages)
+      let srcs_res = if perm_res is Ok(_) { list_left_jobs_sources(db, spec.key) } else { Ok([]) }
+      db.close()
+      let cur_repos = match perm_res {
+        Err(e) => {
+          let _ = release_reserve()
+          self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, e), [], asked_module="chats")
+          return
+        }
+        Ok(rs) => rs
+      }
+      let extra_urls : Array[String] = []
+      for r in cur_repos {
+        let u = repo_url(r.0)
+        if u != "" && !spec.repo_urls.contains(u) && !extra_urls.contains(u) { extra_urls.push(u) }
+      }
+      let srcs = match srcs_res {
+        Ok(xs) => {
+          let arr : Array[base_codec::Json] = []
+          for src in xs { arr.push(base_codec::json_obj([("station", base_codec::json_str(src.0)), ("stationName", base_codec::json_str(src.1))])) }
+          arr
+        }
+        Err(e) => {
+          let _ = release_reserve()
+          self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, "failed to read left job sources: " + e.message), [], asked_module="chats")
+          return
+        }
+      }
+      (srcs, extra_urls)
+    }
+    Err(e) => {
+      let _ = release_reserve()
+      self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, "failed to open station db: " + e.message), [], asked_module="chats")
+      return
+    }
+  }
+  if new_repo_urls.length() > 0 {
+    let there_res = repos_there(new_repo_urls, fn(some : Array[String]) -> Result[base_codec::Json, String] {
+      ask_station(lang, plane, spec.ws, spec.to, base_codec::json_obj([
+        ("method", base_codec::json_str("move.repo.have")),
+        ("workspace", base_codec::json_str(spec.ws)),
+        ("urls", station_common::json_str_arr(some)),
+      ]), None)
+    })
+    match there_res {
+      Err(e) => {
+        let _ = release_reserve()
+        self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, "failed to verify newly added workspace repositories on target: " + e), [], asked_module="chats")
+        return
+      }
+      Ok(there) => {
+        let missing : Array[String] = []
+        for u in new_repo_urls { if !there.contains(u) { missing.push(u) } }
+        if missing.length() > 0 {
+          let _ = release_reserve()
+          self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, "target station " + spec.to + " is missing newly added workspace repositories: " + missing.join(", ")), [], asked_module="chats")
+          return
+        }
+      }
+    }
+  }
+  let read_tail = fn(jid : String) -> String {
+    if jid == "" { return "" }
+    match read_job_log_tail_ro(data + "/jobs/logs/" + jid + ".log", 12) { Ok(t) => t; Err(_) => "" }
+  }
+  let restore_local = fn(plains : Array[base_codec::Json]) -> (Array[String], Bool) {
+    let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return (["failed to open station db: " + e.message], false)
+    }
+    let schedules = match load_handoff_stopped_schedules(db, handover_id, spec.key) {
+      Ok(xs) => xs
+      Err(e) => {
+        db.close()
+        return (["failed to load stopped schedules: " + e.message], false)
+      }
+    }
+    let r_errs = restore_stopped_schedules_with(Some(db), schedules, fn(c : base_codec::Json) -> Result[Unit, String] { start_carried_or(box, c) }, handoff_move_id="rollback:" + handover_id)
+    let all_notified = notify_local_stopped_with(Some(db), spec.key, plains, read_tail, fn(s : String, text : String) -> Bool {
+      ask_jobs(box, Command::PushLocalNotice(s, text)).status == 200
+    })
+    db.close()
+    (r_errs, all_notified)
+  }
+  let build_payload = fn(plains : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([
+      ("schedules", base_codec::json_arr([])),
+      ("stoppedCommands", base_codec::json_arr(plains)),
+      ("unlockAuto", base_codec::json_bool(spec.unlock_auto)),
+      ("resumeUnanswered", base_codec::json_bool(spec.resume_unanswered)),
+      ("subscriptionOnly", base_codec::json_bool(spec.subscription_only)),
+      ("leftJobSources", base_codec::json_arr(left_sources_arr)),
+    ])
+  }
+  // 3) Shared 10s monotonic hard deadline; persist `handoff_move_pending` BEFORE first stop;
+  //    stop schedules transactionally via `StopScheduleForMove` into `move_job_stops`.
+  let mut pending_saved = false
+  let mut payload = build_payload([])
+  let stop_deadline = clock_monotonic_us() / 1000L + 10000L
+  let rem_ms = fn() -> Int64 { stop_deadline - clock_monotonic_us() / 1000L }
+  let (_, stopped_plains) = match keep_jobs_strict_with(
+    spec.key,
+    fn(s : String) -> Result[Array[base_codec::Json], String] {
+      let r = rem_ms()
+      if r <= 0L { return Err("timed out before querying active jobs") }
+      jobs_up_or_timeout(box, s, r)
+    },
+    fn(jid : String) -> Result[Unit, String] {
+      let r = rem_ms()
+      if r <= 0L { return Err("timed out before stopping job " + jid) }
+      let sr = ask_jobs_timeout(box, Command::StopJob(jid), r)
+      if sr.status != 200 { Err(reply_error(sr)) } else { Ok(()) }
+    },
+    fn() -> Bool {
+      while clock_monotonic_us() / 1000L < stop_deadline {
+        if host_runtime::cancelled(self.stop_token) { return false }
+        let r = rem_ms()
+        if r <= 0L { return false }
+        match jobs_up_or_timeout(box, spec.key, r) {
+          Ok(xs) if xs.length() == 0 && clock_monotonic_us() / 1000L < stop_deadline => return true
+          _ => ()
+        }
+        let sleep_for = if rem_ms() < 100L { rem_ms().to_int() } else { 100 }
+        if sleep_for > 0 { sleep_ms(w, sleep_for) }
+      }
+      false
+    },
+    deadline_ok=fn() -> Bool { clock_monotonic_us() / 1000L < stop_deadline },
+    on_snapshot=fn(all_scheds : Array[base_codec::Json], all_plains : Array[base_codec::Json]) -> Result[Unit, String] {
+      if handoff_snapshot_drifted(all_scheds, all_plains, spec.expected_active_jobs) {
+        return Err("active background jobs changed before migration")
+      }
+      let snap = build_payload(all_plains)
+      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        Ok(db) => {
+          let r = save_handoff_move_pending(db, handover_id, spec.key, spec.ws, spec.to, "", base_codec::json_stringify(snap), clock_now_ms(w))
+          db.close()
+          match r {
+            Ok(_) => { payload = snap; pending_saved = true; Ok(()) }
+            Err(e) => Err("failed to persist handoff_move_pending: " + e.message)
+          }
+        }
+        Err(e) => Err("failed to open station db: " + e.message)
+      }
+    },
+    stop_schedule=Some(fn(jid : String) -> Result[Option[base_codec::Json], String] {
+      let r = rem_ms()
+      if r <= 0L { return Err("timed out before stopping schedule " + jid) }
+      let sr = ask_jobs_timeout(box, Command::StopScheduleForMove(spec.key, jid, "hm:" + handover_id + ":" + jid), r)
+      if sr.status != 200 { return Err(reply_error(sr)) }
+      match base_codec::json_parse(sr.body) {
+        Ok(j) if prop(j, "gone") is Bool(true) => Ok(None)
+        Ok(j) if prop(j, "job") is Obj(_) => Ok(Some(prop(j, "job")))
+        _ => Ok(None)
+      }
+    }),
+  ) {
+    Ok(pair) => pair
+    Err((e, _, attempted_plains)) => {
+      // Release `handoff_in_flight` FIRST so `AdoptSchedule` rollback is never blocked by our own token!
+      let released = release_reserve()
+      let (r_errs, all_notified) = if released {
+        restore_local(attempted_plains)
+      } else {
+        (["failed to release handoff reservation before rollback"], false)
+      }
+      if pending_saved && released && r_errs.length() == 0 && all_notified {
+        if let Ok(db) = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+          delete_handoff_move_pending(db, handover_id)
+          db.close()
+        }
+      }
+      let msg = if r_errs.length() > 0 { e + " (rollback warnings: " + r_errs.join("; ") + ")" } else { e }
+      self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, msg), [], asked_module="chats")
+      return
+    }
+  }
+  // 4) Run full file + DB handover pinned to `[spec.key]` with atomic reserve_tok handoff into `hold_for_move` (zero gap!).
+  let hand_res = self.hand_with(
+    data, here, home, lang, spec.to, spec.to_name, spec.ws, spec.key,
+    fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok([]) },
+    fn(_kept : Array[String]) -> Unit {},
+    fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit, String] {
+      let ha = Some(self.hold_all_to_hand(data, plane, box, lang, spec.ws, spec.to, false, reserve_token=reserve_tok))
+      host_upkeep::hand_over(w, o, hooks_for(data, box), fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+        let _ = connects_to_carry
+        ask_chat(lang, plane, spec.ws, spec.to, req, bytes)
+      }, fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json, host_upkeep::SendFail] {
+        ask_chat_file(lang, plane, spec.ws, spec.to, req, file)
+      }, routes=Some(hub_handover_routes(plane)), kept_sends=Some(self.kept_sends_fn()), hold_all=ha, pause_check=Some(fn(final_pass : Bool) -> Result[Unit, String] { self.pause_check(o.id, lang, final_pass) }), told=Some(self.told_for(o.id)))
+    },
+    keys_override=Some([spec.key]),
+    handover_id=handover_id,
+  )
+  // Idempotent cleanup if `hand_with` exited before `hold_for_move` consumed `reserve_tok`.
+  let released = release_reserve()
+  match hand_res {
+    Ok(_) => ()
+    Err(e) => {
+      let out_st = handoff_out_status(data, handover_id)
+      let decision = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        Ok(db) => {
+          let d = decide_handoff_move_ownership(db, out_st, spec.key, spec.to, handover_id)
+          if d is HandoffMoveDecision::DropStale { delete_handoff_move_pending(db, handover_id) }
+          db.close()
+          d
+        }
+        Err(_) => HandoffMoveDecision::Wait
+      }
+      match decision {
+        HandoffMoveDecision::RunMovePost => ()
+        HandoffMoveDecision::Wait | HandoffMoveDecision::DropStale => {
+          self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, e), [], asked_module="chats")
+          return
+        }
+        HandoffMoveDecision::RollbackLocal => {
+          if released {
+            let (r_errs, all_notified) = restore_local(stopped_plains)
+            if r_errs.length() == 0 && all_notified {
+              if let Ok(db) = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+                delete_handoff_move_pending(db, handover_id)
+                db.close()
+              }
+            }
+          }
+          self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, e), [], asked_module="chats")
+          return
+        }
+      }
+    }
+  }
+  // 5) Apply target-side movePost & post-move job disposition; only delete `handoff_move_pending` on full success.
+  match run_handoff_move_post_and_jobs(self, w, data, lang, plane, here, home, handover_id, spec.key, spec.ws, spec.to, payload) {
+    Ok(true) => {
+      if let Ok(db) = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        delete_handoff_move_pending(db, handover_id)
+        db.close()
+      }
+      self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [base_codec::json_str("chats " + spec.key)], base_codec::json_null(), [], asked_module="chats")
+    }
+    Ok(false) => self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, "post-move setup incomplete"), [], asked_module="chats")
+    Err(e) => self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, e), [], asked_module="chats")
+  }
+}

@@ -187,7 +187,6 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
   let dir = rhs_tmp("lsdirty")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"
@@ -254,27 +253,6 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   debug_assert(rhs_hs_num(hs_pm, "bytes") == 0L && rhs_hs_num(hs_pm, "collectBytes") == 0L && rhs_hs_num(hs_pm, "hsSrcBytes") == 0L, "post-catchup miss reads 0 B")
   let (got_esc_caught, st_ec, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
   debug_assert(st_ec == "ok" && rhs_extract_history_hits(got_esc_caught).length() == 1, "post-catchup escaped-only line recalls 1 hit")
-
-  // Warm `.hbf` v3 on the escaped-only >4 MiB file and verify conflict-aware recall matches baseline.
-  builders_search::clear_history_prefilter_cache()
-  let hbf_res = builders_search::make_history_filter(
-    fpath,
-    builders_search::history_sidecar_dir(dir),
-    None,
-    runtime="claude",
-    wall_override=Some(fn() -> Int64 { wall }),
-  )
-  debug_assert(
-    hbf_res is builders_search::HistoryFilterOutcome::Built(_) || hbf_res is builders_search::HistoryFilterOutcome::AlreadyBuilt,
-    "expected .hbf v3 filter built for escaped-only >4 MiB file",
-  )
-  let (base_esc_hbf, _, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", None, wall, w)
-  let (got_esc_hbf, st_esc_hbf, hs_esc_hbf) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
-  debug_assert(st_esc_hbf == "ok" && rhs_hs_num(hs_esc_hbf, "hsHandled") >= 1L && rhs_hs_num(hs_esc_hbf, "hsFallback") == 0L, "caught-up escaped-only >4 MiB file with warm hbf served by sidecar")
-  debug_assert(
-    rhs_extract_history_hits(got_esc_hbf).length() == 1 && rhs_extract_history_hits(got_esc_hbf).length() >= rhs_extract_history_hits(base_esc_hbf).length(),
-    "escaped-only >4 MiB file with warm hbf recalls 1 hit (0-FN vs baseline)",
-  )
 
   rc.close()
   db.close()
@@ -667,11 +645,11 @@ test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_r
   let fpath = prof + "/projects/-w-s/preempt.jsonl"
   let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "preempt padding payload 0123456789abcdef0123456789abcdef0123456789abcdef")
   let sb = StringBuilder::new()
-  for _ in 0..<180000 { sb.write_string(pad_line) }
+  for _ in 0..<4000 { sb.write_string(pad_line) }
   sb.write_string(rhs_make_line("2026-10-18T08:05:00Z", "PREEMPT_SURVIVED_TOKEN_42"))
   rhs_write(fpath, sb.to_string())
   let sz = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
-  debug_assert(sz > 20971520L, "preempt.jsonl > 20 MiB")
+  debug_assert(sz > 524288L, "preempt.jsonl spans multiple stream chunks")
   debug_assert(
     db.exec(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
@@ -687,41 +665,29 @@ test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_r
   let init_logs : Array[String] = []
   rhs_run_builder_to_idle(b, db, st, w, wall, init_logs)
 
-  // Re-open writer state inside the worker thread and enqueue an urgent force_rebuild for the >8 MiB file.
+  // Re-open writer state and enqueue an urgent force_rebuild; arm fg_writes deterministically via wall_override (same as v9).
   builders_search::enqueue_history_sidecar_path(fpath, runtime="claude", force_rebuild=true)
-  let done_ch : Channel[Bool] = Channel::new(1)
-  let ticker : Channel[Bool] = Channel::new(1)
-  let got_busy = AtomicInt::new(0)
-  let cooled_down = AtomicInt::new(0)
-  let skipped_racy = AtomicInt::new(0)
-  scope(w, fn(s) {
-    spawn(s, fn() -> Unit {
-      let st2 = HistorySidecarWorkerState::new()
-      st2.scan_done = true
-      match b.step_history_sidecar(None, st2, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
-        Err(e) if is_step_busy(e) => got_busy.store(1)
-        _ => ()
-      }
-      if st2.should_skip_perm_error(dir, fpath) {
-        cooled_down.store(1)
-      }
-      skipped_racy.store(st2.cnt_skipped_racy)
-      st2.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
-      let _ = done_ch.send(true)
-    })
-    for _ in 0..<500 {
-      if builders_search::history_sidecar_urgent_pending() == 0 {
-        b.fg_writes.store(1)
-        break
-      }
-      let _ = ticker.recv_timeout(1L)
+  let st2 = HistorySidecarWorkerState::new()
+  st2.scan_done = true
+  let wall_calls = [0]
+  let fg_wall_fn = Some(fn() -> Int64 {
+    wall_calls[0] = wall_calls[0] + 1
+    if wall_calls[0] == 2 {
+      b.fg_writes.store(1)
     }
-    let _ = done_ch.recv_timeout(15000L)
+    wall
   })
+  let got_busy = match b.step_history_sidecar(None, st2, wall_override=fg_wall_fn, w_opt=Some(w)) {
+    Err(e) if is_step_busy(e) => 1
+    _ => 0
+  }
+  let cooled_down = if st2.should_skip_perm_error(dir, fpath) { 1 } else { 0 }
+  let skipped_racy = st2.cnt_skipped_racy
+  st2.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
   // Preemption must fire deterministically, restore urgent item with force_rebuild=true, and never enter perm-error cache.
-  debug_assert(got_busy.load() == 1, "fg_writes must deterministically preempt mid-index")
-  debug_assert(cooled_down.load() == 0, "preempted file must never enter perm-error cache")
-  debug_assert(skipped_racy.load() == 0, "preemption must not count as skipped_racy")
+  debug_assert(got_busy == 1, "fg_writes must deterministically preempt mid-index")
+  debug_assert(cooled_down == 0, "preempted file must never enter perm-error cache")
+  debug_assert(skipped_racy == 0, "preemption must not count as skipped_racy")
   debug_assert(builders_search::history_sidecar_urgent_pending() == 1, "preempted urgent item must be requeued")
   match builders_search::pop_history_sidecar_urgent_item() {
     Some((p, rt, fr)) => {

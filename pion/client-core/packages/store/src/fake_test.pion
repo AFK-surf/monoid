@@ -504,6 +504,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_str(sql_entry_edit_index())]))
     }
+  } else if stmt == "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_put'" {
+    if self.has_said {
+      rows.push(base_codec::json_arr([base_codec::json_str(sql_said_put_trigger())]))
+    }
   } else if stmt == "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_drop'" {
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_str(sql_said_drop_trigger())]))

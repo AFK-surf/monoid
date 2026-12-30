@@ -1028,7 +1028,8 @@ test "first station gate across workspace places and settings" {
     let col_left = (1280.0 - 480.0) / 2.0
     let col_right = col_left + 480.0
     let (hx, _, _, _) = collections::opt_unwrap(t.rect_of("添加第一台 station"))
-    for label in ["添加这台 Mac", "连接 L4ES"] {
+    if t.find("连接 L4ES") is Some(_) { panic("ordinary personal workspace onboarding must hide L4ES") }
+    for label in ["添加这台 Mac"] {
       let (bx, _, bw, _) = collections::opt_unwrap(t.query(.Button, label=label)).rect
       if hx < col_left || hx > col_left + 28.0 || bx + bw > col_right || bx + bw < col_right - 32.0 || ((hx + bx + bw) / 2.0 - 640.0).abs() > 4.0 {
         panic("onboarding column off center (\{label}): hx=\{hx} br=\{bx + bw} col=[\{col_left}, \{col_right}]")
@@ -1064,10 +1065,10 @@ test "first station gate shows the workspace switcher, settings and two secondar
   let (wx, wy) = collections::opt_unwrap(t.find("星火工作室"))
   if wx < 640.0 || wy > 80.0 { panic("workspace outside the top bar") }
   let (_, primary) = collections::opt_unwrap(t.find("添加这台 Mac"))
-  let (_, connect) = collections::opt_unwrap(t.find("连接 L4ES"))
+  if t.find("连接 L4ES") is Some(_) { panic("ordinary personal workspace onboarding must hide L4ES") }
   let (_, other) = collections::opt_unwrap(t.find("添加其他电脑或服务器"))
   let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
-  if !(primary < connect && connect < other && other < reuse) { panic("desktop action order: primary=\{primary} connect=\{connect} other=\{other} reuse=\{reuse}") }
+  if !(primary < other && other < reuse) { panic("desktop action order: primary=\{primary} other=\{other} reuse=\{reuse}") }
   t.tap_text("星火工作室")
   t.run_for(ui::move_most_ms)
   if !sf::presenting() || t.find("个人") is None { panic("workspace switcher did not open") }
@@ -1147,8 +1148,8 @@ test "first station gate on phone keeps settings accessible and hides the bar" {
     let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
     let (_, command) = collections::opt_unwrap(t.find("用终端命令添加"))
     let (_, desktop) = collections::opt_unwrap(t.find("在桌面端一键添加电脑"))
-    let (_, connect) = collections::opt_unwrap(t.find("连接 L4ES"))
-    if !(reuse < command && command < desktop && desktop < connect) { panic("phone action order: reuse=\{reuse} command=\{command} desktop=\{desktop} connect=\{connect}") }
+    if t.find("连接 L4ES") is Some(_) { panic("ordinary personal workspace phone onboarding must hide L4ES") }
+    if !(reuse < command && command < desktop) { panic("phone action order: reuse=\{reuse} command=\{command} desktop=\{desktop}") }
     if narrow_bar_shown(s, collections::opt_unwrap(sfbase::workspace_in_view(s).0)) { panic("bar covers onboarding") }
   }
   sfbase::open_page(.Setting(.Workspace))
@@ -1338,7 +1339,8 @@ test "first station gate stays reachable from global inbox via workspace switch,
   let col_left = (1280.0 - 480.0) / 2.0
   let col_right = col_left + 480.0
   let (hx, _, _, _) = collections::opt_unwrap(t.rect_of("添加第一台 station"))
-  let (bx, _, bw, _) = collections::opt_unwrap(t.query(.Button, label="连接 L4ES")).rect
+  if t.find("连接 L4ES") is Some(_) { panic("ordinary personal workspace onboarding must hide L4ES after inbox switch") }
+  let (bx, _, bw, _) = collections::opt_unwrap(t.query(.Button, label="添加这台 Mac")).rect
   if hx < col_left || hx > col_left + 28.0 || bx + bw > col_right || bx + bw < col_right - 32.0 || ((hx + bx + bw) / 2.0 - 640.0).abs() > 4.0 {
     panic("onboarding column off center after inbox switch: hx=\{hx} br=\{bx + bw} col=[\{col_left}, \{col_right}]")
   }

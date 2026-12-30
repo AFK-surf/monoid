@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
+import type { ScopedFrame } from "./directory/types";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { normalizeClassicPrefs } from "./classic";
@@ -65,7 +66,7 @@ type Session = {
 export type Handover = { approvedBy: string; issue: number };
 /** Whose a refresh credential is (`confirmRefresh`): its session, its account, and whether that has all its sessions. */
 export type Confirmed = { sid: string; identity: Identity; full: boolean };
-type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[] };
+type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[]; instanceId?: string };
 /** What `live` says of an access token: its session is live, over its requests a minute, or not let in where it asks. */
 export type Live = boolean | "limited" | "not_beta";
 /**
@@ -98,7 +99,7 @@ export class Account extends DurableObject<Env> {
   #betaTold = 0;
   /** Events sockets opening now (the Directory counts them already: `events`), and what it was told for them meanwhile. */
   #opening = 0;
-  #toldMeanwhile: string[] = [];
+  #toldMeanwhile: Array<{ frame: string; sids?: string[] }> = [];
   /**
    * When the Directory last noted a socket opening here (`events`), while one is open; and the noting under way, which
    * a socket opening meanwhile waits on rather than noting again. Each noting is a write on the Directory, which every
@@ -560,7 +561,7 @@ export class Account extends DurableObject<Env> {
   #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number } | { type: "login_sessions" }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
-    if (this.#opening > 0) this.#toldMeanwhile.push(frame);
+    if (this.#opening > 0) this.#toldMeanwhile.push({ frame });
   }
 
   /** A new access credential for the session. */
@@ -606,30 +607,80 @@ export class Account extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const existing = this.data();
-      if (!existing) {
-        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
-        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      if ((existing && existing.sub !== identity.sub) || !validId(id) || name.length > 80) return denied();
+      const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+      if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      const existingStale = Boolean(
+        existing && (
+          profile === null
+          || (existing.instanceId !== undefined && profile.instanceId !== undefined && existing.instanceId !== profile.instanceId)
+        ),
+      );
+      if (handover && (!existing || existingStale)) return denied();
+      const handoverExpectedInstanceId = handover ? (existing!.instanceId ?? profile?.instanceId) : undefined;
+      let data = existing ?? { ...identity, blocked: false, sessions: [] };
+      let wipedExisting = false;
+      const wipeOldInstance = async (oldSessions: readonly Session[], sub: string) => {
+        const oldSids = oldSessions.map((s) => s.id);
+        this.#betaTold++;
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.#lastSeenAt = null;
+        this.#active.clear();
+        this.#toldMeanwhile = [];
+        this.#quotas.clear();
+        this.#presenceMinute = { minute: -1, count: 0 };
+        this.#liveSockets();
+        if (oldSids.length > 0) {
+          await this.env.DIRECTORY.getByName("primary").revokeSessions(sub, oldSids);
+        }
+      };
+      if (!handover && existingStale) {
+        await wipeOldInstance(existing!.sessions, existing!.sub);
+        data = { ...identity, blocked: false, sessions: [] };
+        wipedExisting = true;
       }
-      const data = existing ?? { ...identity, blocked: false, sessions: [] };
-      if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
-      if (data.blocked) return reply({ error: "account_blocked" }, 403);
-      await this.prune(data);
-      // (before the sessions are counted: the one asked for again may be the last there is room for)
-      if (handover) {
-        const again = await this.handedOver(data, id, handover);
-        if (again) return again;
+      if (!wipedExisting) {
+        if (data.blocked) return reply({ error: "account_blocked" }, 403);
+        await this.prune(data);
+        // (before the sessions are counted: the one asked for again may be the last there is room for)
+        if (handover) {
+          const again = await this.handedOver(data, id, handover);
+          if (again) return again;
+        }
+        if (shared)
+          for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
+            await this.revoke(data, old.id, "removed");
+        // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
+        // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
+        // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
+        if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
       }
-      if (shared)
-        for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
-          await this.revoke(data, old.id, "removed");
-      // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
-      // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
-      // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
-      if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
-      data.email = identity.email;
-      data.name = identity.name || data.name;
-      data.picture = identity.picture || data.picture;
-      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture }, proof);
+      let upsert: { created: boolean; instanceId: string };
+      try {
+        upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof, handoverExpectedInstanceId);
+      } catch (error) {
+        if (handover && error instanceof Error && error.message === "unauthorized") return denied();
+        throw error;
+      }
+      const dirInstanceId = upsert?.instanceId;
+      const stale = Boolean(
+        !wipedExisting
+        && existing
+        && (
+          upsert?.created === true
+          || (existing.instanceId !== undefined && dirInstanceId !== undefined && existing.instanceId !== dirInstanceId)
+        ),
+      );
+      if (stale) {
+        await wipeOldInstance(data.sessions, existing!.sub);
+        data = { ...identity, blocked: false, sessions: [], instanceId: dirInstanceId ?? crypto.randomUUID() };
+      } else {
+        data.email = identity.email;
+        data.name = identity.name || data.name;
+        data.picture = identity.picture || data.picture;
+        if (!data.instanceId && dirInstanceId) data.instanceId = dirInstanceId;
+      }
       const session: Session = {
         id,
         name,
@@ -813,11 +864,28 @@ export class Account extends DurableObject<Env> {
     });
   }
 
-  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
-  async erase(): Promise<void> {
+  /** Returns this account instance's ID if `sid` is currently present (binding legacy accounts to `users.instance_id`), or `null`. */
+  async instanceIdForSession(sid: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      this.#betaTold++;
       const data = this.data();
+      if (!data || !data.sessions.some((s) => s.id === sid)) return null;
+      if (!data.instanceId) {
+        const dirId = await this.env.DIRECTORY.getByName("primary").userInstanceId(data.sub);
+        data.instanceId = dirId ?? `deleted:${crypto.randomUUID()}`;
+        this.save(data);
+      }
+      return data.instanceId;
+    });
+  }
+
+  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. When `expectedInstanceId` is provided, no-ops if this DO holds a different/absent account instance so a stale retry never wipes a recreated account. */
+  async erase(expectedInstanceId?: string): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (expectedInstanceId !== undefined && (!data || data.instanceId !== expectedInstanceId)) {
+        return;
+      }
+      this.#betaTold++;
       if (data) await this.revoke(data, undefined, "removed");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
@@ -888,10 +956,15 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
-  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+  identityStatus(): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
     const data = this.data();
     if (!data) return null;
-    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
+    return {
+      blocked: data.blocked,
+      name: data.name ?? "",
+      picture: data.picture ?? "",
+      ...(data.instanceId ? { instanceId: data.instanceId } : {}),
+    };
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
@@ -916,10 +989,18 @@ export class Account extends DurableObject<Env> {
       this.#betaTold++;
       this.ctx.storage.kv.put("beta", body.beta);
     }
+    const frames = body.frames ?? [];
+    const scoped = body.scopedFrames ?? [];
     const open = this.#liveSockets();
-    for (const ws of open) this.#send(ws, body.frames ?? []);
+    for (const ws of open) {
+      this.#send(ws, frames);
+      if (scoped.length > 0) this.#sendScoped(ws, scoped);
+    }
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
-    if (this.#opening > 0) this.#toldMeanwhile.push(...(body.frames ?? []));
+    if (this.#opening > 0) {
+      for (const frame of frames) this.#toldMeanwhile.push({ frame });
+      for (const sf of scoped) this.#toldMeanwhile.push({ frame: sf.frame, sids: sf.sids });
+    }
     return { live: open.length > 0 || this.#opening > 0 };
   }
 
@@ -944,6 +1025,19 @@ export class Account extends DurableObject<Env> {
     for (const frame of frames) {
       try {
         ws.send(frame);
+      } catch {
+        // Closing already; its device reconnects and reads it all again.
+      }
+    }
+  }
+
+  #sendScoped(ws: WebSocket, scoped: ScopedFrame[]): void {
+    const att = ws.deserializeAttachment() as { sub?: string; sid?: string } | null;
+    if (att?.sid === undefined) return;
+    for (const sf of scoped) {
+      if (!sf.sids.includes(att.sid)) continue;
+      try {
+        ws.send(sf.frame);
       } catch {
         // Closing already; its device reconnects and reads it all again.
       }
@@ -1003,7 +1097,10 @@ export class Account extends DurableObject<Env> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ sub: claims.sub, sid: claims.sid });
-    this.#send(pair[1], this.#toldMeanwhile);
+    this.#send(
+      pair[1],
+      this.#toldMeanwhile.filter((item) => item.sids === undefined || item.sids.includes(claims.sid)).map((item) => item.frame),
+    );
     if (this.#opening === 0) this.#toldMeanwhile = [];
     return new Response(null, { status: 101, webSocket: pair[0], headers: { "sec-websocket-protocol": header(request, "protocol") ?? EVENTS_PROTOCOLS[0] } });
   }

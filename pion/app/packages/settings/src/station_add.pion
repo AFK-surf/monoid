@@ -585,9 +585,11 @@ pub fn first_station_steps_node(
   cloud? : (view::View, () -> Bool) -> Unit,
   cloud_bound? : () -> Bool,
   cloud_pending? : () -> Bool,
+  cloud_shown? : () -> Bool,
 ) -> Unit {
   let cloud_bound = cloud_bound.unwrap_or(fn() { false })
   let cloud_pending = cloud_pending.unwrap_or(fn() { false })
+  let cloud_shown = cloud_shown.unwrap_or(fn() { true })
   let has_cloud = cloud is Some(_)
   let flow = adding_new([], tasks=false, workspace=here.workspace)
   v.owns(fn() { flow.serial.set(flow.serial.untracked() + 1) }) |> ignore
@@ -644,7 +646,7 @@ pub fn first_station_steps_node(
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
           // 2. Peer card 2 (below, S3 gap): L4ES serverless
-          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+          col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
             cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
             render_cloud(cloud_slot, fn() { local_state().1 })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -692,7 +694,7 @@ pub fn first_station_steps_node(
             first_command_steps_node(s, core, here, flow)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
           // 2. Peer card 2 (below, S3 gap): L4ES serverless
-          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+          col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
             cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
             render_cloud(cloud_slot, fn() { false })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -708,7 +710,7 @@ pub fn first_station_steps_node(
             first_command_steps_node(cmd, core, here, flow)
           }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
           // 2. Peer card 2 (S4 gap = S3 + S1): L4ES serverless
-          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+          col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
             cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S1), 0.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
             render_cloud(cloud_slot, fn() { false })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")

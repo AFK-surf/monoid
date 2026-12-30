@@ -18,12 +18,16 @@ struct OpenedWrites {
   rows : Array[(String, store::ChatNamed)]
   kept_id : Bool
   kept_sess : Option[String]
+  db : Option[sql::Sql]
+  pre : Option[store::DbGuard]
+  valid : Bool
 }
 
-fn opened_named_gen(db : sql::Sql) -> Int64 { db.table_generation(store::CHAT_OPENED_NAMED) }
-
 fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id : Bool, keep_sess : Bool, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int, drop_id : Bool = false, drop_sess : Option[String] = None) -> sql::SqlResult[Option[OpenedWrites]] {
-  let before = opened_named_gen(b.db)
+  let db0 = b.db
+  let pre = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+  let pre_ok = !(pre.settle(db0) is store::DbSettle::Unusable)
+  let before = pre.gen_at(0)
   let rows : Array[(String, store::ChatNamed)] = []
   let mut statements = 0
   let mut kept_sess : Option[String] = None
@@ -61,7 +65,15 @@ fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id 
     statements += 1
     if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(k1), sql::SqlParam::Text(k2)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
-  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows, kept_id: keep_id, kept_sess }))
+  let mut valid = false
+  if pre_ok && physical_equal(db0, b.db) && !b.db.is_read_only() && !b.db.is_closed() && pre.same_epoch(b.db) {
+    let post = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+    let post_ok = !(post.settle(b.db) is store::DbSettle::Unusable)
+    if post_ok && post.gen_at(0) == before + statements.to_int64() {
+      valid = true
+    }
+  }
+  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows, kept_id: keep_id, kept_sess, db: Some(db0), pre: Some(pre), valid }))
 }
 
 let FIND_AGENT_KEYS : Array[String] = ["key", "runtime", "model", "effort", "agentText"]
@@ -116,9 +128,28 @@ fn sync_chat_find_after_write(b : sql::Burst, station : String, cid : String, r 
 fn committed_opened(rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {
   let mut first = -1L
   let mut next = -1L
+  let mut first_db : Option[sql::Sql] = None
+  let mut first_pre : Option[store::DbGuard] = None
   let out : Array[(String, store::ChatNamed)] = []
   for row in rows {
     guard row.opened is Some(w) else { continue }
+    if !w.valid || w.before < 0L { return (-1L, -1L, []) }
+    match (w.db, w.pre) {
+      (Some(d1), Some(g1)) => {
+        if !g1.is_valid() || !g1.same_epoch(d1) { return (-1L, -1L, []) }
+        match (first_db, first_pre) {
+          (Some(d0), Some(g0)) => if !physical_equal(d0, d1) || g0.losses != g1.losses { return (-1L, -1L, []) }
+          (None, None) => {
+            if first >= 0L { return (-1L, -1L, []) }
+            first_db = Some(d1)
+            first_pre = Some(g1)
+          }
+          _ => return (-1L, -1L, [])
+        }
+      }
+      (None, None) => if first_db.is_some() { return (-1L, -1L, []) }
+      _ => return (-1L, -1L, [])
+    }
     if first < 0L { first = w.before } else if next != w.before { return (-1L, -1L, []) }
     next = w.before + w.statements.to_int64()
     for pair in w.rows { out.push(pair) }
@@ -147,19 +178,23 @@ struct OpenedNamedLog {
   mut first : Int64
   mut next : Int64
   mut broken : Bool
+  mut db : Option[sql::Sql]
+  mut guard_ : store::DbGuard
   // A later writer can take a key, so live remains authoritative.
   owners : Map[String, Array[String]]
   live : Map[String, (String, store::ChatNamed)]
 }
 
 fn OpenedNamedLog::new() -> OpenedNamedLog {
-  OpenedNamedLog::{ first: -1L, next: -1L, broken: false, owners: Map::new(), live: Map::new() }
+  OpenedNamedLog::{ first: -1L, next: -1L, broken: false, db: None, guard_: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), owners: Map::new(), live: Map::new() }
 }
 
 fn OpenedNamedLog::clear(self : OpenedNamedLog) -> Unit {
   self.first = -1L
   self.next = -1L
   self.broken = false
+  self.db = None
+  self.guard_.clear()
   self.owners.clear()
   self.live.clear()
 }
@@ -173,6 +208,40 @@ fn OpenedNamedLog::forget_owner(self : OpenedNamedLog, cid : String) -> Unit {
 }
 
 fn OpenedNamedLog::note_write(self : OpenedNamedLog, cid : String, w : OpenedWrites) -> Unit {
+  if !w.valid || w.before < 0L {
+    self.broken = true
+    return
+  }
+  match (w.db, w.pre) {
+    (Some(db0), Some(pre)) => {
+      if !pre.is_valid() || !pre.same_epoch(db0) || db0.is_read_only() || db0.is_closed() {
+        self.broken = true
+        return
+      }
+      match self.db {
+        Some(prev) => if !physical_equal(prev, db0) || !self.guard_.same_epoch(db0) {
+          self.broken = true
+          return
+        }
+        None => {
+          if self.first >= 0L {
+            self.broken = true
+            return
+          }
+          self.db = Some(db0)
+          self.guard_ = pre.copy()
+        }
+      }
+    }
+    (None, None) => if self.db.is_some() {
+      self.broken = true
+      return
+    }
+    _ => {
+      self.broken = true
+      return
+    }
+  }
   if self.first < 0L { self.first = w.before } else if self.next != w.before { self.broken = true }
   self.next = w.before + w.statements.to_int64()
   self.forget_owner(cid)
@@ -195,7 +264,26 @@ fn OpenedNamedLog::note_drop(self : OpenedNamedLog, id : String, before : Option
 
 fn OpenedNamedLog::note_gen(self : OpenedNamedLog, db : sql::Sql, all : Bool = false, id : String = "", session : String = "") -> Unit {
   if !db.verified_tables.contains(store::CHAT_OPENED_NAMED) { return }
-  let after = opened_named_gen(db)
+  let g = store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false)
+  if g.settle(db) is store::DbSettle::Unusable || db.is_read_only() || db.is_closed() {
+    self.broken = true
+    return
+  }
+  match self.db {
+    Some(prev) => if !physical_equal(prev, db) || !self.guard_.same_epoch(db) {
+      self.broken = true
+      return
+    }
+    None => {
+      if self.first >= 0L {
+        self.broken = true
+        return
+      }
+      self.db = Some(db)
+      self.guard_ = g.copy()
+    }
+  }
+  let after = g.gen_at(0)
   if self.first < 0L { self.first = after - 1L } else if self.next != after - 1L { self.broken = true }
   self.next = after
   if all { self.owners.clear(); self.live.clear() } else if id.length() > 0 { self.note_drop(id, None, None); if session.length() > 0 { let _ = self.live.remove(session) } }
@@ -203,6 +291,7 @@ fn OpenedNamedLog::note_gen(self : OpenedNamedLog, db : sql::Sql, all : Bool = f
 
 fn OpenedNamedLog::finish(self : OpenedNamedLog, rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {
   if self.broken { return (-1L, -1L, []) }
+  if self.db is Some(d) && !self.guard_.same_epoch(d) { return (-1L, -1L, []) }
   if archived.all { self.owners.clear(); self.live.clear() }
   if self.live.length() == 0 { return (self.first, self.next, []) }
   for k in archived.keys { let _ = self.live.remove(k) }

@@ -127,7 +127,7 @@ stillfail admin workspaces delete <id> --yes
 
 勾选「新对话默认使用 TUI」后，从当前设备新建的 Claude 对话会在支持 TUI 的 station 上优先使用 TUI。可以单独为其中一个对话选择 Print。已有对话和绑定了模型的预设沿用各自的运行模式。
 
-Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks。在 Claude Code 中一次信任该 station 数据目录下的 `sessions`，即可覆盖其下的会话。组织策略禁用 hooks 时请使用默认模式。TUI 会话通过 MCP 发言，运行中收到的新消息由 station 排队，当前回合结束后投递。中断会结束该 TUI 进程，下次使用原会话的 transcript 恢复。重新生成标题使用默认模式。
+Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks。在 Claude Code 中一次信任该 station 数据目录下的 `sessions`，即可覆盖其下的会话。组织策略禁用 hooks 时请使用默认模式。TUI 会话通过 MCP 发言，运行中收到的新消息会实时插话（steer）并按序投递给 Claude（`/compact` 期间除外）。中断会结束该 TUI 进程，下次使用原会话的 transcript 恢复。重新生成标题使用默认模式。
 
 ## config.json
 
@@ -149,7 +149,6 @@ Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks�
   ],
   "maxNudges": 2,
   "warmMinutes": 30,
-  "maxWarmClaude": 4,
   "autoArchiveDays": 1,
   "autoArchiveKeep": 20,
   "slackArchiveDays": 3,
@@ -159,6 +158,7 @@ Claude Code 需要用该 profile 信任聊天的工作目录才能执行 hooks�
 ```
 
 - 连接的 `id` 是会话记录的一部分，创建后不要改。`bind.profile` 可省略：省略时由账号池在该运行时的账号里挑（只挑启用了这个模型的）。
+- `maxWarmClaude`：同时保留的空闲温热会话进程上限。省略时按机器总内存自动决定（每 1.5 GiB 给 1 个槽位，默认范围 4–24）；显式填写非负整数则使用该上限（0 为不保留空闲温热进程）。无论默认还是显式配置，在 `High`/`Critical` 内存压力下都会临时收紧为 0（仅保留活跃与后台任务进程），恢复 `Normal` 后自动恢复原值。示例配置省略该项，避免照抄后覆盖按内存自适应的默认值。
 - `autoArchiveDays`：空闲且已结束的会话和对话多少天后自动归档，0 为不自动归档。
 - `autoArchiveKeep`：每个 workspace 最近活跃（最后活动或被手动重新显示）的多少个对话无论空闲多久都不自动归档（默认 20，0 为不保留）：列表里不到这么多时完全不自动归档，超出时只归档排在后面的；手动归档不受影响。
 - `slackArchiveDays`：只在 Slack 里说话的会话空闲多少天后自动归档，停在 block（等人）的也归档（默认 3，0 为不按这条归档）；在跑、有 job、被固定或保留的照旧不动，Slack 里有人再说话就回来。

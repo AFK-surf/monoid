@@ -123,10 +123,21 @@ function makeEnv(options: {
   l4esRevoked?: (keys: string[]) => Promise<void>;
 }) {
   const dir = {
+    checkDeleteAccount: async (_sub: string) => ({ ok: true as const }),
+    beginDeleteAccount: async (_sub: string, _token: string, _expectedInstanceId?: string) => ({ alreadyDeleted: false, wasDeleting: false }),
+    renewDeleteAccount: async (_sub: string, _token: string) => ({ ok: true as const }),
+    releaseDeleteAccount: async (_sub: string, _token: string, _keep: boolean) => ({ ok: true as const }),
     deleteAccount: async (sub: string) => {
       options.events.push(`deleteAccount:${sub}`);
       return { appleTokens: options.appleTokens ?? [] };
     },
+    billingDeleteContext: async (sub: string) => ({
+      sub,
+      userEnv: null,
+      effectiveEnv: "live" as const,
+      customers: [],
+      pending: [],
+    }),
     deleteWorkspace: async (sub: string, ws: string) => {
       options.events.push(`deleteWorkspace:${sub}:${ws}`);
     },
@@ -151,6 +162,7 @@ function makeEnv(options: {
   };
   const account = {
     live: async () => true,
+    instanceIdForSession: async () => "inst-test",
     erase: async () => {
       options.events.push("accountErase");
     },

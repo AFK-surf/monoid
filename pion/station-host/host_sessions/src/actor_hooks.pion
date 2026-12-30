@@ -26,6 +26,8 @@ pub enum TurnFailKind {
   Unanswered
   // Nothing heard of its model for too long: left for a person, unlike a connection lost.
   Silent
+  // Bare single-line Antigravity CLI INVALID_ARGUMENT (code 400) notice eligible for bounded reopen.
+  AgyTransient400
   Other
 }
 

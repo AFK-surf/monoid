@@ -165,6 +165,7 @@ fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace, marks? :
           Some((ws, mark)) => {
             if only != "" && ws != only { continue }
             if only == "" && !attention_heard(Some(mark)) { continue }
+            if sfbase::workspace_device_out(ws) { continue }
             let name = match settings::text(Some(mark), "workspaceName") { "" => ws, n => n }
             for item in settings::items(Some(mark), "snoozedItems") {
               out.push((ws, name, item))
@@ -194,7 +195,7 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
   let out : Array[core_bus::TypedNotice] = []
   let mut idx = items.length() - 1
   while idx >= 0 {
-    if attention_history_opens_here(items[idx]) {
+    if attention_history_opens_here(items[idx]) && !sfbase::workspace_device_out(items[idx].workspace) {
       out.push(items[idx])
     }
     idx -= 1

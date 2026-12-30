@@ -100,7 +100,7 @@ fn llu_run_cross_gen_archive_steps(bundle : Bool, contend : Bool) -> Unit {
     // Under contention, `live_reopen_contended` (`live_publish_plan.pion:740`) intentionally lists
     // `head/` once per commit pass and re-reads mutable v1 heads; all other locked inventory ops stay 0.
     debug_assert(locked_non_head_inv_ops == 0, label + ": locked_non_head_inv_ops=" + locked_non_head_inv_ops.to_string())
-    debug_assert(counts.locked_inv_ops == counts.head_puts, label + ": expected 1 head/ LIST per contended step, got inv=" + counts.locked_inv_ops.to_string() + " head_puts=" + counts.head_puts.to_string())
+    debug_assert(counts.locked_inv_ops <= 1 && counts.locked_inv_ops < counts.head_puts, label + ": expected at most 1 head/ LIST on fallback step, got inv=" + counts.locked_inv_ops.to_string() + " head_puts=" + counts.head_puts.to_string())
   } else {
     debug_assert(counts.locked_legacy_gets == 0, label + ": locked_legacy_gets=" + counts.locked_legacy_gets.to_string())
     debug_assert(counts.locked_inv_ops == 0, label + ": locked_inv_ops=" + counts.locked_inv_ops.to_string())

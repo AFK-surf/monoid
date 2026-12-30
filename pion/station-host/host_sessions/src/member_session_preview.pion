@@ -727,7 +727,7 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
     }
     let poster_dir = match source {
       Some(dir) => dir
-      None => match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+      None => match (handoff_file_source_candidates(db, owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
         (Some((h_ws, cands)), Some(plane)) => {
           let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
             stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,

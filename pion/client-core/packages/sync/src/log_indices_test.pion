@@ -1,28 +1,51 @@
-fn sample_log(numbers : Array[Int]) -> LogIndex {
-  LogIndex::{ from: -1, numbers: numbers, epoch: 1L, used: 0L, charged: 0 }
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn sample_log(db : sql::Sql, numbers : Array[Int]) -> LogIndex {
+  let guard_ = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = guard_.settle(db)
+  LogIndex::{ db: Some(db), guard_, from: -1, numbers: numbers, epoch: 1L, used: 0L, charged: 0 }
 }
 
 test "log indices evict the least recently read log under both limits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "log-idx")
+  let db = match store::open_account_db(sh.sh, "log-idx") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(_) => panic("open log-idx failed")
+  }
   let cache = LogIndices::new(max_logs=2, max_numbers=6)
-  cache.keep("a", sample_log([1, 2]))
-  cache.keep("b", sample_log([3, 4]))
-  let a = match cache.get("a", 1L) { Some(a) => a; None => panic("lost a") }
-  cache.keep("c", sample_log([5, 6]))
-  b5a_must(cache.get("b", 1L).is_none(), "least recently read log evicted")
+  cache.keep("a", sample_log(db, [1, 2]))
+  cache.keep("b", sample_log(db, [3, 4]))
+  let a = match cache.get(db, "a", 1L) { Some(a) => a; None => panic("lost a") }
+  cache.keep("c", sample_log(db, [5, 6]))
+  b5a_must(cache.get(db, "b", 1L).is_none(), "least recently read log evicted")
   a.put([3, 4, 5], None)
   cache.keep("a", a)
-  b5a_must(cache.get("c", 1L).is_none(), "growth evicts by number count")
-  cache.keep("large", sample_log([0, 1, 2, 3, 4, 5, 6]))
-  b5a_must(cache.get("large", 1L).is_none() && cache.get("a", 1L).is_some() && cache.total == 5, "oversize leaves hot log")
+  b5a_must(cache.get(db, "c", 1L).is_none(), "growth evicts by number count")
+  cache.keep("large", sample_log(db, [0, 1, 2, 3, 4, 5, 6]))
+  b5a_must(cache.get(db, "large", 1L).is_none() && cache.get(db, "a", 1L).is_some() && cache.total == 5, "oversize leaves hot log")
+  db.close()
+  sh.dispose()
 }
 
 test "incremental log numbers and binary hole search match a set through 2000 changes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "log-idx-rand")
+  let db = match store::open_account_db(sh.sh, "log-idx-rand") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(_) => panic("open log-idx-rand failed")
+  }
   let mut state = 193731L
   let next = fn(modulus : Int) -> Int {
     state = (state * 1664525L + 1013904223L) & 4294967295L
     (state % modulus.to_int64()).to_int()
   }
-  let index = sample_log([])
+  let index = sample_log(db, [])
   let held : Map[Int, Bool] = Map::new()
   for step in 0..<2000 {
     let added : Array[Int] = []
@@ -48,4 +71,6 @@ test "incremental log numbers and binary hole search match a set through 2000 ch
     for n in sorted { if n >= from && n <= to { count += 1 } }
     b5a_must(index.between(from, to).length() == count, "count")
   }
+  db.close()
+  sh.dispose()
 }

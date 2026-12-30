@@ -1,0 +1,317 @@
+import "base_codec"
+import "station_sys"
+
+// Unit tests for consumer `egress_unbound_shares` allowlist:
+// capability flag, parse_pool_config validation, put_pool_config persistence + write failure,
+// pool_egress_for 4-way matrix + identity tightening + account_egress precedence, and pool_meet intersection.
+
+test "egress_unbound_shares: pool_state reports egress_unbound_shares_supported" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-unbound-cap-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = sh_mkdir_p(Some(w), dir + "/share")
+  let sharing = sp_sharing(dir)
+  let st = sharing.pool_state(Some(w))
+  debug_assert(jtrue(st, "egress_unbound_shares_supported"), "pool_state must expose egress_unbound_shares_supported: true")
+  let _ = fs_remove(w, dir + "/share")
+  let _ = fs_remove(w, dir)
+}
+
+test "egress_unbound_shares: parse_pool_config validates, deduplicates, omits empty, and rejects invalid inputs" {
+  // Missing or null -> omitted.
+  for raw in [
+    "{\"revision\":1,\"role\":\"consumer\"}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":null}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[]}",
+    "{\"revision\":1,\"role\":\"pool\",\"egress_unbound_shares\":[]}",
+    "{\"revision\":1,\"role\":\"none\",\"egress_unbound_shares\":[]}",
+  ] {
+    match parse_pool_config(raw) {
+      Ok(cfg) => debug_assert(jget(cfg, "egress_unbound_shares") is Null, "expected omitted egress_unbound_shares for: " + raw)
+      Err(e) => panic("expected valid config for " + raw + ", got: " + e)
+    }
+  }
+
+  // Valid consumer list is deduplicated in order.
+  let valid = "{\"revision\":2,\"role\":\"consumer\",\"egress_strict\":true,\"egress_unbound_shares\":[\"sh-unbound000001\",\"sh-unbound000002\",\"sh-unbound000001\"]}"
+  match parse_pool_config(valid) {
+    Ok(cfg) => match jget(cfg, "egress_unbound_shares") {
+      Arr(xs) => {
+        debug_assert(xs.length() == 2, "expected 2 deduplicated shares")
+        debug_assert(base_codec::json_eq(xs[0], base_codec::json_str("sh-unbound000001")), "share 0")
+        debug_assert(base_codec::json_eq(xs[1], base_codec::json_str("sh-unbound000002")), "share 1")
+      }
+      _ => panic("expected egress_unbound_shares array")
+    }
+    Err(e) => panic("expected valid consumer config, got: " + e)
+  }
+
+  // Non-consumer roles with non-empty list rejected with exact message.
+  for role in ["pool", "none"] {
+    let raw = "{\"revision\":1,\"role\":\"" + role + "\",\"egress_unbound_shares\":[\"sh-unbound000001\"]}"
+    match parse_pool_config(raw) {
+      Err(e) => debug_assert(e == "egress_unbound_shares is only for a consumer station", "unexpected error for role " + role + ": " + e)
+      Ok(_) => panic("expected rejection for non-consumer role: " + role)
+    }
+  }
+
+  // Invalid types and invalid share IDs rejected.
+  let bads = [
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":\"sh-unbound000001\"}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":{}}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[123]}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[\"\"]}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[\"not-a-share-id\"]}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[\"sh-short\"]}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[\"sh-UPPERCASE123\"]}",
+    "{\"revision\":1,\"role\":\"consumer\",\"egress_unbound_shares\":[\"sh-bad_underscore\"]}",
+  ]
+  for bad in bads {
+    debug_assert(parse_pool_config(bad).is_err(), "expected error for: " + bad)
+  }
+
+  // Exceeding POOL_ACCOUNT_EGRESS_MOST (512) rejected.
+  let too_many : Array[base_codec::Json] = []
+  for i in 0..<(POOL_ACCOUNT_EGRESS_MOST + 1) {
+    let mut digits = i.to_string()
+    while digits.length() < 10 { digits = "0" + digits }
+    too_many.push(base_codec::json_str("sh-" + digits))
+  }
+  let over_json = base_codec::json_stringify(base_codec::json_obj([
+    ("revision", base_codec::json_int(1)),
+    ("role", base_codec::json_str("consumer")),
+    ("egress_unbound_shares", base_codec::json_arr(too_many)),
+  ]))
+  debug_assert(parse_pool_config(over_json).is_err(), "expected error when exceeding POOL_ACCOUNT_EGRESS_MOST")
+}
+
+test "egress_unbound_shares: put_pool_config persists raw dedup, rejects bad PUT, handles write failure, and enforces 4-way matrix + identity tightening" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-unbound-matrix-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = sh_mkdir_p(Some(w), dir + "/share")
+  let cfg_json = "{\"profiles\":[" +
+  "{\"id\":\"local-own\"}," +
+  "{\"id\":\"pool-sh-unbound000001\",\"share\":{\"id\":\"sh-unbound000001\",\"borrowed\":true,\"origin\":\"pool\"}}," +
+  "{\"id\":\"pool-sh-bound00000001\",\"share\":{\"id\":\"sh-bound00000001\",\"borrowed\":true,\"origin\":\"pool\"}}," +
+  "{\"id\":\"pool-sh-both000000001\",\"share\":{\"id\":\"sh-both000000001\",\"borrowed\":true,\"origin\":\"pool\"}}," +
+  "{\"id\":\"pool-sh-unknown000001\",\"share\":{\"id\":\"sh-unknown000001\",\"borrowed\":true,\"origin\":\"pool\"}}" +
+  "]}"
+  let _ = write_private(dir + "/config.json", cfg_json)
+
+  let put_raw = "{\"revision\":1,\"role\":\"consumer\",\"egress_strict\":true," +
+  "\"account_egress\":{" +
+  "\"sh-bound00000001\":{\"proxy_url\":\"http://s1:p1@127.0.0.1:18081\"}," +
+  "\"sh-both000000001\":{\"proxy_url\":\"http://s2:p2@127.0.0.1:18082\"}" +
+  "}," +
+  "\"egress_unbound_shares\":[\"sh-unbound000001\",\"sh-both000000001\",\"sh-unbound000001\"]}"
+  let parsed = match parse_pool_config(put_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let sharing = sp_sharing(dir)
+  match sharing.put_pool_config(Some(w), parsed) {
+    Ok(_) => ()
+    Err(e) => panic("put_pool_config failed: " + e)
+  }
+
+  // Assert raw persisted JSON array directly (without going through deduplicating reader).
+  let disk_pool = match sh_read_json(Some(w), dir + "/share/pool.json") { Ok(j) => j; Err(e) => panic(e) }
+  match jget(disk_pool, "egress_unbound_shares") {
+    Arr(xs) => {
+      debug_assert(xs.length() == 2, "persisted raw egress_unbound_shares must have 2 deduplicated entries")
+      debug_assert(base_codec::json_eq(xs[0], base_codec::json_str("sh-unbound000001")), "raw share 0")
+      debug_assert(base_codec::json_eq(xs[1], base_codec::json_str("sh-both000000001")), "raw share 1")
+    }
+    _ => panic("expected raw egress_unbound_shares array in pool.json")
+  }
+
+  // Invalid PUT must fail parse and leave both memory and disk untouched.
+  debug_assert(parse_pool_config("{\"revision\":2,\"role\":\"consumer\",\"egress_unbound_shares\":[\"bad\"]}").is_err(), "invalid PUT rejected")
+  let disk_after_bad = match sh_read_json(Some(w), dir + "/share/pool.json") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(base_codec::json_eq(jget(disk_after_bad, "egress_unbound_shares"), jget(disk_pool, "egress_unbound_shares")), "invalid PUT leaves disk untouched")
+  match pool_egress_for(Some(w), dir, "pool-sh-unbound000001", share_id="sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("invalid PUT must leave live snapshot untouched")
+  }
+
+  // 1. Local own profile -> EgressDefault.
+  match pool_egress_for(Some(w), dir, "local-own") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for local-own")
+  }
+  // 2. Allowlisted unbound borrowed share -> EgressDefault (explicit, disk share_id fallback, full disk lookup).
+  match pool_egress_for(Some(w), dir, "pool-sh-unbound000001", share_id="sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for allowlisted unbound share (explicit)")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for allowlisted unbound share (disk share_id fallback)")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unbound000001") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for allowlisted unbound share (full disk lookup)")
+  }
+  // 3. Bound share in account_egress -> EgressProxy.
+  match pool_egress_for(Some(w), dir, "pool-sh-bound00000001", share_id="sh-bound00000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == "http://s1:p1@127.0.0.1:18081", "bound proxy url: " + u)
+    _ => panic("expected EgressProxy for bound share")
+  }
+  // 4. Precedence: share present in BOTH account_egress and egress_unbound_shares MUST use account_egress.
+  match pool_egress_for(Some(w), dir, "pool-sh-both000000001", share_id="sh-both000000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == "http://s2:p2@127.0.0.1:18082", "precedence proxy url: " + u)
+    _ => panic("account_egress must take precedence over egress_unbound_shares (explicit share_id)")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-both000000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == "http://s2:p2@127.0.0.1:18082", "precedence proxy url (disk): " + u)
+    _ => panic("account_egress must take precedence over egress_unbound_shares (disk share_id)")
+  }
+  // 5. Unknown / unsynced borrowed share -> EgressRefused.
+  match pool_egress_for(Some(w), dir, "pool-sh-unknown000001", share_id="sh-unknown000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "unknown share refused: " + why)
+    _ => panic("expected EgressRefused for unknown borrowed share")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unknown000001") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "unknown share disk refused: " + why)
+    _ => panic("expected EgressRefused for unknown borrowed share (disk lookup)")
+  }
+
+  // 6. Identity tightening:
+  //    a) pool_borrowed=None with empty profile_id and non-empty share_id -> treated as borrowed (unknown refused, allowlisted allowed).
+  match pool_egress_for(Some(w), dir, "", share_id="sh-unknown000001") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "empty profile_id with unknown share_id refused: " + why)
+    _ => panic("empty profile_id with unknown share_id must be refused")
+  }
+  match pool_egress_for(Some(w), dir, "", share_id="sh-unbound000001") {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("empty profile_id with allowlisted share_id must be allowed")
+  }
+  //    b) pool_borrowed=None with profile missing from config.json: share_id != "" or pool-sh- prefix -> fail closed.
+  match pool_egress_for(Some(w), dir, "missing-prof", share_id="sh-unknown000001") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "missing profile with unknown share_id refused: " + why)
+    _ => panic("missing profile with unknown share_id must be refused")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unlisted00001") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "missing pool-sh- profile refused: " + why)
+    _ => panic("missing pool-sh- profile must fail closed")
+  }
+  //    c) Passed share_id conflicts with disk profile's share.id: must prefer disk share's account_egress and NEVER fall back to egress_unbound_shares.
+  match pool_egress_for(Some(w), dir, "pool-sh-bound00000001", share_id="sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == "http://s1:p1@127.0.0.1:18081", "mismatched share_id must still route via disk account_egress: " + u)
+    _ => panic("mismatched share_id on bound profile must route via disk account_egress")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unknown000001", share_id="sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "mismatched share_id on unknown profile refused: " + why)
+    _ => panic("mismatched share_id on unknown profile must refuse egress_unbound_shares")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-unknown000001", share_id="sh-unbound000001") {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "mismatched share_id (pool_borrowed=None) refused: " + why)
+    _ => panic("mismatched share_id (pool_borrowed=None) must refuse egress_unbound_shares")
+  }
+
+  // 7. Write failure on put_pool_config immediately publishes pool_meet intersection to POOL_EGRESS_LIVE.
+  let put_seed = match parse_pool_config("{\"revision\":2,\"role\":\"consumer\",\"egress_strict\":true,\"egress_unbound_shares\":[\"sh-keep000000001\",\"sh-revoked000001\"]}") { Ok(j) => j; Err(e) => panic(e) }
+  match sharing.put_pool_config(Some(w), put_seed) { Ok(_) => (); Err(e) => panic(e) }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir + "/share/pool.json")
+  debug_assert(station_sys::mkdir_p(dir + "/share/pool.json"), "block pool.json write with directory")
+  let put_fail = match parse_pool_config("{\"revision\":3,\"role\":\"consumer\",\"egress_strict\":true,\"egress_unbound_shares\":[\"sh-keep000000001\",\"sh-added00000001\"]}") { Ok(j) => j; Err(e) => panic(e) }
+  match sharing.put_pool_config(Some(w), put_fail) {
+    Err(e) => debug_assert(e == POOL_NOT_KEPT, "expected POOL_NOT_KEPT on write failure, got: " + e)
+    Ok(_) => panic("expected write failure when pool.json is blocked")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-keep000000001", share_id="sh-keep000000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for share in both before and next after write failure")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-revoked000001", share_id="sh-revoked000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused for revoked share after write failure")
+  }
+  match pool_egress_for(Some(w), dir, "pool-sh-added00000001", share_id="sh-added00000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused for unwritten added share after write failure")
+  }
+  // Restore writable pool.json and verify empty egress_unbound_shares omits key on disk and revokes allowlist.
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir + "/share/pool.json")
+  let put_empty = match parse_pool_config("{\"revision\":4,\"role\":\"consumer\",\"egress_strict\":true,\"egress_unbound_shares\":[]}") { Ok(j) => j; Err(e) => panic(e) }
+  match sharing.put_pool_config(Some(w), put_empty) {
+    Ok(_) => ()
+    Err(e) => panic("put_pool_config empty failed: " + e)
+  }
+  let disk_pool2 = match sh_read_json(Some(w), dir + "/share/pool.json") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(jget(disk_pool2, "egress_unbound_shares") is Null, "empty egress_unbound_shares must omit key in pool.json")
+  match pool_egress_for(Some(w), dir, "pool-sh-keep000000001", share_id="sh-keep000000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "revoked unbound share refused: " + why)
+    _ => panic("expected EgressRefused after removing share from egress_unbound_shares")
+  }
+
+  // Corrupt config.json with pool_borrowed=Some(true) and empty share_id must fail closed.
+  let _ = write_private(dir + "/config.json", "{corrupt-config")
+  match pool_egress_for(Some(w), dir, "pool-sh-unbound000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("egress_strict"), "corrupt config refused: " + why)
+    _ => panic("expected EgressRefused when config.json is unreadable while resolving share_id")
+  }
+
+  pool_egress_unpublish(dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "egress_unbound_shares: pool_meet intersects allowlist, excludes bound overlap, and drops on role mismatch" (w : World) {
+  station_sys::set_world(w)
+  let make_pool = fn(role : String, rev : Int, egress_part : String, unbound_part : String) -> base_codec::Json {
+    let raw = "{\"revision\":" + rev.to_string() + ",\"role\":\"" + role + "\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"egress_strict\":true" + egress_part + unbound_part + "}"
+    match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+  }
+
+  // 1. Basic intersection + bound<->unbound transitions + dual-overlap exclusion.
+  let b1 = make_pool(
+    "consumer",
+    1,
+    ",\"account_egress\":{\"sh-b2u0000000001\":{\"proxy_url\":\"http://s1:p1@127.0.0.1:18081\"},\"sh-dualb00000001\":{\"proxy_url\":\"http://s2:p2@127.0.0.1:18082\"}}",
+    ",\"egress_unbound_shares\":[\"sh-keep000000001\",\"sh-removed000001\",\"sh-u2b0000000001\",\"sh-dualb00000001\",\"sh-dualn00000001\"]",
+  )
+  let n1 = make_pool(
+    "consumer",
+    2,
+    ",\"account_egress\":{\"sh-u2b0000000001\":{\"proxy_url\":\"http://s3:p3@127.0.0.1:18083\"},\"sh-dualn00000001\":{\"proxy_url\":\"http://s4:p4@127.0.0.1:18084\"}}",
+    ",\"egress_unbound_shares\":[\"sh-keep000000001\",\"sh-added00000001\",\"sh-b2u0000000001\",\"sh-dualb00000001\",\"sh-dualn00000001\"]",
+  )
+  let met = pool_meet(b1, n1)
+  debug_assert(jtrue(met, "egress_strict"), "egress_strict stays true")
+  match jget(met, "egress_unbound_shares") {
+    Arr(xs) => {
+      debug_assert(xs.length() == 1, "only sh-keep000000001 may remain in met egress_unbound_shares, got: " + base_codec::json_stringify(jget(met, "egress_unbound_shares")))
+      debug_assert(base_codec::json_eq(xs[0], base_codec::json_str("sh-keep000000001")), "remaining share is sh-keep000000001")
+    }
+    _ => panic("expected single-element egress_unbound_shares array")
+  }
+
+  let dir = station_sys::tmpdir() + "/sf-unbound-meet-" + station_sys::random_hex(6).unwrap_or("000000")
+  pool_egress_publish(dir, met)
+  match pool_egress_for(Some(w), dir, "pool-sh-keep000000001", share_id="sh-keep000000001", pool_borrowed=Some(true)) {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault for intersected purely-unbound share")
+  }
+  for refused_sid in [
+    "sh-removed000001",
+    "sh-added00000001",
+    "sh-b2u0000000001",
+    "sh-u2b0000000001",
+    "sh-dualb00000001",
+    "sh-dualn00000001",
+  ] {
+    match pool_egress_for(Some(w), dir, "pool-" + refused_sid, share_id=refused_sid, pool_borrowed=Some(true)) {
+      PoolEgressRoute::EgressRefused(_) => ()
+      _ => panic("expected EgressRefused after pool_meet for: " + refused_sid)
+    }
+  }
+  pool_egress_unpublish(dir)
+
+  // 2. Missing egress_unbound_shares on either side -> empty (key omitted).
+  let c_with = make_pool("consumer", 1, "", ",\"egress_unbound_shares\":[\"sh-keep000000001\"]")
+  let c_without = make_pool("consumer", 2, "", "")
+  debug_assert(jget(pool_meet(c_with, c_without), "egress_unbound_shares") is Null, "missing on next -> omitted")
+  debug_assert(jget(pool_meet(c_without, c_with), "egress_unbound_shares") is Null, "missing on before -> omitted")
+
+  // 3. Role transitions (consumer <-> none, consumer <-> pool) drop egress_unbound_shares.
+  let pool_role = make_pool("pool", 2, "", "")
+  debug_assert(jget(pool_meet(c_with, pool_empty()), "egress_unbound_shares") is Null, "consumer->none drops egress_unbound_shares")
+  debug_assert(jget(pool_meet(c_with, pool_role), "egress_unbound_shares") is Null, "consumer->pool drops egress_unbound_shares")
+  debug_assert(jget(pool_meet(pool_role, c_with), "egress_unbound_shares") is Null, "pool->consumer drops egress_unbound_shares")
+}

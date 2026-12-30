@@ -234,18 +234,22 @@ fn ProfileJob::run_check_any(
   }
   let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets,prev_check=prev_check_opt,keep_models_on_codex_err=false,plugins=plugins,vault=vault,ws=self.ws)
   let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
-  let rt = field(prof,"runtime")
-  let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
-  let is_sub = field(prop(prof, "access"), "kind") == "subscription"
   let quota = match quota0 {
     Some(_) => quota0
-    None => if recheck && is_sub && !is_borrowed(prof) && is_quota_rt && field(check,"state") == "ok" {
+    None => if should_fetch_recheck_quota(prof, recheck, check) {
       Some(check_quota_full(w,self.stop,self.data,prof))
     } else {
       None
     }
   }
   self.told(Checked(self.ask,id,base_codec::json_stringify(check),false,ticket,generation,match quota { Some(q) => base_codec::json_stringify(q); None => "" }))
+}
+
+fn should_fetch_recheck_quota(prof : base_codec::Json, recheck : Bool, check : base_codec::Json) -> Bool {
+  let rt = field(prof, "runtime")
+  let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
+  let is_sub = field(prop(prof, "access"), "kind") == "subscription"
+  recheck && is_sub && !is_borrowed(prof) && is_quota_rt && field(check, "state") == "ok" && field(check, "_restricted") == ""
 }
 
 fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit { self.told(Refused(self.ask,status,words)) }

@@ -1,0 +1,866 @@
+import "base_codec"
+import "station_jobs"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+test "remote win drain: start_stop_grace skips bare-PID probe when still_settling, isolates (job_id, pgid), and max_deadline_ms calls on_err" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-drain")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let pending : Array[PendingLeftBehind] = []
+  let done_a = [0]
+  let done_b = [0]
+  let err_msgs : Array[String] = []
+  let probe_count = [0]
+  let signals : Array[(Int, Int)] = []
+  let alive = [false]
+  let settling = [true]
+  let drained = [true]
+
+  // 1) Initial `start_stop_grace` with `still_settling == true` must make ZERO bare-PID probes
+  // and must NOT settle early.
+  start_stop_grace(
+    pending,
+    "remote_a",
+    4242,
+    [],
+    1000L,
+    500L,
+    fn(_g : Int) -> Bool {
+      probe_count[0] = probe_count[0] + 1
+      alive[0]
+    },
+    fn() -> Unit { done_a[0] = done_a[0] + 1 },
+    on_err=Some(fn(m : String) -> Unit { err_msgs.push(m) }),
+    still_settling=fn(_id : String, _g : Int) -> Bool { settling[0] },
+  )
+  debug_assert(probe_count[0] == 0, "start_stop_grace must not probe bare PID when still_settling is true")
+  debug_assert(done_a[0] == 0, "start_stop_grace must not settle while still_settling is true")
+  debug_assert(pending.length() == 1, "pending grace registered for remote_a")
+  debug_assert(pending[0].max_deadline_ms == 2500L, "max_deadline_ms = now + 3 * grace")
+
+  // 2) Same pgid (4242) with a DIFFERENT job_id (`remote_b`) must NOT merge into `remote_a`'s waiter,
+  // and `settle_ended_group_confirmed` must wake ONLY the matching `(job_id, pgid)`.
+  start_stop_grace(
+    pending,
+    "remote_b",
+    4242,
+    [],
+    1000L,
+    500L,
+    fn(_g : Int) -> Bool {
+      probe_count[0] = probe_count[0] + 1
+      alive[0]
+    },
+    fn() -> Unit { done_b[0] = done_b[0] + 1 },
+    still_settling=fn(_id : String, _g : Int) -> Bool { settling[0] },
+  )
+  debug_assert(pending.length() == 2, "distinct job_ids on same pgid are not merged")
+  settle_ended_group_confirmed(pending, "remote_b", 4242)
+  debug_assert(done_b[0] == 1 && done_a[0] == 0 && pending.length() == 1, "confirmed settle wakes only matching (job_id, pgid)")
+
+  // 3) At deadline (1500ms) with `already_drained == true`: 0 probes, 0 SIG_KILL, no 0ms spin.
+  tick_left_behind_jobs(
+    st.db,
+    pending,
+    1500L,
+    fn(_id : String, _g : Int) -> Bool {
+      probe_count[0] = probe_count[0] + 1
+      alive[0]
+    },
+    fn(_id : String, g : Int, sig : Int) -> Unit { signals.push((g, sig)) },
+    hold_on_deadline=fn(_id : String, _g : Int) -> Bool { settling[0] },
+    hold_on_dead=fn(_id : String, _g : Int) -> Bool { settling[0] },
+    already_drained=fn(_id : String, _g : Int) -> Bool { drained[0] },
+  )
+  debug_assert(probe_count[0] == 0, "already_drained must make 0 bare-PID probes")
+  debug_assert(signals.length() == 0, "already_drained must send 0 SIG_KILL signals")
+  debug_assert(done_a[0] == 0 && err_msgs.length() == 0, "still waiting for emit_job_exited")
+  debug_assert(left_behind_delay(pending, 1500L) == 100L, "no 0ms spin while waiting")
+
+  // 4) Once `max_deadline_ms` (2500ms) is reached, `on_err` fires and entry is removed.
+  tick_left_behind_jobs(
+    st.db,
+    pending,
+    2500L,
+    fn(_id : String, _g : Int) -> Bool { alive[0] },
+    fn(_id : String, g : Int, sig : Int) -> Unit { signals.push((g, sig)) },
+    hold_on_deadline=fn(_id : String, _g : Int) -> Bool { settling[0] },
+    hold_on_dead=fn(_id : String, _g : Int) -> Bool { settling[0] },
+    already_drained=fn(_id : String, _g : Int) -> Bool { drained[0] },
+  )
+  debug_assert(pending.length() == 0 && done_a[0] == 0 && err_msgs.length() == 1 && signals.length() == 0, "max_deadline_ms calls on_err without bare-PID signal")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: kill spy proves handle_ended_pgids blocks both signal and on_end_group until cleared" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-kill-spy")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let kills : Array[(Int, Int)] = []
+  let ports = st.remoting.jobs_ports_with(kill_group=Some(fn(g : Int, sig : Int) -> Unit { kills.push((g, sig)) }))
+
+  st.remoting.handle_ended_pgids.set(5555, true)
+  let mut sig_ok = false
+  (ports.signal)(5555, "SIGKILL", fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { sig_ok = r is Ok(_) })
+  (ports.on_end_group)(5555)
+  debug_assert(sig_ok && kills.length() == 0, "handle_ended_pgids blocks both signal and on_end_group")
+
+  st.remoting.handle_ended_pgids.remove(5555)
+  (ports.signal)(5555, "SIGKILL", fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {})
+  (ports.on_end_group)(5555)
+  debug_assert(kills == [(5555, station_sys::SIG_KILL), (5555, station_sys::SIG_TERM)], "clearing handle_ended_pgids allows both signal and on_end_group")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: local-adopted remote_ job routes pressure stop locally via mock backend and persists stopped" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-adopted-pressure")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let mock_kills : Array[(Int, Int)] = []
+  let mock_alive = [true]
+  let base_backend = station_jobs::real_proc_backend()
+  let backend = station_jobs::ProcBackend::{
+    ..base_backend,
+    kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_PROBE {
+        return if mock_alive[0] { 0 } else { -3 }
+      }
+      mock_kills.push((pid, sig))
+      0
+    },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { if mock_alive[0] { Some(1000L) } else { None } },
+  }
+  let local_jobs = station_jobs::JobManager::new(
+    st.data,
+    station_jobs::sys_fs(),
+    backend,
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let id = "remote_adopted_1"
+  let j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), pgid: Some(43210), start_time_ms: Some(1000L), started_at: 1000L, token: "tok_adopted_1" }
+  debug_assert(station_store::insert_job(st.db, saved_job(j)).is_ok(), "insert adopted job")
+  debug_assert(local_jobs.adopt_from_store(j, 1500L), "adopt job into local followed_jobs")
+
+  // Local JobManager owns `followed_jobs`, so `Remoting::owns_job` must return `false`.
+  debug_assert(!st.remoting.owns_job(id, local_jobs=Some(local_jobs)), "owns_job defers to local followed_jobs")
+  let remote_calls : Array[String] = []
+  let warns : Array[String] = []
+  let remote_stop = fn(jid : String, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    remote_calls.push(jid)
+    cb(Ok(base_codec::json_null()))
+  }
+  stop_job_under_pressure_with(
+    2000L,
+    fn(m : String) -> Unit { warns.push(m) },
+    st.db,
+    local_jobs,
+    Some(remote_stop),
+    id,
+    is_remote_owned=Some(st.remoting.owns_job(id, local_jobs=Some(local_jobs))),
+  )
+  debug_assert(remote_calls.length() == 0, "remote_stop must not be called for locally adopted remote_ job")
+  debug_assert(mock_kills.length() >= 1 && mock_kills[0].0 == 43210, "local stop signaled adopted pgid via mock backend")
+  debug_assert(j.state is station_jobs::JobState::Stopping, "adopted job enters Stopping while process is still alive")
+
+  // Process exits -> poll_followed finalizes Stopped and persist_local_immediate_stop commits SQLite.
+  mock_alive[0] = false
+  let ended = local_jobs.poll_followed(2100L)
+  debug_assert(ended == [id] && j.state is station_jobs::JobState::Stopped, "poll_followed finalized Stopped")
+  debug_assert(persist_local_immediate_stop(st.db, local_jobs, j, 2100L).is_ok(), "persist stopped in SQLite")
+  debug_assert(job_store_state(st.db, id) == "stopped" && warns.length() == 0, "SQLite state persisted as stopped with 0 warnings")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remote_stop_settled strictness, watch exit rollback" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-jobended")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let sse_seen : Array[String] = []
+  st.remoting.jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_seen.push(id) }
+
+  // (a) Missing row and wrong token return Err without mutating memory or unfollowing.
+  let missing_j = station_jobs::JobRecord::{ ..d8p_job_record("j_missing", None, false), pgid: Some(1111), token: "tok_m" }
+  debug_assert(st.remoting.jobs.load_from_store(missing_j), "load j_missing")
+  st.remoting.jobs.followed_jobs.set("j_missing", 1111)
+  match jobs_store_dispatch_op("jobEnded", st.db, st.remoting.jobs, Map::new(), [base_codec::json_str("j_missing"), base_codec::json_str("exited"), base_codec::json_int(0)]) {
+    Some(Err(_)) => ()
+    _ => panic("missing row must return Err")
+  }
+  debug_assert(missing_j.state is station_jobs::JobState::Running && st.remoting.jobs.owns_local_job("j_missing"), "missing row leaves memory and followed_jobs untouched")
+
+  let tok_j = station_jobs::JobRecord::{ ..d8p_job_record("j_tok", None, false), pgid: Some(2222), token: "tok_mem" }
+  let tok_db = station_jobs::JobRecord::{ ..tok_j, token: "tok_db_other" }
+  debug_assert(station_store::insert_job(st.db, saved_job(tok_db)).is_ok(), "insert j_tok with different token")
+  debug_assert(st.remoting.jobs.load_from_store(tok_j), "load j_tok")
+  st.remoting.jobs.followed_jobs.set("j_tok", 2222)
+  match jobs_store_dispatch_op("jobEnded", st.db, st.remoting.jobs, Map::new(), [base_codec::json_str("j_tok"), base_codec::json_str("exited"), base_codec::json_int(0)]) {
+    Some(Err(_)) => ()
+    _ => panic("token mismatch must return Err")
+  }
+  debug_assert(tok_j.state is station_jobs::JobState::Running && st.remoting.jobs.owns_local_job("j_tok"), "token mismatch leaves memory and followed_jobs untouched")
+
+  // (b) `remote_stop_settled` rejects missing row, "", "queued" (real DB row), "running", "stopping", and DB error.
+  let term_v = base_codec::json_obj([("state", base_codec::json_str("stopped"))])
+  debug_assert(!remote_stop_settled(st.db, "no_such_row", term_v), "missing row is not settled")
+  let q_j = station_jobs::JobRecord::{ ..d8p_job_record("j_queued", None, false), state: station_jobs::JobState::Running, token: "tok_q" }
+  debug_assert(station_store::insert_job(st.db, saved_job(q_j)).is_ok(), "insert j_queued")
+  debug_assert(st.db.run("UPDATE jobs SET state = 'queued' WHERE id = 'j_queued'", []).is_ok(), "set DB state='queued'")
+  debug_assert(!remote_stop_settled(st.db, "j_queued", base_codec::json_obj([("state", base_codec::json_str("queued"))])), "queued ret_state is not terminal")
+  debug_assert(!remote_stop_settled(st.db, "j_queued", base_codec::json_obj([("state", base_codec::json_str(""))])), "empty ret_state is not terminal")
+  debug_assert(!remote_stop_settled(st.db, "j_queued", term_v), "DB state='queued' is not terminal")
+  let ok_j = station_jobs::JobRecord::{ ..d8p_job_record("j_done", None, false), state: station_jobs::JobState::Stopped, token: "tok_d" }
+  debug_assert(station_store::insert_job(st.db, saved_job(ok_j)).is_ok(), "insert stopped job")
+  debug_assert(remote_stop_settled(st.db, "j_done", term_v), "both stopped -> settled")
+  let empty_db = su_open_db(":memory:")
+  debug_assert(empty_db.run("DROP TABLE jobs", []).is_ok(), "drop jobs table to simulate DB read error")
+  debug_assert(!remote_stop_settled(empty_db, "j_done", term_v), "DB read error is not settled")
+  empty_db.close()
+
+  // (c) Local immediate stop on missing row / wrong token fails with Err (HTTP 500, no notice).
+  debug_assert(persist_local_immediate_stop(st.db, st.remoting.jobs, missing_j, 2000L).is_err(), "missing row immediate stop returns Err")
+  debug_assert(persist_local_immediate_stop(st.db, st.remoting.jobs, tok_j, 2000L).is_err(), "wrong token immediate stop returns Err")
+
+  // (d) Production `Remoting::emit_job_exited` retry path via real `hosts.jobs.exited`:
+  // trigger aborts `job_checks` -> first attempt rolls back and queues `exited_retries` (0 SSE, DB/mem stay running);
+  // drop trigger + advance clock + `remoting.fire` -> retries with `pgid=None`, commits `exited`, `failures == 2`, 1 SSE!
+  let wj = station_jobs::JobRecord::{ ..d8p_job_record("j_watch_retry", None, true), pgid: Some(7777), token: "tok_wr" }
+  debug_assert(station_store::insert_job(st.db, saved_job(wj)).is_ok(), "insert watch retry job")
+  debug_assert(st.remoting.jobs.load_from_store(wj), "load watch retry job")
+  debug_assert(st.db.run("CREATE TRIGGER trig_fail_watch BEFORE INSERT ON job_checks BEGIN SELECT RAISE(ABORT, 'boom'); END", []).is_ok(), "install trigger")
+  let sse_before = sse_seen.length()
+  st.remoting.emit_job_exited("j_watch_retry", 7777, Some(1), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 1, "transient watch DB rollback queued exited_retries")
+  debug_assert(job_store_state(st.db, "j_watch_retry") == "running", "DB state rolled back to running")
+  debug_assert(wj.state is station_jobs::JobState::Running, "memory state stayed running on rollback")
+  debug_assert(sse_seen.length() == sse_before, "SSE not emitted on rollback")
+
+  debug_assert(st.db.run("DROP TRIGGER trig_fail_watch", []).is_ok(), "drop trigger")
+  let retry_at = st.remoting.exited_retries[0].next_retry_ms
+  st.remoting.fire(retry_at)
+  debug_assert(st.remoting.exited_retries.length() == 0, "exited_retries drained after successful retry")
+  debug_assert(job_store_state(st.db, "j_watch_retry") == "exited", "DB updated to exited after retry")
+  debug_assert(wj.state is station_jobs::JobState::Exited, "memory updated to Exited after retry")
+  debug_assert(sse_seen.length() == sse_before + 1, "SSE emitted exactly once after retry")
+  let fails = match st.db.first("SELECT failures FROM job_checks WHERE job_id = 'j_watch_retry'", []) {
+    Ok(Some(r)) => match r.get("failures") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(fails == 2, "watch=true non-zero exit recorded urgent job_checks.failures == 2, got " + fails.to_string())
+
+  // (e) `stopping=true` intent in `JobsCtx` survives transient `jobEnded` failure and commits `stopped` on retry.
+  let stop_child = match station_sys::proc_spawn(77702L, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "trap '' TERM; read _x"],
+    env: None,
+    cwd: root,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn stop_child: " + e)
+  }
+  let spgid = stop_child.pid
+  let sj = station_jobs::JobRecord::{ ..d8p_job_record("j_stop_retry", None, false), pgid: Some(spgid), token: "tok_sr" }
+  debug_assert(station_store::insert_job(st.db, saved_job(sj)).is_ok(), "insert stop retry job")
+  debug_assert(st.remoting.jobs.load_from_store(sj), "load stop retry job")
+  st.remoting.procs.set(77702L, TaskProc::{ id: "j_stop_retry", child: stop_child, pgid: spgid, ran_at: 1000L })
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
+      let _ = h.jobs.stop("j_stop_retry", fn(_ : Result[base_codec::Json, String]) -> Unit {})
+    }
+    None => panic("missing remoting.hosts")
+  }
+  st.remoting.procs.remove(77702L)
+  debug_assert(st.db.run("CREATE TRIGGER trig_fail_stop BEFORE UPDATE ON jobs WHEN NEW.id = 'j_stop_retry' BEGIN SELECT RAISE(ABORT, 'busy'); END", []).is_ok(), "install stop trigger")
+  st.remoting.emit_job_exited("j_stop_retry", spgid, Some(143), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 1, "transient stop DB failure queued exited_retries")
+  debug_assert(job_store_state(st.db, "j_stop_retry") == "running", "DB stayed running on rollback")
+  debug_assert(st.db.run("DROP TRIGGER trig_fail_stop", []).is_ok(), "drop stop trigger")
+  let stop_retry_at = st.remoting.exited_retries[0].next_retry_ms
+  st.remoting.fire(stop_retry_at)
+  debug_assert(st.remoting.exited_retries.length() == 0, "stop retry drained")
+  debug_assert(job_store_state(st.db, "j_stop_retry") == "stopped", "stopping=true intent preserved across retry -> stopped")
+  let _ = stop_child.close_stdin()
+  let _ = stop_child.kill(station_sys::SIG_KILL, true)
+  let _ = stop_child.close()
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R7 exhaust 5 retries + reused pgid stop returns Err with 0 signals" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r7-exhaust")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let reuse_child = match station_sys::proc_spawn(88801L, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "read _x"],
+    env: None,
+    cwd: root,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("spawn reuse_child: " + e)
+  }
+  let rpgid = reuse_child.pid
+  let old_j = station_jobs::JobRecord::{ ..d8p_job_record("j_r7_old", None, false), pgid: Some(rpgid), token: "tok_old", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(old_j)).is_ok(), "insert old job")
+  debug_assert(st.remoting.jobs.load_from_store(old_j), "load old job")
+  st.remoting.procs.set(88801L, TaskProc::{ id: "j_r7_old", child: reuse_child, pgid: rpgid, ran_at: 1000L })
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
+    }
+    None => panic("missing remoting.hosts")
+  }
+  st.remoting.procs.remove(88801L)
+
+  // Fail all jobEnded updates so all 5 retries are exhausted.
+  let kills : Array[(Int, Int)] = []
+  st.remoting.kill_spy = Some(fn(g : Int, sig : Int) -> Unit { kills.push((g, sig)) })
+  debug_assert(st.db.run("CREATE TRIGGER trig_r7_exhaust BEFORE UPDATE ON jobs WHEN NEW.id = 'j_r7_old' BEGIN SELECT RAISE(ABORT, 'disk busy'); END", []).is_ok(), "install trigger")
+  st.remoting.emit_job_exited("j_r7_old", rpgid, Some(0), 50L, true)
+  let mut rounds = 0
+  while st.remoting.exited_retries.length() > 0 && rounds < 10 {
+    let next_at = st.remoting.exited_retries[0].next_retry_ms
+    st.remoting.fire(next_at)
+    rounds = rounds + 1
+  }
+  debug_assert(rounds == 5 && st.remoting.exited_retries.length() == 0, "exhausted exactly 5 retries, got rounds=" + rounds.to_string())
+
+  // New job reuses `rpgid`; calling `h.jobs.stop("j_r7_old")` must return Err and send 0 signals to `reuse_child`.
+  st.remoting.procs.set(88802L, TaskProc::{ id: "j_r7_new", child: reuse_child, pgid: rpgid, ran_at: 2000L })
+  let stop_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.stop("j_r7_old", fn(r : Result[base_codec::Json, String]) -> Unit { stop_res.push(r) })
+    }
+    None => panic("missing remoting.hosts")
+  }
+  debug_assert(stop_res.length() == 1, "stop callback invoked")
+  match stop_res[0] {
+    Err(m) => debug_assert(m.contains("job exit commit still pending"), "expected pending exit error, got: " + m)
+    Ok(_) => panic("stop on pending_exits job must return Err")
+  }
+  debug_assert(kills.length() == 0, "real host kill_spy must observe 0 signals, got " + kills.length().to_string())
+  debug_assert(reuse_child.group_alive(), "reused pgid child must remain alive (0 signals sent)")
+  st.remoting.kill_spy = None
+
+  let _ = reuse_child.close_stdin()
+  let _ = reuse_child.kill(station_sys::SIG_KILL, true)
+  let _ = reuse_child.close()
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R7 backoff owns_job, stop upgrades pending_exits to stopped without restart, stale DB/ran_at drops retry" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r7-backoff")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  // (a) Non-`remote_` ported job (`job_r7_port`) in backoff:
+  // - `owns_job(..., local_jobs=Some(jobs)) == true`
+  // - `h.jobs.stop` returns Err, sends 0 signals, upgrades `pending_exits[id] = true`
+  // - Retry commits `"stopped"` and schedules NO RestartService timer.
+  let pj = station_jobs::JobRecord::{ ..d8p_job_record("job_r7_port", Some(18080), false), pgid: Some(71001), token: "tok_p", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(pj)).is_ok(), "insert ported job")
+  debug_assert(st.remoting.jobs.load_from_store(pj), "load ported job")
+  debug_assert(st.db.run("CREATE TRIGGER trig_r7_port BEFORE UPDATE ON jobs WHEN NEW.id = 'job_r7_port' BEGIN SELECT RAISE(ABORT, 'locked'); END", []).is_ok(), "install port trigger")
+  st.remoting.emit_job_exited("job_r7_port", 71001, Some(1), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 1, "ported job queued in exited_retries")
+  debug_assert(st.remoting.owns_job("job_r7_port", local_jobs=Some(st.remoting.jobs)), "owns_job true during backoff even for non-remote_ id")
+
+  let stop_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.stop("job_r7_port", fn(r : Result[base_codec::Json, String]) -> Unit { stop_res.push(r) })
+    }
+    None => panic("missing remoting.hosts")
+  }
+  debug_assert(stop_res.length() == 1 && stop_res[0] is Err(_), "stop during backoff returns Err")
+  debug_assert(st.db.run("DROP TRIGGER trig_r7_port", []).is_ok(), "drop port trigger")
+  let retry_at = st.remoting.exited_retries[0].next_retry_ms
+  st.remoting.fire(retry_at)
+  debug_assert(st.remoting.exited_retries.length() == 0, "port retry drained")
+  debug_assert(job_store_state(st.db, "job_r7_port") == "stopped", "upgraded pending_exits committed stopped")
+  match st.remoting.hosts {
+    Some(h) => debug_assert(h.actors.next_timer_delay(retry_at + 1000L) < 0L, "stopped ported service must not schedule RestartService timer")
+    None => ()
+  }
+
+  // (b) External stop during backoff: DB becomes `"stopped"` before retry fires ->
+  // `sweep_exited_retries` drops stale retry without overwriting `"stopped"`.
+  let sj = station_jobs::JobRecord::{ ..d8p_job_record("job_r7_ext_stop", None, false), pgid: Some(71002), token: "tok_es", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(sj)).is_ok(), "insert ext_stop job")
+  debug_assert(st.remoting.jobs.load_from_store(sj), "load ext_stop job")
+  debug_assert(st.db.run("CREATE TRIGGER trig_r7_es BEFORE UPDATE ON jobs WHEN NEW.id = 'job_r7_ext_stop' BEGIN SELECT RAISE(ABORT, 'locked'); END", []).is_ok(), "install es trigger")
+  st.remoting.emit_job_exited("job_r7_ext_stop", 71002, Some(1), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 1, "ext_stop queued")
+  debug_assert(st.db.run("DROP TRIGGER trig_r7_es", []).is_ok(), "drop es trigger")
+  debug_assert(st.db.run("UPDATE jobs SET state = 'stopped' WHERE id = 'job_r7_ext_stop'", []).is_ok(), "external update to stopped")
+  let es_retry_at = st.remoting.exited_retries[0].next_retry_ms
+  st.remoting.fire(es_retry_at)
+  debug_assert(st.remoting.exited_retries.length() == 0, "ext_stop retry dropped")
+  debug_assert(!st.remoting.has_pending_exited_job("job_r7_ext_stop"), "pending_exited_pgids cleared")
+  debug_assert(job_store_state(st.db, "job_r7_ext_stop") == "stopped", "DB state stays stopped")
+  debug_assert(sj.state is station_jobs::JobState::Stopped, "ext_stop memory synced to Stopped")
+  let es_stop_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.stop("job_r7_ext_stop", fn(r : Result[base_codec::Json, String]) -> Unit { es_stop_res.push(r) })
+    }
+    None => panic("missing remoting.hosts")
+  }
+  debug_assert(es_stop_res.length() == 1 && es_stop_res[0] is Ok(_), "h.jobs.stop auto-clears stale pending_exits and returns Ok")
+
+  // (c) `ran_at` changed during backoff (new run of same id): stale retry is dropped,
+  // old memory record is invalidated, and stale-ran_at `persist_local_immediate_stop` is refused.
+  let rj = station_jobs::JobRecord::{ ..d8p_job_record("job_r7_ranat", None, false), pgid: Some(71003), token: "tok_ra", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(rj)).is_ok(), "insert ran_at job")
+  debug_assert(st.remoting.jobs.load_from_store(rj), "load ran_at job")
+  debug_assert(st.db.run("CREATE TRIGGER trig_r7_ra BEFORE UPDATE ON jobs WHEN NEW.id = 'job_r7_ranat' BEGIN SELECT RAISE(ABORT, 'locked'); END", []).is_ok(), "install ra trigger")
+  st.remoting.emit_job_exited("job_r7_ranat", 71003, Some(0), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 1, "ran_at queued")
+  debug_assert(st.db.run("DROP TRIGGER trig_r7_ra", []).is_ok(), "drop ra trigger")
+  debug_assert(st.db.run("UPDATE jobs SET ran_at = 2000 WHERE id = 'job_r7_ranat'", []).is_ok(), "simulate new run ran_at=2000")
+  let ra_retry_at = st.remoting.exited_retries[0].next_retry_ms
+  st.remoting.fire(ra_retry_at)
+  debug_assert(st.remoting.exited_retries.length() == 0, "stale ran_at retry dropped")
+  debug_assert(st.remoting.jobs.get("job_r7_ranat").is_none(), "stale ran_at invalidated old in-memory JobRecord")
+  debug_assert(persist_local_immediate_stop(st.db, st.remoting.jobs, rj, 3000L).is_err(), "stale ran_at=1000 persist_local_immediate_stop must return Err")
+  match station_store::get_job(st.db, "job_r7_ranat") {
+    Ok(Some(cur)) => debug_assert(cur.state == "running" && cur.ran_at == Some(2000L), "new run (ran_at=2000) remains intact")
+    _ => panic("job_r7_ranat row missing")
+  }
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R7 post-commit failure does not retry and jobEnded never overwrites stopped" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r7-postcommit")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  let j = station_jobs::JobRecord::{ ..d8p_job_record("job_r7_pc", None, false), pgid: Some(72001), token: "tok_pc", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(j)).is_ok(), "insert pc job")
+  debug_assert(st.remoting.jobs.load_from_store(j), "load pc job")
+
+  // Errors without `job_exit_uncommitted:` prefix (e.g. post-commit notify/start_next failure) must NOT retry.
+  debug_assert(!st.remoting.should_retry_job_exited("job_r7_pc", "tok_pc", Some(1000L), "notify failed after commit", 0), "post-commit error without prefix must not retry")
+  debug_assert(st.remoting.should_retry_job_exited("job_r7_pc", "tok_pc", Some(1000L), "job_exit_uncommitted: database is locked", 0), "uncommitted transient error retries")
+  debug_assert(st.remoting.exited_retries.length() == 0, "exited_retries stays empty")
+
+  // `jobEnded("exited")` never overwrites a DB `"stopped"` row (both in-memory and store-only `None` branches).
+  debug_assert(st.db.run("UPDATE jobs SET state = 'stopped' WHERE id = 'job_r7_pc'", []).is_ok(), "mark DB stopped")
+  match jobs_store_dispatch_op("jobEnded", st.db, st.remoting.jobs, Map::new(), [base_codec::json_str("job_r7_pc"), base_codec::json_str("exited"), base_codec::json_int(0)]) {
+    Some(Ok(_)) => ()
+    _ => panic("jobEnded(exited) on stopped row (Some branch) must return Ok no-op")
+  }
+  debug_assert(job_store_state(st.db, "job_r7_pc") == "stopped", "DB stays stopped (Some branch)")
+
+  let j2 = station_jobs::JobRecord::{ ..d8p_job_record("job_r7_pc_none", None, false), state: station_jobs::JobState::Stopped, token: "tok_pc2" }
+  debug_assert(station_store::insert_job(st.db, saved_job(j2)).is_ok(), "insert store-only stopped job")
+  match jobs_store_dispatch_op("jobEnded", st.db, st.remoting.jobs, Map::new(), [base_codec::json_str("job_r7_pc_none"), base_codec::json_str("exited"), base_codec::json_int(0)]) {
+    Some(Ok(v)) => debug_assert(base_codec::json_get(v, "already_stopped") is Some(Bool(true)), "None branch returns already_stopped=true")
+    _ => panic("jobEnded(exited) on stopped row (None branch) must return Ok already_stopped")
+  }
+  debug_assert(job_store_state(st.db, "job_r7_pc_none") == "stopped", "DB stays stopped (None branch)")
+
+  // Real end-to-end post-commit failure injection: `jobEnded` commits `exited` (1 SSE),
+  // then `start_next_k` -> `remoteQueueJobs` fails on a malformed `active_remote_job_meta` schema.
+  // Verify DB stays `exited`, `exited_retries.length() == 0`, and SSE is emitted only once.
+  let sse_seen : Array[String] = []
+  st.remoting.jobs.on_job_sse = fn(id : String, _prev : Option[Bool]) -> Unit { sse_seen.push(id) }
+  let j_real = station_jobs::JobRecord::{ ..d8p_job_record("job_r8_postcommit", None, false), pgid: Some(72002), token: "tok_pc_real", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(j_real)).is_ok(), "insert real post-commit job")
+  debug_assert(st.remoting.jobs.load_from_store(j_real), "load real post-commit job")
+  debug_assert(st.db.run("DROP INDEX IF EXISTS active_other_remote_jobs", []).is_ok(), "drop active_other_remote_jobs")
+  debug_assert(st.db.run("DROP TABLE IF EXISTS active_remote_job_meta", []).is_ok(), "drop active_remote_job_meta")
+  debug_assert(st.db.run("DROP TABLE IF EXISTS active_remote_job_rows", []).is_ok(), "drop active_remote_job_rows")
+  debug_assert(st.db.run("CREATE TABLE IF NOT EXISTS active_watch_jobs (job TEXT)", []).is_ok(), "ensure active_watch_jobs")
+  debug_assert(st.db.run("CREATE TABLE active_remote_job_meta (broken INT)", []).is_ok(), "create broken active_remote_job_meta")
+  debug_assert(st.db.run("CREATE TABLE active_remote_job_rows (job TEXT)", []).is_ok(), "create active_remote_job_rows")
+  let sse_before = sse_seen.length()
+  st.remoting.last_exited_err = None
+  st.remoting.emit_job_exited("job_r8_postcommit", 72002, Some(0), 50L, true)
+  match st.remoting.last_exited_err {
+    Some(err_msg) => {
+      debug_assert(!err_msg.contains("job_exit_uncommitted:"), "post-commit error must not have uncommitted prefix: " + err_msg)
+      debug_assert(err_msg.contains("no such column"), "expected malformed schema error, got: " + err_msg)
+    }
+    None => panic("expected post-commit error to be observed in last_exited_err")
+  }
+  debug_assert(job_store_state(st.db, "job_r8_postcommit") == "exited", "post-commit failure keeps DB exited")
+  debug_assert(st.remoting.exited_retries.length() == 0, "post-commit failure must not enqueue exited_retries")
+  debug_assert(sse_seen.length() == sse_before + 1, "post-commit failure emits SSE exactly once, got " + (sse_seen.length() - sse_before).to_string())
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R8 emit_job_exited with .lost and DB=stopped skips spawn and notify and syncs memory" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r8-lost-stopped")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  let id = "job_r8_lost"
+  let j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), pgid: Some(73001), token: "tok_lost", restarts: 0, ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(j)).is_ok(), "insert lost job")
+  debug_assert(st.db.run("UPDATE jobs SET state = 'stopped' WHERE id = 'job_r8_lost'", []).is_ok(), "mark DB stopped")
+  debug_assert(st.remoting.jobs.load_from_store(j), "load running memory record")
+  let lost_path = st.remoting.jobs.exit_file(id) + ".lost"
+  debug_assert((st.remoting.fs.mkdir_p)(st.remoting.jobs.jobs_dir + "/exits"), "mkdir exits")
+  debug_assert((st.remoting.fs.write_file)(lost_path, "1"), "write .lost marker")
+  debug_assert(station_sys::lstat_raw(lost_path).is_some(), ".lost marker exists on disk")
+
+  let notices_before = st.remoting.notices.pending.length()
+  st.remoting.emit_job_exited(id, 73001, Some(1), 50L, true)
+
+  debug_assert(st.remoting.procs.length() == 0, "DB=stopped + .lost must perform 0 spawns")
+  debug_assert(j.restarts == 0, "restarts must remain 0")
+  debug_assert(st.remoting.notices.pending.length() == notices_before, "DB=stopped + .lost must emit 0 notifications")
+  debug_assert(j.state is station_jobs::JobState::Stopped && j.pgid.is_none() && !j.queued, "in-memory JobRecord synced to Stopped")
+  debug_assert(job_store_state(st.db, id) == "stopped", "DB state stays stopped")
+  debug_assert(st.remoting.exited_retries.length() == 0, "no retries enqueued")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R9 admin_stop_job_async first-write guard and first emit_job_exited mismatch reconcile" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r9-firstwrite")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+  let schedule = JobSchedule::new()
+  let local_jobs = station_jobs::JobManager::new(
+    st.data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  local_jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(st.db, schedule, j, jobs=Some(local_jobs))
+  }
+
+  let id = "job_r9_firstwrite"
+  let old_j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), pgid: Some(74001), token: "tok_fw", ran_at: Some(1000L) }
+  debug_assert(station_store::insert_job(st.db, saved_job(old_j)).is_ok(), "insert old job")
+  debug_assert(local_jobs.load_from_store(old_j), "load stale old job into local_jobs")
+
+  // Advance DB row to a newer run (same token, ran_at=2000, pgid=74002) and insert its processes row.
+  debug_assert(st.db.run("UPDATE jobs SET state = 'running', ran_at = 2000, pgid = 74002 WHERE id = 'job_r9_firstwrite'", []).is_ok(), "advance DB row to ran_at=2000")
+  debug_assert(
+    st.db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES (74002, 2000, 'job', 'job: new_run')", []).is_ok(),
+    "insert new run processes row",
+  )
+
+  // (a) Real `admin_stop_job_async` -> `jobs.stop` -> `persist_job_state` first-write must refuse stale ran_at=1000.
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  match admin_stop_job_async(w, st.db, local_jobs, schedule, id, host_http::Pending::waiting(ch), remoting=None) {
+    Some(rep) => debug_assert(rep.status == 500, "expected 500 on stale ran_at stop, got " + rep.status.to_string())
+    None => panic("expected synchronous 500 reply for stale immediate stop")
+  }
+  match station_store::get_job(st.db, id) {
+    Ok(Some(cur)) => debug_assert(cur.state == "running" && cur.ran_at == Some(2000L) && cur.pgid == Some(74002L), "DB new run intact after admin_stop_job_async")
+    _ => panic("job_r9_firstwrite row missing")
+  }
+  let proc_cnt_a = match st.db.first("SELECT COUNT(*) AS c FROM processes WHERE pgid = 74002", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(proc_cnt_a == 1, "new run processes row must remain intact after admin_stop_job_async")
+
+  // (b) First `emit_job_exited` encountering ran_at mismatch (no retries) invalidates old memory JobRecord via reconcile_dropped_exit.
+  let stale_rem_j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), pgid: Some(74001), token: "tok_fw", ran_at: Some(1000L) }
+  debug_assert(st.remoting.jobs.load_from_store(stale_rem_j), "load stale old job into remoting.jobs")
+  st.remoting.emit_job_exited(id, 74001, Some(0), 50L, true)
+  debug_assert(st.remoting.exited_retries.length() == 0, "first ran_at mismatch must not retry")
+  debug_assert(st.remoting.jobs.get(id).is_none(), "first mismatch must invalidate stale in-memory JobRecord")
+  match station_store::get_job(st.db, id) {
+    Ok(Some(cur)) => debug_assert(cur.state == "running" && cur.ran_at == Some(2000L) && cur.pgid == Some(74002L), "DB new run intact after emit_job_exited mismatch")
+    _ => panic("job_r9_firstwrite row missing after emit")
+  }
+  let proc_cnt_b = match st.db.first("SELECT COUNT(*) AS c FROM processes WHERE pgid = 74002", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(proc_cnt_b == 1, "new run processes row must remain intact after emit_job_exited mismatch")
+
+  // (c) Active local child (`JobState::Stopping` -> mapped to DB `"running"`):
+  // `persist_job_state` must check `(token, ran_at)` and `reject_stopped` on `Stopping` too.
+  let persist_errs : Array[Option[String]] = []
+  let active_jobs = station_jobs::JobManager::new(
+    st.data,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  active_jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    persist_errs.push(persist_job_state(st.db, schedule, j, jobs=Some(active_jobs)))
+  }
+  let req1 = station_jobs::JobStartRequest::{
+    session: "sess:r10",
+    name: "r10-active-gen",
+    command: "sleep 30",
+    cwd: root,
+    port: None,
+    watch: false,
+    id: Some("job_r10_active_gen"),
+    queued: false,
+    screen: false,
+    small: false,
+    pipe_stdio: false,
+  }
+  let aj1 = match active_jobs.start(req1, 1000L) {
+    Ok(j) => j
+    Err(e) => panic("start active job 1: " + e)
+  }
+  aj1.ran_at = Some(1000L)
+  debug_assert(station_store::insert_job(st.db, saved_job(aj1)).is_ok(), "insert active job 1")
+  debug_assert(st.db.run("UPDATE jobs SET state = 'running', ran_at = 2000, pgid = 74003 WHERE id = 'job_r10_active_gen'", []).is_ok(), "advance active job 1 DB to ran_at=2000")
+  debug_assert(
+    st.db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES (74003, 2000, 'job', 'job: active_new')", []).is_ok(),
+    "insert active job 1 new processes row",
+  )
+  persist_errs.clear()
+  let ch_c : Channel[host_http::Reply] = Channel::new(1)
+  let rep_c = admin_stop_job_async(w, st.db, active_jobs, schedule, "job_r10_active_gen", host_http::Pending::waiting(ch_c), remoting=None)
+  debug_assert(rep_c.is_none() && aj1.state is station_jobs::JobState::Stopping, "active job 1 entered Stopping async stop")
+  debug_assert(persist_errs.length() == 1 && persist_errs[0].is_some(), "Stopping first-write rejected stale ran_at=1000")
+  match station_store::get_job(st.db, "job_r10_active_gen") {
+    Ok(Some(cur)) => debug_assert(cur.state == "running" && cur.ran_at == Some(2000L) && cur.pgid == Some(74003L), "DB new run intact after Stopping first-write")
+    _ => panic("job_r10_active_gen missing")
+  }
+  let proc_cnt_c = match st.db.first("SELECT COUNT(*) AS c FROM processes WHERE pgid = 74003", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(proc_cnt_c == 1, "processes row intact after Stopping first-write")
+
+  // (d) Active local child when DB is already `"stopped"` (same ran_at): `Stopping` must NOT overwrite `"stopped"` back to `"running"`.
+  let req2 = station_jobs::JobStartRequest::{ ..req1, name: "r10-active-stopped", id: Some("job_r10_active_stopped") }
+  let aj2 = match active_jobs.start(req2, 1000L) {
+    Ok(j) => j
+    Err(e) => panic("start active job 2: " + e)
+  }
+  aj2.ran_at = Some(1000L)
+  debug_assert(station_store::insert_job(st.db, saved_job(aj2)).is_ok(), "insert active job 2")
+  debug_assert(st.db.run("UPDATE jobs SET state = 'stopped' WHERE id = 'job_r10_active_stopped'", []).is_ok(), "mark active job 2 DB stopped")
+  persist_errs.clear()
+  let ch_d : Channel[host_http::Reply] = Channel::new(1)
+  let rep_d = admin_stop_job_async(w, st.db, active_jobs, schedule, "job_r10_active_stopped", host_http::Pending::waiting(ch_d), remoting=None)
+  debug_assert(rep_d.is_none() && aj2.state is station_jobs::JobState::Stopping, "active job 2 entered Stopping")
+  debug_assert(persist_errs.length() == 1 && persist_errs[0].is_some(), "Stopping first-write rejected when DB is already stopped")
+  debug_assert(job_store_state(st.db, "job_r10_active_stopped") == "stopped", "DB stopped must never be overwritten back to running by Stopping")
+  active_jobs.detach_all_for_handover()
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R9 spawn DB update failure kills child without polluting memory and settles failed cleanly" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r9-spawn-fail")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  // Block ONLY the spawn UPDATE (`state = 'running' AND pgid IS NOT NULL`).
+  debug_assert(
+    st.db.run("CREATE TRIGGER trig_r9_block_spawn BEFORE UPDATE ON jobs WHEN NEW.state = 'running' AND NEW.pgid IS NOT NULL BEGIN SELECT RAISE(ABORT, 'spawn update blocked'); END", []).is_ok(),
+    "install spawn block trigger",
+  )
+
+  let start_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.start_id("sess:r9", "r9-spawn-fail", "sleep 30", root, None, false, Some("job_r9_spawn_fail"), false, None, None, fn(r : Result[base_codec::Json, String]) -> Unit { start_res.push(r) })
+    }
+    None => panic("missing remoting.hosts")
+  }
+  debug_assert(start_res.length() == 1, "start_id callback invoked")
+  match start_res[0] {
+    Err(m) => debug_assert(m.contains("spawn update blocked"), "expected trigger error in start_id failure, got: " + m)
+    Ok(_) => panic("start_id must return Err when spawn UPDATE fails")
+  }
+  debug_assert(st.remoting.procs.length() == 0, "no live proc registered on spawn persist failure")
+  debug_assert(st.remoting.ending_procs.length() == 0 && st.remoting.ending_procs_delay(2000L) == -1L, "POSIX spawn persist failure kills+closes immediately without entering ending_procs")
+  match st.remoting.jobs.get("job_r9_spawn_fail") {
+    Some(j) => debug_assert(j.ran_at.is_none(), "in-memory j.ran_at must not be polluted on spawn persist failure")
+    None => ()
+  }
+  debug_assert(job_store_state(st.db, "job_r9_spawn_fail") == "failed", "failed spawn settled DB row as failed, got: " + job_store_state(st.db, "job_r9_spawn_fail"))
+  debug_assert(st.remoting.exited_retries.length() == 0, "no retries queued on spawn failure")
+
+  // Drop trigger and verify a subsequent run starts, writes ran_at, and settles cleanly to exited.
+  debug_assert(st.db.run("DROP TRIGGER trig_r9_block_spawn", []).is_ok(), "drop spawn block trigger")
+  let start_ok_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.start_id("sess:r9", "r9-spawn-ok", "sleep 30", root, None, false, Some("job_r9_spawn_ok"), false, None, None, fn(r : Result[base_codec::Json, String]) -> Unit { start_ok_res.push(r) })
+    }
+    None => panic("missing remoting.hosts")
+  }
+  debug_assert(start_ok_res.length() == 1 && start_ok_res[0] is Ok(_), "subsequent start_id succeeds after trigger dropped")
+  debug_assert(st.remoting.procs.length() == 1, "one live proc registered")
+  match station_store::get_job(st.db, "job_r9_spawn_ok") {
+    Ok(Some(cur)) => debug_assert(cur.state == "running" && cur.ran_at.is_some(), "running job persisted ran_at")
+    _ => panic("job_r9_spawn_ok missing in DB")
+  }
+  let mut ok_pgid = 0
+  for k in st.remoting.procs.keys() {
+    let tp = st.remoting.procs[k]
+    if tp.id == "job_r9_spawn_ok" {
+      ok_pgid = tp.pgid
+      let _ = tp.child.kill(station_sys::SIG_KILL, true)
+      let _ = tp.child.close()
+      st.remoting.procs.remove(k)
+      break
+    }
+  }
+  debug_assert(ok_pgid > 0, "captured spawned pgid")
+  st.remoting.emit_job_exited("job_r9_spawn_ok", ok_pgid, Some(0), 50L, true)
+  match station_store::get_job(st.db, "job_r9_spawn_ok") {
+    Ok(Some(cur)) => debug_assert(cur.state == "exited" && cur.ran_at.is_some(), "job_r9_spawn_ok settled cleanly to exited with ran_at")
+    _ => panic("job_r9_spawn_ok missing after exit")
+  }
+  debug_assert(st.remoting.exited_retries.length() == 0, "exited_retries empty after clean exit")
+  let ok_stop_res : Array[Result[base_codec::Json, String]] = []
+  match st.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.stop("job_r9_spawn_ok", fn(r : Result[base_codec::Json, String]) -> Unit { ok_stop_res.push(r) })
+    }
+    None => ()
+  }
+  debug_assert(ok_stop_res.length() == 1 && ok_stop_res[0] is Ok(_), "pending_exits empty after clean exit")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R10 .lost restart plus post-commit start_next failure does not forget restarted JobRecord" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r10-lost-pc")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  let id = "job_r10_lost_pc"
+  let j = station_jobs::JobRecord::{
+    ..d8p_job_record(id, None, false),
+    command: "sleep 30",
+    cwd: root,
+    pgid: Some(75001),
+    token: "tok_lpc",
+    restarts: 0,
+    ran_at: Some(1000L),
+  }
+  debug_assert(station_store::insert_job(st.db, saved_job(j)).is_ok(), "insert lost_pc job")
+  debug_assert(st.remoting.jobs.load_from_store(j), "load lost_pc job")
+  let lost_path = st.remoting.jobs.exit_file(id) + ".lost"
+  debug_assert((st.remoting.fs.mkdir_p)(st.remoting.jobs.jobs_dir + "/exits"), "mkdir exits")
+  debug_assert((st.remoting.fs.write_file)(lost_path, "1"), "write .lost marker")
+
+  // Inject post-commit `start_next_k` -> `remoteQueueJobs` failure after `.lost` restart succeeds.
+  debug_assert(st.db.run("DROP INDEX IF EXISTS active_other_remote_jobs", []).is_ok(), "drop active_other_remote_jobs")
+  debug_assert(st.db.run("DROP TABLE IF EXISTS active_remote_job_meta", []).is_ok(), "drop active_remote_job_meta")
+  debug_assert(st.db.run("DROP TABLE IF EXISTS active_remote_job_rows", []).is_ok(), "drop active_remote_job_rows")
+  debug_assert(st.db.run("CREATE TABLE IF NOT EXISTS active_watch_jobs (job TEXT)", []).is_ok(), "ensure active_watch_jobs")
+  debug_assert(st.db.run("CREATE TABLE active_remote_job_meta (broken INT)", []).is_ok(), "create broken active_remote_job_meta")
+  debug_assert(st.db.run("CREATE TABLE active_remote_job_rows (job TEXT)", []).is_ok(), "create active_remote_job_rows")
+
+  st.remoting.last_exited_err = None
+  st.remoting.emit_job_exited(id, 75001, Some(1), 50L, true)
+
+  match st.remoting.last_exited_err {
+    Some(err_msg) => {
+      debug_assert(!err_msg.contains("job_exit_uncommitted:"), "post-commit error must not carry uncommitted prefix: " + err_msg)
+      debug_assert(err_msg.contains("no such column"), "expected malformed schema error, got: " + err_msg)
+    }
+    None => panic("expected post-commit start_next failure in last_exited_err")
+  }
+  debug_assert(st.remoting.exited_retries.length() == 0, "post-commit failure must not retry")
+  debug_assert(st.remoting.procs.length() == 1, "restarted process must remain in procs")
+  match st.remoting.jobs.get(id) {
+    Some(mem_j) => {
+      debug_assert(mem_j.state is station_jobs::JobState::Running, "restarted JobRecord stays Running")
+      debug_assert(mem_j.restarts == 1, "restarted JobRecord has restarts == 1")
+      debug_assert(mem_j.ran_at.is_some() && mem_j.ran_at != Some(1000L), "restarted JobRecord carries new ran_at")
+    }
+    None => panic("reconcile_dropped_exit must NOT forget newly restarted JobRecord")
+  }
+
+  for k in st.remoting.procs.keys() {
+    let tp = st.remoting.procs[k]
+    let _ = tp.child.kill(station_sys::SIG_KILL, true)
+    let _ = tp.child.close()
+  }
+  st.remoting.procs.clear()
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote win drain: R7 tick_left_behind_jobs owned_by_other preserves processes row and sends 0 signals" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("remote-win-r7-owned")
+  let st = ds_open_station("jobs", root + "/data", [1000L], 0L, 1L)
+
+  debug_assert(
+    st.db.run("INSERT OR REPLACE INTO processes(pgid, started_at, runtime, label) VALUES (9191, 1000, 'job', 'job: reused')", []).is_ok(),
+    "insert reused pgid in processes table",
+  )
+  let pending : Array[PendingLeftBehind] = []
+  let done = [0]
+  let probes = [0]
+  let signals : Array[(Int, Int)] = []
+  start_stop_grace(
+    pending,
+    "remote_old_owner",
+    9191,
+    [],
+    1000L,
+    500L,
+    fn(_g : Int) -> Bool { true },
+    fn() -> Unit { done[0] = done[0] + 1 },
+  )
+  tick_left_behind_jobs(
+    st.db,
+    pending,
+    1200L,
+    fn(_id : String, _g : Int) -> Bool {
+      probes[0] = probes[0] + 1
+      false
+    },
+    fn(_id : String, g : Int, sig : Int) -> Unit { signals.push((g, sig)) },
+    owned_by_other=fn(_id : String, _g : Int) -> Bool { true },
+  )
+  debug_assert(done[0] == 1 && pending.length() == 0, "owned_by_other finishes waiter")
+  debug_assert(probes[0] == 0 && signals.length() == 0, "owned_by_other makes 0 probes and 0 signals")
+  let still_in_processes = match st.db.first("SELECT COUNT(*) AS c FROM processes WHERE pgid = 9191", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(still_in_processes == 1, "processes row for reused pgid must remain intact")
+
+  st.close()
+  ds_rm_rf(root)
+}

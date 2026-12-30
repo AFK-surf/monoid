@@ -176,12 +176,25 @@ pub struct TypedChatAsk {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatSwitchStationTarget {
   pub id : String
   pub name : String
   pub fit : String
   pub profile : Option[String]
   pub left : Option[Int64]
+  pub handoff_active_jobs : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatSwitchLocalAccount {
+  pub id : String
+  pub name : String
+  pub fit : String
+  pub left : Option[Int64]
+  pub pinned_blocked : Option[Bool]
+  pub list_blocked : Option[Bool]
 }
 
 #derive(Eq, Json)
@@ -196,6 +209,13 @@ pub struct TypedChatSwitchStation {
   pub reset_at_source : Option[String]
   pub retry_at : Option[Int64]
   pub active_jobs : Option[TypedTurnActiveJobs]
+  pub active_jobs_handoff : Option[Bool]
+  pub local_accounts : Option[Rows[TypedChatSwitchLocalAccount]]
+  pub own_recovered : Option[Bool]
+  pub profile_pinned : Option[Bool]
+  pub station_auto : Option[Bool]
+  pub about_thread : Option[Int64]
+  pub about_seq : Option[Int64]
 }
 
 #derive(Eq, Json)
@@ -525,6 +545,7 @@ pub struct TypedSession {
   pub effort : Option[String]
   pub fast : Option[Bool]
   pub tui : Option[Bool]
+  pub agy_file_input : Option[Bool]
   pub speed : Option[String]
   pub afresh : Option[Bool]
   pub context : Option[Int64]

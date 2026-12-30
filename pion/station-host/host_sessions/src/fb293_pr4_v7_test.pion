@@ -1,0 +1,599 @@
+// Regression tests for FB-293 PR 4/4 v7:
+// - Real `<data>/replica/handover/out/<id>.json` status parsing (Failed / Done / Pending / Absent)
+// - Exact `handed_over(session, station, handoff)` matching (ignoring unrelated handoffs)
+// - Persisting `handoff_move_pending` BEFORE first `StopJob` and crash-mid-stop selective recovery
+import "base_codec"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn pr4_v7_write_out_meta(data : String, hid : String, raw : String) -> Unit {
+  let out_dir = data + "/replica/handover/out"
+  let _ = station_sys::mkdir_p(out_dir)
+  pr4_must(station_sys::write_file_atomic(out_dir + "/" + hid + ".json", raw.to_bytes()), "write out meta " + hid)
+}
+
+test "fb293_pr4: v7 handoff_out_status real files and exact handed_over matching" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr4-v7-out")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-v7-out"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let t0 = 1797700000000L
+
+  let s_item = base_codec::json_obj([
+    ("name", base_codec::json_str("sched-a")),
+    ("command", base_codec::json_str("echo a")),
+    ("cwd", base_codec::json_str(dir)),
+    ("schedule", base_codec::json_obj([("id", base_codec::json_str("js-v7-a"))])),
+  ])
+  let p_item = base_codec::json_obj([
+    ("id", base_codec::json_str("jp-v7-a")),
+    ("name", base_codec::json_str("srv")),
+    ("command", base_codec::json_str("npm start")),
+    ("cwd", base_codec::json_str(dir)),
+  ])
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("schedules", base_codec::json_arr([s_item])),
+    ("stoppedCommands", base_codec::json_arr([p_item])),
+  ]))
+
+  // (a) step:"failed", dropOwed:false -> Failed -> local restore (from move_job_stops) + delete pending
+  pr4_v7_write_out_meta(dir, "h-v7-failed", "{\"step\":\"failed\",\"dropOwed\":false}")
+  pr4_must(handoff_out_status(dir, "h-v7-failed") is HandoffOutStatus::Failed, "step:failed dropOwed:false -> Failed")
+  pr4_must(db.run("INSERT INTO move_job_stops(op, session_key, job_id, snapshot, created_at) VALUES('hm:h-v7-failed:js-v7-a', ?1, 'js-v7-a', ?2, ?3)", [base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(s_item)), sql_db::int64_to_json(t0)]).is_ok(), "seed move_job_stops h-v7-failed")
+  pr4_must(save_handoff_move_pending(db, "h-v7-failed", key, "ws-1", "st-b", "", payload, t0).is_ok(), "save h-v7-failed")
+  let mut restored = 0
+  let mut notified = 0
+  let settled_a = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("must not call movePost on Failed") },
+    fn(_, ss) { restored = restored + ss.length(); [] },
+    fn(_, ps) { notified = notified + ps.length(); true },
+  )
+  pr4_must(settled_a == 1 && restored == 1 && notified == 1, "Failed must restore locally and notify")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-failed'", []) is Ok(None), "h-v7-failed deleted")
+
+  // (b) step:"done", dropOwed:false + exact handed_over(session, target, hid) -> Done -> movePost + delete pending
+  pr4_v7_write_out_meta(dir, "h-v7-done", "{\"step\":\"done\",\"dropOwed\":false}")
+  pr4_must(handoff_out_status(dir, "h-v7-done") is HandoffOutStatus::Done, "step:done dropOwed:false -> Done")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at, handoff) VALUES(?1, 'st-b', 'ws-1', 1000, 'h-v7-done')", [base_codec::json_str(key)])
+  pr4_must(save_handoff_move_pending(db, "h-v7-done", key, "ws-1", "st-b", "", payload, t0 + 1L).is_ok(), "save h-v7-done")
+  let mut post_called = 0
+  let settled_b = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(hid, _, _, _, _) {
+      pr4_must(hid == "h-v7-done", "movePost hid")
+      post_called = post_called + 1
+      Ok(true)
+    },
+    fn(_, _) { panic("must not restore locally on Done") },
+    fn(_, _) { panic("must not notify locally on Done") },
+  )
+  pr4_must(settled_b == 1 && post_called == 1, "Done must run movePost and delete pending")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-done'", []) is Ok(None), "h-v7-done deleted")
+
+  // (c) step:"gone" and step:"done" with dropOwed:true -> Pending -> kept untouched
+  pr4_v7_write_out_meta(dir, "h-v7-gone", "{\"step\":\"gone\",\"dropOwed\":false}")
+  pr4_v7_write_out_meta(dir, "h-v7-done-owed", "{\"step\":\"done\",\"dropOwed\":true}")
+  pr4_must(handoff_out_status(dir, "h-v7-gone") is HandoffOutStatus::Pending, "step:gone -> Pending")
+  pr4_must(handoff_out_status(dir, "h-v7-done-owed") is HandoffOutStatus::Pending, "step:done dropOwed:true -> Pending")
+  pr4_must(save_handoff_move_pending(db, "h-v7-gone", key, "ws-1", "st-b", "", payload, t0 + 2L).is_ok(), "save h-v7-gone")
+  pr4_must(save_handoff_move_pending(db, "h-v7-done-owed", key, "ws-1", "st-b", "", payload, t0 + 3L).is_ok(), "save h-v7-done-owed")
+  let settled_c = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("must not run movePost on Pending") },
+    fn(_, _) { panic("must not restore on Pending") },
+    fn(_, _) { panic("must not notify on Pending") },
+  )
+  pr4_must(settled_c == 0, "Pending rows must be skipped")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-gone'", []) is Ok(Some(_)), "h-v7-gone kept")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-done-owed'", []) is Ok(Some(_)), "h-v7-done-owed kept")
+  delete_handoff_move_pending(db, "h-v7-gone")
+  delete_handoff_move_pending(db, "h-v7-done-owed")
+
+  // (d) Unrelated handed_over(handoff != hid) -> DropStale (neither movePost nor local rollback!)
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at, handoff) VALUES(?1, 'st-b', 'ws-1', 2000, 'h-other-move')", [base_codec::json_str(key)])
+  pr4_must(handoff_out_status(dir, "h-v7-absent") is HandoffOutStatus::Absent, "missing file -> Absent")
+  pr4_must(save_handoff_move_pending(db, "h-v7-absent", key, "ws-1", "st-b", "", payload, t0 + 4L).is_ok(), "save h-v7-absent")
+  let settled_d = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("superseded pending must not trigger movePost") },
+    fn(_, _) { panic("superseded pending must not trigger local rollback") },
+    fn(_, _) { panic("superseded pending must not trigger local notify") },
+  )
+  pr4_must(settled_d == 1 && db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-absent'", []) is Ok(None), "superseded pending dropped cleanly")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v7 persist before first StopJob and crash-mid-stop selective recovery" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr4-v7-crash")
+  let db = csh_chat_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-v7-crash"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let t0 = 1797700000000L
+
+  let spec_s = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let s1 = match schedule_insert(db, jobs, "", key, "sched-s1", "echo 1", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s1") }
+  let s2 = match schedule_insert(db, jobs, "", key, "sched-s2", "echo 2", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s2") }
+  let p1 = "jp-v7-p1"
+  pr4_must(db.run(
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, kind, state, started_at, log, watch) VALUES(?1, ?2, 'dev-p1', 'npm dev', ?3, 'tok-p1', 'command', 'running', ?4, '/dev/null', 0)",
+    [base_codec::json_str(p1), base_codec::json_str(key), base_codec::json_str(dir), sql_db::int64_to_json(t0)],
+  ).is_ok(), "insert p1 running")
+
+  let r1 = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(s1)]) { Ok(Some(r)) => match schedule_carried_row(db, r) { Some(v) => v; None => panic("r1") }; _ => panic("r1") }
+  let r2 = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(s2)]) { Ok(Some(r)) => match schedule_carried_row(db, r) { Some(v) => v; None => panic("r2") }; _ => panic("r2") }
+  let rp1 = base_codec::json_obj([("id", base_codec::json_str(p1)), ("name", base_codec::json_str("dev-p1")), ("command", base_codec::json_str("npm dev")), ("cwd", base_codec::json_str(dir))])
+
+  // Persist handoff_move_pending via on_snapshot BEFORE first stop; stop S1 via schedule_stop_for_move then crash before S2/P1!
+  let mut snap_before_stop = false
+  let mut stops = 0
+  let res = keep_jobs_strict_with(
+    key,
+    fn(_) { Ok([r1, r2, rp1]) },
+    fn(_jid) { panic("must not stop plain job after crash") },
+    fn() { true },
+    on_snapshot=fn(_all_scheds, all_plains) {
+      pr4_must(stops == 0, "on_snapshot must run before any stop")
+      let snap = base_codec::json_obj([
+        ("schedules", base_codec::json_arr([])),
+        ("stoppedCommands", base_codec::json_arr(all_plains)),
+      ])
+      match save_handoff_move_pending(db, "h-v7-crash", key, "ws-1", "st-b", "", base_codec::json_stringify(snap), t0) {
+        Ok(_) => { snap_before_stop = true; Ok(()) }
+        Err(e) => Err(e.message)
+      }
+    },
+    stop_schedule=Some(fn(jid) {
+      stops = stops + 1
+      if stops == 1 {
+        pr4_must(snap_before_stop, "handoff_move_pending must already be persisted before first StopScheduleForMove")
+        let _ = schedule_stop_for_move(db, jobs, key, jid, "hm:h-v7-crash:" + jid, t0)
+        Err("simulated crash after stopping s1")
+      } else {
+        panic("must not stop subsequent jobs after crash")
+      }
+    }),
+  )
+  pr4_must(res is Err(_), "simulated crash returns Err")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-crash'", []) is Ok(Some(_)), "handoff_move_pending persisted before crash")
+
+  // Restart recovery: S1 is stopped -> restored; S2 & P1 are still running -> skipped!
+  let restored_ids : Array[String] = []
+  let notified_msgs : Array[String] = []
+  let settled1 = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("must not call movePost on Absent") },
+    fn(rb_id, scheds) {
+      restore_stopped_schedules_with(Some(db), scheds, fn(c) {
+        restored_ids.push(field(prop(c, "schedule"), "id"))
+        Ok(())
+      }, handoff_move_id=rb_id)
+    },
+    fn(sess, plains) {
+      notify_local_stopped_with(Some(db), sess, plains, fn(_) { "" }, fn(_, text) {
+        notified_msgs.push(text)
+        true
+      })
+    },
+  )
+  pr4_must(settled1 == 1, "crash recovery settled")
+  pr4_must(restored_ids.length() == 1 && restored_ids[0] == s1, "must restore ONLY stopped S1 and skip running S2")
+  pr4_must(notified_msgs.length() == 0, "must skip still-running P1 in local stopped notices")
+
+  // Now test: P1 IS stopped, local notice fails -> handoff_move_pending MUST be retained; retry succeeds -> deleted!
+  let _ = db.run("UPDATE jobs SET state = 'stopped' WHERE id = ?1", [base_codec::json_str(p1)])
+  let p_only = base_codec::json_stringify(base_codec::json_obj([
+    ("schedules", base_codec::json_arr([])),
+    ("stoppedCommands", base_codec::json_arr([carried_of_up(key, rp1)])),
+  ]))
+  pr4_must(save_handoff_move_pending(db, "h-v7-nfail", key, "ws-1", "st-b", "", p_only, t0 + 10L).is_ok(), "save h-v7-nfail")
+  let settled_fail = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("no movePost") },
+    fn(_, _) { [] },
+    fn(sess, plains) {
+      notify_local_stopped_with(Some(db), sess, plains, fn(_) { "" }, fn(_, _) { false })
+    },
+  )
+  pr4_must(settled_fail == 0, "must NOT delete pending when local stopped notice fails")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-nfail'", []) is Ok(Some(_)), "h-v7-nfail retained on notice failure")
+  let mut retry_notified = 0
+  let settled_ok = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("no movePost") },
+    fn(_, _) { [] },
+    fn(sess, plains) {
+      notify_local_stopped_with(Some(db), sess, plains, fn(_) { "" }, fn(_, _) { retry_notified = retry_notified + 1; true })
+    },
+  )
+  pr4_must(settled_ok == 1 && retry_notified == 1, "retry succeeds and notifies stopped P1")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v7-nfail'", []) is Ok(None), "h-v7-nfail deleted after notice succeeds")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v8 regressions (failed+dropOwed local recovery, done+ended DropStale, target & rollback schedule_adopt idempotency)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr4-v8-reg")
+  let db = csh_chat_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-v8"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let t0 = 1797800000000L
+
+  let s_item = base_codec::json_obj([
+    ("name", base_codec::json_str("sched-v8")),
+    ("command", base_codec::json_str("echo v8")),
+    ("cwd", base_codec::json_str(dir)),
+    ("schedule", base_codec::json_obj([("id", base_codec::json_str("js-v8-1"))])),
+  ])
+  let p_item = base_codec::json_obj([
+    ("id", base_codec::json_str("jp-v8-1")),
+    ("name", base_codec::json_str("srv-v8")),
+    ("command", base_codec::json_str("npm start")),
+    ("cwd", base_codec::json_str(dir)),
+  ])
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("schedules", base_codec::json_arr([s_item])),
+    ("stoppedCommands", base_codec::json_arr([p_item])),
+  ]))
+
+  // 1) Target offline: out/<hid>.json has step:"failed", dropOwed:true -> Failed -> immediate local recovery, out/<hid>.json preserved!
+  pr4_v7_write_out_meta(dir, "h-v8-drop-owed", "{\"step\":\"failed\",\"dropOwed\":true}")
+  pr4_must(handoff_out_status(dir, "h-v8-drop-owed") is HandoffOutStatus::Failed, "step:failed dropOwed:true must return Failed")
+  pr4_must(db.run("INSERT INTO move_job_stops(op, session_key, job_id, snapshot, created_at) VALUES('hm:h-v8-drop-owed:js-v8-1', ?1, 'js-v8-1', ?2, ?3)", [base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(s_item)), sql_db::int64_to_json(t0)]).is_ok(), "seed move_job_stops h-v8-drop-owed")
+  pr4_must(save_handoff_move_pending(db, "h-v8-drop-owed", key, "ws-1", "st-b", "", payload, t0).is_ok(), "save h-v8-drop-owed")
+  let mut r1 = 0
+  let mut n1 = 0
+  let s1 = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("must not call movePost on failed+dropOwed") },
+    fn(rb_id, ss) {
+      pr4_must(rb_id == "rollback:h-v8-drop-owed", "rollback id")
+      r1 = ss.length()
+      []
+    },
+    fn(_, ps) { n1 = ps.length(); true },
+  )
+  pr4_must(s1 == 1 && r1 == 1 && n1 == 1, "failed+dropOwed must recover locally immediately")
+  pr4_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v8-drop-owed'", []) is Ok(None), "h-v8-drop-owed pending deleted")
+  pr4_must(station_sys::stat_raw_err(dir + "/replica/handover/out/h-v8-drop-owed.json").is_ok(), "out/<hid>.json must stay intact for handover_out_recovery")
+
+  // 2) Returned/ended: step:"done", ended:true with this_handed_over==false -> DropStale (no movePost, no rollback)
+  pr4_v7_write_out_meta(dir, "h-v8-ended", "{\"step\":\"done\",\"dropOwed\":false,\"ended\":true}")
+  pr4_must(save_handoff_move_pending(db, "h-v8-ended", key, "ws-1", "st-b", "", payload, t0 + 1L).is_ok(), "save h-v8-ended")
+  let s2 = settle_handoff_move_pending_with(
+    db,
+    fn(hid) { handoff_out_status(dir, hid) },
+    fn(_, _, _, _, _) { panic("done+ended without this_handed_over must not call movePost") },
+    fn(_, _) { panic("done+ended without this_handed_over must not call restore_schedules") },
+    fn(_, _) { panic("done+ended without this_handed_over must not notify local") },
+  )
+  pr4_must(s2 == 1 && db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-v8-ended'", []) is Ok(None), "done+ended stale pending dropped cleanly")
+
+  // 3) Target adoption idempotency: adopt S with handoffMoveId=hid -> user stops S -> retry adopt with same hid -> returns initial (over, adoptedAt) and S stays stopped!
+  let spec_s = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let carried_target = base_codec::json_obj([
+    ("id", base_codec::json_str("js-v8-target")),
+    ("json", base_codec::json_str(spec_s)),
+    ("prompt", base_codec::json_str("")),
+    ("restore", base_codec::json_bool(true)),
+    ("handoffMoveId", base_codec::json_str("h-v8-target")),
+  ])
+  match schedule_adopt_with_meta(db, jobs, key, "sched-target", "echo t", dir, carried_target, t0 + 100L) {
+    Ok((id, over, at)) => pr4_must(id == "js-v8-target" && !over && at == t0 + 100L, "first target adopt")
+    Err(e) => panic("first target adopt failed: " + e)
+  }
+  pr4_must(db.run("UPDATE jobs SET state = 'stopped' WHERE id = 'js-v8-target'", []).is_ok(), "user stops adopted schedule")
+  match schedule_adopt_with_meta(db, jobs, key, "sched-target", "echo t", dir, carried_target, t0 + 999L) {
+    Ok((id, over, at)) => pr4_must(id == "js-v8-target" && !over && at == t0 + 100L, "retry target adopt returns initial (over, adoptedAt)")
+    Err(e) => panic("retry target adopt failed: " + e)
+  }
+  match db.first("SELECT state FROM jobs WHERE id = 'js-v8-target'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "state") == "stopped", "retry target adopt must NOT resurrect user-stopped schedule")
+    _ => pr4_must(false, "missing js-v8-target")
+  }
+
+  // 4) Local rollback idempotency: restore S with handoffMoveId="rollback:"+hid -> user stops S locally -> retry rollback -> S stays stopped!
+  let sid_rb = match schedule_insert(db, jobs, "", key, "sched-rb", "echo rb", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("sid_rb") }
+  let row_rb = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(sid_rb)]) { Ok(Some(r)) => match schedule_carried_row(db, r) { Some(v) => v; None => panic("row_rb") }; _ => panic("row_rb") }
+  let carried_rb = with_handoff_move_id(carried_of_up(key, row_rb), "rollback:h-v8-rb")
+  let sched_rb_json = prop(restoring(without_schedule_lease(carried_rb)), "schedule")
+  pr4_must(db.run("UPDATE jobs SET state = 'stopped' WHERE id = ?1", [base_codec::json_str(sid_rb)]).is_ok(), "stop before rollback")
+  match schedule_adopt_with_meta(db, jobs, key, "sched-rb", "echo rb", dir, sched_rb_json, t0 + 200L) {
+    Ok((id, _, at)) => pr4_must(id == sid_rb && at == t0 + 200L, "first rollback restore")
+    Err(e) => panic("first rollback restore failed: " + e)
+  }
+  pr4_must(db.run("UPDATE jobs SET state = 'stopped' WHERE id = ?1", [base_codec::json_str(sid_rb)]).is_ok(), "user stops schedule after first rollback")
+  match schedule_adopt_with_meta(db, jobs, key, "sched-rb", "echo rb", dir, sched_rb_json, t0 + 800L) {
+    Ok((id, _, at)) => pr4_must(id == sid_rb && at == t0 + 200L, "retry rollback returns initial meta")
+    Err(e) => panic("retry rollback failed: " + e)
+  }
+  match db.first("SELECT state FROM jobs WHERE id = ?1", [base_codec::json_str(sid_rb)]) {
+    Ok(Some(r)) => pr4_must(text_column(r, "state") == "stopped", "retry rollback must NOT resurrect user-stopped schedule")
+    _ => pr4_must(false, "missing sid_rb")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v9 regressions (StopScheduleForMove concurrent user-stop isolation & paused expired one-shot over=false)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr4-v9-reg")
+  let db = csh_chat_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-v9"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let t0 = 1797900000000L
+
+  // 1) Concurrent user-stop isolation via StopScheduleForMove + move_job_stops (including prior move_lease):
+  let spec_s = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let s1 = match schedule_insert(db, jobs, "", key, "sched-v9-1", "echo 1", dir, spec_s, "", Some(t0 + 3600000L), t0, move_lease="prior-move-lease") { Ok(Some(i)) => i; _ => panic("s1") }
+  let s2 = match schedule_insert(db, jobs, "", key, "sched-v9-2", "echo 2", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s2") }
+  let hid = "h-v9-iso"
+  // Stop S1 via StopScheduleForMove (must succeed even with prior move_lease!)
+  match schedule_stop_for_move(db, jobs, key, s1, "hm:" + hid + ":" + s1, t0 + 10L) {
+    Ok(MoveStop::Stopped(_)) => ()
+    _ => pr4_must(false, "hm: op must stop S1 even when prior move_lease is set")
+  }
+  // User manually stops S2 before handoff reaches S2!
+  pr4_must(schedule_stop(db, jobs, s2, t0 + 20L) is Ok(true), "user manually stops S2")
+  // Handoff tries StopScheduleForMove on S2 -> must return Gone and NOT write move_job_stops!
+  match schedule_stop_for_move(db, jobs, key, s2, "hm:" + hid + ":" + s2, t0 + 30L) {
+    Ok(MoveStop::Gone(st)) => pr4_must(st == "stopped", "S2 already stopped -> Gone")
+    _ => pr4_must(false, "StopScheduleForMove on user-stopped S2 must return Gone")
+  }
+  let loaded = match load_handoff_stopped_schedules(db, hid, key) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  pr4_must(loaded.length() == 1 && field(prop(loaded[0], "schedule"), "id") == s1, "load_handoff_stopped_schedules must contain ONLY S1, never user-stopped S2")
+  // Verify local rollback via settle_handoff_move_pending_with restores ONLY S1 and leaves S2 stopped!
+  let empty_payload = base_codec::json_stringify(base_codec::json_obj([("schedules", base_codec::json_arr([])), ("stoppedCommands", base_codec::json_arr([]))]))
+  pr4_must(save_handoff_move_pending(db, hid, key, "ws-1", "st-b", "", empty_payload, t0 + 40L).is_ok(), "save hid")
+  let settled = settle_handoff_move_pending_with(
+    db,
+    fn(_) { HandoffOutStatus::Failed },
+    fn(_, _, _, _, _) { panic("no movePost") },
+    fn(rb_id, scheds) {
+      restore_stopped_schedules_with(Some(db), scheds, fn(c) {
+        match schedule_adopt_with_meta(db, jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), prop(restoring(without_schedule_lease(c)), "schedule"), t0 + 50L) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      }, handoff_move_id=rb_id)
+    },
+    fn(_, _) { true },
+  )
+  pr4_must(settled == 1, "rollback settled")
+  match db.first("SELECT state FROM jobs WHERE id = ?1", [base_codec::json_str(s1)]) {
+    Ok(Some(r)) => pr4_must(text_column(r, "state") == "running", "S1 restored to running")
+    _ => pr4_must(false, "missing S1")
+  }
+  match db.first("SELECT state FROM jobs WHERE id = ?1", [base_codec::json_str(s2)]) {
+    Ok(Some(r)) => pr4_must(text_column(r, "state") == "stopped", "user-stopped S2 must stay stopped and NEVER be resurrected")
+    _ => pr4_must(false, "missing S2")
+  }
+
+  // 2) Paused expired one-shot schedule -> over == false on BOTH first adopt and retry, and 0 missed notices!
+  let once_spec = match job_runs::parse_schedule(w, "2026-12-20T09:00Z", "UTC", "command", 1797500000000L) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let past_now = 1797900000000L // past 2026-12-20T09:00Z one-shot
+  let paused_once = base_codec::json_obj([
+    ("id", base_codec::json_str("js-v9-paused-once")),
+    ("json", base_codec::json_str(once_spec)),
+    ("prompt", base_codec::json_str("")),
+    ("paused", base_codec::json_bool(true)),
+    ("restore", base_codec::json_bool(true)),
+    ("handoffMoveId", base_codec::json_str("h-v9-paused-once")),
+  ])
+  match schedule_adopt_with_meta(db, jobs, key, "once-paused", "echo once", dir, paused_once, past_now) {
+    Ok((id, over, at)) => pr4_must(id == "js-v9-paused-once" && !over && at == past_now, "paused expired one-shot must return over=false on first adopt")
+    Err(e) => panic("paused once adopt failed: " + e)
+  }
+  match schedule_adopt_with_meta(db, jobs, key, "once-paused", "echo once", dir, paused_once, past_now + 5000L) {
+    Ok((id, over, at)) => pr4_must(id == "js-v9-paused-once" && !over && at == past_now, "paused expired one-shot retry must also return over=false")
+    Err(e) => panic("paused once retry failed: " + e)
+  }
+  let mut missed_notices = 0
+  let carried_paused_once = with_handoff_move_id(base_codec::json_obj([
+    ("name", base_codec::json_str("once-paused")),
+    ("command", base_codec::json_str("echo once")),
+    ("cwd", base_codec::json_str(dir)),
+    ("schedule", base_codec::json_obj([
+      ("id", base_codec::json_str("js-v9-paused-once")),
+      ("paused", base_codec::json_bool(true)),
+      ("nextRunAt", sql_db::int64_to_json(1797500000000L)),
+    ])),
+  ]), "h-v9-paused-once")
+  let ok_post = handoff_move_post_jobs_with(
+    dir, dir, "h-v9-paused-once", [carried_paused_once], [], past_now, false,
+    fn(c) {
+      let sched = prop(c, "schedule")
+      let adopt_arg = base_codec::json_obj([
+        ("id", base_codec::json_str(field(sched, "id"))),
+        ("json", base_codec::json_str(once_spec)),
+        ("prompt", base_codec::json_str("")),
+        ("paused", base_codec::json_bool(true)),
+        ("restore", base_codec::json_bool(true)),
+        ("handoffMoveId", base_codec::json_str(field(sched, "handoffMoveId"))),
+      ])
+      match schedule_adopt_with_meta(db, jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), adopt_arg, past_now + 6000L) {
+        Ok((aid, aover, aat)) => Ok(base_codec::json_obj([("id", base_codec::json_str(aid)), ("over", base_codec::json_bool(aover)), ("adoptedAt", sql_db::int64_to_json(aat))]))
+        Err(e) => Err(ScheduleStartErr::Rejected(e))
+      }
+    },
+    fn(_, _) { missed_notices = missed_notices + 1; true },
+    fn(_) { "" },
+  )
+  pr4_must(ok_post && missed_notices == 0, "paused expired one-shot must emit 0 missed-schedule notices")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v10 hm: Gone waits for active once_group exit (200 gone) and returns 503 on kill_failed; corrupt snapshot fails closed" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("fb293-pr4-v10-gone-wait")
+  let db = csh_chat_db(dir)
+  pr4_must(job_runs::install_job_runs(db).is_ok(), "job_runs schema")
+  let key = "chat:v10-gone"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let notices = InboxNotices::new()
+  let alive : Map[Int, Bool] = Map::new()
+  let mut immortal = true
+  let mut next_pid = 9401
+  let mut tok_seq = 0
+  let mut ev_seen = 0L
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      let pid = next_pid
+      next_pid = next_pid + 1
+      ev_seen = ev_id
+      alive.set(pid, true)
+      Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid })
+    },
+    spawn_proc_log: None,
+    kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_KILL && !immortal { alive.remove(cp.pid) }
+      0
+    },
+    group_alive_handle: None,
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }
+      if sig == station_sys::SIG_KILL && !immortal { alive.remove(pid) }
+      0
+    },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { ["PATH=/usr/bin:/bin"] },
+    random_token: fn() -> Result[String, String] {
+      tok_seq = tok_seq + 1
+      Ok("01234567" + tok_seq.to_string() + "89abcdef0123456789abcdef0123456789abcdef")
+    },
+  }
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), backend, "", jobs_tell(db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  let t0 = 1797500000000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  // Case A: User stopped S2 while its process group is still draining -> hm: Gone defers until exit, then returns 200 {"ok":true,"gone":true}, no move_job_stops row!
+  let s2 = match schedule_insert(db, jobs, "js-v10-s2", key, "s2", "sleep 60", dir, spec, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s2") }
+  let fired = match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, s2, t0 + 1L) }) { Ok(Some(f)) => f; _ => panic("trigger s2") }
+  schedule_run_fired(db, jobs, notices, fired)
+  let pid_a = 9401
+  pr4_must(schedule_stop(db, jobs, s2, t0 + 10L) is Ok(true), "user stops s2")
+  pr4_must(jobs.once_group_active(s2), "s2 group still active after user stop")
+  let hid = "h-v10-gone"
+  let op = "hm:" + hid + ":" + s2
+  let pending : Array[PendingMoveStop] = []
+  let ch1 : Channel[host_http::Reply] = Channel::new(1)
+  pr4_must(handle_stop_schedule_for_move(db, jobs, pending, key, s2, op, t0 + 15L, host_http::Pending::waiting(ch1)).is_none(), "hm: Gone must defer while once_group_active")
+  pr4_must(pending.length() == 1, "queued in pending")
+  // Group exits -> flush_pending_move_stops replies 200 {"ok":true,"gone":true,"state":"stopped"} and move_job_stops has 0 rows
+  let _ = jobs.handle_sys_event(ev_seen, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }), t0 + 50L)
+  alive.remove(pid_a)
+  let _ = jobs.tick_stops(t0 + 60L)
+  pr4_must(!jobs.once_group_active(s2), "s2 group exited")
+  flush_pending_move_stops(jobs, pending)
+  pr4_must(pending.length() == 0, "pending drained")
+  match ch1.try_recv() {
+    Ok(Some(r)) => pr4_must(r.status == 200 && r.body.contains("\"gone\":true"), "deferred hm: Gone reply 200 gone=true, got: " + r.body)
+    _ => pr4_must(false, "missing deferred 200 gone reply")
+  }
+  match load_handoff_stopped_schedules(db, hid, key) {
+    Ok(xs) => pr4_must(xs.length() == 0, "move_job_stops must have 0 rows for Gone s2")
+    Err(e) => panic(e.message)
+  }
+
+  // Case B: S3 stopped with immortal group -> kill_failed triggers 503 (blocks handoff)
+  let s3 = match schedule_insert(db, jobs, "js-v10-s3", key, "s3", "sleep 60", dir, spec, "", Some(t0 + 3600000L), t0 + 100L) { Ok(Some(i)) => i; _ => panic("s3") }
+  let fired3 = match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, s3, t0 + 101L) }) { Ok(Some(f)) => f; _ => panic("trigger s3") }
+  schedule_run_fired(db, jobs, notices, fired3)
+  pr4_must(schedule_stop(db, jobs, s3, t0 + 110L) is Ok(true), "user stops s3")
+  let _ = jobs.handle_sys_event(ev_seen, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }), t0 + 150L)
+  let _ = jobs.tick_stops(t0 + 5200L)
+  pr4_must(jobs.once_group_active(s3) && jobs.once_group_kill_failed(s3), "s3 marked kill_failed")
+  let ch2 : Channel[host_http::Reply] = Channel::new(1)
+  match handle_stop_schedule_for_move(db, jobs, pending, key, s3, "hm:" + hid + ":" + s3, t0 + 5210L, host_http::Pending::waiting(ch2)) {
+    Some(r) => pr4_must(r.status == 503, "hm: Gone with kill_failed must return 503")
+    None => pr4_must(false, "expected immediate 503 on kill_failed")
+  }
+
+  // Case C: Corrupt snapshot in move_job_stops fails closed (Err)
+  pr4_must(db.run("INSERT INTO move_job_stops(op, session_key, job_id, snapshot, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", [base_codec::json_str("hm:h-corrupt:j1"), base_codec::json_str(key), base_codec::json_str("j1"), base_codec::json_str("{not-json"), sql_db::int64_to_json(t0)]).is_ok(), "seed corrupt snapshot")
+  pr4_must(load_handoff_stopped_schedules(db, "h-corrupt", key).is_err(), "corrupt snapshot must fail closed")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v12 ensure_job_runs upgrades v13 DB missing remote_schedule_runs so job_runs_inherit has 0 SQL errors" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr4-v12-v13-upgrade")
+  let db = csh_chat_db(dir)
+  pr4_must(job_runs::install_job_runs(db).is_ok(), "install_job_runs")
+  // Simulate an existing production v13 database that has all prior job_runs objects except remote_schedule_runs
+  pr4_must(db.exec("DROP TABLE remote_schedule_runs").is_ok(), "drop remote_schedule_runs")
+  pr4_must(db.has_schema("table", "remote_schedule_runs") is Ok(false), "remote_schedule_runs dropped")
+  pr4_must(station_store::ensure_job_runs(db).is_ok(), "ensure_job_runs upgrades v13 db")
+  pr4_must(db.has_schema("table", "remote_schedule_runs") is Ok(true), "remote_schedule_runs restored")
+  pr4_must(db.has_schema("index", "remote_schedule_runs_pending") is Ok(true), "remote_schedule_runs_pending restored")
+  let mut sql_errs = 0
+  db.set_timing_hook(Some(fn(_op : String, _sql : String, _ms : Int64, _rows : Int, err : Option[String]) -> Unit {
+    if err.is_some() { sql_errs = sql_errs + 1 }
+  }))
+  pr4_must(job_runs::job_runs_inherit(job_runs::RunsDb::of(db), "chat:v12", "turn-2", "user") is Ok(0), "job_runs_inherit ok")
+  db.set_timing_hook(None)
+  pr4_must(sql_errs == 0, "job_runs_inherit must produce 0 SQL errors after ensure_job_runs")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v14 empty remote_schedule_runs never takes SQLite write lock under external BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("fb293-pr4-v14-no-write-lock")
+  let db = csh_chat_db(dir)
+  pr4_must(job_runs::install_job_runs(db).is_ok(), "install_job_runs")
+  let db_path = dir + "/stillfail.db"
+  let probe = match sql_db::Db::attach(db_path, wait_ms=0) { Ok(d) => d; Err(e) => panic("attach probe: " + e.message) }
+  let holder = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic("attach holder: " + e.message) }
+  pr4_must(holder.exec("BEGIN IMMEDIATE").is_ok(), "holder acquires write lock")
+  let mut sql_errs = 0
+  let mut write_stmts = 0
+  probe.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, err : Option[String]) -> Unit {
+    if err.is_some() { sql_errs = sql_errs + 1 }
+    if sql.contains("UPDATE") || sql.contains("INSERT") || sql.contains("DELETE") || sql.contains("BEGIN") {
+      write_stmts = write_stmts + 1
+    }
+  }))
+  let n = reconcile_remote_schedule_runs(probe, 1797500000000L)
+  probe.set_timing_hook(None)
+  pr4_must(n == 0, "reconcile returns 0 on empty remote_schedule_runs")
+  pr4_must(sql_errs == 0, "reconcile must produce 0 SQL errors under external write lock")
+  pr4_must(write_stmts == 0, "reconcile must execute 0 write/tx statements when remote_schedule_runs is empty")
+  let _ = holder.exec("ROLLBACK")
+  holder.close()
+  probe.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

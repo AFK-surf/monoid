@@ -16,7 +16,15 @@ import "station_sys"
 // older stations ignore unknown fields and would move skipped accounts anyway, so clients hide module selection without it.
 // `retryWaiting`: `session.retry` on a turn that waits for the station's own retry tries it now (`retry_wait_now`); older
 // stations refuse it with 409, so clients offer it only where this is listed.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting"]
+// `rateLimitActions`: `session.reassign` accepts `rate_limit:` failures with `(thread, seq)` race checks and atomic
+// explicit `unpin`/`profile`/`profiles` updates without widening billing scope; older stations ignore `rate_limit:` or
+// unknown fields, so clients offer the unified local-switch entry only where this is listed.
+// `handoffActiveJobs`: `POST /sessions/:key/handoff` accepts `activeJobs` (`"leave"` | `"move"`) so chats with active
+// background jobs can switch stations either leaving jobs on the origin station with durable notice forwarding or
+// moving files and schedules together without replaying plain commands; older stations refuse active jobs with 409.
+// `sessionAgyFileInput`: `POST /sessions` and `POST /sessions/:key/settings` honor per-session `agyFileInput` (`true`,
+// `false`, or `null`); older stations silently ignore the field, so clients hide the model-panel switch without it.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting", "rateLimitActions", "handoffActiveJobs", "sessionAgyFileInput"]
 
 fn effective_station_channel(cfg : base_codec::Json, app : String) -> String {
   let given = field(cfg, "updateChannel").trim()

@@ -6,6 +6,7 @@ import { NO_CLOUD_ENTERPRISE, type CredentialDeviceContext, type DirectoryEnterp
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import { resetAfkCacheForTests } from "../src/afk";
 import { forgetChangelogFixes } from "../src/admin-isolate";
 import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -20,7 +21,7 @@ import { DirectoryError, sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
-import { pushTrace } from "../src/push";
+import { pushStationMissedSchedule, pushTrace } from "../src/push";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 // Generation-scoped isolation for reusing one workerd/Miniflare instance across sequential test harnesses
@@ -470,18 +471,35 @@ export class OpenDirectory extends CoreDirectory {
   }
 }
 
+const testDirHosts = new WeakMap<object, { tell: (subs: Iterable<string>, ...events: any[]) => void }>();
+
 export class Directory extends ProductionDirectory {
   #signIn?: { sub: string; proof?: string };
-  #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext }> = [];
+  #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext; sid?: string }> = [];
   #credentialPolicy?: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string };
+  #ssoPolicy?: {
+    workspaces: Record<string, { org: string; label: string }>;
+    verified: Record<string, string[]>;
+    hubExpiresAt?: number;
+  };
+  #revokedSessions: Array<{ sub: string; sids: string[] | null }> = [];
+  #hubFilterSids: Array<{ sub: string; sid?: string; requested: boolean; rows: string[] }> = [];
+  #ssoChecks = 0;
   // Delegate to super.createEnterprise so the enterprise overlay keeps its real DirectoryEnterprise in pre-deploy tests.
   protected override createEnterprise(...args: [never, never]): DirectoryEnterprise {
+    testDirHosts.set(this, args[1] as unknown as { tell: (subs: Iterable<string>, ...events: any[]) => void });
     const enterprise = (super.createEnterprise as (...a: unknown[]) => DirectoryEnterprise)(...args);
+    const ssoFor = (sub: string, sid: string | undefined, workspace: string) => {
+      const policy = this.#ssoPolicy?.workspaces[workspace];
+      if (!policy) return null;
+      const verified = this.#ssoPolicy?.verified[`${sub}\0${workspace}`] ?? [];
+      return sid !== undefined && verified.includes(sid) ? null : policy;
+    };
     return {
       ...enterprise,
       onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); },
-      checkCredentialAllowed: (sub, workspace, ctx) => {
-        this.#credentialChecks.push({ sub, workspace, ctx });
+      checkCredentialAllowed: (sub, workspace, ctx, sid) => {
+        this.#credentialChecks.push({ sub, workspace, ctx, ...(sid !== undefined ? { sid } : {}) });
         if (this.#credentialPolicy) {
           if (this.#credentialPolicy.error) throw new DirectoryError(403, this.#credentialPolicy.error);
           return {
@@ -490,9 +508,70 @@ export class Directory extends ProductionDirectory {
             ...(this.#credentialPolicy.noDownload !== undefined ? { noDownload: this.#credentialPolicy.noDownload } : {}),
           };
         }
-        return enterprise.checkCredentialAllowed(sub, workspace, ctx);
+        return enterprise.checkCredentialAllowed(sub, workspace, ctx, sid);
+      },
+      checkWorkspaceSso: (sub, sid, workspace) => {
+        this.#ssoChecks++;
+        return this.#ssoPolicy ? ssoFor(sub, sid, workspace) : (enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null);
+      },
+      workspaceSsoBlocks: (sub, sid, workspaces) => {
+        if (!this.#ssoPolicy) return enterprise.workspaceSsoBlocks?.(sub, sid, workspaces) ?? new Map();
+        const out = new Map<string, { org: string; label: string }>();
+        for (const ws of workspaces) {
+          const hit = ssoFor(sub, sid, ws);
+          if (hit) out.set(ws, hit);
+        }
+        return out;
+      },
+      verifiedSidsForWorkspace: (sub, workspace) => {
+        if (!this.#ssoPolicy) return enterprise.verifiedSidsForWorkspace?.(sub, workspace) ?? null;
+        if (!this.#ssoPolicy.workspaces[workspace]) return null;
+        return [...(this.#ssoPolicy.verified[`${sub}\0${workspace}`] ?? [])];
+      },
+      onSessionsRevokedTx: (sub, sids) => {
+        this.#revokedSessions.push({ sub, sids });
+        enterprise.onSessionsRevokedTx?.(sub, sids);
+      },
+      hubUserWorkspaceFilter: (sub, rows, iat, requested, sid) => {
+        this.#hubFilterSids.push({ sub, sid, requested, rows: rows.map((r) => String(r.id)) });
+        const base = enterprise.hubUserWorkspaceFilter(sub, rows, iat, requested, sid);
+        if (this.#ssoPolicy?.hubExpiresAt !== undefined) {
+          return { ...base, expiresAt: this.#ssoPolicy.hubExpiresAt };
+        }
+        return base;
       },
     };
+  }
+  setSsoPolicy(policy: { workspaces: Record<string, { org: string; label: string }>; verified: Record<string, string[]>; hubExpiresAt?: number } | null) {
+    this.#ssoPolicy = policy ?? undefined;
+  }
+  takeRevokedSessions() {
+    const out = this.#revokedSessions;
+    this.#revokedSessions = [];
+    return out;
+  }
+  takeSsoChecks() {
+    const n = this.#ssoChecks;
+    this.#ssoChecks = 0;
+    return n;
+  }
+  takeHubFilterSids() {
+    const out = this.#hubFilterSids;
+    this.#hubFilterSids = [];
+    return out;
+  }
+  tellWorkspaceEvent(subs: string[], workspace: string, includeList = true) {
+    testDirHosts.get(this)!.tell(subs, ...(includeList ? [{ type: "workspaces" as const }] : []), { type: "workspace" as const, id: workspace, set: { name: "Updated Acme" } });
+  }
+  tellWorkspaceSummaryEvent(subs: string[], workspace: string, includeList = true) {
+    testDirHosts.get(this)!.tell(
+      subs,
+      ...(includeList ? [{ type: "workspaces" as const }] : []),
+      {
+        type: "workspaces" as const,
+        entry: { id: workspace, name: "Secret WS", role: "owner" as const, created_at: 1, stations: 2, members: 5 },
+      },
+    );
   }
   setCredentialPolicy(policy: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string } | null) {
     this.#credentialPolicy = policy ?? undefined;
@@ -1035,9 +1114,13 @@ export class Directory extends ProductionDirectory {
       if (this.#revokingSub === sub) this.#revokingSub = null;
     }
   }
-  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): void {
+  override upsertUser(
+    identity: Parameters<ProductionDirectory["upsertUser"]>[0],
+    proof?: Parameters<ProductionDirectory["upsertUser"]>[1],
+    expectedInstanceId?: Parameters<ProductionDirectory["upsertUser"]>[2],
+  ): { created: boolean; instanceId: string } {
     if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
-    super.upsertUser(identity, proof);
+    return super.upsertUser(identity, proof, expectedInstanceId);
   }
   watchSend(target: string) {
     this.#sentResults.delete(target);
@@ -1180,6 +1263,99 @@ export class Directory extends ProductionDirectory {
       await outcome(() => this.createProvisionKey(sub, workspace, "Direct", undefined, true, "test", true)),
       await outcome(() => this.revokeProvisionKey(sub, workspace, "none", true, "test", true)),
     ];
+  }
+  /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
+   * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
+  async billingCallOutcome(
+    method: "deleteAccount" | "beginDeleteAccount" | "renewDeleteAccount" | "releaseDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout" | "billingReleasePendingCheckout",
+    args: unknown[],
+  ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
+    try {
+      await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
+      return { ok: true };
+    } catch (error) {
+      const e = error as { status?: number; code?: string; message?: string };
+      return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
+    }
+  }
+  /** Clears `users.instance_id` to simulate a legacy pre-migration account row. */
+  clearUserInstanceId(sub: string): void {
+    this.ctx.storage.sql.exec("UPDATE users SET instance_id = NULL WHERE sub = ?", sub);
+  }
+  /** Updates `users.deleting_lease_at` directly to simulate an expired 60s delete lease in fencing-token tests. */
+  setUserDeleteLeaseAt(sub: string, leaseAt: number): void {
+    this.ctx.storage.sql.exec("UPDATE users SET deleting_lease_at = ? WHERE sub = ?", leaseAt, sub);
+  }
+  /** Starts `createManaged` (incrementing `#creatingManaged`), then immediately calls `removeMember(targetSub, workspace, targetSub)` before it resolves. */
+  async raceRemoveMemberWithCreatingManaged(creatorSub: string, workspace: string, targetSub: string): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
+    const creating = this.createManaged(creatorSub, workspace, "standard", "linux").catch(() => null);
+    let outcome: { ok: true } | { ok: false; status: number | null; error: string };
+    try {
+      await this.removeMember(targetSub, workspace, targetSub);
+      outcome = { ok: true };
+    } catch (error) {
+      const e = error as { status?: number; code?: string; message?: string };
+      outcome = { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
+    }
+    await creating;
+    return outcome;
+  }
+  /** Reads `users.deleting_at`, `deleting_token`, and `deleting_lease_at` directly for delete-lease regression tests. */
+  userDeleteState(sub: string): { deleting_at: number | null; deleting_token: string | null; deleting_lease_at: number | null } | null {
+    const row = this.ctx.storage.sql
+      .exec("SELECT deleting_at, deleting_token, deleting_lease_at FROM users WHERE sub = ?", sub)
+      .toArray()[0] as { deleting_at: number | null; deleting_token: string | null; deleting_lease_at: number | null } | undefined;
+    return row ?? null;
+  }
+  /** Seeds a `managed_stations` row for testing `l4es_in_use` delete-lock guards without calling L4ES. */
+  seedManagedStation(workspace: string, createdBy: string, id = "ms_test_lock"): void {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO managed_stations (id, workspace, provider, name, size, system, created_by, created_at) VALUES (?, ?, 'l4es', 'Test Box', 'standard', 'linux', ?, ?)",
+      id,
+      workspace,
+      createdBy,
+      now,
+    );
+  }
+  /** Reads `deleting_at` directly for delete-lock regression tests. */
+  userDeletingAt(sub: string): number | null {
+    const row = this.ctx.storage.sql.exec("SELECT deleting_at FROM users WHERE sub = ?", sub).toArray()[0] as { deleting_at: number | null } | undefined;
+    return row ? row.deleting_at : null;
+  }
+  /** Reads raw billing rows for strict read-only `can-delete` assertions. */
+  billingTableSnapshot(sub: string): { pending: Record<string, unknown>[]; subscriptions: Record<string, unknown>[] } {
+    const pending = this.ctx.storage.sql
+      .exec("SELECT sub, env, attempt_id, plan, interval, price_id, session_id, url, state, created_at, expires_at FROM billing_pending_checkouts WHERE sub = ? ORDER BY env, session_id", sub)
+      .toArray();
+    const subscriptions = this.ctx.storage.sql
+      .exec("SELECT subscription_id, sub, env, customer_id, plan, interval, status, sync_version, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at FROM billing_subscriptions WHERE sub = ? ORDER BY env, subscription_id", sub)
+      .toArray();
+    return { pending, subscriptions };
+  }
+  /** Inserts or replaces a raw `billing_pending_checkouts` row (e.g. an expired row) for read-only `can-delete` assertions. */
+  billingSeedPendingRow(row: { sub: string; env: string; plan: string; interval: string; priceId: string; sessionId: string; url: string; expiresAt: number; state?: string; attemptId?: string }): void {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO billing_pending_checkouts
+       (sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+      row.sub,
+      row.env,
+      row.plan,
+      row.interval,
+      row.priceId,
+      row.sessionId,
+      row.url,
+      now - 60,
+      row.expiresAt,
+      row.state ?? "open",
+      row.attemptId ?? "att_expired_ro",
+    );
+  }
+  /** Updates `billing_pending_checkouts.price_id` directly to simulate legacy migrated rows or stale prices. */
+  billingSetPendingPriceId(sub: string, env: string, priceId: string): void {
+    this.ctx.storage.sql.exec("UPDATE billing_pending_checkouts SET price_id = ? WHERE sub = ? AND env = ?", priceId, sub, env);
   }
   /** Starts an operator's `createProvisionKey` (`allowOperatorProvision`), then blocks `sub` or turns the workspace's
    * `operator_provision` off before `await digest` resolves. */
@@ -1766,6 +1942,13 @@ export class Account extends ProductionAccount {
   storedProof() {
     return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
   }
+  /** Strips `instanceId` from stored account state to simulate a legacy pre-migration Account DO. */
+  clearAccountInstanceId(): void {
+    const data = this.ctx.storage.kv.get<Record<string, unknown>>("account");
+    if (!data) return;
+    delete data.instanceId;
+    this.ctx.storage.kv.put("account", data);
+  }
   /** When this account's session alarm is set to go off (ms), or null. */
   alarmAt() {
     return this.ctx.storage.getAlarm();
@@ -2074,9 +2257,9 @@ if (defaultCache) {
 }
 
 const openWorker = createCloudWorker(NO_CLOUD_ENTERPRISE);
+const ssoWorker = createCloudWorker({ ...NO_CLOUD_ENTERPRISE, ssoEnabled: true });
 export default {
-  async fetch(request: Request, env: Env & { TEST_OPEN_CORE?: string }, ctx: ExecutionContext): Promise<Response> {
-    const worker = env.TEST_OPEN_CORE ? openWorker : productionWorker;
+  async fetch(request: Request, env: Env & { TEST_OPEN_CORE?: string; TEST_SSO_ENABLED?: string }, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/__test/reset") {
       const body = (await readJson(request)) as { gen?: string; env?: Record<string, unknown>; clear?: string[] };
@@ -2102,6 +2285,7 @@ export default {
       socketsAt("objects");
       forgetEdgeChangelog();
       forgetChangelogFixes();
+      resetAfkCacheForTests();
       resetNotedForTests();
       if (defaultCache && cachedDefaultUrls.size > 0) {
         const urls = [...cachedDefaultUrls];
@@ -2111,6 +2295,7 @@ export default {
       return reply({ ok: true });
     }
     env = withFailingBucket(withTestMail(isolatedEnv(env)));
+    const worker = env.TEST_OPEN_CORE ? openWorker : env.TEST_SSO_ENABLED === "1" ? ssoWorker : productionWorker;
     ctx = waitedOn(ctx);
     if (path === "/__test/bucket") {
       // The next calls of the releases bucket fail, as many of each method as said; answers those asked since last set.
@@ -2178,6 +2363,11 @@ export default {
       return reply({ ok: true });
     }
     if (path === "/__test/devices") return reply(deviceRequests);
+    if (path === "/__test/push-missed-schedule") {
+      const { station, dueGen } = (await readJson(request)) as { station: string; dueGen: number };
+      const outcome = await pushStationMissedSchedule(env, station, dueGen, () => true);
+      return reply({ outcome });
+    }
     if (path === "/__test/sockets") {
       const { where } = (await readJson(request)) as { where: "objects" | "primary" };
       socketsAt(where);

@@ -21,6 +21,7 @@ test "handoff return activation reports clearedMoved when deleting stale handed_
   let meta = base_codec::json_obj([
     ("kind", base_codec::json_str("chat")),
     ("handoffId", base_codec::json_str("h-return-1")),
+    ("session", base_codec::json_str(key)),
     ("workspace", base_codec::json_str("ws-1")),
     ("thread", sql_db::int64_to_json(tid)),
     ("state", base_codec::json_str("prepared")),
@@ -28,7 +29,8 @@ test "handoff return activation reports clearedMoved when deleting stale handed_
     ("note", base_codec::json_str("")),
     ("reason", base_codec::json_str("rate_limit")),
   ])
-  match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], []) {
+  csh_chat_keep_staged(db, meta)
+  match handoff_chat_activate_db(db, key, tid, "ws-1", meta, base_codec::json_null()) {
     Ok((cleared, _)) => debug_assert(cleared, "expected cleared_moved=true when handed_over row existed")
     Err(e) => panic("activate failed: " + e)
   }
@@ -39,8 +41,9 @@ test "handoff return activation reports clearedMoved when deleting stale handed_
   // Second activation with no handed_over row reports false.
   let key2 = "chat:c-fresh"
   let tid2 = csh_chat_seed_native(db, dir, key2, "coming:ws-1", 0)
-  let meta2 = with_key(meta, "thread", sql_db::int64_to_json(tid2))
-  match handoff_chat_activate_db(db, key2, tid2, "ws-1", meta2, [], []) {
+  let meta2 = with_key(with_key(with_key(meta, "thread", sql_db::int64_to_json(tid2)), "handoffId", base_codec::json_str("h-fresh-1")), "session", base_codec::json_str(key2))
+  csh_chat_keep_staged(db, meta2)
+  match handoff_chat_activate_db(db, key2, tid2, "ws-1", meta2, base_codec::json_null()) {
     Ok((cleared, _)) => debug_assert(!cleared, "expected cleared_moved=false for fresh arrival")
     Err(e) => panic("fresh activate failed: " + e)
   }

@@ -26,9 +26,10 @@ import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
+import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type BillingEnv, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
 import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
+import { DirectoryBilling, type BillingDeleteContext, type BillingSubscriptionView, type PendingCheckoutView, type ReserveCheckoutResult, type StripeSyncInput, type StripeSyncResult } from "./directory/billing";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
@@ -45,11 +46,11 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
+import { NO_ENTERPRISE, type DirectoryEnterprise, type SsoRequirement } from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
+import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PaidPlan, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -71,7 +72,9 @@ export class CoreDirectory extends DurableObject<Env> {
   #workspaces: DirectoryWorkspaces;
   #members: DirectoryMembers;
   #referrals: DirectoryReferrals;
+  #billing!: DirectoryBilling;
   #compute!: DirectoryCompute;
+  #creatingManaged = new Map<string, number>();
   #garden!: DirectoryGarden;
   #admin: DirectoryAdmin;
   #pages: DirectoryAdminPages;
@@ -126,6 +129,16 @@ export class CoreDirectory extends DurableObject<Env> {
       removeWorkspace: (id, force, actor) => this.#workspaces.remove(id, force, actor),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
+      activePaidPlan: (sub) => this.#billing.activePaidPlan(sub),
+      activePaidPlans: (subs) => this.#billing.activePaidPlans(subs),
+      hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
+      hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
+      hasBlockingSubscriptionAnyEnv: (sub) => this.#billing.hasBlockingSubscriptionAnyEnv(sub),
+      isCreatingManaged: (workspace) => (this.#creatingManaged.get(workspace) ?? 0) > 0,
+      hasUnexpiredPendingCheckout: (sub) => this.#billing.hasUnexpiredPendingCheckout(sub),
+      hasUnexpiredPendingCheckoutAnyEnv: (sub) => this.#billing.hasUnexpiredPendingCheckoutAnyEnv(sub),
+      activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
+      deleteUserBillingTx: (sub) => this.#billing.deleteUserBillingTx(sub),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
       forgetReferrals: (sub) => this.#referrals.forget(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
@@ -137,7 +150,10 @@ export class CoreDirectory extends DurableObject<Env> {
       notifyEmailsAdded: (workspace, role, joined, joinedSubs) => this.#members.notifyEmailsAdded(workspace, role, joined, joinedSubs),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
       forgetMailRetry: (workspace, email) => this.#members.forgetMailRetry(workspace, email),
-      enrollment: (sub, workspace, name, rig) => this.#stations.enrollment(sub, workspace, name, rig),
+      enrollment: (sub, workspace, name, rig) => {
+        this.#assertWorkspaceNotDeletingSoloOwner(workspace);
+        return this.#stations.enrollment(sub, workspace, name, rig);
+      },
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
       isStation: (station) => this.isStation(station),
@@ -168,7 +184,9 @@ export class CoreDirectory extends DurableObject<Env> {
       resetRelays: () => this.#relays.resetRelays(),
       resetLocks: () => this.#locks.resetLocks(),
       flushDevices: (force) => this.#locks.flushDevices(force),
-      hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
+      hubUrlFor: (hubEnabled) => this.#hub.urlFor(hubEnabled),
+      hubUrlForWorkspace: (workspace, hubEnabled) => this.#hub.urlForWorkspace(workspace, hubEnabled),
+      hubUrlsForWorkspaces: (rows) => this.#hub.urlsForWorkspaces(rows),
       enableHub: (workspace) => void this.#hub.setWorkspaceHub(workspace, true),
       managedEnrolled: (enrollment, station) => this.#compute.enrolled(enrollment, station),
       managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
@@ -185,6 +203,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
+    this.#billing = new DirectoryBilling(this.#db, host);
     this.#compute = new DirectoryCompute(this.#db, host, async (sub, workspace, station) => { await this.#stations.removeStation(sub, workspace, station, true); }, {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
@@ -325,8 +344,12 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.accountFor(sub, email);
   }
 
-  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
     return this.#workspaces.identityProfile(sub);
+  }
+
+  userInstanceId(sub: string): string | null {
+    return this.#workspaces.userInstanceId(sub);
   }
 
   ensureIdentityUser(identity: Identity, opts: { matchEmail: boolean }): { sub: string; name: string; picture: string; blocked: boolean } {
@@ -345,8 +368,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): void {
-    this.#workspaces.upsertUser(identity, proof);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
@@ -361,9 +384,9 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.joinBySignIn(email, role);
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string>; classic_rev: number } & ReturnType<typeof relays> {
-    const view = this.#workspaces.me(sub);
-    return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.map((w) => w.id)) };
+  me(sub: string, sid?: string, includeSso = false): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string>; classic_rev: number } & ReturnType<typeof relays> {
+    const view = this.#workspaces.me(sub, sid, includeSso);
+    return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.filter((w) => !w.sso_required).map((w) => w.id)) };
   }
 
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {
@@ -380,7 +403,19 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#referrals.claim(sub, code, admin);
   }
 
-  workspace(sub: string, id: string): WorkspaceView {
+  #checkWorkspaceSso(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null {
+    // Check membership first so non-members never learn an org id or SSO label.
+    if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, sub)) return null;
+    return this.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+  }
+
+  checkWorkspaceSso(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null {
+    return this.#checkWorkspaceSso(sub, sid, workspace);
+  }
+
+  workspace(sub: string, id: string, sid?: string): WorkspaceView | { sso_required: SsoRequirement } {
+    const sso = this.#checkWorkspaceSso(sub, sid, id);
+    if (sso) return { sso_required: sso };
     return this.#workspaces.workspace(sub, id);
   }
 
@@ -430,16 +465,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.previewInvitation(token, viewerEmail);
   }
 
-  acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
-    return this.#members.acceptInvitation(sub, email, token);
+  acceptInvitation(sub: string, email: string, token: string, sid?: string): Promise<WorkspaceView | { id: string; name: string; role: Role; sso_required: SsoRequirement }> {
+    return this.#members.acceptInvitation(sub, email, token, sid);
   }
 
   invitationsFor(email: string): PendingInvitation[] {
     return this.#members.invitationsFor(email);
   }
 
-  acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
-    return this.#members.acceptById(sub, email, id);
+  acceptById(sub: string, email: string, id: string, sid?: string): Promise<WorkspaceView | { id: string; name: string; role: Role; sso_required: SsoRequirement }> {
+    return this.#members.acceptById(sub, email, id, sid);
   }
 
   declineById(email: string, id: string): void {
@@ -458,8 +493,36 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.removeMember(sub, workspace, target);
   }
 
-  deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    return this.#members.deleteAccount(sub);
+  #assertWorkspaceNotDeletingSoloOwner(workspace: string): void {
+    if (this.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return;
+    const members = this.#db.rows(
+      "SELECT u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
+      workspace,
+    );
+    if (members.length === 1 && members[0]!.deleting_at !== null && members[0]!.deleting_at !== undefined) {
+      fail(409, "account_deleting");
+    }
+  }
+
+  checkDeleteAccount(sub: string): { ok: true } {
+    this.#members.checkDeleteAccount(sub);
+    return { ok: true };
+  }
+
+  beginDeleteAccount(sub: string, token: string, expectedInstanceId?: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+    return this.#members.beginDeleteAccount(sub, token, expectedInstanceId);
+  }
+
+  renewDeleteAccount(sub: string, token: string): { ok: true } {
+    return this.#members.renewDeleteAccount(sub, token);
+  }
+
+  releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
+    return this.#members.releaseDeleteAccount(sub, token, keepDeletingLock);
+  }
+
+  deleteAccount(sub: string, token?: string): Promise<{ appleTokens: string[] }> {
+    return this.#members.deleteAccount(sub, token);
   }
 
   // ── workspace locks ─────────────────────────────────────────────────────
@@ -546,10 +609,12 @@ export class CoreDirectory extends DurableObject<Env> {
    * `issued_at`: when the credential is issued, whenever the Worker signs it (stations.ts `credentialIssuedAt`).
    * `account`: the asker's email and name as they are now, which the credential names (its access token may be from
    * before they changed). */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string): { role: Role; issued_at: number; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays> {
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string, sid?: string): ({ role: Role; issued_at: number; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays>) | { sso_required: SsoRequirement } {
     const role = this.#stations.memberRole(sub, workspace);
+    const sso = this.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+    if (sso) return { sso_required: sso };
     const kind = said.kind === "app" || said.kind === "web" ? said.kind : undefined;
-    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip });
+    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip }, sid);
     // (once the rules answered: they may take back what the person held)
     const issued_at = this.#stations.credentialIssuedAt(sub, workspace);
     const user = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
@@ -835,6 +900,118 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.setBeta(sub, on);
   }
 
+  adminSetBillingEnv(sub: string, env: unknown): { sub: string; billing_env: BillingEnv | null } {
+    return this.#billing.setUserBillingEnv(sub, env);
+  }
+
+  activePaidPlan(sub: string, env?: BillingEnv): PaidPlan | null {
+    return this.#billing.activePaidPlan(sub, env);
+  }
+
+  hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasActiveSubscription(sub, env);
+  }
+
+  hasBlockingSubscription(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasBlockingSubscription(sub, env);
+  }
+
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean {
+    return this.#billing.hasBlockingSubscriptionAnyEnv(sub);
+  }
+
+  hasUnexpiredPendingCheckout(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasUnexpiredPendingCheckout(sub, env);
+  }
+
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean {
+    return this.#billing.hasUnexpiredPendingCheckoutAnyEnv(sub);
+  }
+
+  billingSubscriptionVersion(env: BillingEnv, subscriptionId: string): number {
+    return this.#billing.subscriptionVersion(env, subscriptionId);
+  }
+
+  billingPendingCheckout(sub: string, env: BillingEnv): PendingCheckoutView | null {
+    return this.#billing.pendingCheckout(sub, env);
+  }
+
+  billingReserveCheckout(
+    sub: string,
+    env: BillingEnv,
+    plan: PaidPlan,
+    interval: "month" | "year",
+    priceId: string,
+    opts?: { replaceSessionId?: string; idempotencyKey?: string; attemptId?: string; expectedAttemptId?: string },
+  ): ReserveCheckoutResult {
+    return this.#billing.reserveCheckout(sub, env, plan, interval, priceId, opts);
+  }
+
+  billingFinalizePendingCheckout(
+    sub: string,
+    env: BillingEnv,
+    pending: { attemptId: string; leaseId?: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
+  ): boolean {
+    return this.#billing.finalizePendingCheckout(sub, env, pending);
+  }
+
+  billingReleasePendingCheckout(sub: string, env: BillingEnv, leaseId: string): void {
+    this.#billing.releasePendingCheckout(sub, env, leaseId);
+  }
+
+  billingClearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string, requireDeletingToken?: string): void {
+    this.#billing.clearPendingCheckoutBySession(sub, env, sessionId, requireDeletingToken);
+  }
+
+  billingClearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
+    this.#billing.clearPendingCheckout(sub, env, sessionId);
+  }
+
+  billingDeleteContext(sub: string, includeAllEnvs = true, readOnly = false): BillingDeleteContext {
+    return this.#billing.deleteContext(sub, includeAllEnvs, readOnly);
+  }
+
+  afkDeleteTargets(sub: string): BillingDeleteContext[] {
+    return this.#billing.afkDeleteTargets(sub);
+  }
+
+  billingUserEnv(sub: string): BillingEnv | null {
+    return this.#billing.userBillingEnv(sub);
+  }
+
+  billingUserInfo(sub: string): { email: string; name: string } | null {
+    return this.#billing.userInfo(sub);
+  }
+
+  billingCustomer(sub: string, env: BillingEnv): string | null {
+    return this.#billing.customer(sub, env);
+  }
+
+  billingSetCustomer(sub: string, env: BillingEnv, customerId: string): string {
+    return this.#billing.setCustomer(sub, env, customerId);
+  }
+
+  billingStatusData(sub: string, email: string, env: BillingEnv | null): {
+    caps: import("./directory/types").AccountCaps;
+    userEnv: BillingEnv | null;
+    hasCustomer: boolean;
+    activeInEnv: boolean;
+    hasAnyNonTerminal: boolean;
+    hasAnyNonTerminalSubscription: boolean;
+    subscription: BillingSubscriptionView | null;
+    pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
+  } {
+    return this.#billing.statusData(sub, email, env);
+  }
+
+  billingApplyStripeSync(input: StripeSyncInput): StripeSyncResult {
+    return this.#billing.applyStripeSync(input);
+  }
+
+  afkCanDelete(sub: string): boolean {
+    return this.#billing.afkCanDelete(sub);
+  }
+
   isBeta(sub: string): boolean {
     return this.#admin.isBeta(sub);
   }
@@ -1021,8 +1198,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.disconnect(sub, workspace);
   }
 
-  createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
-    return this.#compute.createManaged(sub, workspace, size, system);
+  async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+    this.#assertWorkspaceNotDeletingSoloOwner(workspace);
+    this.#creatingManaged.set(workspace, (this.#creatingManaged.get(workspace) ?? 0) + 1);
+    try {
+      return await this.#compute.createManaged(sub, workspace, size, system);
+    } finally {
+      const next = (this.#creatingManaged.get(workspace) ?? 1) - 1;
+      if (next <= 0) this.#creatingManaged.delete(workspace);
+      else this.#creatingManaged.set(workspace, next);
+    }
   }
 
   managedMade(workspace: string, id: string, externalId: number) {
@@ -1077,8 +1262,12 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#hub.setWorkspaceHub(workspace, enabled, transportMode);
   }
 
-  hubTokenContextForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
-    return this.#hub.tokenMaterialForUser(sub, requestedWs);
+  adminSetWorkspaceL4es(workspace: string, enabled: boolean) {
+    return this.#admin.setWorkspaceL4es(workspace, enabled);
+  }
+
+  hubTokenContextForUser(sub: string, requestedWs: string | null, sid?: string): HubTokenMaterial | { sso_required: SsoRequirement } {
+    return this.#hub.tokenMaterialForUser(sub, requestedWs, sid);
   }
 
   hubTokenContextForStation(station: string): HubTokenMaterial {

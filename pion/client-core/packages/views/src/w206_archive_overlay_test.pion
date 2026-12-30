@@ -397,7 +397,7 @@ test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_sh
 
   // 3) apply_apart_shrink_state unconditionally clears drop_window() fields and resets tags_ready/tags_checked on tag_gen change.
   list_err.personal_loose = Some(PersonalLooseSummary::{ rest: group_counts_zero(), extra: Map::new() })
-  list_err.open_read = Some(OpenRead::{ key: "k", window: [], gens: (1L, 1L), row: None })
+  list_err.open_read = Some(OpenRead::{ key: "k", window: [], db: fdb, guard_: store::DbGuard::new(["chat", "chat_tag"]), tag: Some("t"), row: None })
   list_err.open_hidden = [tv_dummy_item("h")]
   list_err.tags_ready = true
   list_err.tags_checked = true

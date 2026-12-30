@@ -1,0 +1,537 @@
+// FB-293 PR 3 v7 end-to-end regression tests:
+// 1. P1 ①: full deliver_pending dequeue (cap_queue -> own_start -> wake_auto 409) + restart restore_waiting_timers + clock advance never resurrects ordinary rate_limit retry or falls back to billed-per-use.
+// 2. P1 ②: cold borrow SlotClaim -> Lend -> ParkedResume (without held input) succeeds on Lend arrival, and cleanly aborts on 409 (target exhausted) or 500 (Lend failure) without falling back to ordinary retry.
+// 3. P1 ③: zero-output requeue stamps held_turn on original turn notices (and unacked notices) so explicit switch/retry allows original notices while rejecting later notices with 409.
+// 4. P2: NotAccepted rollback in deliver_targeted_held_batch preserves/restores pending_held_stamps (both memory and persisted file) so a subsequent healthy target succeeds.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+fn fb293_v7_borrow_cfg(h1 : String, h2 : String, h3 : String, h4 : String) -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h4 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"anthropic-api\"}}," +
+  "{\"id\":\"p1\",\"name\":\"Sub One\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h1 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"Sub Two\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h2 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-borrow\",\"name\":\"Borrowed Sub\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h3 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"share\":{\"borrowed\":true,\"host\":\"peer-host\",\"id\":\"sh-p-borrow\",\"workspaces\":[\"" + BPR_WS + "\"]},\"access\":{\"kind\":\"subscription\"}}]}"
+}
+
+fn fb293_v7_set_quota(db : sql_db::Db, profile : String, pct : Int, now : Int64) -> Unit {
+  let q = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + pct.to_string() + ",\"resetsAt\":1800009999000}]}"
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,'{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?2,?3,?2)",
+      [base_codec::json_str(profile), sql_db::int64_to_json(now), base_codec::json_str(q)],
+    ).is_ok(),
+    "set quota " + profile,
+  )
+}
+
+fn fb293_v7_deliver_lend(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : String, said : Result[String, String]) -> Unit {
+  let lk = lend_key(profile, BPR_WS)
+  let tokens : Array[Int64] = []
+  for t in owner.borrow.asked.keys() {
+    if owner.borrow.asked[t] == lk { tokens.push(t) }
+  }
+  for t in tokens { let _ = owner.borrow.asked.remove(t) }
+  owner.borrow.lent.set(lk, said)
+  owner.borrow.lent_at.set(lk, clock_now_ms(w))
+  for k in owner.borrow.ready_resumes() { replay_parked(w, s, engine, db, owner, k) }
+}
+
+test "fb293_pr3: v7 P1-1 full deliver_pending dequeue and restart never resurrect ordinary rate_limit retry" (w : World) {
+  station_sys::set_world(w)
+  let dir0 = scratch("fb293-pr3-v7-p1-1")
+  let h1 = dir0 + "/homes/p1"
+  let h2 = dir0 + "/homes/p2"
+  let h3 = dir0 + "/homes/p-borrow"
+  let h4 = dir0 + "/homes/p-api"
+  debug_assert(station_sys::mkdir_p(h1) && station_sys::mkdir_p(h2) && station_sys::mkdir_p(h3) && station_sys::mkdir_p(h4), "homes")
+  let cfg = fb293_v7_borrow_cfg(h1, h2, h3, h4)
+  let (dir, engine, db) = rpf_station("fb293-pr3-v7-p1-1", cfg)
+  debug_assert(
+    station_sys::mkdir_p(dir + "/share") &&
+    station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-p-borrow\":{\"host\":\"peer-host\",\"workspace\":\"" + BPR_WS + "\"}}}").to_bytes()),
+    "share state",
+  )
+  let now = 1800000000000L
+  fb293_v7_set_quota(db, "p1", 100, now)
+  fb293_v7_set_quota(db, "p2", 100, now)
+  fb293_v7_set_quota(db, "p-borrow", 10, now)
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p-api','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"unsupported\"}',?1)",
+      [sql_db::int64_to_json(now)],
+    ).is_ok(),
+    "p-api healthy",
+  )
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(now, 100L)
+  scope(w, fn(s : Scope) -> Unit {
+    let heard : Channel[(String, String)] = Channel::new(16)
+    let (share, plane) = alh_start_share(w, s, dir, BPR_WS, heard, claims=true)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{
+      ..base,
+      port: 39996,
+      borrow: Borrowing::new(Some(share)),
+      hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }),
+    }
+    bpr_launcher(s, launches, launched)
+
+    rpf_insert_session(db, dir, "s-p1-1", 1L, "p1", 0)
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-p1-1'", [base_codec::json_str(BPR_WS)]).is_ok(), "set ws")
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t1','s-p1-1',1,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',1,2,'p1')").is_ok(),
+      "seed rate_limit turn",
+    )
+    // Simulate an ordinary rate_limit waiting timer already armed in memory before explicit switch.
+    owner.waiting.set("s-p1-1", WaitingTimer::{ due_mono_ms: clock.now_mono() + 60000L, seconds: 60L })
+    debug_assert(is_waiting_in_db(db, "s-p1-1") is Ok(true), "seeded turn is waiting in DB")
+
+    // Explicit switch (no held input) to borrowed subscription p-borrow parks on SlotClaim in cap_queue.
+    match reassign_session(w, s, engine, db, owner, "s-p1-1", "{\"thread\":1,\"seq\":2,\"profile\":\"p-borrow\"}") {
+      Ok(_) => ()
+      Err((_, e)) => debug_assert(false, "expected ParkedWait ok, got: " + e)
+    }
+    debug_assert(
+      fo_session_profile(db, "s-p1-1") == "p-borrow" &&
+      owner.borrow.slot_asking.contains("s-p1-1") &&
+      owner.failover.cap_queue.is_queued("s-p1-1") &&
+      owner.failover.explicit_target.contains("s-p1-1") &&
+      !owner.waiting.contains("s-p1-1") &&
+      is_waiting_in_db(db, "s-p1-1") is Ok(false),
+      "accepted explicit switch retired old DB wait and kept async slot wait",
+    )
+
+    // Target p-borrow exhausts while waiting for SlotClaim; SlotClaim then resolves.
+    fb293_v7_set_quota(db, "p-borrow", 100, now)
+    let _ = owner.borrow.slot_asking.remove("s-p1-1")
+    owner.borrow.slot_ready.set("s-p1-1", ("p-borrow", Ok("{\"ok\":true}")))
+
+    // Run full deliver_pending (NOT wake_auto directly) so waits_noted + cap_queue dequeue + waits_looked_after all execute.
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "full deliver_pending")
+    debug_assert(
+      !owner.waiting.contains("s-p1-1") &&
+      !owner.failover.looked_after.contains("s-p1-1") &&
+      !owner.failover.cap_queue.is_queued("s-p1-1") &&
+      !owner.failover.explicit_target.contains("s-p1-1") &&
+      !owner.active.contains("s-p1-1") &&
+      fo_session_profile(db, "s-p1-1") == "p-borrow" &&
+      bpr_launched(launched).is_empty(),
+      "dequeue 409 cleared looked_after and waiting without falling back to p-api",
+    )
+
+    // Advance clock on the same process: nothing fires.
+    clock.advance(7200000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(
+      !owner.waiting.contains("s-p1-1") &&
+      fo_session_profile(db, "s-p1-1") == "p-borrow" &&
+      bpr_launched(launched).is_empty(),
+      "advancing clock did not resurrect ordinary retry",
+    )
+
+    // Simulate station restart with a fresh TurnOwner and restore_waiting_timers + clock advance.
+    let base2 = wt_test_owner(dir)
+    let owner2 = TurnOwner::{
+      ..base2,
+      port: 39996,
+      borrow: Borrowing::new(Some(share)),
+      hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }),
+    }
+    restore_waiting_timers(db, owner2, Map::new(), clock.now_wall(), clock.now_mono())
+    debug_assert(!owner2.waiting.contains("s-p1-1"), "restart must not restore retired rate_limit wait")
+    clock.advance(7200000L)
+    fire_due_waiting(w, s, engine, db, owner2, clock.now_mono())
+    debug_assert(
+      !owner2.waiting.contains("s-p1-1") &&
+      fo_session_profile(db, "s-p1-1") == "p-borrow" &&
+      bpr_launched(launched).is_empty(),
+      "restart + clock advance must never refill_failover onto billed p-api",
+    )
+
+    share.stop()
+    plane.input.close()
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir0)
+}
+
+test "fb293_pr3: v7 P1-2 cold borrow SlotClaim -> Lend -> ParkedResume succeeds and cleanly aborts on 409/500" (w : World) {
+  station_sys::set_world(w)
+  let dir0 = scratch("fb293-pr3-v7-p1-2")
+  let h1 = dir0 + "/homes/p1"
+  let h2 = dir0 + "/homes/p2"
+  let h3 = dir0 + "/homes/p-borrow"
+  let h4 = dir0 + "/homes/p-api"
+  debug_assert(station_sys::mkdir_p(h1) && station_sys::mkdir_p(h2) && station_sys::mkdir_p(h3) && station_sys::mkdir_p(h4), "homes")
+  let cfg = fb293_v7_borrow_cfg(h1, h2, h3, h4)
+  let (dir, engine, db) = rpf_station("fb293-pr3-v7-p1-2", cfg)
+  debug_assert(
+    station_sys::mkdir_p(dir + "/share") &&
+    station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-p-borrow\":{\"host\":\"peer-host\",\"workspace\":\"" + BPR_WS + "\"}}}").to_bytes()),
+    "share state",
+  )
+  let now = 1800000000000L
+  fb293_v7_set_quota(db, "p1", 100, now)
+  fb293_v7_set_quota(db, "p2", 100, now)
+  fb293_v7_set_quota(db, "p-borrow", 10, now)
+  debug_assert(
+    db.run(
+      "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('p-api','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',?1,'{\"state\":\"unsupported\"}',?1)",
+      [sql_db::int64_to_json(now)],
+    ).is_ok(),
+    "p-api healthy",
+  )
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(now, 100L)
+  scope(w, fn(s : Scope) -> Unit {
+    let heard : Channel[(String, String)] = Channel::new(16)
+    let (share, plane) = alh_start_share(w, s, dir, BPR_WS, heard, claims=true)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{
+      ..base,
+      port: 39995,
+      borrow: Borrowing::new(Some(share)),
+      hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }),
+    }
+    bpr_launcher(s, launches, launched)
+
+    // Case A: Cold borrow SlotClaim -> Lend -> ParkedResume -> starts cleanly on p-borrow
+    rpf_insert_session(db, dir, "s-cold-ok", 1L, "p1", 0)
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-cold-ok'", [base_codec::json_str(BPR_WS)]).is_ok(), "ws A")
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t-ok','s-cold-ok',1,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',1,2,'p1')").is_ok(),
+      "seed A",
+    )
+    debug_assert(reassign_session(w, s, engine, db, owner, "s-cold-ok", "{\"thread\":1,\"seq\":2,\"profile\":\"p-borrow\"}").is_ok(), "A parks on SlotClaim")
+    let _ = owner.borrow.slot_asking.remove("s-cold-ok")
+    owner.borrow.slot_ready.set("s-cold-ok", ("p-borrow", Ok("{\"ok\":true}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "A dequeues SlotClaim and parks for Lend")
+    debug_assert(
+      owner.failover.login_holds.contains("s-cold-ok") &&
+      owner.borrow.parked.length() == 1 &&
+      !owner.borrow.asked.is_empty() &&
+      bpr_launched(launched).is_empty(),
+      "A entered Lend wait via ParkedResume instead of failing 500",
+    )
+    fb293_v7_deliver_lend(w, s, engine, db, owner, "p-borrow", Ok("lent-tok-a"))
+    let got_a = bpr_launched(launched)
+    debug_assert(
+      got_a.length() == 1 &&
+      got_a[0].starts_with("s-cold-ok:") &&
+      owner.active.contains("s-cold-ok") &&
+      !owner.failover.login_holds.contains("s-cold-ok") &&
+      fo_session_profile(db, "s-cold-ok") == "p-borrow",
+      "A started on p-borrow after Lend arrived: " + got_a.join("|"),
+    )
+    let _ = owner.active.remove("s-cold-ok")
+
+    // Case B: Cold borrow SlotClaim -> Lend -> target p-borrow exhausts before replay_parked (409) -> clean abort, no ordinary retry
+    rpf_insert_session(db, dir, "s-cold-409", 2L, "p1", 0)
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-cold-409'", [base_codec::json_str(BPR_WS)]).is_ok(), "ws B")
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t-409','s-cold-409',2,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',2,2,'p1')").is_ok(),
+      "seed B",
+    )
+    debug_assert(reassign_session(w, s, engine, db, owner, "s-cold-409", "{\"thread\":2,\"seq\":2,\"profile\":\"p-borrow\"}").is_ok(), "B parks on SlotClaim")
+    let _ = owner.borrow.slot_asking.remove("s-cold-409")
+    owner.borrow.slot_ready.set("s-cold-409", ("p-borrow", Ok("{\"ok\":true}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "B parks for Lend")
+    debug_assert(owner.failover.login_holds.contains("s-cold-409"), "B parked in login_holds")
+    fb293_v7_set_quota(db, "p-borrow", 100, now)
+    fb293_v7_deliver_lend(w, s, engine, db, owner, "p-borrow", Ok("lent-tok-b"))
+    debug_assert(
+      bpr_launched(launched).is_empty() &&
+      !owner.active.contains("s-cold-409") &&
+      !owner.waiting.contains("s-cold-409") &&
+      !owner.failover.cap_queue.is_queued("s-cold-409") &&
+      !owner.failover.explicit_target.contains("s-cold-409") &&
+      !owner.failover.looked_after.contains("s-cold-409") &&
+      fo_session_profile(db, "s-cold-409") == "p-borrow",
+      "B cleanly aborted on 409 without ordinary retry or fallback to p-api",
+    )
+    let _ = owner.borrow.lent.remove(lend_key("p-borrow", BPR_WS))
+
+    // Case C: Cold borrow SlotClaim -> Lend fails (500) -> clean abort, no ordinary retry
+    fb293_v7_set_quota(db, "p-borrow", 10, now)
+    rpf_insert_session(db, dir, "s-cold-500", 3L, "p1", 0)
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-cold-500'", [base_codec::json_str(BPR_WS)]).is_ok(), "ws C")
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t-500','s-cold-500',3,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',3,2,'p1')").is_ok(),
+      "seed C",
+    )
+    debug_assert(reassign_session(w, s, engine, db, owner, "s-cold-500", "{\"thread\":3,\"seq\":2,\"profile\":\"p-borrow\"}").is_ok(), "C parks on SlotClaim")
+    let _ = owner.borrow.slot_asking.remove("s-cold-500")
+    owner.borrow.slot_ready.set("s-cold-500", ("p-borrow", Ok("{\"ok\":true}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "C parks for Lend")
+    debug_assert(owner.failover.login_holds.contains("s-cold-500"), "C parked in login_holds")
+    fb293_v7_deliver_lend(w, s, engine, db, owner, "p-borrow", Err("lender refused lease"))
+    debug_assert(
+      bpr_launched(launched).is_empty() &&
+      !owner.active.contains("s-cold-500") &&
+      !owner.waiting.contains("s-cold-500") &&
+      !owner.failover.cap_queue.is_queued("s-cold-500") &&
+      !owner.failover.explicit_target.contains("s-cold-500") &&
+      !owner.failover.looked_after.contains("s-cold-500") &&
+      fo_session_profile(db, "s-cold-500") == "p-borrow",
+      "C cleanly aborted on 500 without ordinary retry or fallback to p-api",
+    )
+
+    clock.advance(7200000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(
+      bpr_launched(launched).is_empty() &&
+      fo_session_profile(db, "s-cold-409") == "p-borrow" &&
+      fo_session_profile(db, "s-cold-500") == "p-borrow",
+      "neither 409 nor 500 case resurrected after clock advance",
+    )
+
+    share.stop()
+    plane.input.close()
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir0)
+}
+
+test "fb293_pr3: v7 P1-3 zero-output requeue stamps original turn notices and rejects later notices with 409" (w : World) {
+  station_sys::set_world(w)
+  let dir0 = scratch("fb293-pr3-v7-p1-3")
+  let h1 = dir0 + "/homes/p1"
+  let h2 = dir0 + "/homes/p2"
+  debug_assert(station_sys::mkdir_p(h1) && station_sys::mkdir_p(h2), "homes")
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"Sub One\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h1 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"Sub Two\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h2 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("fb293-pr3-v7-p1-3", cfg)
+  let now = 1800000000000L
+  fb293_v7_set_quota(db, "p1", 100, now)
+  fb293_v7_set_quota(db, "p2", 10, now)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(now, 100L)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{
+    ..base,
+    port: 39994,
+    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }),
+  }
+  debug_assert(owner.notices.keep_in(db).is_ok(), "keep_in")
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+
+    // Committed-batch requeue path: original user message + ordinary task notice delivered together in t1,
+    // then zero-output rate_limit failure requeues both.
+    rpf_insert_session(db, dir, "s-notice-requeue", 1L, "p1", 0)
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t1','s-notice-requeue',1,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',1,2,'p1')").is_ok(),
+      "seed t1",
+    )
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,3,'1.000003','message','person','lin@example.com','orig msg with notice',1799999998000)").is_ok(), "seed entry")
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,3,'s-notice-requeue',1799999999000)").is_ok(), "seed delivered")
+    debug_assert(owner.notices.push(db, "s-notice-requeue", "original task notice", 1799999998500L) is Ok(true), "push original notice")
+    let orig_notes = owner.notices.pending.get("s-notice-requeue").unwrap_or([]).copy()
+    debug_assert(orig_notes.length() == 1 && orig_notes[0].told() == 1799999998500L, "original notice told before turn ended")
+    let orig_upto = orig_notes[0].id
+    owner.notices.ack("s-notice-requeue", orig_upto)
+    owner.notices.handed("s-notice-requeue", orig_notes, "t1", "", 1799999999000L, saved=false)
+    let mark_a = InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(3L) }
+    let pend_a = PendingInput::{
+      deliveries: [mark_a],
+      notices_upto: orig_upto,
+      choices: [],
+      widgets: [],
+      moved: false,
+      newest: "",
+      deferred_marks: [],
+    }
+    ledger_record_commit(
+      owner,
+      "s-notice-requeue",
+      "t1",
+      CommittedInputBatch::{
+        pending: pend_a,
+        at: 1799999999000L,
+        notices: orig_notes,
+        bound_runs: [],
+        cmft_frames: [],
+        had_read_back: false,
+        initial: true,
+      },
+    )
+    let rep = match requeue_zero_output_failed_turn(Some(w), db, owner, "s-notice-requeue", "t1", "p1", "rate_limit: 5h cap", TurnFailKind::RateLimit) {
+      Some(r) => r
+      None => panic("expected zero-output requeue report")
+    }
+    debug_assert(rep.requeued && rep.deliveries == 1 && rep.notices == 1, "requeued delivery and notice")
+    let newest_a = match rep.newest { Some(n) => n; None => panic("expected newest") }
+    fail_input(owner, "s-notice-requeue", newest_a)
+    let after_notes = owner.notices.pending.get("s-notice-requeue").unwrap_or([])
+    debug_assert(after_notes.length() == 1 && after_notes[0].told() <= 1799999999999L, "requeued original notice belongs to t1")
+
+    // Verify a later new notice rejects the same switch button with 409 and zero DB change.
+    debug_assert(owner.notices.push(db, "s-notice-requeue", "later task notice", now + 1000L) is Ok(true), "push later notice")
+    let before_changes = db.total_changes()
+    match reassign_session(w, s, engine, db, owner, "s-notice-requeue", "{\"thread\":1,\"seq\":2,\"profile\":\"p2\"}") {
+      Err((409, msg)) => debug_assert(msg.contains("pending"), "expected pending refusal, got: " + msg)
+      other => debug_assert(false, "later notice must 409, got: " + fb293_res_s(other))
+    }
+    debug_assert(fo_session_profile(db, "s-notice-requeue") == "p1" && db.total_changes() == before_changes, "later notice zero DB change")
+
+    // Remove the later notice so only the original message + original notice remain -> explicit switch succeeds!
+    let kept_orig : Array[InboxNotice] = []
+    for n in owner.notices.pending.get("s-notice-requeue").unwrap_or([]) {
+      if n.told() <= 1799999999999L { kept_orig.push(n) }
+    }
+    owner.notices.pending.set("s-notice-requeue", kept_orig)
+    match reassign_session(w, s, engine, db, owner, "s-notice-requeue", "{\"thread\":1,\"seq\":2,\"profile\":\"p2\"}") {
+      Ok(_) => ()
+      Err((_, e)) => debug_assert(false, "original message + stamped original notice must succeed, got: " + e)
+    }
+    let got = bpr_launched(launched)
+    debug_assert(
+      got.length() == 1 &&
+      got[0].contains("orig msg with notice") &&
+      got[0].contains("original task notice") &&
+      fo_session_profile(db, "s-notice-requeue") == "p2",
+      "switched to p2 and delivered original message + notice: " + got.join("|"),
+    )
+    let _ = owner.active.remove("s-notice-requeue")
+
+    // Notices rest path: resting t2 rests only notices told at or before the stop, leaving later notices active.
+    rpf_insert_session(db, dir, "s-notice-unacked", 2L, "p1", 0)
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t2','s-notice-unacked',2,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',2,2,'p1')").is_ok(),
+      "seed t2",
+    )
+    debug_assert(owner.notices.push(db, "s-notice-unacked", "unacked orig notice", 1799999998500L) is Ok(true), "push unacked orig")
+    owner.notices.rest("s-notice-unacked", 1799999999999L)
+    debug_assert(owner.notices.push(db, "s-notice-unacked", "unacked later notice", now + 2000L) is Ok(true), "push unacked later")
+    let notes2 = owner.notices.pending["s-notice-unacked"]
+    debug_assert(notes2.length() == 2 && owner.notices.rests("s-notice-unacked", notes2[0].told()) && !owner.notices.rests("s-notice-unacked", notes2[1].told()), "notices_rest rests only notices at or before stop")
+
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir0)
+}
+
+test "fb293_pr3: v7 P2 NotAccepted rollback preserves pending_held_stamps in memory and file" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir0 = scratch("fb293-pr3-v7-p2")
+  let h1 = dir0 + "/homes/p1"
+  let h2 = dir0 + "/homes/p2"
+  let h3 = dir0 + "/homes/p3"
+  debug_assert(station_sys::mkdir_p(h1) && station_sys::mkdir_p(h2) && station_sys::mkdir_p(h3), "homes")
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"Sub One\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h1 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"Capped Sub\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h2 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p3\",\"name\":\"Healthy Sub\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + h3 + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("fb293-pr3-v7-p2", cfg)
+  debug_assert(
+    station_sys::mkdir_p(dir + "/mesh") &&
+    station_sys::write_file_atomic(dir + "/mesh/cloud.json", ("{\"station\":\"station-b\",\"workspace\":\"" + BPR_WS + "\"}").to_bytes(), 384),
+    "cloud.json",
+  )
+  let now = 1800000000000L
+  fb293_v7_set_quota(db, "p1", 100, now)
+  fb293_v7_set_quota(db, "p2", 10, now)
+  fb293_v7_set_quota(db, "p3", 10, now)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let clock = ActorClock::new(now, 100L)
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{
+    ..base,
+    port: 39993,
+    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: false }),
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+
+    // Audit every UPDATE to turns.detail so we prove the transaction actually committed 'other: switch held'
+    // and then rolled back to 'rate_limit: 5h cap' inside deliver_targeted_held_batch.
+    debug_assert(
+      db.exec("CREATE TABLE audit_turn_details(id INTEGER PRIMARY KEY AUTOINCREMENT, detail TEXT); CREATE TRIGGER audit_turn_detail_upd AFTER UPDATE OF detail ON turns BEGIN INSERT INTO audit_turn_details(detail) VALUES(NEW.detail); END").is_ok(),
+      "audit trigger",
+    )
+
+    // Seed s-p2 with an UNSTAMPED delivery (simulating DB stamp failure) backed by pending_held_stamps.
+    // Set ws='ws-away' so p2 passes initial select_profile_with_config, commits sessions.profile='p2' +
+    // turns.detail='other: switch held', clears pending_held_stamps, and hits real NotAccepted (409) rollback
+    // inside deliver_targeted_held_batch.
+    rpf_insert_session(db, dir, "s-p2", 2L, "p1", 1)
+    debug_assert(db.exec("UPDATE sessions SET ws='ws-away' WHERE key='s-p2'").is_ok(), "set ws-away")
+    debug_assert(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,profile) VALUES('t-p2','s-p2',2,'message',1799999999000,1799999999999,'failed','rate_limit: 5h cap',2,2,'p1')").is_ok(),
+      "seed t-p2",
+    )
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,3,'2.000003','message','person','lin@example.com','pending stamp msg',1799999998000)").is_ok(), "seed entry")
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(2,3,'s-p2')").is_ok(), "seed unstamped delivery")
+    let newest = fb293_newest(db, owner, "s-p2")
+    fail_input(owner, "s-p2", newest)
+    record_pending_held_stamp(
+      owner,
+      "s-p2",
+      PendingHeldStamp::{
+        turn: "t-p2",
+        marks: [InputMark::{ letter: false, thread: sql_db::int64_to_json(2L), n: sql_db::int64_to_json(3L) }],
+      },
+    )
+    debug_assert(owner.failover.pending_held_stamps.contains("s-p2"), "pending_held_stamps in memory before")
+    debug_assert(load_pending_held_stamps_file(dir).contains("s-p2"), "pending_held_stamps on disk before")
+
+    // First click targets healthy p2 -> passes pre-select, commits switch + retire, hits real NotAccepted (409) rollback!
+    match reassign_session(w, s, engine, db, owner, "s-p2", "{\"thread\":2,\"seq\":2,\"unpin\":true,\"profile\":\"p2\"}") {
+      Err((409, _)) => ()
+      other => debug_assert(false, "away ws must trigger real NotAccepted 409 rollback, got: " + fb293_res_s(other))
+    }
+    let audit_rows = match db.all("SELECT detail FROM audit_turn_details ORDER BY id", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    let audit_list : Array[String] = []
+    for r in audit_rows { audit_list.push(text_column(r, "detail")) }
+    debug_assert(
+      audit_list.length() == 2 && audit_list[0] == SWITCH_HELD_DETAIL && audit_list[1] == "rate_limit: 5h cap",
+      "must have committed switch held then rolled back to rate_limit: " + audit_list.join("|"),
+    )
+    debug_assert(
+      fo_session_profile(db, "s-p2") == "p1" &&
+      fb293_pinned(db, "s-p2") == 1 &&
+      owner.failed_input.get("s-p2") == Some(newest) &&
+      owner.failover.pending_held_stamps.contains("s-p2") &&
+      load_pending_held_stamps_file(dir).contains("s-p2"),
+      "NotAccepted rollback preserved pending_held_stamps in memory and on disk",
+    )
+
+    // Restore workspace membership and click healthy p3 -> succeeds because pending_held_stamps ownership proof was preserved!
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-p2'", [base_codec::json_str(BPR_WS)]).is_ok(), "restore ws")
+    match reassign_session(w, s, engine, db, owner, "s-p2", "{\"thread\":2,\"seq\":2,\"unpin\":true,\"profile\":\"p3\"}") {
+      Ok(_) => ()
+      Err((_, e)) => debug_assert(false, "healthy p3 must succeed after rollback, got: " + e)
+    }
+    let got = bpr_launched(launched)
+    debug_assert(
+      got.length() == 1 &&
+      got[0].contains("pending stamp msg") &&
+      fo_session_profile(db, "s-p2") == "p3" &&
+      fb293_pinned(db, "s-p2") == 0,
+      "second click switched to p3 and launched original message: " + got.join("|"),
+    )
+
+    launches.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir0)
+}

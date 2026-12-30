@@ -199,42 +199,113 @@ fn jobs_store_dispatch_op(
     }
     "jobEnded" => {
       let id = arg_str(args, 0)
-      let _ = jobs.unfollow(id)
       let next_state = match arg_str(args, 1) { "" => "exited"; s => s }
       let exit_code = match arg(args, 2) { Num(n, _) => Some(n.to_int()); _ => None }
+      let exit_i64 = match exit_code { Some(c) => Some(c.to_int64()); None => None }
       let ended_at = remote_now()
+      let row = match station_store::get_job(db, id) {
+        Ok(Some(r)) => r
+        Ok(None) => return Some(Err("job row missing in store"))
+        Err(e) => return Some(Err(e.message))
+      }
+      let prev_state = row.state
       match jobs.get(id) {
         Some(j) => {
-          if j.state is Stopped && next_state == "failed" {
-            return Some(Ok(base_codec::json_null()))
+          if (j.state is Stopped || row.state == "stopped") && next_state != "stopped" {
+            if row.state == "stopped" && row.token == j.token && row.ran_at == j.ran_at {
+              let _ = jobs.unfollow(id)
+              jobs.set_state(j, station_jobs::JobState::Stopped)
+              j.pgid = None
+              j.queued = false
+              return Some(Ok(base_codec::json_obj([("already_stopped", base_codec::json_bool(true))])))
+            } else {
+              return Some(Err("job row not stopped or token mismatch"))
+            }
           }
-          jobs.set_state(j, state_of(next_state))
-          j.pgid = None
-          j.exit_code = exit_code
-          j.ended_at = Some(ended_at)
-          j.queued = false
-          (jobs.on_job_changed)(j)
-          Some(Ok(base_codec::json_null()))
-        }
-        None => {
-          let was_running = job_store_state(db, id) == "running"
+          let watch_also : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] =
+          if (j.watch || row.watch) && (next_state == "exited" || next_state == "failed") && prev_state == "running" {
+            Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+              job_check_watch_exit_in_tx(t, id, exit_code.unwrap_or(1), ended_at, jobs.data_dir)
+            })
+          } else {
+            None
+          }
           match station_store::update_job_state(
             db,
             id,
             next_state,
             None,
-            match exit_code { Some(c) => Some(c.to_int64()); None => None },
+            exit_i64,
             Some(ended_at),
+            j.ran_at,
+            Some(j.restarts.to_int64()),
+            Some(j.token),
             queued=Some(0L),
+            also=watch_also,
+            check_ran_at=true,
+            expected_ran_at=j.ran_at,
+            reject_stopped=(next_state != "stopped"),
           ) {
             Ok(written) => {
+              if !written && !job_ended_idempotent_now(db, id, j.token, j.ran_at, next_state) {
+                return Some(Err("job row missing or token mismatch in store"))
+              }
+              let _ = jobs.unfollow(id)
+              jobs.set_state(j, state_of(next_state))
+              j.pgid = None
+              j.exit_code = exit_code
+              j.ended_at = Some(ended_at)
+              j.queued = false
+              if written {
+                match hooks {
+                  Some(h) => h.job_kept(j)
+                  None => ()
+                }
+                note_job_committed(jobs, id, prev_running=Some(prev_state == "running"))
+              }
+              Some(Ok(base_codec::json_null()))
+            }
+            Err(e) => Some(Err(e.message))
+          }
+        }
+        None => {
+          if row.state == "stopped" && next_state != "stopped" {
+            return Some(Ok(base_codec::json_obj([("already_stopped", base_codec::json_bool(true))])))
+          }
+          let watch_also : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] =
+          if row.watch && (next_state == "exited" || next_state == "failed") && prev_state == "running" {
+            Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+              job_check_watch_exit_in_tx(t, id, exit_code.unwrap_or(1), ended_at, jobs.data_dir)
+            })
+          } else {
+            None
+          }
+          match station_store::update_job_state(
+            db,
+            id,
+            next_state,
+            None,
+            exit_i64,
+            Some(ended_at),
+            token=Some(row.token),
+            queued=Some(0L),
+            also=watch_also,
+            check_ran_at=true,
+            expected_ran_at=row.ran_at,
+            reject_stopped=(next_state != "stopped"),
+          ) {
+            Ok(written) => {
+              if !written && !job_ended_idempotent_now(db, id, row.token, row.ran_at, next_state) {
+                return Some(Err("job row missing or token mismatch in store"))
+              }
+              let _ = jobs.unfollow(id)
               // (the manager holds it no more: its end, kept in the store alone, told from there)
               match hooks {
-                Some(h) if written => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
+                Some(h) if written => h.job_stored(id, next_state, exit_i64, ended_at)
                 _ => ()
               }
               if written {
-                note_job_committed(jobs, id, prev_running=Some(was_running))
+                note_job_committed(jobs, id, prev_running=Some(prev_state == "running"))
               }
               Some(Ok(base_codec::json_null()))
             }
@@ -244,6 +315,13 @@ fn jobs_store_dispatch_op(
       }
     }
     _ => None
+  }
+}
+
+fn job_ended_idempotent_now(db : sql_db::Db, id : String, expected_token : String, expected_ran_at : Option[Int64], next_state : String) -> Bool {
+  match station_store::get_job(db, id) {
+    Ok(Some(cur)) => cur.token == expected_token && cur.ran_at == expected_ran_at && is_terminal_job_state(cur.state) && cur.state == next_state
+    _ => false
   }
 }
 
@@ -330,10 +408,13 @@ fn signal_number(name : String) -> Int {
 fn abs_i64(v : Int64) -> Int64 { if v < 0L { -v } else { v } }
 
 struct PendingLeftBehind {
+  job_id : String
   pgid : Int
-  deadline_ms : Int64
+  mut deadline_ms : Int64
+  max_deadline_ms : Int64
   mut next_poll_ms : Int64
   on_done : Array[() -> Unit]
+  on_err : Array[(String) -> Unit]
 }
 
 /// Non-blocking start of left-behind job cleanup, aligning with Node `jobs.ts:446-451,857` & `ops/group.ts:27-50`
@@ -357,6 +438,7 @@ fn start_end_left_behind_job(
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
   on_done : () -> Unit,
+  on_err : Option[(String) -> Unit] = None,
 ) -> Bool {
   if pgid <= 0 {
     on_done()
@@ -383,15 +465,18 @@ fn start_end_left_behind_job(
     unfollow(id)
     signal_group(pgid, station_sys::SIG_TERM)
     for p in pending {
-      if p.pgid == pgid {
+      if p.pgid == pgid && p.job_id == id {
         p.on_done.push(on_done)
+        if let Some(eb) = on_err { p.on_err.push(eb) }
         return true
       }
     }
     let grace = if grace_ms > 0L { grace_ms } else { 100L }
     let poll = if grace < 100L { grace } else { 100L }
+    let max_grace = if grace * 3L > 15000L { 15000L } else { grace * 3L }
     // timer: poll left-behind job group exit during SIGTERM->SIGKILL grace without blocking actor
-    pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace, next_poll_ms: now_ms + poll, on_done: [on_done] })
+    let errs : Array[(String) -> Unit] = match on_err { Some(eb) => [eb]; None => [] }
+    pending.push(PendingLeftBehind::{ job_id: id, pgid, deadline_ms: now_ms + grace, max_deadline_ms: now_ms + max_grace, next_poll_ms: now_ms + poll, on_done: [on_done], on_err: errs })
     return true
   }
   let _ = station_store::forget_process(db, pgid)
@@ -410,25 +495,59 @@ fn start_stop_grace(
   grace_ms : Int64,
   group_alive : (Int) -> Bool,
   on_done : () -> Unit,
+  on_err : Option[(String) -> Unit] = None,
+  still_settling : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
 ) -> Unit {
   for r in running {
     if r.pgid == pgid && r.id != id { on_done(); return }
   }
-  if !group_alive(pgid) { on_done(); return }
+  if !still_settling(id, pgid) && !group_alive(pgid) { on_done(); return }
   for p in pending {
-    if p.pgid == pgid { p.on_done.push(on_done); return }
+    if p.pgid == pgid && p.job_id == id {
+      p.on_done.push(on_done)
+      if let Some(eb) = on_err { p.on_err.push(eb) }
+      return
+    }
   }
+  let grace = if grace_ms > 0L { grace_ms } else { 100L }
+  let max_grace = if grace * 3L > 15000L { 15000L } else { grace * 3L }
   // timer: looked at while a stopped job's group has its grace, then killed
-  pending.push(PendingLeftBehind::{ pgid, deadline_ms: now_ms + grace_ms, next_poll_ms: now_ms + 100L, on_done: [on_done] })
+  let errs : Array[(String) -> Unit] = match on_err { Some(eb) => [eb]; None => [] }
+  pending.push(PendingLeftBehind::{ job_id: id, pgid, deadline_ms: now_ms + grace, max_deadline_ms: now_ms + max_grace, next_poll_ms: now_ms + 100L, on_done: [on_done], on_err: errs })
+}
+
+fn fail_left_behind_group(pending : Array[PendingLeftBehind], id : String, pgid : Int, msg : String) -> Unit {
+  for i in 0..<pending.length() {
+    let p = pending[i]
+    if p.pgid == pgid && (id == "" || p.job_id == "" || p.job_id == id) {
+      let removed = pending.remove(i)
+      for eb in removed.on_err { eb(msg) }
+      return
+    }
+  }
 }
 
 /// A job's leader ended and its end is taken in: whoever waits for its group is answered now where nothing of it is left.
-fn settle_ended_group(pending : Array[PendingLeftBehind], pgid : Int, group_alive : (Int) -> Bool) -> Unit {
+fn settle_ended_group(pending : Array[PendingLeftBehind], id : String, pgid : Int, group_alive : (String, Int) -> Bool) -> Unit {
   for i in 0..<pending.length() {
-    if pending[i].pgid == pgid {
-      if group_alive(pgid) { return }
-      let p = pending.remove(i)
-      for cb in p.on_done { cb() }
+    let p = pending[i]
+    if p.pgid == pgid && (id == "" || p.job_id == "" || p.job_id == id) {
+      if group_alive(p.job_id, pgid) { return }
+      let removed = pending.remove(i)
+      for cb in removed.on_done { cb() }
+      return
+    }
+  }
+}
+
+/// Settles a pending group wait when the Job Object handle has already confirmed 0 active processes
+/// and `emit_job_exited` succeeded, without probing the bare PID again.
+fn settle_ended_group_confirmed(pending : Array[PendingLeftBehind], id : String, pgid : Int) -> Unit {
+  for i in 0..<pending.length() {
+    let p = pending[i]
+    if p.pgid == pgid && (id == "" || p.job_id == "" || p.job_id == id) {
+      let removed = pending.remove(i)
+      for cb in removed.on_done { cb() }
       return
     }
   }
@@ -437,7 +556,8 @@ fn settle_ended_group(pending : Array[PendingLeftBehind], pgid : Int, group_aliv
 fn left_behind_delay(pending : Array[PendingLeftBehind], now : Int64) -> Int64 {
   let mut best = -1L
   for p in pending {
-    let target = if p.next_poll_ms < p.deadline_ms { p.next_poll_ms } else { p.deadline_ms }
+    let mut target = if p.next_poll_ms < p.deadline_ms { p.next_poll_ms } else { p.deadline_ms }
+    if p.max_deadline_ms < target { target = p.max_deadline_ms }
     let left = target - now
     let wait = if left < 0L { 0L } else { left }
     if best < 0L || wait < best { best = wait }
@@ -449,24 +569,60 @@ fn tick_left_behind_jobs(
   db : sql_db::Db,
   pending : Array[PendingLeftBehind],
   now : Int64,
-  group_alive : (Int) -> Bool,
-  signal_group : (Int, Int) -> Unit,
+  group_alive : (String, Int) -> Bool,
+  signal_group : (String, Int, Int) -> Unit,
+  hold_on_deadline : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
+  hold_on_dead : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
+  already_drained : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
+  owned_by_other : (String, Int) -> Bool = fn(_ : String, _ : Int) -> Bool { false },
 ) -> Unit {
   if pending.length() == 0 { return }
   let keep : Array[PendingLeftBehind] = []
   let finished : Array[Array[() -> Unit]] = []
+  let timed_out : Array[Array[(String) -> Unit]] = []
   for p in pending {
+    if now >= p.max_deadline_ms {
+      // Fail closed on handles (do not close or write stopped), but never hang waiting stop RPCs forever.
+      timed_out.push(p.on_err)
+      continue
+    }
     if now < p.next_poll_ms && now < p.deadline_ms {
       keep.push(p)
       continue
     }
-    if !group_alive(p.pgid) {
+    if already_drained(p.job_id, p.pgid) {
+      // Handle already confirmed the group drained; never probe or signal the bare PID again.
+      p.next_poll_ms = now + 100L
+      if now >= p.deadline_ms { p.deadline_ms = now + 5000L }
+      keep.push(p)
+      continue
+    }
+    if owned_by_other(p.job_id, p.pgid) {
+      // Another job now owns this reused pgid: finish our waiter without touching `processes` or signaling it.
+      finished.push(p.on_done)
+      continue
+    }
+    if !group_alive(p.job_id, p.pgid) {
+      if hold_on_dead(p.job_id, p.pgid) {
+        // timer: wait for `emit_job_exited` callback to finish before settling grace
+        p.next_poll_ms = now + 100L
+        if now >= p.deadline_ms { p.deadline_ms = now + 5000L }
+        keep.push(p)
+        continue
+      }
       let _ = station_store::forget_process(db, p.pgid)
       finished.push(p.on_done)
       continue
     }
     if now >= p.deadline_ms {
-      signal_group(p.pgid, station_sys::SIG_KILL)
+      signal_group(p.job_id, p.pgid, station_sys::SIG_KILL)
+      if hold_on_deadline(p.job_id, p.pgid) {
+        // timer: advance deadline and poll interval while handle/exited is still pending (prevents 0ms spin)
+        p.deadline_ms = now + 5000L
+        p.next_poll_ms = now + 100L
+        keep.push(p)
+        continue
+      }
       let _ = station_store::forget_process(db, p.pgid)
       finished.push(p.on_done)
       continue
@@ -479,6 +635,9 @@ fn tick_left_behind_jobs(
   for p in keep { pending.push(p) }
   for callbacks in finished {
     for cb in callbacks { cb() }
+  }
+  for errs in timed_out {
+    for eb in errs { eb("stop timed out waiting for process group") }
   }
 }
 
@@ -502,6 +661,7 @@ fn make_end_left_behind_port(
   proc_start_ms : (Int) -> Option[Int64],
   group_alive : (Int) -> Bool,
   signal_group : (Int, Int) -> Unit,
+  group_outlives_leader_for : Option[(String, Int) -> Bool] = None,
 ) -> (Int, String, Array[station_sessions_host::RunningJob], (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
   fn(
     pgid : Int,
@@ -509,6 +669,10 @@ fn make_end_left_behind_port(
     running : Array[station_sessions_host::RunningJob],
     reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
   ) -> Unit {
+    let outlives = match group_outlives_leader_for {
+      Some(f) => f(id, pgid)
+      None => group_outlives_leader
+    }
     let _ = start_end_left_behind_job(
       db,
       pending,
@@ -516,18 +680,27 @@ fn make_end_left_behind_port(
       id,
       running,
       now_fn(),
-      group_outlives_leader,
+      outlives,
       grace_ms,
       unfollow,
       proc_start_ms,
       group_alive,
       signal_group,
       fn() { reply(Ok(base_codec::json_null())) },
+      on_err=Some(fn(msg : String) -> Unit { reply(Err(rpc_err(msg))) }),
     )
   }
 }
 
 fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts {
+  self.jobs_ports_with()
+}
+
+fn Remoting::jobs_ports_with(self : Remoting, kill_group~ : Option[(Int, Int) -> Unit] = None) -> station_sessions_host::JobsHostPorts {
+  let do_kill = match kill_group {
+    Some(f) => f
+    None => fn(g : Int, sig : Int) { self.kill_job_group(g, sig) }
+  }
   station_sessions_host::JobsHostPorts::{
     store_call:fn(op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.jobs_store(op,args,reply) },
     append:fn(path : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
@@ -541,14 +714,17 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       5000L,
       fn(jid : String) { let _ = self.jobs.unfollow(jid) },
       station_sys::proc_start_time_ms,
-      fn(g : Int) -> Bool { alive(g, true) },
-      fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) },
+      fn(g : Int) -> Bool { self.job_group_alive(g) },
+      do_kill,
+      group_outlives_leader_for=Some(fn(jid : String, g : Int) -> Bool {
+        !(station_ops::detect_os() is station_ops::PlatformOs::Windows) || self.find_proc_child_for(jid, g).is_some()
+      }),
     ),
     follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_bool(alive(pgid,true) && self.jobs.get(id).is_some())))
+      reply(Ok(base_codec::json_bool(self.job_group_alive(pgid) && self.jobs.get(id).is_some())))
     },
     grace:fn(id : String, pgid : Option[Int], running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      start_stop_grace(self.left_behind,id,pgid.unwrap_or(0),running,(self.now_fn)(),5000L,fn(g : Int) -> Bool { alive(g,true) },fn() { reply(Ok(base_codec::json_null())) })
+      start_stop_grace(self.left_behind,id,pgid.unwrap_or(0),running,(self.now_fn)(),5000L,fn(g : Int) -> Bool { self.job_group_alive(g) },fn() { reply(Ok(base_codec::json_null())) },on_err=Some(fn(msg : String) -> Unit { reply(Err(rpc_err(msg))) }),still_settling=fn(jid : String, g : Int) -> Bool { self.pgid_still_settling(jid, g) })
     },
     input_idle:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_null())) },
     is_dir:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
@@ -573,18 +749,24 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
       let out : Array[base_codec::Json] = []
       for id in self.procs.keys() {
         let p = self.procs[id]
-        out.push(base_codec::json_obj([("id",base_codec::json_str(p.id)),("pgid",base_codec::json_int(p.pgid)),("label",base_codec::json_str(p.id)),("ours",base_codec::json_bool(alive(p.pgid,true)))]))
+        out.push(base_codec::json_obj([("id",base_codec::json_str(p.id)),("pgid",base_codec::json_int(p.pgid)),("label",base_codec::json_str(p.id)),("ours",base_codec::json_bool(self.job_group_alive(p.pgid)))]))
       }
       reply(Ok(base_codec::json_arr(out)))
     },
     signal:fn(pgid : Int, name : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      if pgid>0 { let _ = station_sys::proc_kill(pgid,signal_number(name),true) }
+      if pgid > 0 && !self.is_handle_ended_group(pgid) {
+        do_kill(pgid, signal_number(name))
+      }
       reply(Ok(base_codec::json_null()))
     },
     spawn_job:fn(id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.spawn_job(id,restarted,extra,reply) },
     tail:fn(path : String, lines : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_str(log_tail(path,lines)))) },
     on_log:fn(level : String, message : String, _ : base_codec::Json) -> Unit { if level!="info" { host_shim::write_stderr_line("jobs: "+message) } },
-    on_end_group:fn(pgid : Int) -> Unit { if pgid>0 { let _ = station_sys::proc_kill(pgid,station_sys::SIG_TERM,true) } },
+    on_end_group:fn(pgid : Int) -> Unit {
+      if pgid > 0 && !self.is_handle_ended_group(pgid) {
+        do_kill(pgid, station_sys::SIG_TERM)
+      }
+    },
   }
 }
 
@@ -757,25 +939,84 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let event = PROC_BASE+self.next_proc
   let base_fence = if is_remote_sandbox { None } else { self.jobs.ensure_fence() }
   let fence = job_fence_of(base_fence,self.jobs.asks,id,is_remote_sandbox)
-  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path,said_as=(self.jobs.said_as)(),windows=station_sys::os_name() == "win32"),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
-  match (self.jobs.backend.spawn_proc)(event,opts) {
+  let is_win = station_sys::os_name() == "win32"
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path,said_as=(self.jobs.said_as)(),windows=is_win),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  match self.jobs.backend.spawn_to_log(event,opts,if is_win { Some(j.log_path) } else { None }) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {
       let now = remote_now()
       let started = station_sys::proc_start_time_ms(child.pid).unwrap_or(now)
+      let prev_ran_at = j.ran_at
+      let prev_state = j.state
+      let next_ran_at = if restarted || j.ran_at is None { Some(started) } else { j.ran_at }
+      let next_started_at = if j.queued && !restarted { started } else { j.started_at }
+      let next_restarts = if restarted { j.restarts + 1 } else { j.restarts }
+      let persist_err : Option[String] = match station_store::update_job_state(
+        self.db,
+        j.id,
+        "running",
+        Some(child.pid.to_int64()),
+        None,
+        None,
+        next_ran_at,
+        Some(next_restarts.to_int64()),
+        Some(j.token),
+        process_started_at=Some(started),
+        queued=Some(0L),
+        started_at=Some(next_started_at),
+        check_ran_at=true,
+        expected_ran_at=prev_ran_at,
+        reject_stopped=true,
+      ) {
+        Ok(true) => None
+        Ok(false) => Some("job row missing, stopped, or generation mismatch")
+        Err(e) => Some(e.message)
+      }
+      match persist_err {
+        Some(err_msg) => {
+          let _ = child.kill(station_sys::SIG_KILL, true)
+          if station_sys::os_name() != "win32" || child.group_alive_status() == 0 {
+            let _ = child.close()
+          } else {
+            match self.ending_procs.get(child.pid) {
+              Some(prev) => {
+                self.ending_procs.remove(child.pid)
+                let _ = prev.child.close()
+              }
+              None => ()
+            }
+            self.ending_procs.set(child.pid, EndingTaskProc::{
+              id: id,
+              pgid: child.pid,
+              child: child,
+              code: None,
+              duration_ms: 0L,
+              deadline_ms: (self.now_fn)() + 5000L,
+              retries: 0,
+              warned: false,
+              emit_exit: false,
+            })
+          }
+          reply(Err(rpc_err("persist spawned job failed: " + err_msg)))
+          return
+        }
+        None => ()
+      }
       j.pgid = Some(child.pid)
       j.start_time_ms = Some(started)
-      if restarted || j.ran_at is None { j.ran_at = Some(started) }
+      j.ran_at = next_ran_at
       if j.queued && !restarted { self.jobs.set_started_at(j, started) }
       j.queued = false
       j.exit_code = None
       j.ended_at = None
-      if restarted { j.restarts += 1 }
+      j.restarts = next_restarts
       self.jobs.set_state(j, station_jobs::JobState::Running)
-      self.persist(j)
+      self.hooks.job_kept(j)
+      note_job_committed(self.jobs, id, prev_running=Some(prev_state is Running))
       if !restarted && j.session.starts_with("remote:") {
         let _ = station_store::note_remote_run(self.db, j.id, started, j.session)
       }
+      self.handle_ended_pgids.remove(child.pid)
       self.procs.set(event,TaskProc::{id:id,pgid:child.pid,child:child,ran_at:now})
       reply(Ok(base_codec::json_int(child.pid)))
     }

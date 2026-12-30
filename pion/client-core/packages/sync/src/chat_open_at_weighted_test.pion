@@ -303,9 +303,15 @@ test "an opening read on a handle not trusted reads its window again; one asked 
   // (what a projection held, its `entry` written since: not taken)
   let held = ChatOpenHeld::new()
   let p = ChatPage::new(true)
+  let entry_guard = store::DbGuard::new(["entry"])
+  ow_must(entry_guard.settle(o.core.db) is store::DbSettle::Reset, "entry guard settled")
   let w = match store::chat_window_at_weighted(o.core.md_store_for(CO_ST), 40, 100, 30, 50, 149) { sql::SqlResult::Ok(w) => w; _ => panic("read") }
+  match o.core.db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 40, 201, '{}')", params=[base_codec::json_str(CO_ST)]) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("expected Ok(1) inserting entry 201")
+  }
   p.first = Some(w.raw[0].0)
-  held.at_window.push((CO_ST, 40, o.core.db.table_generation("entry") - 1L, w))
+  held.at_window.push((CO_ST, 40, o.core.db, entry_guard, w))
   ow_must(o.core.page_at_window(p, CO_ST, 40, Some(held)).is_none() && held.at_window.length() == 0, "an older generation not taken")
   o.s.dispose()
   // (chat.window before any subscription: the page a page call opens is weighted at its rows)

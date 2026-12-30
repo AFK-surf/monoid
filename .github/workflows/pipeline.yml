@@ -122,6 +122,7 @@ jobs:
       station_host_sessions: ${{ steps.plan.outputs.station_host_sessions }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
+      - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
@@ -155,8 +156,9 @@ jobs:
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      # (commits, trees, origin/main without unretried promisor checkout; keep the old tag for the transition)
-      - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
+      # (commits, trees, origin/main without unretried promisor checkout; keep the old tag for the transition.
+      # Non-main uses --undone main unless release_smoke needs the full commit count for build_number.)
+      - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh --undone main; fi
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
       - id: plan
@@ -217,10 +219,26 @@ jobs:
           else
             echo "MAC_DESKTOP_BUILD=false" >> "$GITHUB_ENV"
           fi
-          build_number=$(git rev-list --count HEAD)
-          case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
-          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF" = refs/heads/main ] || grep -qx 'release_smoke=true' "$RUNNER_TEMP/plan"; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              bash scripts/git-history.sh main
+            fi
+            build_number=$(git rev-list --count HEAD)
+            case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
+            echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          fi
           echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
+      - name: Restore full-tree Git object-pack seed
+        id: full-pack-seed
+        if: github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && steps.plan.outputs.check_linux == 'false'
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-full-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-full-pack-seed-v1-
       - id: natives
         name: Inline lightweight guards and plan natives
         env:
@@ -272,6 +290,46 @@ jobs:
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Compute full-tree Git object-pack seed bucket key (main)
+        id: full-pack-seed-key
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          day="$(date -u +%Y%m%d)"
+          hour="$(date -u +%H)"
+          even_hour="$(printf '%02d' $(( (10#$hour / 2) * 2 )))"
+          echo "key=pion-full-pack-seed-v1-${day}-${even_hour}" >> "$GITHUB_OUTPUT"
+      - name: Check full-tree Git object-pack seed bucket (main)
+        id: full-pack-seed-check
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.full-pack-seed-key.outputs.key }}
+          lookup-only: true
+      - name: Build full-tree Git object-pack seed (main)
+        id: full-pack-seed-build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.full-pack-seed-check.outputs.cache-hit != 'true' }}
+        shell: bash
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          INPUT_TOKEN: ${{ github.token }}
+          PACK_SEED_KEY: ${{ steps.full-pack-seed-key.outputs.key }}
+        run: bash scripts/build-full-pack-seed.sh
+      - name: Save full-tree Git object-pack seed (main)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.full-pack-seed-check.outputs.cache-hit != 'true' && steps.full-pack-seed-build.outputs.ok == 'true' }}
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.full-pack-seed-key.outputs.key }}
 
   # What a failed or cut round of this same commit left is released by running its failed jobs again, its own artifacts
   # kept. That run waits for this one (the concurrency group), which cancels itself: it published nothing, and a success
@@ -1609,6 +1667,7 @@ jobs:
             /cloud/src/i18n.ts
             /cloud/src/install*.ts
             /cloud/src/release-names.ts
+            /cloud/test/install-windows.test.ts
             /package.json
             /pion/rules/js/
             /pion/station-host/tests/e2e/member-door.ts
@@ -1758,6 +1817,9 @@ jobs:
       - name: Agents' runners and jobs' command on Windows on ARM64
         if: needs.plan.outputs.station_win_arm64_tests == 'true'
         run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/job-cli.test.ts
+      - name: Installer real-binary WAL and zero-Node upgrade on Windows on ARM64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
+        run: STILLFAIL_TEST_PION_BIN="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")" STILLFAIL_TEST_PION_ARCH=arm64 node --test --test-name-pattern='TurnsRun reads active WAL|zero-Node Windows real-PE' cloud/test/install-windows.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
@@ -5166,6 +5228,8 @@ jobs:
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
           # Once still.fail's accounts moved into monoid's cloud (the variable CLOUD_MOVED on: workflows/move-cloud.yml),
           # its API forwards there (cloud/src/guests.ts).
           FORWARD_TO: ${{ vars.CLOUD_MOVED == 'on' && 'https://app.monoid.build' || '' }}
@@ -5708,6 +5772,8 @@ jobs:
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
         run: sh .github/deploy-enterprise.sh api
 
   monoid-static:

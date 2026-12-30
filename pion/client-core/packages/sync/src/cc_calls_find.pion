@@ -114,14 +114,84 @@ fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int,
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
+  let agy_agents = if words.length() > 0 || outline {
+    match store::get_chat_by_thread_any(self.db, st, th) {
+      sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "agents")
+        _ => []
+      }
+      _ => []
+    }
+  } else { [] }
+  let found = if words.length() == 0 {
+    found
+  } else {
+    match store::agy_entries_in_thread(self.db, st, th) {
+      sql::SqlResult::Ok(agy_rows) if agy_rows.length() > 0 => {
+        let seen : Map[Int, Bool] = Map::new()
+        for f in found { seen.set(f.0, true) }
+        let ufilter = unicode_terms_filter(words)
+        let mut added = false
+        for r in agy_rows {
+          if seen.contains(r.0) { continue }
+          match base_codec::json_parse(r.1) {
+            base_codec::JsonParseResult::Ok(raw) => {
+              let (expanded, pending) = self.resolve_agy_entry(st, agy_agents, raw)
+              if pending { continue }
+              let text = present::cj_string(expanded, "text").unwrap_or("")
+              if text.length() == 0 { continue }
+              let ok = match ufilter {
+                Some(f) => f(text)
+                None => {
+                  let mut all_ok = true
+                  for w in words {
+                    if find_count(text, [w]) <= 0 { all_ok = false; break }
+                  }
+                  all_ok
+                }
+              }
+              if ok {
+                let seq = match present::cj_num(expanded, "seq") {
+                  Some(s) if s >= 1.0 && s == s.floor() => s.to_int()
+                  _ => r.0
+                }
+                if !seen.contains(seq) {
+                  seen.set(seq, true)
+                  found.push((seq, text))
+                  added = true
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        if added {
+          for i in 1..<found.length() {
+            let cur = found[i]
+            let mut j = i
+            while j > 0 && found[j - 1].0 > cur.0 {
+              found[j] = found[j - 1]
+              j -= 1
+            }
+            found[j] = cur
+          }
+        }
+        found
+      }
+      _ => found
+    }
+  }
   let words_json : Array[base_codec::Json] = []
   for w in words {
     words_json.push(base_codec::json_str(w))
   }
   if outline {
     let agents = match self.page_chat_head(id, st, th, false) {
-      Some(v) => present::cj_arr(v, "agents")
-      None => []
+      Some(v) => {
+        let a = present::cj_arr(v, "agents")
+        if a.length() > 0 { a } else { agy_agents }
+      }
+      None => agy_agents
     }
     return protocol::CoreEvent::Ok(id, self.outline_found(agents, st, th, words, words_json, found, held, of, whole), None)
   }
@@ -180,7 +250,8 @@ fn ClientCore::outline_found(
   let offset = self.utc_offset_min
   for f in found {
     match messages.get(f.0) {
-      Some(raw) => if !present::is_letter(raw, keys) && !present::cj_true(raw, "fromBot") {
+      Some(raw0) => if !present::is_letter(raw0, keys) && !present::cj_true(raw0, "fromBot") {
+        let (raw, _) = self.resolve_agy_entry(st, agents, raw0)
         let m = present::page_shown(raw, agents, people, self.lang, self.cloud_origin)
         let at : Option[Int64] = match present::cj_num(m, "createdAt") {
           Some(t) => if t >= 0.0 && t == t.floor() && t <= 9007199254740991.0 { Some(t.to_int64()) } else { None }

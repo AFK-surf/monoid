@@ -30,7 +30,7 @@ fn home_workspace_from_disk(data : String) -> Result[Option[String], String] {
 }
 
 /// Prepares `told_notes` migration notes and writes `.stillfail-instructions.md` for non-isolated sessions
-/// WITHOUT advancing `sessions.told_notes` yet; fails closed on instruction generation or atomic write failure.
+/// WITHOUT advancing `sessions.told_notes` yet; fails closed on instruction generation.
 /// Callers must call `commit_turn_notes` ONLY AFTER actual turn/steer delivery succeeds.
 fn prepare_turn_notes_and_instructions(
   db : sql_db::Db,
@@ -59,9 +59,8 @@ fn prepare_turn_notes_and_instructions(
   // A continued terminal session with kept context and no extra instructions legitimately returns `Ok("")`:
   // leave any pre-existing `.stillfail-instructions.md` untouched on disk and still deliver the turn.
   if text == "" { return Ok(("", Some(next))) }
-  if !station_sys::write_file_atomic(full, text.to_bytes(), mode=420) {
-    return Err("failed to write " + full)
-  }
+  // (its directory gone, or the disk full: told as a later turn begins. This one goes on, or says in its chat why it cannot)
+  if !station_sys::write_file_atomic(full, text.to_bytes(), mode=420) { return Ok(("", None)) }
   Ok((station_drivers::untold(told, full, true), Some(next)))
 }
 

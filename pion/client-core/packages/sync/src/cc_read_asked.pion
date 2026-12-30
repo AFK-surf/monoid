@@ -7,6 +7,7 @@
 // unread as the station last took the read.
 
 import "base_codec"
+import "shell"
 import "sql"
 import "store"
 
@@ -97,11 +98,17 @@ fn ClientCore::show_read_asked_ids(
   n : Int,
   known_thread : Option[Option[store::ThreadRecord]] = None,
 ) -> sql::SqlResult[(Bool, Array[String])] {
+  let db_entry = self.db
   self.ensure_search_chat_observer()
   let observed = self.chat_gen_now()
   let cleared_now = [0]
-  let cleared_cols : Array[Option[store::ChatUnreadCleared]] = [None]
+  // Stores `(db0, pre, post, cleared)` so the post-tx check reuses `post.is_current_at(self.db, 0)` without allocating another guard.
+  let cleared_cols : Array[Option[(sql::Sql, store::DbGuard, store::DbGuard, store::ChatUnreadCleared)]] = [None]
+  let wrote_guard : Array[Option[(sql::Sql, store::DbGuard)]] = [None]
   let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
+    let db0 = b.db
+    let pre_read = store::DbGuard::new(["chat", "meta"], require_trusted=false)
+    let pre_read_ok = pre_read.settle(db0) != store::DbSettle::Unusable && pre_read.is_valid()
     let params = [base_codec::json_int(n), base_codec::json_str(st), base_codec::json_int(thread)]
     let cleared : Array[(String, Option[String])] = match b.all(store::sql_chat_rows_read_asked(), params=params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -131,10 +138,29 @@ fn ClientCore::show_read_asked_ids(
     if cleared.length() == 0 {
       return sql::SqlResult::Ok((found, []))
     }
-    let gen_before = b.db.table_generation("chat")
+    if !pre_read_ok {
+      // Pre-existing read-only/closed handle: never run a no-op write or report `Ok((true, ids))`.
+      return sql::SqlResult::Ok((false, []))
+    }
+    if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || b.db.is_read_only() || b.db.is_closed() || !pre_read.is_current(b.db) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked read set invalidated" })
+    }
+    wrote_guard[0] = Some((db0, pre_read))
     match b.run(store::sql_chat_set_unread(), params=params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => cleared_cols[0] = Some(store::ChatUnreadCleared::{ changed: n, legacy: 0, writes: 1L, gen_before, gen_after: b.db.table_generation("chat") })
+      sql::SqlResult::Ok(n) => {
+        if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked chat write invalidated" })
+        }
+        let post = store::DbGuard::new(["chat"], require_trusted=false)
+        if post.settle(b.db) != store::DbSettle::Unusable && post.is_valid() {
+          let gen_before = pre_read.gen_at(0)
+          let gen_after = post.gen_at(0)
+          if gen_before >= 0L && gen_after == gen_before + 1L {
+            cleared_cols[0] = Some((db0, pre_read, post, store::ChatUnreadCleared::{ changed: n, legacy: 0, writes: 1L, gen_before, gen_after }))
+          }
+        }
+      }
     }
     let cleared_ids : Array[String] = []
     for c in cleared {
@@ -146,19 +172,45 @@ fn ClientCore::show_read_asked_ids(
     cleared_now[0] = cleared.length()
     match read_asked_write(b, all) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((true, cleared_ids))
+      sql::SqlResult::Ok(_) => {
+        if !physical_equal(db0, b.db) || !physical_equal(db0, self.db) || !pre_read.same_epoch(b.db) || b.db.is_read_only() || b.db.is_closed() {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "read-asked meta write invalidated" })
+        }
+        sql::SqlResult::Ok((true, cleared_ids))
+      }
     }
   })
+  let saved_pre = wrote_guard[0]
+  wrote_guard[0] = None
+  let saved_cols = cleared_cols[0]
+  cleared_cols[0] = None
   match res {
     sql::SqlResult::Ok((true, cleared_ids)) => {
-      // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
-      match cleared_cols[0] {
-        Some(c) => self.opened_over_unread(st, c, observed, thread=Some(thread), ids=cleared_ids)
-        None => ()
+      if !physical_equal(db_entry, self.db) || self.db.is_closed() {
+        return sql::SqlResult::Ok((false, []))
       }
-      self.note_read_asked(st, thread, n)
       if cleared_now[0] > 0 {
+        let same_epoch = match saved_pre {
+          Some((db0, pre)) => physical_equal(db0, self.db) && pre.same_epoch(self.db)
+          None => false
+        }
+        if !same_epoch {
+          return sql::SqlResult::Ok((false, []))
+        }
+        // Only skip `opened_over_unread` when `post` is no longer current (e.g. an unrelated `chat` write moved its gen).
+        // Still call `note_read_asked` and `tell_rows_read` because `chat` and `meta` persisted on the same handle and epoch.
+        match saved_cols {
+          Some((db0, pre, post, c)) => {
+            if physical_equal(db0, self.db) && pre.same_epoch(self.db) && post.is_current_at(self.db, 0) {
+              self.opened_over_unread(st, c, observed, thread=Some(thread), ids=cleared_ids)
+            }
+          }
+          None => ()
+        }
+        self.note_read_asked(st, thread, n)
         self.tell_rows_read(st, thread, known_thread=known_thread)
+      } else {
+        self.note_read_asked(st, thread, n)
       }
     }
     _ => ()
@@ -268,12 +320,19 @@ pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : 
 fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Bool) -> Array[(String, Int)] {
   let undone : Array[(String, Int)] = []
   // (`chat` as the first row is put back, and how many statements wrote it)
+  let db_entry = self.db
+  if db_entry.is_read_only() || db_entry.is_closed() {
+    return []
+  }
   self.ensure_search_chat_observer()
   let observed = self.chat_gen_now()
-  let again = [-1L, 0L]
+  let again = [0L]
+  let pre_chat = store::DbGuard::new(["chat"], require_trusted=false)
+  let pre_db : Array[Option[sql::Sql]] = [None]
+  let pre_set = [false]
   let restored : Map[String, Map[String, Bool]] = Map::new()
   let undone_rows : Array[(String, String, Int)] = []
-  let burst = sql::Burst::new(self.db)
+  let burst = sql::Burst::new(db_entry)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let all = match read_asked_in(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -287,12 +346,24 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
       }
       let taken = read_taken_in(b, a.station, a.thread)
       for r in a.rows {
+        if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle invalidated" })
+        }
         let tone = match r.1 { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
-        if again[0] < 0L { again[0] = b.db.table_generation("chat") }
+        if !pre_set[0] {
+          pre_set[0] = true
+          pre_db[0] = Some(b.db)
+          if pre_chat.settle(b.db) == store::DbSettle::Unusable || !pre_chat.is_valid() {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle unusable" })
+          }
+        }
         match b.run(store::sql_chat_row_unread_again(), params=[tone, base_codec::json_str(a.station), base_codec::json_str(r.0), base_codec::json_int(taken)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
-            again[1] = again[1] + 1L
+            if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+              return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked chat write invalidated" })
+            }
+            again[0] = again[0] + 1L
             undone_rows.push((a.station, r.0, a.thread))
             let ids = restored.get(a.station).unwrap_or(Map::new())
             ids.set(r.0, true)
@@ -305,13 +376,44 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
     if rest.length() == all.length() {
       return sql::SqlResult::Ok(())
     }
-    read_asked_write(b, rest)
+    if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked meta write invalidated" })
+    }
+    match read_asked_write(b, rest) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() || (pre_set[0] && !pre_chat.same_epoch(b.db)) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked meta write invalidated" })
+        }
+        sql::SqlResult::Ok(())
+      }
+    }
   })
+  let captured_db = pre_db[0]
+  pre_db[0] = None
   match res {
     sql::SqlResult::Err(_) => []
     sql::SqlResult::Ok(_) => {
-      if again[1] > 0L {
-        self.opened_over_undo_unread(restored, undone_rows, again[0], opened_chat_gen(self.db), observed, again[1])
+      if !physical_equal(db_entry, self.db) {
+        return []
+      }
+      if again[0] > 0L {
+        let same_handle = match captured_db {
+          Some(db0) => physical_equal(db0, self.db)
+          None => false
+        }
+        if !same_handle || !pre_chat.is_valid() {
+          // Swapped handle or pre-existing read-only/closed no-op: skip cache, recovery, and event side effects.
+          return []
+        }
+        let post_chat = store::DbGuard::new(["chat"], require_trusted=false)
+        if pre_chat.same_epoch(self.db) && post_chat.settle(self.db) != store::DbSettle::Unusable && post_chat.is_valid() {
+          self.opened_over_undo_unread(restored, undone_rows, pre_chat.gen_at(0), post_chat.gen_at(0), observed, again[0])
+        } else {
+          // Same handle after rollback or unusable state: mark dirty without advancing any cache, and return empty.
+          self.opened_over_undo_unread(restored, undone_rows, -1L, -1L, observed, again[0])
+          return []
+        }
       }
       for u in undone {
         self.read_recovery.asked.remove(rr_thread_key(u.0, u.1))

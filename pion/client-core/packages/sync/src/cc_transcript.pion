@@ -1028,7 +1028,10 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
 fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false, anew : Option[Int64] = None) -> sql::SqlResult[Bool] {
   self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
-  let before = self.db.write_generation()
+  let write_db = self.db
+  let before = write_db.write_generation()
+  let pre_tr = store::DbGuard::new(["transcript"], require_trusted=false)
+  let pre_tr_ok = pre_tr.settle(write_db) != store::DbSettle::Unusable
   let before_tr = self.station_searches.transcript_table_gen.gen
   let said = [false]
   let fresh : Array[Int] = []
@@ -1036,8 +1039,8 @@ fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : S
   let deferred = if soon {
     Some((Some(self.rt.now() + TRANSCRIPT_FLUSH_MS.to_int64()), transcript_commit_timer(self.rt)))
   } else { None }
-  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut, soon=deferred, anew~) {
-    sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
+  match store::transcript_put(write_db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut, soon=deferred, anew~) {
+    sql::SqlResult::Ok(_) if !write_db.is_read_only() && !write_db.is_closed() && physical_equal(write_db, self.db) => {
       let moved = fresh.length() - (if cut.length() > 0 { cut[0] } else { 0 })
       if moved != 0 {
         self.transcripts.grown.set(tk(st, key), self.transcript_grown(st, key) + moved)
@@ -1048,7 +1051,9 @@ fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : S
       } else {
         let added : Array[Int] = []
         for item in items { added.push(item.0) }
-        self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
+        let after_g = store::DbGuard::new(["transcript"], require_trusted=false)
+        let ok_g = pre_tr_ok && after_g.settle(write_db) != store::DbSettle::Unusable
+        self.log_indices.committed(write_db, self.db, cached, before, write_db.write_generation(), added, cut_after, tbl_before=if ok_g { pre_tr.gen_at(0) } else { -1L }, tbl_after=if ok_g { after_g.gen_at(0) } else { -1L })
       }
       let past = if anew.is_some() { Some(-1) } else { cut_after }
       let after_tr = self.station_searches.transcript_table_gen.gen
@@ -1172,6 +1177,23 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
   }
 }
 
+/// Clean up per-window state and trim any expanded retained timeline once the last reader leaves.
+fn ClientCore::transcript_unwatched_cleanup(self : ClientCore, st : String, key : String) -> Unit {
+  if self.transcript_watched(st, key) { return }
+  let tkey = tk(st, key)
+  self.transcripts.firsts.remove(tkey)
+  self.transcripts.olders.remove(tkey)
+  let tr_gen = self.station_searches.transcript_table_gen.gen
+  match self.transcripts.timelines.get(tkey) {
+    Some(cached) if cached.db_id != self.db.id || cached.tr_gen != tr_gen => self.transcripts.timelines.remove(tkey)
+    Some(cached) if cached.end - cached.from > TRANSCRIPT_PAGE => {
+      self.transcripts.timelines.set(tkey, slice_live_timeline(cached, cached.end - TRANSCRIPT_PAGE, cached.used))
+    }
+    _ => ()
+  }
+  self.clear_anew_for(st, key, Ok(0))
+}
+
 /// A topic no longer shown: the streams ask for the live events of the sessions still shown; its first item shown and
 /// its page before let go of (`topics.ts` `stop`).
 fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
@@ -1190,13 +1212,7 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
     if st.length() > 0 {
       self.transcript_room_opened(st, key, false)
     }
-    if !self.transcript_watched(st, key) {
-      let tkey = tk(st, key)
-      self.transcripts.firsts.remove(tkey)
-      self.transcripts.olders.remove(tkey)
-      self.transcripts.timelines.remove(tkey)
-      self.clear_anew_for(st, key, Ok(0))
-    }
+    self.transcript_unwatched_cleanup(st, key)
     self.transcript_wants_again(st)
   }
 }
@@ -1404,11 +1420,10 @@ fn ClientCore::transcript_older_step(self : ClientCore, st : String, key : Strin
     go_on()
     return
   }
-  let revision = self.transcript_revision(st, key)
   self.transcript_read_k(st, key, TRead::Before(before), true, fn(r : Result[Int, protocol::CoreError]) -> Unit {
     match r {
-      // (what is shown begins elsewhere now, another writing of its record in its place: gone back from there next)
-      Ok(_) if revision != self.transcript_revision(st, key) && self.transcripts.firsts.get(tkey) != Some(before) => done(Ok(true))
+      // Stop if the window moved, was rewritten, or was hidden while this older read was in flight.
+      Ok(_) if self.transcripts.firsts.get(tkey) != Some(before) => done(Ok(true))
       Ok(_) =>
       if store::transcript_count(self.db, st, key, before - 1, before - 1) == 1 {
         go_on()

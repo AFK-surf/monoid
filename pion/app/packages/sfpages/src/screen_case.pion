@@ -455,12 +455,32 @@ fn case_room(r : SRect, screen : SRect, front : Bool) -> SRect {
 }
 
 ///|
+/// Releases a single held simulator case button by name, if one is currently held.
+fn case_button_release(u : ScreenUi, name : String) -> Unit {
+  match collections::ordered_map_get_mapkey(u.logs.buttons_release, name) {
+    Some(item) => (item.1)()
+    Option::None => ()
+  }
+}
+
+///|
+/// Releases all currently held simulator case buttons.
+fn case_buttons_let_go(u : ScreenUi) -> Unit {
+  let cbs = collections::ordered_map_values_iter(u.logs.buttons_release).collect()
+  for item in cbs {
+    (item.1)()
+  }
+  u.logs.buttons_release.clear()
+}
+
+///|
 /// A button pressed in `p` at `room` (where it is as its node `n` is drawn): told as it goes down and as it comes up, as
 /// long as it is held here (a power button held is Siri, then the slider, as on the device); the hand's press on it down
 /// as it goes down, up as it is let go or called off; pressed with no hand on it (a key's, a screen reader's Activate)
 /// down and up at once. Its picture pressed while held (`down`).
 fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room : (view::View) -> SRect, usage : (Int, Int), word : String, held : collections::OrderedMap[String, Bool], down : Option[signals::Signal[Bool]]) -> Unit {
   let s = pg.s
+  let u = pg.u
   let tell = fn(on : Bool) {
     s.input(s.src, codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("t", codec::Json::String("button")), ("page", codec::Json::Number(usage.0.to_double(), Option::None)), ("usage", codec::Json::Number(usage.1.to_double(), Option::None)), ("down", (if on { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) })))
   }
@@ -470,23 +490,32 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
       Option::None => ()
     }
   }
-  let k = sf::action_box_node(p, fn() { word }, fn(_) {
-    match collections::ordered_map_get_mapkey(held, b.name) {
-      // (no hand's press on it: a key's, a screen reader's Activate) down and up at once
-      // (no hand's press on it: a key's, a screen reader's Activate) down and up at once
-      Option::None => {
-        tell(true)
+  let pressed_here = signals::ref_new(false)
+  let hold_tok = signals::ref_new(0)
+  let release_here = fn() {
+    guard pressed_here.v else { return }
+    pressed_here.v = false
+    shown(false)
+    match collections::ordered_map_get_mapkey(u.logs.buttons_release, b.name) {
+      Some((tok, _)) if tok == hold_tok.v => {
+        held.remove(b.name)
+        u.logs.buttons_release.remove(b.name)
         tell(false)
       }
-      // (let go, its up not told yet: told as its press ends)
-      // (let go, its up not told yet: told as its press ends)
-      Some(true) => {
-        shown(false)
-        tell(false)
-      }
-      Some(false) => ()
+      _ => ()
     }
-    held.remove(b.name)
+  }
+  let k = sf::action_box_node(p, fn() { word }, fn(v) {
+    if v.tree.press_by_now() == Some(view::MenuBy::Pointer) && v.tree.acted_on_now() == Some(v.id()) {
+      release_here()
+      return
+    }
+    if pressed_here.v {
+      return
+    }
+    case_button_release(u, b.name)
+    tell(true)
+    tell(false)
   }, fn(n) {
     n
     .over(.Is(true), loc="src/sfpages/screen_case.pion@stillfail")
@@ -497,15 +526,25 @@ fn case_button_press_node(p : view::View, pg : ScreenPage, b : CaseButton, room 
     .width(.By(fn() { Some(room(n).w) }), loc="src/sfpages/screen_case.pion@stillfail")
     .height(.By(fn() { Some(room(n).h) }), loc="src/sfpages/screen_case.pion@stillfail")
     |> ignore
+    n.owns(fn() {
+      shown(false)
+      release_here()
+    })
+    |> ignore
     // the hand's press on it: down as it goes down, up as it is let go (the press it ends comes next) or called off
     n.reacts(fn() { n.pressed() }, fn(on) {
       shown(on)
       if on {
+        guard n.tree.holder() == Some(n.id()) else { return }
+        case_button_release(u, b.name)
+        u.logs.button_tok += 1
+        hold_tok.v = u.logs.button_tok
+        pressed_here.v = true
         held.set(b.name, true)
+        u.logs.buttons_release.set(b.name, (hold_tok.v, release_here))
         tell(true)
-      } else if collections::ordered_map_get_mapkey(held, b.name) == Some(true) {
-        held.set(b.name, false)
-        tell(false)
+      } else if pressed_here.v {
+        release_here()
       }
     }, at_start=false)
   }, loc="src/sfpages/screen_case.pion@stillfail")

@@ -1,6 +1,9 @@
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Miniflare, convertV4MiniflareOptions, Response as MFResponse, Log, LogLevel } from "miniflare";
 import { exportJWK, exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jose";
+import { createHash } from "node:crypto";
 import { ulid } from "ulid";
+import { encodeBase64Url, decodeBase64UrlStrict } from "../../shared/pq-sig.ts";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import type { MailMessage } from "../src/mail.ts";
 import { readFileSync } from "node:fs";
@@ -57,6 +60,23 @@ let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
 let appleTeamKeys: ReturnType<typeof generateKeyPair> | undefined;
 let grantKeys: ReturnType<typeof generateKeyPair> | undefined;
 let telemetryPem: Promise<string> | undefined;
+const afkKeyPairs = new Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }>();
+function afkKeyPair(kid: string): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  let kp = afkKeyPairs.get(kid);
+  if (!kp) {
+    const seed = new Uint8Array(createHash("sha256").update(`afk-test:${kid}`).digest());
+    kp = ml_dsa87.keygen(seed);
+    afkKeyPairs.set(kid, kp);
+  }
+  return kp;
+}
+function signAfkIdToken(header: Record<string, unknown>, payload: Record<string, unknown>, secretKey: Uint8Array): string {
+  const enc = new TextEncoder();
+  const hB64 = encodeBase64Url(enc.encode(JSON.stringify(header)));
+  const pB64 = encodeBase64Url(enc.encode(JSON.stringify(payload)));
+  const sig = ml_dsa87.sign(enc.encode(`${hB64}.${pB64}`), secretKey);
+  return `${hB64}.${pB64}.${encodeBase64Url(sig)}`;
+}
 
 const DEFAULT_ORIGIN = "https://relay.example";
 const DEFAULT_ADMIN_ORIGIN = "https://admin.relay.example";
@@ -71,7 +91,7 @@ const RESETTABLE_API_BINDINGS = [
   "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
   "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
-  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "ADMIN_EMAIL",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "TEST_SSO_ENABLED", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
   "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
   "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
   "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
@@ -181,6 +201,7 @@ function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): M
 export async function harness(
   options: {
     openCore?: boolean;
+    ssoEnabled?: boolean;
     relay?: string;
     origin?: string;
     persist?: string;
@@ -192,7 +213,9 @@ export async function harness(
     afk?: boolean;
     /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
     afkName?: string;
-    afkDiscovery?: () => number | "wrong-issuer";
+    afkDiscovery?: () => number | "wrong-issuer" | "wrong-alg";
+    /** Optional override returning the JWKS keys array for the mock AFK issuer. */
+    afkJwks?: (defaultKeys: Record<string, unknown>[]) => Record<string, unknown>[];
     appleRevokeFail?: boolean;
     /** L4ES_VOLUME_WAIT_MS: how long a serverless station's delete waits for L4ES to end its sandbox (env.ts). */
     l4esVolumeWaitMs?: number;
@@ -279,6 +302,10 @@ export async function harness(
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
     push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
+    /** Optional direct Stripe mock at `https://stripe.example.test`. */
+    stripe?: boolean | { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> };
+    /** Optional shared token for `POST /v1/internal/afk/can-delete`. */
+    afkCanDeleteToken?: string;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
@@ -304,7 +331,16 @@ export async function harness(
     use: "sig",
   };
   /** What the provider gave for each code: `claims` more of its ID token's (the OpenID provider's). */
-  const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown> }>();
+  const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown>; kid?: string; header?: Record<string, unknown> }>();
+  let afkActiveKid = "afk-1";
+  let afkPublishedKids = [afkActiveKid];
+  let afkKeysFetched = 0;
+  let afkClockOffsetSec = 0;
+  let afkJwksStatus = 200;
+  let afkJwksGate: Promise<void> | null = null;
+  let afkOnJwksFetch: ((count: number) => void) | null = null;
+  let afkOnTokenFetch: (() => void) | null = null;
+  const afkNow = () => now() + afkClockOffsetSec;
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
   const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
@@ -330,6 +366,7 @@ export async function harness(
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
   const { d: _d, ...grantPublicFields } = grantJwk as JsonWebKey & { kid: string };
   const grantPublicJwk = options.grantJwk ? { ...grantPublicFields, kid: "test-grant" } : { ...(await exportJWK(grantPair!.publicKey)), kid: "test-grant" };
+  const stripeMock = options.stripe ? createStripeMock(options.stripe === true ? {} : options.stripe, now) : null;
   const scripts = await workerScripts(options.clock === "real" ? null : NOW_MS);
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
@@ -338,6 +375,7 @@ export async function harness(
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const apiBindings: Record<string, unknown> = {
         ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
+        ...(options.ssoEnabled ? { TEST_SSO_ENABLED: "1" } : {}),
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
@@ -354,6 +392,8 @@ export async function harness(
         ...(options.allowMoved ? { ALLOW_MOVED_FOR_TESTS: "1" } : {}),
         ADMIN_TOKEN: adminToken,
         FEEDBACK_TOKEN: feedbackToken,
+        ...(stripeMock ? { STRIPE_CONFIG: JSON.stringify(stripeMock.config) } : {}),
+        ...(options.afkCanDeleteToken !== undefined ? { AFK_CAN_DELETE_TOKEN: options.afkCanDeleteToken } : {}),
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
         ...(options.access === true
           ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" }
@@ -397,6 +437,9 @@ export async function harness(
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
         }
+        if (stripeMock && url.origin === STRIPE_MOCK_ORIGIN) {
+          return stripeMock.handle(request as unknown as Request) as any;
+        }
         if (options.hubIdentity && url.pathname === "/.well-known/monoid-hub-identity") {
           const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
@@ -417,18 +460,69 @@ export async function harness(
           if (url.pathname === "/.well-known/openid-configuration") {
             const status = options.afkDiscovery?.() ?? 200;
             const issuer = status === "wrong-issuer" ? "https://other.example.test" : url.origin;
-            return MFResponse.json({ issuer, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status: typeof status === "number" ? status : 200 });
+            const algs = status === "wrong-alg" ? ["RS256"] : ["ML-DSA-87"];
+            return MFResponse.json({
+              issuer,
+              authorization_endpoint: url.origin + "/authorize",
+              token_endpoint: url.origin + "/token",
+              jwks_uri: url.origin + "/keys",
+              id_token_signing_alg_values_supported: algs,
+            }, { status: typeof status === "number" ? status : 200 });
           }
-          if (url.pathname === "/keys") return MFResponse.json({ keys: [publicJwk] });
+          if (url.pathname === "/keys") {
+            afkKeysFetched++;
+            afkOnJwksFetch?.(afkKeysFetched);
+            if (afkJwksGate) await afkJwksGate;
+            if (afkJwksStatus !== 200) return new MFResponse(null, { status: afkJwksStatus });
+            const defaults: Record<string, unknown>[] = afkPublishedKids.map((kid) => ({
+              kty: "AKP",
+              alg: "ML-DSA-87",
+              use: "sig",
+              kid,
+              pub: encodeBase64Url(afkKeyPair(kid).publicKey),
+            }));
+            return MFResponse.json({ keys: options.afkJwks ? options.afkJwks(defaults) : defaults });
+          }
           if (url.pathname === "/token") {
             const body = new URLSearchParams(await request.text());
             const code = codes.get(body.get("code") ?? "");
             codes.delete(body.get("code") ?? "");
             if (!code || body.get("client_secret") !== "afk-secret" || body.get("client_id") !== "afk-client" || await digest(body.get("code_verifier") ?? "") !== code.challenge ||
                 ![origin, ...(options.guests ?? []).map(g => (g as { origin: string }).origin)].some(o => body.get("redirect_uri") === o + "/v1/auth/afk/callback")) return new MFResponse(null, { status: 401 });
-            const claims = { iss: url.origin, aud: "afk-client", iat: now(), exp: now() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
-            const token = new SignJWT(claims).setProtectedHeader({ kid: "test-google", alg: code.invalid === "algorithm" ? "HS256" : "RS256", typ: code.invalid === "typ" ? "service+jwt" : "JWT" });
-            return MFResponse.json({ id_token: await token.sign(code.invalid === "algorithm" ? new Uint8Array(32) : privateKey) });
+            afkOnTokenFetch?.();
+            const claims: Record<string, unknown> = { iss: url.origin, aud: "afk-client", iat: afkNow(), exp: afkNow() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
+            if (code.invalid === "algorithm" || code.invalid === "rs256") {
+              const alg = code.invalid === "algorithm" ? "HS256" : "RS256";
+              const key = code.invalid === "algorithm" ? new Uint8Array(32) : privateKey;
+              const token = await new SignJWT(claims).setProtectedHeader({ kid: code.kid ?? "test-google", alg, typ: "JWT", ...code.header }).sign(key);
+              return MFResponse.json({ id_token: token });
+            }
+            const kid = code.kid ?? (code.invalid === "unknown-kid" ? "afk-unknown" : afkActiveKid);
+            const kp = afkKeyPair(kid);
+            const header: Record<string, unknown> = {
+              alg: code.invalid === "none" ? "none" : "ML-DSA-87",
+              typ: code.invalid === "typ" ? "service+jwt" : "JWT",
+              kid,
+              ...(code.invalid === "crit" ? { crit: ["exp"] } : {}),
+              ...(code.invalid === "jwk" ? { jwk: { kty: "AKP", alg: "ML-DSA-87", pub: encodeBase64Url(kp.publicKey) } } : {}),
+              ...code.header,
+            };
+            let idToken = signAfkIdToken(header, claims, kp.secretKey);
+            if (code.invalid === "tamper-sig") {
+              const [h, p, s] = idToken.split(".") as [string, string, string];
+              const sig = decodeBase64UrlStrict(s)!;
+              sig[0] = (sig[0]! ^ 0xff) & 0xff;
+              idToken = `${h}.${p}.${encodeBase64Url(sig)}`;
+            } else if (code.invalid === "short-sig") {
+              const [h, p, s] = idToken.split(".") as [string, string, string];
+              const sig = decodeBase64UrlStrict(s)!;
+              idToken = `${h}.${p}.${encodeBase64Url(sig.subarray(0, sig.length - 1))}`;
+            } else if (code.invalid === "tamper-payload") {
+              const [h, , s] = idToken.split(".") as [string, string, string];
+              const forged = encodeBase64Url(new TextEncoder().encode(JSON.stringify({ ...claims, email: "evil@example.test" })));
+              idToken = `${h}.${forged}.${s}`;
+            }
+            return MFResponse.json({ id_token: idToken });
           }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
@@ -877,9 +971,35 @@ export async function harness(
     feedbackToken,
     signingKey,
     codes,
+    afk: {
+      rotate(kid: string, keepOld = false) {
+        afkActiveKid = kid;
+        afkPublishedKids = keepOld ? [...new Set([...afkPublishedKids, kid])] : [kid];
+      },
+      setJwksStatus(status: number) {
+        afkJwksStatus = status;
+      },
+      setJwksGate(gate: Promise<void> | null, onFetch?: (count: number) => void) {
+        afkJwksGate = gate;
+        afkOnJwksFetch = onFetch ?? null;
+      },
+      setOnTokenFetch(onFetch: (() => void) | null) {
+        afkOnTokenFetch = onFetch;
+      },
+      now: afkNow,
+      async advance(seconds: number) {
+        afkClockOffsetSec += seconds;
+        const res = await fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+        if (!res.ok) throw new Error(`advance failed: ${res.status}`);
+        await res.body?.cancel();
+      },
+      keysFetched: () => afkKeysFetched,
+      rsaPublicJwk: () => publicJwk,
+    },
     signInProof: async (sub: string) => (await object("DIRECTORY", "primary")).signInProof(sub),
     appleCodes,
     appleRevoked,
+    stripe: stripeMock,
     mails,
     fetch,
     setMoving,
@@ -933,4 +1053,264 @@ function standInAssets(request: Request): Response {
   const body = STAND_IN_FILES[path];
   const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
+}
+
+const STRIPE_MOCK_ORIGIN = "https://stripe.example.test";
+
+type StripeMockSub = {
+  id: string;
+  customer: string;
+  status: string;
+  price_id: string;
+  current_period_end: number | null;
+  cancel_at: number | null;
+  cancel_at_period_end: boolean;
+  ended_at: number | null;
+  metadata: Record<string, string>;
+};
+
+type StripeMockSession = {
+  id: string;
+  url: string;
+  customer: string;
+  subscription: string | null;
+  client_reference_id: string | null;
+  price_id: string;
+  success_url: string;
+  cancel_url: string;
+  status: "open" | "complete" | "expired";
+  expires_at: number;
+};
+
+type StripeEnvStore = {
+  secret_key: string;
+  webhook_secret: string;
+  prices: { pro_monthly: string; pro_yearly: string; team_monthly: string; team_yearly: string };
+  customers: Map<string, { id: string; email: string; name: string; metadata: Record<string, string> }>;
+  sessions: Map<string, StripeMockSession>;
+  subscriptions: Map<string, StripeMockSub>;
+  nextSeq: number;
+};
+
+function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> }, now: () => number) {
+  const enabledEnvs = opts.envs ?? ["live", "test"];
+  const defaultEnv = opts.defaultEnv ?? (enabledEnvs.includes("live") ? "live" : "test");
+  const stores = new Map<"live" | "test", StripeEnvStore>();
+  const configEnvs: Record<string, unknown> = {};
+  const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null; idempotencyKey: string | null }[] = [];
+  let failAll = false;
+  let interceptor: ((env: "live" | "test", method: string, path: string, request: Request) => Promise<Response | null> | Response | null) | null = null;
+
+  for (const env of enabledEnvs) {
+    const store: StripeEnvStore = {
+      secret_key: opts.secretKeys?.[env] ?? (env === "live" ? "sk_live_testkey123" : "sk_test_testkey123"),
+      webhook_secret: env === "live" ? "whsec_live_secret123" : "whsec_test_secret123",
+      prices: {
+        pro_monthly: `price_${env}_pro_month`,
+        pro_yearly: `price_${env}_pro_year`,
+        team_monthly: `price_${env}_team_month`,
+        team_yearly: `price_${env}_team_year`,
+      },
+      customers: new Map(),
+      sessions: new Map(),
+      subscriptions: new Map(),
+      nextSeq: 1,
+    };
+    stores.set(env, store);
+    configEnvs[env] = {
+      secret_key: store.secret_key,
+      webhook_secret: store.webhook_secret,
+      prices: store.prices,
+      api_url: STRIPE_MOCK_ORIGIN,
+    };
+  }
+
+  const subToJson = (sub: StripeMockSub) => ({
+    id: sub.id,
+    object: "subscription",
+    customer: sub.customer,
+    status: sub.status,
+    cancel_at: sub.cancel_at,
+    cancel_at_period_end: sub.cancel_at_period_end,
+    ended_at: sub.ended_at,
+    metadata: sub.metadata,
+    items: {
+      data: [
+        {
+          price: { id: sub.price_id },
+          current_period_end: sub.current_period_end,
+        },
+      ],
+    },
+  });
+
+  const signWebhook = async (
+    env: "live" | "test",
+    payload: string | Uint8Array,
+    timestampSec = now(),
+    extraV1: string[] = [],
+  ) => {
+    const store = stores.get(env);
+    if (!store) throw new Error(`stripe mock env not enabled: ${env}`);
+    const enc = new TextEncoder();
+    const prefix = enc.encode(`${timestampSec}.`);
+    const bodyBytes = typeof payload === "string" ? enc.encode(payload) : payload;
+    const message = new Uint8Array(prefix.byteLength + bodyBytes.byteLength);
+    message.set(prefix, 0);
+    message.set(bodyBytes, prefix.byteLength);
+    const key = await crypto.subtle.importKey("raw", enc.encode(store.webhook_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
+    const hex = [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return [`t=${timestampSec}`, ...extraV1.map((s) => `v1=${s}`), `v1=${hex}`].join(",");
+  };
+
+  const handle = async (request: Request): Promise<Response> => {
+    const auth = request.headers.get("authorization") ?? "";
+    const match = [...stores.entries()].find(([, s]) => auth === `Bearer ${s.secret_key}`);
+    if (!match) return MFResponse.json({ error: { message: "unauthorized" } }, { status: 401 }) as unknown as Response;
+    const [env, store] = match;
+    const url = new URL(request.url);
+    requests.push({
+      env,
+      method: request.method,
+      path: url.pathname,
+      stripeVersion: request.headers.get("stripe-version"),
+      idempotencyKey: request.headers.get("idempotency-key"),
+    });
+    if (failAll) return MFResponse.json({ error: { message: "stripe_down" } }, { status: 500 }) as unknown as Response;
+    if (interceptor) {
+      const custom = await interceptor(env, request.method, url.pathname, request);
+      if (custom) return custom;
+    }
+
+    if (request.method === "POST" && url.pathname === "/v1/customers") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cus_${env}_${store.nextSeq++}`;
+      const customer = { id, email: form.get("email") ?? "", name: form.get("name") ?? "", metadata: { monoid_sub: form.get("metadata[monoid_sub]") ?? "" } };
+      store.customers.set(id, customer);
+      return MFResponse.json(customer) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/checkout/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cs_${env}_${store.nextSeq++}`;
+      const customer = form.get("customer") ?? "";
+      const price_id = form.get("line_items[0][price]") ?? "";
+      const session: StripeMockSession = {
+        id,
+        url: `https://checkout.stripe.example/pay/${id}`,
+        customer,
+        subscription: null,
+        client_reference_id: form.get("client_reference_id"),
+        price_id,
+        success_url: form.get("success_url") ?? "",
+        cancel_url: form.get("cancel_url") ?? "",
+        status: "open",
+        expires_at: now() + 86400,
+      };
+      store.sessions.set(id, session);
+      return MFResponse.json({
+        id: session.id,
+        url: session.url,
+        customer: session.customer,
+        subscription: session.subscription,
+        client_reference_id: session.client_reference_id,
+        status: session.status,
+        expires_at: session.expires_at,
+      }) as unknown as Response;
+    }
+    const csExpireMatch = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname);
+    if (request.method === "POST" && csExpireMatch) {
+      const session = store.sessions.get(decodeURIComponent(csExpireMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      if (session.status !== "open") {
+        return MFResponse.json({ error: { message: `cannot expire session in status ${session.status}` } }, { status: 400 }) as unknown as Response;
+      }
+      session.status = "expired";
+      if (session.subscription) {
+        const sub = store.subscriptions.get(session.subscription);
+        if (sub && sub.status === "incomplete") sub.status = "incomplete_expired";
+      }
+      return MFResponse.json(session) as unknown as Response;
+    }
+    const csMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && csMatch) {
+      const session = store.sessions.get(decodeURIComponent(csMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(session) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/billing_portal/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `bps_${env}_${store.nextSeq++}`;
+      return MFResponse.json({ id, url: `https://billing.stripe.example/portal/${id}?return=${encodeURIComponent(form.get("return_url") ?? "")}` }) as unknown as Response;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/subscriptions") {
+      const customer = url.searchParams.get("customer") ?? "";
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? "20") || 20));
+      const startingAfter = url.searchParams.get("starting_after");
+      const all = [...store.subscriptions.values()].filter((s) => s.customer === customer);
+      let startIdx = 0;
+      if (startingAfter) {
+        const idx = all.findIndex((s) => s.id === startingAfter);
+        if (idx >= 0) startIdx = idx + 1;
+      }
+      const slice = all.slice(startIdx, startIdx + limit);
+      const has_more = startIdx + limit < all.length;
+      return MFResponse.json({ object: "list", data: slice.map(subToJson), has_more }) as unknown as Response;
+    }
+    const subMatch = /^\/v1\/subscriptions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    if (request.method === "DELETE" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { code: "resource_missing", message: "not_found" } }, { status: 404 }) as unknown as Response;
+      sub.status = "canceled";
+      sub.cancel_at_period_end = false;
+      sub.ended_at = sub.ended_at ?? now();
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+  };
+
+  return {
+    config: { default_env: defaultEnv, envs: configEnvs },
+    stores,
+    requests,
+    handle,
+    signWebhook,
+    completeCheckout(env: "live" | "test", sessionId: string, subOverrides: Partial<StripeMockSub> = {}) {
+      const store = stores.get(env)!;
+      const session = store.sessions.get(sessionId)!;
+      const id = subOverrides.id ?? `sub_${env}_${store.nextSeq++}`;
+      const sub: StripeMockSub = {
+        id,
+        customer: session.customer,
+        status: subOverrides.status ?? "active",
+        price_id: subOverrides.price_id ?? session.price_id,
+        current_period_end: subOverrides.current_period_end ?? now() + 30 * 86400,
+        cancel_at: subOverrides.cancel_at ?? null,
+        cancel_at_period_end: subOverrides.cancel_at_period_end ?? false,
+        ended_at: subOverrides.ended_at ?? null,
+        metadata: subOverrides.metadata ?? (session.client_reference_id ? { monoid_sub: session.client_reference_id } : {}),
+      };
+      store.subscriptions.set(id, sub);
+      session.subscription = id;
+      session.status = "complete";
+      return sub;
+    },
+    setSubscription(env: "live" | "test", sub: StripeMockSub) {
+      stores.get(env)!.subscriptions.set(sub.id, sub);
+    },
+    setFail(next: boolean) {
+      failAll = next;
+    },
+    setInterceptor(next: typeof interceptor) {
+      interceptor = next;
+    },
+    jsonResponse(body: unknown, status = 200) {
+      return MFResponse.json(body, { status }) as unknown as Response;
+    },
+  };
 }

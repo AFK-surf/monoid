@@ -9,9 +9,7 @@ import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 
-// MCP calls of the agents' door that block (an answer another actor gives later, a station looked up, a grant's
-// command) are done here, off the sessions actor, by a fixed set of threads. Past what a pool holds a call is
-// refused at once, never queued without end and never a thread of its own.
+// Blocking agent MCP calls run on fixed worker threads off the sessions actor; excess calls are refused immediately.
 
 // workspace_limit, skill_read: the station named looked up first.
 struct StationTool {
@@ -287,6 +285,8 @@ enum Job {
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
   JobLogRead(String,Int,String,host_http::Pending)
+  LeftJobsAsk(LeftJobsAsk)
+  HandoffMovePrecheck(HandoffMovePrecheckJob)
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
@@ -325,8 +325,7 @@ struct MemberDrive {
 }
 
 fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelToken) -> Unit {
-  let who = self.ask.viewer
-  let lang = station_ops::core_lang_of(self.ask.headers)
+  let (who, lang) = (self.ask.viewer, station_ops::core_lang_of(self.ask.headers))
   let member = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
   // (a device follows a folder it shows where this station watches them: `watch` in GET /drive, drive.ts)
   let viewer = host_connects::DriveViewer::{ ..member, watch: self.watches.is_some() }
@@ -353,8 +352,7 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
     if !write_begun(self.box,receipt) { self.ask.answer(503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
-  let data = self.data
-  let box = self.box
+  let (data, box) = (self.data, self.box)
   host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
   let h = match ch.try_recv() {
     Ok(Some(h)) => h
@@ -390,6 +388,8 @@ struct ConnectApiJob {
   remote_station : String
   data : String
   session : String
+  // The turn under way, and the number of the call in it (turn_order.pion).
+  call : (String, Int64)
   workspace_dir : String
   connect_id : String
   want_ws : String
@@ -452,6 +452,8 @@ struct ConnectPostJob {
   args_str : String
   signin : Option[(String,String)]
   runtime_settle : Option[(String,String)]
+  // The number of its agent's call in the turn (turn_order.pion). 0: the station says it itself.
+  asked : Int64
   rid : String
   done : host_http::Pending
 }
@@ -536,9 +538,7 @@ fn WaitPool::idle_ms(self : WaitPool) -> Int64 {
   self.lazy.with_lock(fn(st) { st.idle_exit_ms })
 }
 
-// Arms capacity-release wakeup after deferring work, then re-checks `has_room()`: if a worker freed a slot in the
-// window between `submit` failing and arming `wake_on_free`, immediately wakes the actor so no wakeup is ever lost.
-// Returns true if an immediate wakeup was triggered because room became available.
+// Arms capacity-release wakeup and re-checks `has_room()` so no wakeup is lost between `submit` and arming.
 fn WaitPool::arm_wake_on_free(self : WaitPool) -> Bool {
   self.wake_on_free.with_lock(fn(f) { f.armed = true })
   if self.has_room() {
@@ -578,6 +578,8 @@ fn WaitPool::run_worker(
   devices : Option[host_devices::DevicesService],
   lazy_exit : Bool,
   idle_exit_ms : Int64,
+  search_now_ms~ : () -> Int64 = host_shim::now_ms,
+  search_idle_ms~ : Int64 = host_upkeep::SEARCH_READ_CONN_IDLE_CLOSE_MS,
 ) -> Unit {
   let queue = self.queue
   let held = self.held
@@ -596,8 +598,8 @@ fn WaitPool::run_worker(
   let inbox = move queue
   // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
   let sched_cache = host_plugins::CompiledSchedCache::new()
-  // (this thread's own 16 MiB search read connection: closed on idle timeout or worker exit)
-  let search_conn = host_upkeep::SearchReadConn::new(opened=fn(d : sql_db::Db) -> Bool { index_stop_hold(reads, d) })
+  // (this thread's own 16 MiB search read connection: closed when idle past `search_idle_ms`, on timeout, or on exit)
+  let search_conn = host_upkeep::SearchReadConn::new(opened=fn(d : sql_db::Db) -> Bool { index_stop_hold(reads, d) }, now_ms=search_now_ms)
   while true {
     let next_job = match inbox.recv_timeout(idle_exit_ms) {
       Ok(v) => v
@@ -620,9 +622,7 @@ fn WaitPool::run_worker(
       }
     }
     if next_job.is_none() {
-      if lazy_exit {
-        lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 })
-      }
+      if lazy_exit { lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 }) }
       break
     }
     lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
@@ -636,7 +636,7 @@ fn WaitPool::run_worker(
       Some(PeerConnectCall(job)) => job.run(w)
       Some(PeerConnectForward(job)) => job.run(w, forwards)
       Some(PeerConnectRoute(job)) => job.run(w, forwards, sched_cache)
-      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache)
+      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache, reads~)
       Some(PeerGathered(then, got)) => then.next(w, got, sched_cache)
       Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
       Some(HandoffFileProxy(job)) => job.run()
@@ -768,6 +768,8 @@ fn WaitPool::run_worker(
         }
       }
       Some(AdminJobStat(job)) => job.run(w)
+      Some(LeftJobsAsk(job)) => job.run()
+      Some(HandoffMovePrecheck(job)) => job.run()
       Some(AdminListChatsStat(job)) => job.run()
       Some(ClearEndedUnlink(job)) => job.run()
       Some(PrepareMessage(job)) => job.run(w)
@@ -785,6 +787,7 @@ fn WaitPool::run_worker(
       Some(RemoteJobsEnds(job)) => job.run()
       Some(AccountLeaseFetch(job)) => job.run(w)
     } })
+    let _ = search_conn.close_if_idle(idle_ms=search_idle_ms)
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
     if take_wake_flag(wake_on_free) { wake() }
@@ -1033,6 +1036,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
+    LeftJobsAsk(j) => j.refuse()
+    HandoffMovePrecheck(j) => j.refuse()
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
@@ -1081,7 +1086,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params,reads~)
   }
-  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads))) }
+  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads,cancel=Some(self.stop)))) }
   if self.name == "feedback_send" { return Ok(ToolSaid(feedback_send_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "feedback_reply" { return Ok(ToolSaid(feedback_reply_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }

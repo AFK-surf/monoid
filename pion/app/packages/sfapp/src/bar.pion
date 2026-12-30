@@ -1080,6 +1080,23 @@ fn place_label(place : String) -> String {
 ///|
 /// A place's page's title in its top bar: place_label's, but 待处理 with the inbox on is 收件箱.
 fn place_title(src : sfbase::Source, place : String) -> String {
+  if place.starts_with("plugin:") {
+    let ws = match sfbase::workspace_in_view(src).0 {
+      Some(w) => w.id
+      Option::None => ""
+    }
+    if ws != "" {
+      let applets = sfbase::plugin_rail_places(src, ws)
+      match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
+        Some(i) => return applets[i].1
+        Option::None => ()
+      }
+    }
+    match sfbase::plugin_place_of(place) {
+      Some((_, view)) => return view
+      Option::None => return place
+    }
+  }
   if place == "attention" && sfbase::inbox_on(src) {
     sfbase::tr("web-main.attention.inboxTitle")
   } else {

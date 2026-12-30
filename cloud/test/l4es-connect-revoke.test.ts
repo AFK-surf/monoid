@@ -138,7 +138,7 @@ function setup(t: TestContext) {
   const db = new DirectoryDb({ storage } as unknown as DurableObjectState, {} as Env);
   db.enterprise = enterprise;
   initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
-  db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Team', ?, ?)", WS, OWNER, NOW);
+  db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled) VALUES (?, 'Team', ?, ?, 1)", WS, OWNER, NOW);
   db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", WS, OWNER, NOW);
 
   const sealer: L4esSealer = {
@@ -148,8 +148,10 @@ function setup(t: TestContext) {
     },
     async unseal(sealed) { return sealed.startsWith(SEALED) ? sealed.slice(SEALED.length) : null; },
   };
-  const host: Pick<DirectoryHost, "hubUrlFor" | "enrollment" | "enableHub" | "changed"> = {
+  const host: Pick<DirectoryHost, "hubUrlFor" | "hubUrlForWorkspace" | "hubChanged" | "enrollment" | "enableHub" | "changed"> = {
     hubUrlFor: () => "https://hub.example",
+    hubUrlForWorkspace: () => "https://hub.example",
+    hubChanged: () => {},
     async enrollment() { throw new Error("unexpected enrollment"); },
     enableHub() {},
     changed() {

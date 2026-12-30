@@ -239,9 +239,12 @@ test "parity(vault-replace-recovery): immutable recovery_pub rejection and concu
   debug_assert(station_vault::handle_put_vault(ctx2, vw_b2, v3_b2, [("copy", "1")]).status == 200, "st2 copy v3")
   debug_assert(station_vault::handle_put_item(ctx1, vw_b2, it2_b2, [("copy", "1")]).status == 200, "st1 copy it2")
   debug_assert(station_vault::handle_put_item(ctx2, vw_b2, it2_b2, [("copy", "1")]).status == 200, "st2 copy it2")
-  let gv1 = base_codec::json_stringify(station_rules_bridge::form_to_base(station_vault::handle_get_vaults(ctx1, vw_b2).body))
-  let gv2 = base_codec::json_stringify(station_rules_bridge::form_to_base(station_vault::handle_get_vaults(ctx2, vw_b2).body))
+  let gv1_obj = station_vault::handle_get_vaults(ctx1, vw_b2).body
+  let gv2_obj = station_vault::handle_get_vaults(ctx2, vw_b2).body
+  let gv1 = base_codec::json_stringify(station_rules_bridge::form_to_base(match form::json_field(Some(gv1_obj), "vaults") { Some(x) => x; None => form::Json::Null }))
+  let gv2 = base_codec::json_stringify(station_rules_bridge::form_to_base(match form::json_field(Some(gv2_obj), "vaults") { Some(x) => x; None => form::Json::Null }))
   debug_assert(gv1 == gv2 && gv1.contains("Reconciled"), "both stations reconciled")
+  debug_assert(base_codec::json_stringify(station_rules_bridge::form_to_base(gv1_obj)).contains("\"priors\"") && base_codec::json_stringify(station_rules_bridge::form_to_base(gv2_obj)).contains("\"priors\""), "both stations keep archived priors")
   let gi1_res = station_vault::handle_get_items(ctx1, vw_b2, [("vault", vid)])
   let gi2_res = station_vault::handle_get_items(ctx2, vw_b2, [("vault", vid)])
   let b2_sig_key = "ed25519:" + cg_ed_pub_hex(d_b2)

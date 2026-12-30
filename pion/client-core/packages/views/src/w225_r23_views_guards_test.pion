@@ -1,0 +1,352 @@
+// Regression tests for `views` `DbGuard` + `physical_equal` cache guards:
+//   - `ThreadChatRead` (`project_chat_by_params`, `thread_chat_holds`)
+//   - `ListMade` (`project_chats`, `body_again`, `moved_gen_matches`, `reconcile_moved`, `advance_committed_span`,
+//     `GroupPaging::take_visible`)
+// Every `stood_in` capture is cleared and every handle/shell is closed and disposed.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w225v_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w225_r23_views_guards_test: " + msg)
+  }
+}
+
+fn w225v_exec_one(db : sql::Sql, stmt : String, params~ : Array[base_codec::Json] = [], what~ : String) -> Unit {
+  let n = cab_ok(db.run(stmt, params=params))
+  w225v_must(n == 1, what + ": expected Ok(1), got Ok(" + n.to_string() + ")")
+}
+
+fn w225v_same_gens(a : store::DbGuard, b : store::DbGuard) -> Bool {
+  if a.gens.length() != b.gens.length() { return false }
+  for i in 0..<a.gens.length() {
+    if a.gens[i] != b.gens[i] { return false }
+  }
+  true
+}
+
+fn w225v_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  backing.seed_empty_account(name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = cab_ok(store::open_account_db(sh, name)).db
+  (backing, db)
+}
+
+fn w225v_seed_chats(db : sql::Sql, st : String, title : String) -> Unit {
+  let j1 = "{\"id\":\"c1\",\"session\":\"s1\",\"thread\":1,\"title\":\"" + title + "\",\"project\":\"alpha\",\"lastActiveAt\":1000,\"agents\":[{\"key\":\"s1\",\"label\":\"A\"}]}"
+  let j2 = "{\"id\":\"c2\",\"session\":\"s2\",\"thread\":2,\"title\":\"other\",\"project\":\"alpha\",\"lastActiveAt\":900,\"agents\":[{\"key\":\"s2\",\"label\":\"B\"}]}"
+  w225v_exec_one(
+    db,
+    "INSERT INTO chat (station, archived, id, thread, session, ord, last_active, mine, hidden, led, project, json) VALUES (?, 0, 'c1', 1, 's1', 1, 1000, 1, 0, 0, 'alpha', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(j1)],
+    what="seed c1",
+  )
+  w225v_exec_one(
+    db,
+    "INSERT INTO chat (station, archived, id, thread, session, ord, last_active, mine, hidden, led, project, json) VALUES (?, 0, 'c2', 2, 's2', 2, 900, 1, 0, 0, 'alpha', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(j2)],
+    what="seed c2",
+  )
+}
+
+fn w225v_rollback_check(
+  db : sql::Sql,
+  guard_ : store::DbGuard,
+  label : String,
+  extra_invalid : () -> Bool,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  let extra_during = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = guard_.matches_gens(db, guard_.gens)
+      current_during[0] = guard_.is_current(db)
+      extra_during[0] = extra_invalid()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w225v_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  w225v_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before ROLLBACK observer")
+  w225v_must(gens_same[0], label + ": gens unchanged during ROLLBACK observer")
+  w225v_must(!current_during[0], label + ": DbGuard invalid during ROLLBACK observer")
+  w225v_must(extra_during[0], label + ": caller guard invalid during ROLLBACK observer")
+}
+
+fn w225v_align_rollback(db : sql::Sql) -> Unit {
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  db.rollback_soon()
+}
+
+fn w225v_read_thread(db : sql::Sql, st : String, th : Int) -> Array[ThreadChatRead] {
+  let out : Array[ThreadChatRead] = []
+  let _ = cab_ok(project_chat_by_params(db, st, Some(th), None, false, "lin@example.com", 1000L, out_thread_chat=Some(out)))
+  out
+}
+
+test "w225 ThreadChatRead: hit, write, soon_rollback, read-only/closed, shell collision, and mid-read mutations" {
+  let rt = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let db1 = pic_open(sh1, "w225v-tcr-1")
+  let db2 = pic_open(sh2, "w225v-tcr-2")
+  let st = "ws/s0"
+  w225v_seed_chats(db1, st, "one")
+  w225v_seed_chats(db2, st, "two")
+
+  // 1. Fresh read holds for exact (db, station, thread), rejects wrong station/thread.
+  let out1 = w225v_read_thread(db1, st, 1)
+  w225v_must(out1.length() == 1, "tcr initial push")
+  let r1 = out1[0]
+  w225v_must(thread_chat_holds(db1, r1, st, 1), "tcr holds")
+  w225v_must(!thread_chat_holds(db1, r1, "ws/other", 1), "tcr wrong station")
+  w225v_must(!thread_chat_holds(db1, r1, st, 2), "tcr wrong thread")
+
+  // 2. Write invalidates thread_chat_holds.
+  w225v_exec_one(db1, "UPDATE chat SET last_active = 1001 WHERE station = ? AND id = 'c2'", params=[base_codec::json_str(st)], what="tcr update c2")
+  w225v_must(!thread_chat_holds(db1, r1, st, 1), "tcr invalidated by chat write")
+
+  // 3. soon_rollback invalidates thread_chat_holds while gens remain unchanged.
+  let r_rb = w225v_read_thread(db1, st, 1)[0]
+  w225v_rollback_check(db1, r_rb.guard_, "ThreadChatRead", fn() -> Bool {
+    !thread_chat_holds(db1, r_rb, st, 1)
+  })
+  w225v_must(!thread_chat_holds(db1, r_rb, st, 1), "tcr invalid after rollback")
+
+  // 4. Symmetric independent SqliteShell (db.id, chat_gen, losses) collision rejected via physical_equal.
+  w225v_exec_one(db2, "UPDATE chat SET last_active = 1001 WHERE station = ? AND id = 'c2'", params=[base_codec::json_str(st)], what="tcr align db2")
+  w225v_align_rollback(db2)
+  let rc1 = w225v_read_thread(db1, st, 1)[0]
+  let rc2 = w225v_read_thread(db2, st, 1)[0]
+  w225v_must(db1.id == db2.id && w225v_same_gens(rc1.guard_, rc2.guard_) && db1.soon_rollback_count() == db2.soon_rollback_count(), "tcr shells collide")
+  w225v_must(!thread_chat_holds(db2, rc1, st, 1), "db2 rejects db1 ThreadChatRead")
+  w225v_must(!thread_chat_holds(db1, rc2, st, 1), "db1 rejects db2 ThreadChatRead")
+
+  // 5. Read-only refuses caching and reuse; closed refuses reuse.
+  db1.set_read_only(true)
+  w225v_must(!thread_chat_holds(db1, rc1, st, 1), "read-only refuses tcr reuse")
+  w225v_must(w225v_read_thread(db1, st, 1).length() == 0, "read-only skips pushing ThreadChatRead")
+  db1.set_read_only(false)
+  let rc_ok = w225v_read_thread(db1, st, 1)[0]
+  w225v_must(thread_chat_holds(db1, rc_ok, st, 1), "writable restores tcr")
+  db1.close()
+  w225v_must(!thread_chat_holds(db1, rc_ok, st, 1), "closed refuses tcr reuse")
+
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 6. stood_in mid-read mutations during get_chat_by_thread never emit ThreadChatRead.
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = w225v_open_stood_in(rt, "w225v-tcr-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if !q.contains("INDEXED BY chat_thread") { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "write" {
+        w225v_exec_one(d, "UPDATE chat SET last_active = 1200 WHERE station = 'ws/s0' AND id = 'c2'", what="tcr mid write")
+      } else if cur == "rollback" {
+        d.rollback_soon()
+      } else if cur == "readonly" {
+        d.set_read_only(true)
+      }
+      None => ()
+    }
+  })
+  db_cell[0] = Some(dbm)
+  w225v_seed_chats(dbm, st, "mid")
+  for m in ["write", "rollback", "readonly"] {
+    if m == "rollback" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let got = w225v_read_thread(dbm, st, 1)
+    w225v_must(fired[0], "tcr mid hook fired for " + m)
+    w225v_must(got.length() == 0, "tcr mid " + m + " omitted out_thread_chat")
+    if m == "readonly" { dbm.set_read_only(false) }
+  }
+  db_cell[0] = None
+  dbm.close()
+  shm.dispose()
+}
+
+test "w225 ListMade: body_again, moved_gen_matches, advance_committed_span, take_visible, collision, rollback, and mid-read" {
+  let rt = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let db1 = pic_open(sh1, "w225v-lm-1")
+  let db2 = pic_open(sh2, "w225v-lm-2")
+  let st = "ws/s0"
+  w225v_seed_chats(db1, st, "one")
+  w225v_seed_chats(db2, st, "two")
+
+  let briefs = [make_station(st, "s0", "s0")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let memo1 = RowsMemo::new()
+  let memo2 = RowsMemo::new()
+
+  let v1 = cab_ok(project_chats(db1, "ws", briefs, 1000L, memo1, marks, lang="en"))
+  let list1 = match memo1.lists.get(memo1.list_keys[0]) { Some(l) => l; None => panic("w225v: missing list1") }
+  let made1 = match list1.made { Some(m) => m; None => panic("w225v: missing made1") }
+  w225v_must(made1.guard_.is_current(db1), "made1 guard current")
+  w225v_must(moved_gen_matches(made1, db1), "moved_gen_matches true")
+  w225v_must(list1.body_again(db1, [st], marks, None, None).is_some(), "body_again hits")
+
+  // Verify advance_committed_span skips advancing when losses diverge.
+  let orig_g0 = made1.guard_.gens[0]
+  let saved_losses = made1.guard_.losses
+  made1.guard_.losses = saved_losses - 1L
+  list1.advance_committed_span(db1, orig_g0, orig_g0 + 1L, true, None)
+  w225v_must(made1.guard_.gens[0] == orig_g0, "advance_committed_span blocked on losses mismatch")
+  made1.guard_.losses = saved_losses
+  list1.advance_committed_span(db1, orig_g0, orig_g0 + 1L, true, None)
+  w225v_must(made1.guard_.gens[0] == orig_g0 + 1L, "advance_committed_span advances on matching guard")
+  list1.revert_advanced_span()
+  w225v_must(made1.guard_.gens[0] == orig_g0, "revert_advanced_span restores gen[0]")
+
+  // GroupPaging::take_visible succeeds when current, rejects on rollback (even when window_gen matches chat).
+  let memo_g = RowsMemo::new()
+  let pg_init = group_paging_of("", None, Map::new())
+  let vg = cab_ok(project_chats(db1, "ws", briefs, 1000L, memo_g, marks, filter=ChatFilter::{ ..chat_filter_none(), group_by_project: true }, paging=Some(pg_init), lang="en"))
+  let lg = match memo_g.lists.get(memo_g.list_keys[0]) { Some(l) => l; None => panic("w225v: missing lg") }
+  let mg = match lg.made { Some(m) => m; None => panic("w225v: missing mg") }
+  let pg_live = GroupPaging::{ ..pg_init, reads: Some(lg) }
+  let body_g = match pg_live.shown_body() { Some(b) => b; None => panic("w225v: missing shown_body") }
+  let hits : Array[(String, String, String, Int)] = []
+  w225v_must(pg_live.take_visible(db1, vg, body_g, 1000L, hits, None), "take_visible hits before rollback")
+
+  // Collision across independent SqliteShells with identical (db.id, BODY_TABLES gens, losses).
+  let _ = cab_ok(project_chats(db2, "ws", briefs, 1000L, memo2, marks, lang="en"))
+  let list2 = match memo2.lists.get(memo2.list_keys[0]) { Some(l) => l; None => panic("w225v: missing list2") }
+  let made2 = match list2.made { Some(m) => m; None => panic("w225v: missing made2") }
+  w225v_must(db1.id == db2.id && w225v_same_gens(made1.guard_, made2.guard_) && db1.soon_rollback_count() == db2.soon_rollback_count(), "ListMade shells collide")
+  w225v_must(list1.body_again(db2, [st], marks, None, None).is_none(), "db2 rejects db1 body_again")
+  w225v_must(list2.body_again(db1, [st], marks, None, None).is_none(), "db1 rejects db2 body_again")
+  w225v_must(!moved_gen_matches(made1, db2), "db2 rejects db1 moved_gen_matches")
+  w225v_must(!pg_live.take_visible(db2, vg, body_g, 1000L, hits, None), "db2 rejects db1 take_visible")
+
+  // ROLLBACK observer check: table gens unchanged, losses incremented -> body_again, moved_gen_matches, take_visible fail.
+  w225v_rollback_check(db1, made1.guard_, "ListMade", fn() -> Bool {
+    list1.body_again(db1, [st], marks, None, None).is_none() &&
+    !moved_gen_matches(made1, db1) &&
+    !pg_live.take_visible(db1, vg, body_g, 1000L, hits, None) &&
+    mg.guard_.losses != db1.soon_rollback_count()
+  })
+  w225v_must(list1.body_again(db1, [st], marks, None, None).is_none(), "body_again rejects after rollback")
+  w225v_must(!moved_gen_matches(made1, db1), "moved_gen_matches rejects after rollback")
+  let _ = v1
+
+  // Read-only refuses caching and reuse; closed refuses reuse.
+  let _ = cab_ok(project_chats(db1, "ws", briefs, 1000L, memo1, marks, lang="en"))
+  let made_ro = match list1.made { Some(m) => m; None => panic("w225v: expected made_ro") }
+  db1.set_read_only(true)
+  w225v_must(list1.body_again(db1, [st], marks, None, None).is_none(), "read-only refuses body_again")
+  w225v_must(!moved_gen_matches(made_ro, db1), "read-only refuses moved_gen_matches")
+  let memo_ro = RowsMemo::new()
+  let _ = cab_ok(project_chats(db1, "ws", briefs, 1000L, memo_ro, marks, lang="en"))
+  let list_ro = match memo_ro.lists.get(memo_ro.list_keys[0]) { Some(l) => l; None => panic("w225v: missing list_ro") }
+  w225v_must(list_ro.made.is_none(), "read-only project_chats leaves made = None")
+  db1.set_read_only(false)
+  db1.close()
+  w225v_must(list1.body_again(db1, [st], marks, None, None).is_none(), "closed refuses body_again")
+  w225v_must(!moved_gen_matches(made_ro, db1), "closed refuses moved_gen_matches")
+
+  // Reconcile moved drops window on stale_told when losses diverge even with matching moved gen.
+  let memo_mv = RowsMemo::new()
+  let _ = cab_ok(project_chats(db2, "ws", briefs, 1000L, memo_mv, marks, lang="en"))
+  let lmv = match memo_mv.lists.get(memo_mv.list_keys[0]) { Some(l) => l; None => panic("w225v: missing lmv") }
+  let mmv = match lmv.made { Some(m) => m; None => panic("w225v: missing mmv") }
+  let mv_map : Map[String, Bool] = Map::new()
+  mv_map.set(memo_key(st, "s1"), true)
+  lmv.moved = mv_map
+  lmv.told_seen.set(memo_key(st, "s1"), true)
+  let mg_val = mmv.guard_.gens[3]
+  mmv.guard_.losses = db2.soon_rollback_count() - 1L
+  lmv.reconcile_moved(db2, [st], mv_map, mg_val)
+  w225v_must(lmv.window.is_none(), "reconcile_moved drops window on losses mismatch with stale_told")
+
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // stood_in mid-read mutations during project_chats leave list.made = None.
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = w225v_open_stood_in(rt, "w225v-lm-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if !q.contains("FROM chat ") { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "write" {
+        w225v_exec_one(d, "UPDATE chat SET last_active = 1300 WHERE station = 'ws/s0' AND id = 'c2'", what="lm mid write")
+      } else if cur == "rollback" {
+        d.rollback_soon()
+      } else if cur == "readonly" {
+        d.set_read_only(true)
+      }
+      None => ()
+    }
+  })
+  db_cell[0] = Some(dbm)
+  w225v_seed_chats(dbm, st, "mid")
+  for m in ["write", "rollback", "readonly"] {
+    let mm = RowsMemo::new()
+    if m == "rollback" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let _ = cab_ok(project_chats(dbm, "ws", briefs, 1000L, mm, marks, lang="en"))
+    w225v_must(fired[0], "lm mid hook fired for " + m)
+    let lm = match mm.lists.get(mm.list_keys[0]) { Some(l) => l; None => panic("w225v: missing lm for " + m) }
+    w225v_must(lm.made.is_none(), "lm mid " + m + " leaves made = None")
+    if m == "readonly" { dbm.set_read_only(false) }
+  }
+  db_cell[0] = None
+  dbm.close()
+  shm.dispose()
+}

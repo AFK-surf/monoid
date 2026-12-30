@@ -800,7 +800,8 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
   // Rail.css.ts listMark)
   let tone = fn() {
     match ws() {
-      Some(w) => {
+      // (nothing asked for in one its organization keeps this device out of)
+      Some(w) if !sfbase::workspace_device_out(w.id) => {
         let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
         let here = settings::field(settings::field(marks, "workspaces"), w.id)
         match place {
@@ -810,7 +811,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
           _ => ""
         }
       }
-      Option::None => ""
+      _ => ""
     }
   }
   let bell_tone_m : Option[signals::Computed[String]] = if place == "attention" {
@@ -1146,6 +1147,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
   let tone = fn() {
     let mut best = ""
     for w in others() {
+      if sfbase::workspace_device_out(w.id) { continue }
       let t = settings::text(settings::field(marks(), w.id), "tone")
       if rail_tone_rank(t) > rail_tone_rank(best) {
         best = t

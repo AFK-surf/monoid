@@ -78,7 +78,7 @@ fn ClientCore::choose_kept_choice(self : ClientCore, scope_ws : String, id : Str
 fn ClientCore::choose_with_tui(self : ClientCore, scope_ws : String, kept : base_codec::Json, supported : Bool) -> base_codec::Json {
   let device_tui = self.choose_record("defaultTui") is Some(base_codec::Json::Bool(true))
   let next_tui = match self.choose.next.get(scope_ws) { Some(p) => p.tui.unwrap_or(device_tui); None => device_tui }
-  present::cj_with(kept, "tui", base_codec::json_bool(supported && next_tui))
+  self.choose_with_agy_file(scope_ws, present::cj_with(kept, "tui", base_codec::json_bool(supported && next_tui)))
 }
 
 /// `#runsBound`: whether station `addr` runs the model a preset binds (`pm`; and its runtime, where it names one),
@@ -177,6 +177,10 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
     if (f == "profile" || f == "profiles") && key == Some(choose_auto_choice_key(scope_ws)) { continue }
     if f == "tui" {
       if present::cj_true(choice, "tui") { kept.push(("tui", base_codec::json_bool(true))) }
+      continue
+    }
+    if f == "agyFileInput" {
+      present::push_agy_file(kept, present::agy_file_opt(choice))
       continue
     }
     if f == "speed" && present::model_speed_of(present::cj_get(choice, f)).is_none() { continue }
@@ -773,6 +777,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     let pm : Array[(String, base_codec::Json)] = [("model", present::cj_at(entry, "model"))]
     if let Some(rt) = r.runtime { pm.push(("runtime", base_codec::json_str(rt))) }
     if r.tui { pm.push(("tui", base_codec::json_bool(true))) }
+    present::push_agy_file(pm, r.agy_file_input)
     if let Some(s) = r.speed { pm.push(("speed", base_codec::json_str(s))) }
     if let Some(b) = r.fast { pm.push(("fast", base_codec::json_bool(b))) }
     Some(base_codec::json_obj(pm))
@@ -800,6 +805,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   set("fast", present::cj_opt_bool(r.fast))
   if let Some(s) = r.speed { set("speed", base_codec::json_str(s)) }
   if r.tui { set("tui", base_codec::json_bool(true)) }
+  if let Some(a) = r.agy_file_input { set("agyFileInput", base_codec::json_bool(a)) }
   set("profile", present::cj_opt_str(r.profile))
   set("efforts", present::ch_str_arr(r.efforts))
   set("accounts", base_codec::json_arr(r.accounts))

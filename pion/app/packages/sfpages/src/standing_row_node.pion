@@ -35,6 +35,7 @@ enum StandingAct {
   Install(core_bus::TypedRuntimeInstall)
   Software(core_bus::TypedNoticeSoftware)
   Profile(String)
+  Proxy(String)
   Elsewhere(String)
   Move(String, Bool)
   Dismiss(String)
@@ -48,6 +49,7 @@ fn StandingAct::words(self : StandingAct) -> String {
     .Install(i) => i.action.unwrap_or("")
     .Software(s) => s.action
     .Profile(words) => words
+    .Proxy(words) => words
     .Elsewhere(words) => words
     .Move(words, _) => words
     .Dismiss(words) => words
@@ -65,6 +67,7 @@ enum StandingClock {
   Retries(Double)
   GoesOn(Double)
   Refills(Double)
+  RetriesAndRefills(Double, Double)
 }
 
 ///|
@@ -153,6 +156,22 @@ fn standing_clock_words(clock : StandingClock, now : Double) -> String {
     .Refills(at) => {
       if at <= now { return "" }
       standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
+    }
+    .RetriesAndRefills(retry_at, reset_at) => {
+      if retry_at > now && reset_at > now {
+        let same_min = retry_at - now >= 60000.0 && ((retry_at - now) / 60000.0).ceil().to_int() == ((reset_at - now) / 60000.0).ceil().to_int()
+        if retry_at == reset_at || same_min {
+          standing_clock_words(.Refills(reset_at), now)
+        } else {
+          standing_clock_words(.Retries(retry_at), now) + " · " + standing_clock_words(.Refills(reset_at), now)
+        }
+      } else if reset_at > now {
+        standing_clock_words(.Refills(reset_at), now)
+      } else if retry_at > now {
+        standing_clock_words(.Retries(retry_at), now)
+      } else {
+        ""
+      }
     }
   }
 }
@@ -299,6 +318,14 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       .Retries(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from + standing_due_for)))
       .GoesOn(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
       .Refills(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
+      .RetriesAndRefills(retry_at, reset_at) => {
+        let first_at = if retry_at < reset_at { retry_at } else { reset_at }
+        let last_at = if reset_at > retry_at { reset_at } else { retry_at }
+        let retry_start = retry_at - standing_retry_clock_from
+        let refill_start = first_at - refill_clock_from
+        let start = if retry_start < refill_start { retry_start } else { refill_start }
+        Some((start, Some(last_at - start + standing_due_for)))
+      }
       .NoClock => Option::None
     }
   })

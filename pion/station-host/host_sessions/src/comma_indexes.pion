@@ -19,7 +19,8 @@ import "station_sys"
 // `CommaStats`, workspace-index.ts, peer.ts): one thread keeps them (`run_comma_indexes`) and answers the connects'
 // readers for their pages (host_connects comma_index_io.pion); a build reads this station's usage and chats of the
 // workspace and each other station's (`outflow.read`) on a thread of its own and writes what changed. Built whole as a
-// connect first follows and every hour; a second after a chat moved or was read, those chats; a minute after the agents
+// connect first follows, every hour and once the hub link came back (`rejoined`); a second after a chat moved or was
+// read, those chats; a minute after the agents
 // spent here, or a second after another station says its own spending changed, that station's usage alone. One build
 // at a time. It also answers other stations' `outflow.read` of usage and chats, and tells them, a second after a chat
 // here moved or was read, `comma.changed` with this station's reads (comma_activity.pion), and a minute after the
@@ -34,6 +35,16 @@ let EVERY_MS : Int64 = 3600000L
 // start's own reading (the usage counter's first sweep, members' first reads) goes first, while Comma is served from
 // what the indexes kept. Indexes never built are built at once.
 let FIRST_BUILD_SETTLE_MS : Int64 = 120000L
+// After the hub link came back, the whole build of each index followed, as at its hour (`IndexKeeper::rejoined`): what
+// the other stations said of their chats and spending while it was away was not heard (the hub keeps no
+// `comma.changed` for a station it can wake), and a build of what moved reads only what it was told moved.
+// REJOIN_SETTLE_MS lets the link's own sync go first (the roster a build asks for). REJOIN_SPREAD_MS is how far the
+// stations of a hub that started again are spread, each by its own id (`rejoin_spread_ms`), so they do not all read
+// one another whole in the same minute. A link coming back again and again has an index built whole no oftener than
+// REJOIN_EVERY_MS.
+let REJOIN_SETTLE_MS : Int64 = 30000L
+let REJOIN_SPREAD_MS : Int64 = 240000L
+let REJOIN_EVERY_MS : Int64 = 600000L
 // Builds at once (`run_comma_indexes`).
 let COMMA_BUILDERS : Int = 1
 let UNREAD_RETRY_MS : Int64 = 5000L
@@ -68,6 +79,8 @@ struct WsIndex {
   mut usage_at : Int64
   mut hourly_at : Int64
   mut retry_at : Int64
+  // When its last whole build of the hour began or, before any, when it was first followed (`keeper_rejoin`).
+  mut whole_at : Int64
   // What moved since the build under way began, by station ("": this one); `moved_all`: any chat of any station;
   // `spent`: the stations whose spending changed (stats.ts `#moved`, `#movedAll`, `#spent`). `building_moved`,
   // `building_spent`: what the build under way took (Some: by key), kept again when a station was not read.
@@ -235,6 +248,10 @@ struct IndexKeeper {
   busy_ms : Int
   build_gate : Option[(Channel[Bool], Channel[Bool])]
   build_gated : AtomicInt
+  // The hub's welcomes this process as last told (`rejoined`), and how long after one past the first a whole build
+  // waits and how far apart two are (None: REJOIN_SETTLE_MS and this station's spread, REJOIN_EVERY_MS).
+  mut hub_welcomes : Int
+  rejoin : Option[(Int64, Int64)]
 }
 
 // The indexes' directory, its own alone (stats.ts `makeDirs`: 0700 as made).
@@ -806,7 +823,7 @@ fn IndexKeeper::open(self : IndexKeeper, ws : String) -> Result[WsIndex, String]
     (Ok(s), Ok(t)) => (s, t)
     (Err(e), _) | (_, Err(e)) => { db.close(); return Err(e) }
   }
-  let x = WsIndex::{ db: db, stats, tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
+  let x = WsIndex::{ db: db, stats, tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, whole_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
   self.all.set(ws, x)
   Ok(x)
 }
@@ -1090,7 +1107,7 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
     let x = self.all[ws]
     if x.usage_at > 0L && now >= x.usage_at { keeper_spent_here(x); self.build(ws, x, false) }
     if x.chats_at > 0L && now >= x.chats_at { x.chats_at = 0L; if !keeper_has_unread_usage(x) { x.attempts = 0 }; self.build(ws, x, false) }
-    if x.hourly_at > 0L && now >= x.hourly_at { x.chats_at = 0L; x.usage_at = 0L; x.attempts = 0; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
+    if x.hourly_at > 0L && now >= x.hourly_at { x.chats_at = 0L; x.usage_at = 0L; x.attempts = 0; x.hourly_at = now + EVERY_MS; x.whole_at = now; self.build(ws, x, true) } // timer: fallback periodic sync
     if x.retry_at > 0L && now >= x.retry_at { x.retry_at = 0L; self.build_unread(ws, x) }
     soon(x.usage_at)
     soon(x.chats_at)
@@ -1102,6 +1119,47 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
   soon(self.notify_at)
   soon(self.notify_usage_at)
   next
+}
+
+// How far a station's whole build is put off past REJOIN_SETTLE_MS after the hub link came back: its own share of
+// REJOIN_SPREAD_MS, by its id, the same each time.
+fn rejoin_spread_ms(station : String) -> Int64 { host_mesh::hub_rejoin_spread_ms(station, REJOIN_SPREAD_MS) }
+
+// The hub link came back: the next whole build of an index followed, the one of its hour, is brought forward to
+// `settle` from now, or to `every` after its last where that is later (so a link coming back again and again builds it
+// no oftener, and one not yet built whole since it was followed keeps the wait of its start). Never put off.
+fn keeper_rejoin(x : WsIndex, settle : Int64, every : Int64, now : Int64) -> Unit {
+  if !x.started { return }
+  let at = if now + settle > x.whole_at + every { now + settle } else { x.whole_at + every }
+  if at < x.hourly_at { x.hourly_at = at } // timer: burst debouncing
+}
+
+// The hub welcomed this station for the first time since it started. Whether an index followed is to read again the
+// stations a build left unread, its tries begun anew: only where they are spent (none is under way), which is a hub
+// that was long in being reached, those stations not read for want of it. A start that reached its hub at once left
+// none unread, or has a try under way: nothing more is read on it.
+fn keeper_first_welcome(x : WsIndex) -> Bool {
+  if !x.started || !x.has_unread || x.retry_at != 0L { return false }
+  x.attempts = 0
+  true
+}
+
+// The rosters changed, the hub having welcomed this station's socket `welcomes` times by then. Where that is a link
+// that came back (host_mesh `hub_came_back`), every index followed is built whole again (`keeper_rejoin`); where it
+// is the first welcome, what was left unread for want of the hub is read (`keeper_first_welcome`).
+fn IndexKeeper::rejoined(self : IndexKeeper, welcomes : Int, now : Int64) -> Unit {
+  let back = host_mesh::hub_came_back(self.hub_welcomes, welcomes)
+  let first = welcomes > self.hub_welcomes && !back
+  if welcomes > self.hub_welcomes { self.hub_welcomes = welcomes }
+  if first {
+    for ws in self.all.keys() { if keeper_first_welcome(self.all[ws]) { self.build_unread(ws, self.all[ws]) } }
+  }
+  if !back { return }
+  let (settle, every) = match self.rejoin {
+    Some(r) => r
+    None => (REJOIN_SETTLE_MS + rejoin_spread_ms(field(cloud_of(self.data), "station")), REJOIN_EVERY_MS)
+  }
+  for ws in self.all.keys() { keeper_rejoin(self.all[ws], settle, every, now) }
 }
 
 // What each workspace's other stations are told of this station's reads, as `by` says it now; when they are told next.
@@ -1218,7 +1276,7 @@ fn CommaLazyPools::spawn_notice(
 }
 
 // The keeper's thread: until the bridge's asks close (the sessions actor stopping).
-pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, lazy_pools : Option[CommaLazyPools] = None, stop_with~ : Option[IndexStop] = None) -> Unit {
+pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_connects::CommaBridge, plane : Option[host_mesh::PlaneInbox], busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, lazy_pools : Option[CommaLazyPools] = None, stop_with~ : Option[IndexStop] = None, rejoin~ : Option[(Int64, Int64)] = None) -> Unit {
   let (stop, current, mailbox, read_cache, prune_state, readers, builds, notices, spawner_opt) = match lazy_pools {
     Some(lp) => (lp.stop, lp.current, lp.mailbox, lp.read_cache, lp.prune_state, lp.readers.to_array(), lp.builds, lp.notices, Some(lp.spawner))
     None => {
@@ -1262,7 +1320,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
       (stop, current, mailbox, read_cache, prune_state, readers, builds, notices, None)
     }
   }
-  let k = IndexKeeper::{ w: w, prune_state, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stop, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, prune_state, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stop, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, read_cache, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0), hub_welcomes: match plane { Some(p) => p.hub_welcomes(); None => 0 }, rejoin }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1345,6 +1403,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         Ok(x) => {
           if !x.started {
             x.started = true
+            x.whole_at = now
             if x.stats.rev() == 0L && x.tasks.rev() == 0L {
               x.hourly_at = now + EVERY_MS // timer: fallback periodic sync
               self.build(ws, x, true)
@@ -1456,6 +1515,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       let _ = reply.send(if self.stop.said() { Err("station stopping") } else { read })
       if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     }
+    HubWelcomed(welcomes) => self.rejoined(welcomes, now)
     Active(by) => {
       // (a read here moved on: the workspaces' other stations told within a second, the Task index built anew as after
       // any read, module.ts `store.subscribe` "read"; a read writes nothing the store's change count sees)

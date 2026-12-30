@@ -228,8 +228,11 @@ pub fn mark_handed_delivered_with_pending_db(
 fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
   let now = sql_db::int64_to_json(now_ms)
   let s = base_codec::json_str(session)
-  let clear_d = if t.has_column("deliveries", "held_turn")? { ", held_turn = NULL" } else { "" }
-  let clear_l = if t.has_column("letter_deliveries", "held_turn")? { ", held_turn = NULL" } else { "" }
+  // (what is let go of was given to no turn: `turn` is '')
+  let clear = fn(table : String) -> Result[String, sql_db::SqlError] {
+    Ok((if t.has_column(table, "held_turn")? { ", held_turn = NULL" } else { "" }) + (if t.has_column(table, "turn")? { ", turn = ''" } else { "" }))
+  }
+  let (clear_d, clear_l) = (clear("deliveries")?, clear("letter_deliveries")?)
   let mut marked = 0
   for h in handed {
     let sql = if h.apart {

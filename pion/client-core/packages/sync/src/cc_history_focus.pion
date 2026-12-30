@@ -167,7 +167,7 @@ fn ClientCore::history_idle_probe(self : ClientCore, st : String, link : History
           more[0] = true
         } else if link.hole_probes.length() > 0 {
           match self.history_probe_step(st, link.hole_probes) {
-            Some(r) => if !link.asked.contains(r.path()) { link.rest.push(r) }
+            Some(r) => if !link.asked.contains(r.path()) && self.history_entry_dispatch_allowed(st, r) { link.rest.push(r) }
             None => ()
           }
           more[0] = !link.hole_probes.failed
@@ -348,19 +348,25 @@ let HISTORY_TALLY_SLICE_THREADS : Int = 24
 
 /// Both the tally and the history planner need the same entry spans and current thread positions.
 /// Publish new spans only after both reads succeed under the same entry generation.
-fn ClientCore::history_slice_summaries(
+fn ClientCore::history_slice_summaries_guarded(
   self : ClientCore,
   st : String,
   ids : Array[Int],
   sums : Map[Int, store::EntryFillSummary],
-) -> Bool {
-  let gen = self.db.table_generation("entry")
-  let thread_gen = self.db.table_generation("thread")
+) -> (Bool, Option[(sql::Sql, store::DbGuard, Bool)]) {
+  let db0 = self.db
+  let pre = store::DbGuard::new(["entry", "thread"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_entry = pre.for_table(0)
+  let pre_thread = pre.for_table(1)
+  let entry_ok = pre_ok
+  let thread_ok = pre_ok
+  let pre_ro = db0.is_read_only()
   let need_last : Array[Int] = []
   let missing : Array[Int] = []
   let span_only : Array[Int] = []
   let known_pos : Map[Int, Int] = Map::new()
-  let ready = !self.db.is_read_only() && self.db.verified_tables.contains(store::ENTRY_SPAN_READY)
+  let ready = !db0.is_read_only() && !db0.is_closed() && db0.verified_tables.contains(store::ENTRY_SPAN_READY)
   let spans : Map[Int, Option[(Int, Int, Int)]] = Map::new()
   for id in ids {
     if spans.contains(id) { continue }
@@ -395,15 +401,15 @@ fn ClientCore::history_slice_summaries(
   }
   let lasts : Array[(Int, Int, Bool)] = []
   if need_last.length() > 0 {
-    let rows = match store::history_threads_last_batch(self.db, st, need_last) {
+    let rows = match store::history_threads_last_batch(db0, st, need_last) {
       sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Err(_) => return (false, None)
     }
     for row in rows {
       let (id, last, cloud_evicted) = row
       let (min_n, max_n, cnt) = match spans.get(id) {
         Some(Some(span)) => span
-        _ => return false
+        _ => return (false, None)
       }
       sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted })
       lasts.push((id, last, cloud_evicted))
@@ -415,36 +421,43 @@ fn ClientCore::history_slice_summaries(
   if !split {
     for id in span_only { missing.push(id) }
   } else if span_only.length() > 0 {
-    let rows = match store::history_entry_spans_batch(self.db, st, span_only) {
+    let rows = match store::history_entry_spans_batch(db0, st, span_only) {
       sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Err(_) => return (false, None)
     }
     for row in rows {
       let (id, cnt, min_n, max_n) = row
-      let last = match known_pos.get(id) { Some(v) => v; None => return false }
+      let last = match known_pos.get(id) { Some(v) => v; None => return (false, None) }
       sums.set(id, store::EntryFillSummary::{ id, last, cnt, min_n, max_n, cloud_evicted: false })
     }
   }
   if missing.length() > 0 {
-    let rows = match store::history_entries_batch(self.db, st, missing) {
+    let rows = match store::history_entries_batch(db0, st, missing) {
       sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => return false
+      sql::SqlResult::Err(_) => return (false, None)
     }
     for sum in rows {
       sums.set(sum.id, sum)
     }
   }
-  if sums.length() != spans.length() || self.db.table_generation("entry") != gen { return false }
-  if known_pos.length() > 0 && self.db.table_generation("thread") != thread_gen { return false }
+  if sums.length() != spans.length() || !physical_equal(db0, self.db) { return (false, None) }
+  if entry_ok && !pre_entry.is_current(self.db) { return (false, None) }
+  if thread_ok && !pre_thread.is_current(self.db) { return (false, None) }
+  if !entry_ok || !thread_ok {
+    let ok = pre_ro && self.db.is_read_only() && !self.db.is_closed()
+    return (ok, if ok { Some((db0, pre, pre_ro)) } else { None })
+  }
   if split { for id in span_only { missing.push(id) } }
+  let entry_gen = pre_entry.gen_at(0)
   for id in missing {
     match sums.get(id) {
-      Some(s) => self.entry_span_put(st, id, gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
-      None => return false
+      Some(s) => self.entry_span_put(st, id, entry_gen, if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
+      None => return (false, None)
     }
   }
   // Only the original prefix of missing lacked positions.
-  if !self.db.is_read_only() && self.db.table_generation("thread") == thread_gen {
+  if pre_thread.is_current(self.db) {
+    let thread_gen = pre_thread.gen_at(0)
     for row in lasts { self.thread_last_put(st, row.0, thread_gen, row.1, row.2) }
     for i in 0..<missing_both {
       match sums.get(missing[i]) {
@@ -453,24 +466,42 @@ fn ClientCore::history_slice_summaries(
       }
     }
   }
-  true
+  (true, Some((db0, pre, pre_ro)))
+}
+
+fn ClientCore::history_slice_summaries(
+  self : ClientCore,
+  st : String,
+  ids : Array[Int],
+  sums : Map[Int, store::EntryFillSummary],
+) -> Bool {
+  self.history_slice_summaries_guarded(st, ids, sums).0
 }
 
 /// Plan in input order. Long threads share one probe window.
 fn ClientCore::history_threads_slice(self : ClientCore, st : String, ids : Array[Int], reads : Array[HistoryRead], probes : HoleProbes) -> Bool {
   if ids.length() == 0 { return true }
   let sums : Map[Int, store::EntryFillSummary] = Map::new()
-  if !self.history_slice_summaries(st, ids, sums) { return false }
+  let (ok, snap) = self.history_slice_summaries_guarded(st, ids, sums)
+  if !ok { return false }
   let window = [false]
+  let prev_failed = probes.failed
   for id in ids {
     match sums.get(id) {
-      Some(sum) => match self.history_entries_read_summary(st, sum, probes, window) {
-        Some(r) => reads.push(r)
-        None => ()
+      Some(sum) => {
+        probes.failed = false
+        match self.history_entries_read_summary(st, sum, probes, window, pre=snap) {
+          Some(r) => {
+            if !pre_snap_ok(self.db, snap) { probes.failed = true; return false }
+            reads.push(r)
+          }
+          None => if probes.failed { return false }
+        }
       }
       None => return false
     }
   }
+  probes.failed = prev_failed
   true
 }
 

@@ -22,7 +22,7 @@ test "the workspace, at each width and with either hand: its name, what is on fo
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:10: " + at) }
     if !(t.find("lin@example.com") is Option::None) { panic("its people are 成员's: " + at) }
-    if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("what is on for everyone: " + at) }
+    if !(t.find("工作区插件") is Some(_)) { panic("what is on for everyone: " + at) }
     if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:12: " + at) }
   }
 }
@@ -48,22 +48,12 @@ test "成员, at each width and with either hand: those in it, then those still 
 }
 
 ///|
-test "Antigravity's file input on the workspace's page: its managers turn it for everyone in it, the others see it as it is" {
+test "Antigravity's file input is no longer shown on the workspace's page (moved into the model picker)" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    for manager in [true, false] {
-      let calls : Array[(String, codec::Json)] = []
-      let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
-      let sw = t.get(.Switch, label="Antigravity 消息走文件读取")
-      if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic("manager \{manager}: " + at) }
-      if !((t.find("对这个 workspace 的所有人生效，只有管理员能改") is Some(_)) == !manager) { panic("who may: \{manager}: " + at) }
-      ws_press(t, .Switch, "Antigravity 消息走文件读取")
-      t.frame()
-      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
-      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: \{manager}: " + at) }
-      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::flag(Some(asked[0].1), "agyFileInput")) { panic("this workspace's, on: " + at) }
-    }
+    let t = setting_tester(.Workspace, w, platform=platform, h=2400.0)
+    if t.find("Antigravity 消息走文件读取") is Some(_) { panic("agyFileInput should not be on workspace settings: " + at) }
   }
 }
 
@@ -765,7 +755,9 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
   for case in page_cases {
     let (width, platform) = case
     let calls : Array[(String, codec::Json)] = []
-    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, over=fn(src) { ws_changing(src, calls) })
+    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, over=fn(src) {
+      ws_changing(src, calls, workspace=fn(v) { ws_said(v, "l4es_allowed", codec::Json::True) })
+    })
     t.tap_text("L4ES 算力")
     t.run_for(ui::move_most_ms)
     if !sf::presenting() { panic("the workspace row must open a panel") }
@@ -775,6 +767,22 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
     let begun = collections::arr_filter(calls, fn(entry) { entry.0 == "workspace.connectL4es" })
     if begun.length() != 1 { panic("connecting must call the core once") }
     if settings::text(Some(begun[0].1), "workspace") != "ws1" { panic("connecting names the workspace") }
+    sf::presenters_reset()
+  }
+}
+
+test "ordinary personal workspace settings hide L4ES while keeping deployment keys and Monoid Garden" {
+  for case in page_cases {
+    let (width, platform) = case
+    let t = setting_tester(.Workspace, width, platform=platform, h=1200.0)
+    if t.find("L4ES 算力") is Some(_) { panic("ordinary personal workspace must hide L4ES row") }
+    if t.find("配置密钥") is None { panic("ordinary personal workspace must keep deployment keys row") }
+    if t.find("Monoid Garden") is None { panic("ordinary personal workspace must keep Monoid Garden row") }
+    sf::presenters_reset()
+
+    let tb = setting_tester(.Workspace, width, platform=platform, h=1200.0, mode="settings-workspace-l4es-bound")
+    if tb.find("L4ES 算力") is None { panic("bound workspace must show L4ES row") }
+    if tb.find("配置密钥") is None || tb.find("Monoid Garden") is None { panic("bound workspace must keep sibling rows") }
     sf::presenters_reset()
   }
 }

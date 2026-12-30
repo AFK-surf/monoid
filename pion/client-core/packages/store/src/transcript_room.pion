@@ -463,7 +463,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
     while i < got.length() {
       let id = got[i][0]
       let mut bytes = 0L
-      while i < got.length() && base_codec::json_stringify(got[i][0]) == base_codec::json_stringify(id) {
+      while i < got.length() && base_codec::json_stringify_equal(got[i][0], id) {
         bytes = bytes + sql::col_int64(got[i], 2)
         i += 1
       }

@@ -359,6 +359,17 @@ fn lease_archive(
   owner.waiting.contains(key) || owner.cmft.has_settling(key) || has_auth_recheck_waiter(owner, key) ||
   owner.rooms.held(key) || owner.rooms.writing(key) || moving_here(owner, key) || coming_here(owner, key) || !archive_matches(db, key, at, ws) { return None }
   let paths : Map[String, Bool] = Map::new()
+  // Never reclaim an origin workspace while active jobs (running, restarting, port services, running/paused schedules)
+  // or unacked outbound left-job notices remain (fail-closed on SQL error).
+  match session_active_jobs_summary(db, key, jobs=Some(jobs)) {
+    Ok(sum) if sum.has_any() => return None
+    Err(_) => return None
+    Ok(_) => ()
+  }
+  match has_unacked_left_job_notices(db, key) {
+    Ok(true) | Err(_) => return None
+    Ok(false) => ()
+  }
   if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
     if j.session == key { return true }
     if j.cwd != "" { paths.set(j.cwd, true) }

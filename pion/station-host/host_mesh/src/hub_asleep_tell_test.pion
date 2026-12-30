@@ -1,0 +1,73 @@
+// A tell the hub keeps for no station asleep (`station_mesh::HUB_UNKEPT_TELL_METHODS`), asked of a station asleep: the
+// hub would refuse the tell as it refused the ask, so it is not sent, and the teller hears `PEER_ASLEEP`.
+
+import "base_codec"
+import "station_mesh"
+import "station_sys"
+
+fn hat_asleep(r : PeerReply) -> Bool {
+  r.unreached && (match r.result { Err(e) => e == PEER_ASLEEP; Ok(_) => false })
+}
+
+// One ask of `method` through the hub, answered `ask.err` `code`: the frames the plane sent next, and its answer to the
+// asker so far.
+fn hat_refused(a : Plane, ws : String, to : String, method : String, code : String) -> (Array[base_codec::Json], Option[PeerReply]) {
+  let rq = ReplyQueue::new(2)
+  let request = base_codec::json_obj([("method", base_codec::json_str(method)), ("workspace", base_codec::json_str(ws))])
+  hp_must(a.hub_ask(Some(ws), to, request, None, Reply::{ queue: rq, token: 7L, wake: 0L }, 100L, 100L), method + " asked through the hub")
+  let asked = hp_drain_outbox(a)
+  hp_must(asked.length() == 1 && hub_text(asked[0], "type") == "ask", method + ": one ask frame")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.err")),
+    ("id", base_codec::json_str(hub_text(asked[0], "id"))),
+    ("code", base_codec::json_str(code)),
+    ("error", base_codec::json_str("station is sleeping")),
+  ]), 105L, 100L)
+  (hp_drain_outbox(a), hp_reply_pop(rq))
+}
+
+test "a chat's change or slot counts asked of a station asleep are not told through its mailbox: the teller hears it is asleep" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(1)
+  let id_b = hss_hex_id(2)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-asleep-a", "resident", false, true)
+  for method in ["comma.changed", "share.slots"] {
+    let (sent, heard) = hat_refused(a, ws, id_b, method, "sleeping")
+    hp_must(sent.length() == 0, method + ": no second request to the hub, " + sent.length().to_string() + " sent")
+    match heard {
+      Some(r) => hp_must(hat_asleep(r), method + ": the teller hears the station is asleep")
+      None => panic(method + ": the teller was not answered")
+    }
+  }
+  // Every other tell is kept by the hub, and wakes: told through the mailbox as before.
+  let (sent, heard) = hat_refused(a, ws, id_b, "session.message", "sleeping")
+  hp_must(sent.length() == 1 && hub_text(sent[0], "type") == "tell" && heard is None, "a message to one asleep goes to its mailbox")
+  // A station away and not asleep (`no_link`) is told through its mailbox, these two tells too: the hub keeps them.
+  let (sent, heard) = hat_refused(a, ws, id_b, "comma.changed", "no_link")
+  hp_must(sent.length() == 1 && hub_text(sent[0], "type") == "tell" && heard is None, "a chat's change to one away goes to its mailbox")
+}
+
+test "a mailbox tell of slot counts the hub refuses for a station asleep is heard as asleep too" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(1)
+  let id_b = hss_hex_id(2)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-asleep-tell-a", "resident", false, true)
+  let rq = ReplyQueue::new(2)
+  let request = base_codec::json_obj([("method", base_codec::json_str("share.slots")), ("workspace", base_codec::json_str(ws))])
+  hp_must(a.hub_ask(Some(ws), id_b, request, None, Reply::{ queue: rq, token: 7L, wake: 0L }, 100L, 100L), "asked through the hub")
+  let asked = hp_drain_outbox(a)
+  // (the station fell asleep between the two: `no_link` to the ask, `sleeping` to the tell)
+  a.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(hub_text(asked[0], "id"))), ("code", base_codec::json_str("no_link")), ("error", base_codec::json_str("station is not connected"))]), 105L, 100L)
+  let told = hp_drain_outbox(a)
+  hp_must(told.length() == 1 && hub_text(told[0], "type") == "tell", "told through the mailbox")
+  a.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("tell.err")), ("id", base_codec::json_str(hub_text(told[0], "id"))), ("code", base_codec::json_str("sleeping")), ("error", base_codec::json_str("station is sleeping"))]), 110L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "nothing more sent")
+  match hp_reply_pop(rq) {
+    Some(r) => hp_must(hat_asleep(r), "the teller hears the station is asleep")
+    None => panic("the teller was not answered")
+  }
+}

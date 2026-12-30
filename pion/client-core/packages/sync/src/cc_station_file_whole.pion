@@ -100,22 +100,24 @@ fn ClientCore::drop_kept_file(self : ClientCore, st : String, session : String, 
 
 /// What all that is kept weighs as held in memory, where nothing wrote the table since (`FILE_KEPT_TOTAL_CACHE`).
 fn file_kept_total_held(db : sql::Sql) -> Option[Int64] {
-  if db.is_read_only() || !store::row_cache_trusted(db) { return None }
+  let g = store::DbGuard::new(["file_kept"])
+  if g.settle(db) is store::DbSettle::Unusable { return None }
   match db.row_caches.get(FILE_KEPT_TOTAL_CACHE) {
-    Some((gen, map)) if gen == db.table_generation("file_kept") =>
-    match map.get("v") {
-      Some((Some(total), _)) => Some(total)
+    Some((gen, map)) if gen == g.gens[0] =>
+    match (map.get("l"), map.get("v")) {
+      (Some((Some(losses), _)), Some((Some(total), _))) if losses == g.losses => Some(total)
       _ => None
     }
     _ => None
   }
 }
 
-fn file_kept_total_hold(db : sql::Sql, gen : Int64, total : Int64) -> Unit {
-  if db.is_read_only() || !store::row_cache_trusted(db) || db.table_generation("file_kept") != gen { return }
+fn file_kept_total_hold(db : sql::Sql, snap : store::DbGuard, total : Int64) -> Unit {
+  if !snap.is_current(db) { return }
   let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("l", (Some(snap.losses), ""))
   map.set("v", (Some(total), ""))
-  db.row_caches.set(FILE_KEPT_TOTAL_CACHE, (gen, map))
+  db.row_caches.set(FILE_KEPT_TOTAL_CACHE, (snap.gens[0], map))
 }
 
 fn file_kept_fits(raw_len : Int) -> Bool {
@@ -206,8 +208,10 @@ fn ClientCore::file_kept_changed(self : ClientCore, files : Array[(String, Strin
 /// Publish changes only after the budgeted transaction commits. On interruption
 /// the register retries with fewer rows and SQLite rolls the slice back.
 fn ClientCore::file_kept_trim_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let db0 = self.db
   let evicted : Array[(String, String, String)] = []
-  let step = store::maint_within(self.db, b, fn(db : sql::Sql) -> sql::SqlResult[Int64] {
+  let snap_cell : Array[Option[store::DbGuard]] = [None]
+  let step = store::maint_within(db0, b, fn(db : sql::Sql) -> sql::SqlResult[Int64] {
     let total = match file_kept_total_held(db) {
       Some(t) => t
       None => match file_kept_sum(db) {
@@ -215,11 +219,24 @@ fn ClientCore::file_kept_trim_step(self : ClientCore, b : Option[sql::Budget], n
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
     }
-    if !file_kept_over_target(total) { return sql::SqlResult::Ok(total) }
-    file_kept_trim_one_slice(db, total, n, evicted)
+    let res = if !file_kept_over_target(total) {
+      sql::SqlResult::Ok(total)
+    } else {
+      file_kept_trim_one_slice(db, total, n, evicted)
+    }
+    if res is sql::SqlResult::Ok(_) {
+      let snap = store::DbGuard::new(["file_kept"])
+      if !(snap.settle(db) is store::DbSettle::Unusable) { snap_cell[0] = Some(snap) }
+    }
+    res
   })
   store::maint_stepped_of(step, fn(left : Int64) -> Bool {
-    file_kept_total_hold(self.db, self.db.table_generation("file_kept"), left)
+    if physical_equal(db0, self.db) {
+      match snap_cell[0] {
+        Some(snap) => file_kept_total_hold(self.db, snap, left)
+        None => ()
+      }
+    }
     if evicted.length() > 0 { self.file_kept_changed(evicted) }
     file_kept_over_target(left)
   })
@@ -289,8 +306,9 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
   let key_params = [kj_str(st), kj_str(session), kj_str(name), kj_str(kind)]
   let put_params = [kj_str(st), kj_str(session), kj_str(name), kj_str(kind), kj_str(type_), kj_int(size), kj_int(at), kj_str(bytes)]
   let evicted : Array[(String, String, String)] = []
+  let db0 = self.db
   let mut kept_ok = false
-  let mut held_at : Option[(Int64, Int64)] = None
+  let mut held_at : Option[(store::DbGuard, Int64)] = None
   let saved = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
     if !self.db.verified_tables.contains("file_kept") {
       match ensure_file_kept_table(self.db) {
@@ -335,12 +353,17 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
         sql::SqlResult::Err(_) => return sql::SqlResult::Ok(())
       }
     } else { total }
-    held_at = Some((self.db.table_generation("file_kept"), left))
+    if physical_equal(db0, self.db) {
+      let snap = store::DbGuard::new(["file_kept"])
+      if !(snap.settle(self.db) is store::DbSettle::Unusable) {
+        held_at = Some((snap, left))
+      }
+    }
     sql::SqlResult::Ok(())
   })
   match (saved, held_at) {
-    (sql::SqlResult::Ok(_), Some((gen, total))) => {
-      file_kept_total_hold(self.db, gen, total)
+    (sql::SqlResult::Ok(_), Some((snap, total))) if physical_equal(db0, self.db) => {
+      file_kept_total_hold(self.db, snap, total)
       if evicted.length() > 0 && file_kept_over_target(total) { self.maint_file_trim() }
     }
     _ => ()

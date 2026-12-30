@@ -15,6 +15,8 @@ pub fn is_deleted_vault_write(msg : String) -> Bool {
   msg.contains(DELETED_WRITE)
 }
 
+pub let MAX_PRIORS_PER_VAULT : Int = 32
+
 pub let VAULT_STORE_SCHEMA : String =
 "CREATE TABLE IF NOT EXISTS vaults (\n" +
 "  ws TEXT NOT NULL,\n" +
@@ -105,6 +107,16 @@ pub let VAULT_STORE_SCHEMA : String =
 ") WITHOUT ROWID;\n" +
 "CREATE INDEX IF NOT EXISTS vault_joins_vault_at ON vault_joins (ws, vault, state, at DESC, sub);\n" +
 "CREATE INDEX IF NOT EXISTS vault_joins_vault_dismiss ON vault_joins (ws, vault, sub) WHERE dismiss_body IS NOT NULL;\n" +
+"CREATE TABLE IF NOT EXISTS vault_priors (\n" +
+"  ws TEXT NOT NULL,\n" +
+"  vault TEXT NOT NULL,\n" +
+"  sig TEXT NOT NULL,\n" +
+"  seq INTEGER NOT NULL,\n" +
+"  epoch INTEGER NOT NULL,\n" +
+"  body TEXT NOT NULL,\n" +
+"  PRIMARY KEY (ws, vault, sig)\n" +
+") WITHOUT ROWID;\n" +
+"CREATE INDEX IF NOT EXISTS vault_priors_vault_epoch ON vault_priors (ws, vault, epoch, seq, sig);\n" +
 "CREATE TRIGGER IF NOT EXISTS vault_member_add AFTER INSERT ON vaults WHEN EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = NEW.ws) BEGIN INSERT INTO vault_member_invalid SELECT NEW.ws, NEW.id WHERE (CASE WHEN json_valid(NEW.body) THEN CASE WHEN json_type(NEW.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 0 ON CONFLICT(ws, vault) DO NOTHING; INSERT INTO vault_member_lookup SELECT NEW.ws, m.value, NEW.id FROM json_each(CASE WHEN (CASE WHEN json_valid(NEW.body) THEN CASE WHEN json_type(NEW.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN NEW.body ELSE '{\"members\":[]}' END, '$.members') m WHERE m.type = 'text' ON CONFLICT(ws, sub, vault) DO NOTHING; END;\n" +
 "CREATE TRIGGER IF NOT EXISTS vault_member_change AFTER UPDATE ON vaults WHEN (OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR CASE WHEN json_valid(OLD.body) AND json_valid(NEW.body) THEN json_extract(OLD.body, '$.members') IS NOT json_extract(NEW.body, '$.members') ELSE OLD.body IS NOT NEW.body END) AND (EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = OLD.ws) OR EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = NEW.ws)) BEGIN DELETE FROM vault_member_invalid WHERE ws = OLD.ws AND vault = OLD.id; INSERT INTO vault_member_invalid SELECT NEW.ws, NEW.id WHERE (CASE WHEN json_valid(NEW.body) THEN CASE WHEN json_type(NEW.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 0 AND EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = NEW.ws) ON CONFLICT(ws, vault) DO NOTHING; DELETE FROM vault_member_lookup WHERE ws = OLD.ws AND vault = OLD.id AND sub IN (SELECT value FROM json_each(CASE WHEN (CASE WHEN json_valid(OLD.body) THEN CASE WHEN json_type(OLD.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN OLD.body ELSE '{\"members\":[]}' END, '$.members') WHERE type = 'text'); INSERT INTO vault_member_lookup SELECT NEW.ws, m.value, NEW.id FROM json_each(CASE WHEN (CASE WHEN json_valid(NEW.body) THEN CASE WHEN json_type(NEW.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN NEW.body ELSE '{\"members\":[]}' END, '$.members') m WHERE m.type = 'text' AND EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = NEW.ws) ON CONFLICT(ws, sub, vault) DO NOTHING; END;\n" +
 "CREATE TRIGGER IF NOT EXISTS vault_member_drop AFTER DELETE ON vaults WHEN EXISTS (SELECT 1 FROM vault_member_backfill WHERE ws = OLD.ws) BEGIN DELETE FROM vault_member_invalid WHERE ws = OLD.ws AND vault = OLD.id; DELETE FROM vault_member_lookup WHERE ws = OLD.ws AND vault = OLD.id AND sub IN (SELECT value FROM json_each(CASE WHEN (CASE WHEN json_valid(OLD.body) THEN CASE WHEN json_type(OLD.body, '$.members') = 'array' THEN 1 ELSE 0 END ELSE 0 END) = 1 THEN OLD.body ELSE '{\"members\":[]}' END, '$.members') WHERE type = 'text'); END;\n" +
@@ -125,7 +137,12 @@ pub let VAULT_STORE_SCHEMA : String =
 "CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_insert AFTER INSERT ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
 "CREATE TRIGGER IF NOT EXISTS vault_deleted_ask_signers_update AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_ask_signers WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
 "CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_insert AFTER INSERT ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
-"CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_update AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;\n"
+"CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_update AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
+"CREATE TRIGGER IF NOT EXISTS vault_archive_prior_update AFTER UPDATE OF body ON vaults WHEN json_valid(OLD.body) AND json_valid(NEW.body) AND json_type(OLD.body, '$.deleted') IS NOT 'true' AND json_type(NEW.body, '$.deleted') IS NOT 'true' AND json_type(OLD.body, '$.sig.sig') = 'text' AND length(json_extract(OLD.body, '$.sig.sig')) > 0 AND ((json_type(OLD.body, '$.keys') = 'array' AND json_array_length(OLD.body, '$.keys') > 0) OR (json_type(OLD.body, '$.recovery') = 'text' AND length(json_extract(OLD.body, '$.recovery')) > 0)) AND (COALESCE(CAST(json_extract(OLD.body, '$.epoch') AS INTEGER), 0) <> COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0) OR ((json_type(OLD.body, '$.recovery') = 'text' AND length(json_extract(OLD.body, '$.recovery')) > 0 AND json_extract(OLD.body, '$.recovery') = json_extract(NEW.body, '$.recovery')) IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(OLD.body, '$.keys') = 'array' THEN OLD.body ELSE '{\"keys\":[]}' END, '$.keys') ok WHERE json_type(ok.value, '$.cert.box') = 'text' AND length(json_extract(ok.value, '$.cert.box')) > 0 AND json_type(ok.value, '$.wrapped') = 'text' AND length(json_extract(ok.value, '$.wrapped')) > 0 AND (json_extract(ok.value, '$.cert.box'), json_extract(ok.value, '$.wrapped')) IN (SELECT json_extract(nk.value, '$.cert.box'), json_extract(nk.value, '$.wrapped') FROM json_each(CASE WHEN json_type(NEW.body, '$.keys') = 'array' THEN NEW.body ELSE '{\"keys\":[]}' END, '$.keys') nk WHERE json_type(nk.value, '$.cert.box') = 'text' AND json_type(nk.value, '$.wrapped') = 'text')))) BEGIN INSERT INTO vault_priors (ws, vault, sig, seq, epoch, body) VALUES (OLD.ws, OLD.id, json_extract(OLD.body, '$.sig.sig'), OLD.seq, COALESCE(CAST(json_extract(OLD.body, '$.epoch') AS INTEGER), 0), OLD.body) ON CONFLICT(ws, vault, sig) DO NOTHING; DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id AND json_type(NEW.body, '$.sig.sig') = 'text' AND sig = json_extract(NEW.body, '$.sig.sig'); DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id AND sig <> json_extract(OLD.body, '$.sig.sig') AND epoch <= COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0) AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws = vault_priors.ws AND i.vault = vault_priors.vault AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true' AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = vault_priors.epoch) AND sig NOT IN (SELECT p.sig FROM vault_priors p WHERE p.ws = NEW.ws AND p.vault = NEW.id AND p.epoch <= COALESCE(CAST(json_extract(NEW.body, '$.epoch') AS INTEGER), 0) AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws = p.ws AND i.vault = p.vault AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true' AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = p.epoch) ORDER BY p.epoch DESC, p.seq DESC, p.sig DESC LIMIT 8); END;\n" +
+"CREATE TRIGGER IF NOT EXISTS vault_deleted_priors_insert AFTER INSERT ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
+"CREATE TRIGGER IF NOT EXISTS vault_deleted_priors_update AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body, '$.deleted') = 'true' ELSE 0 END BEGIN DELETE FROM vault_priors WHERE ws = NEW.ws AND vault = NEW.id; END;\n" +
+"CREATE TRIGGER IF NOT EXISTS vault_prior_deleted_insert BEFORE INSERT ON vault_priors WHEN EXISTS (SELECT 1 FROM vaults v WHERE v.ws = NEW.ws AND v.id = NEW.vault AND CASE WHEN json_valid(v.body) THEN json_type(v.body, '$.deleted') = 'true' ELSE 0 END) BEGIN SELECT RAISE(ABORT, 'vault was deleted during the write'); END;\n" +
+"CREATE TRIGGER IF NOT EXISTS vault_drop_priors_delete AFTER DELETE ON vaults BEGIN DELETE FROM vault_priors WHERE ws = OLD.ws AND vault = OLD.id; END;\n"
 
 pub let MEMBER_VAULTS_SQL : String =
 "SELECT v.body FROM vault_member_lookup m CROSS JOIN vaults v ON v.ws = m.ws AND v.id = m.vault WHERE m.ws = ? AND m.sub = ? ORDER BY m.vault"
@@ -162,6 +179,16 @@ pub enum VaultWriteResult {
   Saved
   Conflict
   JoinCancelled
+  PriorMissing
+  DeletedWrite
+  DbError(String)
+}
+
+pub enum PriorWriteResult {
+  Saved
+  Already
+  Full
+  Conflict
   DeletedWrite
   DbError(String)
 }
@@ -793,6 +820,398 @@ pub fn VaultStore::put_vault_checked(
   }
 }
 
+fn vault_sig_str(v : form::Json) -> String {
+  match form::json_field(form::json_field(Some(v), "sig"), "sig") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn vaults_share_key_enc(a : form::Json, b : form::Json) -> Bool {
+  let ra = json_str_f(a, "recovery")
+  let rb = json_str_f(b, "recovery")
+  if ra != "" && ra == rb {
+    return true
+  }
+  let ka = match form::json_field(Some(a), "keys") {
+    Some(form::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  let kb = match form::json_field(Some(b), "keys") {
+    Some(form::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  let b_pairs : Map[String, Bool] = Map::new()
+  for j in 0..<kb.length() {
+    let cert = form::json_field(Some(kb[j]), "cert")
+    let bx = match form::json_field(cert, "box") { Some(form::Json::Str(s)) => s; _ => "" }
+    let wr = match form::json_field(Some(kb[j]), "wrapped") { Some(form::Json::Str(s)) => s; _ => "" }
+    if bx != "" && wr != "" {
+      b_pairs.set(bx + "\x00" + wr, true)
+    }
+  }
+  for i in 0..<ka.length() {
+    let cert = form::json_field(Some(ka[i]), "cert")
+    let bx = match form::json_field(cert, "box") { Some(form::Json::Str(s)) => s; _ => "" }
+    let wr = match form::json_field(Some(ka[i]), "wrapped") { Some(form::Json::Str(s)) => s; _ => "" }
+    if bx != "" && wr != "" && b_pairs.contains(bx + "\x00" + wr) {
+      return true
+    }
+  }
+  false
+}
+
+fn vaults_different_key_or_epoch(a : form::Json, b : form::Json) -> Bool {
+  json_i64_f(a, "epoch") != json_i64_f(b, "epoch") || !vaults_share_key_enc(a, b)
+}
+
+fn is_valid_need_prior_sig(s : String) -> Bool {
+  if s == "" || s.length() > 256 {
+    return false
+  }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 43 || c == 45 || c == 46 || c == 47 || c == 61 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Parses a single `sig` or comma-separated list of up to 16 valid `needPrior` signatures.
+pub fn parse_need_prior_list(raw : String) -> Option[Array[String]] {
+  if raw == "" {
+    return None
+  }
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut start = 0
+  let mut count = 0
+  for i in 0..<(raw.length() + 1) {
+    if i == raw.length() || raw.code_unit_at(i) == 44 {
+      let part = raw.slice(start, i)
+      if !is_valid_need_prior_sig(part) {
+        return None
+      }
+      count = count + 1
+      if count > 16 {
+        return None
+      }
+      if !seen.contains(part) {
+        seen.set(part, true)
+        out.push(part)
+      }
+      start = i + 1
+    }
+  }
+  if out.length() == 0 {
+    None
+  } else {
+    Some(out)
+  }
+}
+
+fn prior_exists_in_db(db : VaultDbPort, ws : String, vault_id : String, sig : String) -> Result[Bool, sql_db::SqlError] {
+  match (db.first)(
+    "SELECT 1 FROM vault_priors WHERE ws = ? AND vault = ? AND sig = ? UNION ALL SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND json_valid(body) AND json_type(body, '$.deleted') IS NOT 'true' AND json_extract(body, '$.sig.sig') = ? LIMIT 1",
+    [
+      base_codec::json_str(ws),
+      base_codec::json_str(vault_id),
+      base_codec::json_str(sig),
+      base_codec::json_str(ws),
+      base_codec::json_str(vault_id),
+      base_codec::json_str(sig),
+    ],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn priors_exist_in_db(db : VaultDbPort, ws : String, vault_id : String, sigs : Array[String]) -> Result[Bool, sql_db::SqlError] {
+  for i in 0..<sigs.length() {
+    match prior_exists_in_db(db, ws, vault_id, sigs[i]) {
+      Ok(true) => ()
+      Ok(false) => return Ok(false)
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(true)
+}
+
+pub fn VaultStore::has_prior_or_current(
+  self : VaultStore,
+  ws : String,
+  vault_id : String,
+  sig : String,
+) -> Result[Bool, String] {
+  let sigs = match parse_need_prior_list(sig) {
+    Some(xs) => xs
+    None => return Ok(false)
+  }
+  match priors_exist_in_db(self.db, ws, vault_id, sigs) {
+    Ok(b) => Ok(b)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Snapshot read of member vaults and their priors in one `read_tx` transaction.
+pub fn VaultStore::member_vaults_and_priors(
+  self : VaultStore,
+  ws : String,
+  sub : String,
+  sees_vault_fn : (form::Json) -> Bool,
+  sees_prior_fn : (form::Json, form::Json) -> Bool,
+) -> Result[(Array[form::Json], Array[form::Json]), String] {
+  let db = self.db
+  let mut out_vaults : Array[form::Json] = []
+  let mut out_priors : Array[form::Json] = []
+  let tx_res = (db.read_tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
+    let use_scan = if !is_well_formed_utf16(sub) {
+      true
+    } else {
+      match (txdb.first)("SELECT 1 FROM vaults WHERE ws = ? LIMIT 1 OFFSET 32", [base_codec::json_str(ws)]) {
+        Ok(None) => true
+        Ok(Some(_)) => {
+          let complete = match vault_members_complete_db(txdb, ws) {
+            Ok(b) => b
+            Err(e) => return Err(e)
+          }
+          if !complete {
+            true
+          } else {
+            match has_invalid_vault_members_db(txdb, ws) {
+              Ok(inv) => inv
+              Err(e) => return Err(e)
+            }
+          }
+        }
+        Err(e) => return Err(e)
+      }
+    }
+    let rows = if use_scan {
+      match (txdb.all)("SELECT body FROM vaults WHERE ws = ? ORDER BY id", [base_codec::json_str(ws)]) {
+        Ok(rs) => rs
+        Err(e) => return Err(e)
+      }
+    } else {
+      match (txdb.all)(MEMBER_VAULTS_SQL, [base_codec::json_str(ws), base_codec::json_str(sub)]) {
+        Ok(rs) => rs
+        Err(e) => return Err(e)
+      }
+    }
+    let cur_vaults : Array[form::Json] = []
+    let active_ids : Array[String] = []
+    let cur_by_id : Map[String, form::Json] = Map::new()
+    for i in 0..<rows.length() {
+      match row_str(rows[i], "body") {
+        Some(b) => match parse_form_json(b) {
+          Some(v) => {
+            if sees_vault_fn(v) {
+              cur_vaults.push(v)
+              if !json_is_deleted(v) {
+                let vid = json_str_f(v, "id")
+                if vid != "" {
+                  active_ids.push(vid)
+                  cur_by_id.set(vid, v)
+                }
+              }
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    let priors : Array[form::Json] = []
+    let mut offset = 0
+    while offset < active_ids.length() {
+      let end = if offset + 200 < active_ids.length() { offset + 200 } else { active_ids.length() }
+      let qs = StringBuilder::new()
+      let params : Array[base_codec::Json] = [base_codec::json_str(ws)]
+      for idx in offset..<end {
+        if idx > offset { qs.write_string(",") }
+        qs.write_string("?")
+        params.push(base_codec::json_str(active_ids[idx]))
+      }
+      let prows = match (txdb.all)(
+        "SELECT vault, body FROM vault_priors WHERE ws = ? AND vault IN (" + qs.to_string() + ") ORDER BY vault ASC, epoch ASC, seq ASC, sig ASC",
+        params,
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e)
+      }
+      for pi in 0..<prows.length() {
+        let pvid = row_str(prows[pi], "vault").unwrap_or("")
+        let cur_opt = cur_by_id.get(pvid)
+        match (cur_opt, row_str(prows[pi], "body")) {
+          (Some(cur), Some(pb)) => match parse_form_json(pb) {
+            Some(pv) => {
+              if sees_prior_fn(cur, pv) {
+                priors.push(pv)
+              }
+            }
+            None => ()
+          }
+          _ => ()
+        }
+      }
+      offset = end
+    }
+    out_vaults = cur_vaults
+    out_priors = priors
+    Ok(())
+  })
+  match tx_res {
+    Ok(_) => Ok((out_vaults, out_priors))
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Bounded external prior insert (`MAX_PRIORS_PER_VAULT = 32`).
+/// Never evicts epochs referenced by live `vault_items` or active-signer `epoch > prev_epoch` priors.
+pub fn VaultStore::put_prior_bounded(
+  self : VaultStore,
+  ws : String,
+  vault_id : String,
+  prev_body : String,
+  prev_epoch : Int64,
+  prior : form::Json,
+  is_active_signer : Option[(form::Json) -> Bool] = None,
+) -> PriorWriteResult {
+  let sig = vault_sig_str(prior)
+  if sig == "" {
+    return PriorWriteResult::DbError("missing prior signature")
+  }
+  let seq = json_i64_f(prior, "seq")
+  let epoch = json_i64_f(prior, "epoch")
+  let body = form_to_json_string(prior)
+  let db = self.db
+  let tx_res = (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
+    let cur = match (txdb.first)(
+      "SELECT body FROM vaults WHERE ws = ? AND id = ?",
+      [base_codec::json_str(ws), base_codec::json_str(vault_id)],
+    ) {
+      Ok(r) => r
+      Err(e) => return Err(e)
+    }
+    match cur {
+      None => return Err(sql_db::sql_error(-1002, "conflict"))
+      Some(row) => {
+        let cb = row_str(row, "body").unwrap_or("")
+        match parse_form_json(cb) {
+          Some(cv) if json_is_deleted(cv) => return Err(sql_db::sql_error(-1004, DELETED_WRITE))
+          _ => ()
+        }
+        if cb != prev_body {
+          return Err(sql_db::sql_error(-1002, "conflict"))
+        }
+      }
+    }
+    match (txdb.first)(
+      "SELECT 1 FROM vault_priors WHERE ws = ? AND vault = ? AND sig = ?",
+      [base_codec::json_str(ws), base_codec::json_str(vault_id), base_codec::json_str(sig)],
+    ) {
+      Ok(Some(_)) => return Err(sql_db::sql_error(-1003, "already"))
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+    let cnt = match (txdb.first)(
+      "SELECT COUNT(*) AS c FROM vault_priors WHERE ws = ? AND vault = ?",
+      [base_codec::json_str(ws), base_codec::json_str(vault_id)],
+    ) {
+      Ok(Some(row)) => row_i64(row, "c")
+      Ok(None) => 0L
+      Err(e) => return Err(e)
+    }
+    if cnt >= MAX_PRIORS_PER_VAULT.to_int64() {
+      let evict = match (txdb.first)(
+        "SELECT sig FROM vault_priors WHERE ws = ? AND vault = ? AND epoch <= ? AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws = vault_priors.ws AND i.vault = vault_priors.vault AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true' AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = vault_priors.epoch) ORDER BY epoch ASC, seq ASC, sig ASC LIMIT 1",
+        [base_codec::json_str(ws), base_codec::json_str(vault_id), base_codec::json_int64(prev_epoch)],
+      ) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      let mut esig = match evict {
+        Some(erow) => row_str(erow, "sig").unwrap_or("")
+        None => ""
+      }
+      if esig == "" {
+        match is_active_signer {
+          Some(active_fn) => {
+            let high_rows = match (txdb.all)(
+              "SELECT sig, body FROM vault_priors WHERE ws = ? AND vault = ? AND epoch > ? AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws = vault_priors.ws AND i.vault = vault_priors.vault AND json_valid(i.body) AND json_type(i.body, '$.deleted') IS NOT 'true' AND CAST(json_extract(i.body, '$.epoch') AS INTEGER) = vault_priors.epoch) ORDER BY epoch ASC, seq ASC, sig ASC",
+              [base_codec::json_str(ws), base_codec::json_str(vault_id), base_codec::json_int64(prev_epoch)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(e)
+            }
+            for hi in 0..<high_rows.length() {
+              let hrow = high_rows[hi]
+              let hsig = row_str(hrow, "sig").unwrap_or("")
+              if hsig == "" {
+                continue
+              }
+              let hbody = row_str(hrow, "body").unwrap_or("")
+              let still_active = match parse_form_json(hbody) {
+                Some(hv) => active_fn(hv)
+                None => false
+              }
+              if !still_active {
+                esig = hsig
+                break
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      if esig == "" {
+        return Err(sql_db::sql_error(-1005, "full"))
+      }
+      match (txdb.run)(
+        "DELETE FROM vault_priors WHERE ws = ? AND vault = ? AND sig = ?",
+        [base_codec::json_str(ws), base_codec::json_str(vault_id), base_codec::json_str(esig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match (txdb.run)(
+      "INSERT INTO vault_priors (ws, vault, sig, seq, epoch, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(ws, vault, sig) DO NOTHING",
+      [
+        base_codec::json_str(ws),
+        base_codec::json_str(vault_id),
+        base_codec::json_str(sig),
+        base_codec::json_int64(seq),
+        base_codec::json_int64(epoch),
+        base_codec::json_str(body),
+      ],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+  match tx_res {
+    Ok(_) => PriorWriteResult::Saved
+    Err(e) => {
+      if e.code == -1003 {
+        PriorWriteResult::Already
+      } else if e.code == -1005 {
+        PriorWriteResult::Full
+      } else if e.code == -1002 {
+        PriorWriteResult::Conflict
+      } else if e.code == -1004 || is_deleted_vault_write(e.message) {
+        PriorWriteResult::DeletedWrite
+      } else {
+        PriorWriteResult::DbError(e.message)
+      }
+    }
+  }
+}
+
 pub fn VaultStore::forget_vault(self : VaultStore, ws : String, id : String) -> Result[Unit, String] {
   self.ver = self.ver + 1L
   let db = self.db
@@ -807,6 +1226,10 @@ pub fn VaultStore::forget_vault(self : VaultStore, ws : String, id : String) -> 
       Err(e) => return Err(e)
     }
     match (txdb.run)("DELETE FROM vault_joins WHERE ws = ? AND vault = ?", p) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match (txdb.run)("DELETE FROM vault_priors WHERE ws = ? AND vault = ?", p) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -856,12 +1279,15 @@ pub fn VaultStore::item_snapshot(
   }
 }
 
-/// CAS write for a vault item: checks both parent vault body and previous item body.
+/// CAS write for a vault item: checks parent vault body, previous item body,
+/// and optional `need_prior` existence inside the same SQLite transaction.
 pub fn VaultStore::put_item_if(
   self : VaultStore,
   item : form::Json,
   vault_body : String,
   previous : Option[String],
+  need_prior : Option[String] = None,
+  prev_sig : Option[String] = None,
 ) -> VaultWriteResult {
   let ws = json_str_f(item, "ws")
   let vault_id = json_str_f(item, "vault")
@@ -869,41 +1295,126 @@ pub fn VaultStore::put_item_if(
   let version = json_i64_f(item, "version")
   let body = form_to_json_string(item)
   let db = self.db
-  let res = match previous {
-    None => (db.run)(
-      "INSERT INTO vault_items (ws, vault, id, version, body) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?) AND NOT EXISTS (SELECT 1 FROM vault_items WHERE ws = ? AND vault = ? AND id = ?)",
-      [
-        base_codec::json_str(ws),
-        base_codec::json_str(vault_id),
-        base_codec::json_str(id),
-        base_codec::json_int64(version),
-        base_codec::json_str(body),
-        base_codec::json_str(ws),
-        base_codec::json_str(vault_id),
-        base_codec::json_str(vault_body),
-        base_codec::json_str(ws),
-        base_codec::json_str(vault_id),
-        base_codec::json_str(id),
-      ],
-    )
-    Some(prev) => (db.run)(
-      "UPDATE vault_items SET version = ?, body = ? WHERE ws = ? AND vault = ? AND id = ? AND body = ? AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)",
-      [
-        base_codec::json_int64(version),
-        base_codec::json_str(body),
-        base_codec::json_str(ws),
-        base_codec::json_str(vault_id),
-        base_codec::json_str(id),
-        base_codec::json_str(prev),
-        base_codec::json_str(ws),
-        base_codec::json_str(vault_id),
-        base_codec::json_str(vault_body),
-      ],
-    )
+  match prev_sig {
+    Some("none") => if previous is Some(_) { return VaultWriteResult::Conflict }
+    Some(ps) if ps.length() > 0 =>
+    match previous {
+      None => return VaultWriteResult::Conflict
+      Some(prev) =>
+      match form::parse_json(prev) {
+        Ok(pv) => if vault_sig_str(pv) != ps { return VaultWriteResult::Conflict }
+        Err(_) => return VaultWriteResult::Conflict
+      }
+    }
+    _ => ()
   }
-  match res {
-    Ok(n) => if n > 0 { VaultWriteResult::Saved } else { VaultWriteResult::Conflict }
-    Err(e) => if is_deleted_vault_write(e.message) { VaultWriteResult::DeletedWrite } else { VaultWriteResult::DbError(e.message) }
+  match need_prior {
+    None => {
+      let res = match previous {
+        None => (db.run)(
+          "INSERT INTO vault_items (ws, vault, id, version, body) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?) AND NOT EXISTS (SELECT 1 FROM vault_items WHERE ws = ? AND vault = ? AND id = ?)",
+          [
+            base_codec::json_str(ws),
+            base_codec::json_str(vault_id),
+            base_codec::json_str(id),
+            base_codec::json_int64(version),
+            base_codec::json_str(body),
+            base_codec::json_str(ws),
+            base_codec::json_str(vault_id),
+            base_codec::json_str(vault_body),
+            base_codec::json_str(ws),
+            base_codec::json_str(vault_id),
+            base_codec::json_str(id),
+          ],
+        )
+        Some(prev) => (db.run)(
+          "UPDATE vault_items SET version = ?, body = ? WHERE ws = ? AND vault = ? AND id = ? AND body = ? AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)",
+          [
+            base_codec::json_int64(version),
+            base_codec::json_str(body),
+            base_codec::json_str(ws),
+            base_codec::json_str(vault_id),
+            base_codec::json_str(id),
+            base_codec::json_str(prev),
+            base_codec::json_str(ws),
+            base_codec::json_str(vault_id),
+            base_codec::json_str(vault_body),
+          ],
+        )
+      }
+      match res {
+        Ok(n) => if n > 0 { VaultWriteResult::Saved } else { VaultWriteResult::Conflict }
+        Err(e) => if is_deleted_vault_write(e.message) { VaultWriteResult::DeletedWrite } else { VaultWriteResult::DbError(e.message) }
+      }
+    }
+    Some(np) => {
+      let sigs = match parse_need_prior_list(np) {
+        Some(xs) => xs
+        None => return VaultWriteResult::PriorMissing
+      }
+      let mut saved = false
+      let tx_res = (db.tx)(fn(txdb : VaultDbPort) -> Result[Unit, sql_db::SqlError] {
+        let has_p = match priors_exist_in_db(txdb, ws, vault_id, sigs) {
+          Ok(b) => b
+          Err(e) => return Err(e)
+        }
+        if !has_p {
+          return Err(sql_db::sql_error(-1006, "vault_prior_missing"))
+        }
+        let n = match previous {
+          None => match (txdb.run)(
+            "INSERT INTO vault_items (ws, vault, id, version, body) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?) AND NOT EXISTS (SELECT 1 FROM vault_items WHERE ws = ? AND vault = ? AND id = ?)",
+            [
+              base_codec::json_str(ws),
+              base_codec::json_str(vault_id),
+              base_codec::json_str(id),
+              base_codec::json_int64(version),
+              base_codec::json_str(body),
+              base_codec::json_str(ws),
+              base_codec::json_str(vault_id),
+              base_codec::json_str(vault_body),
+              base_codec::json_str(ws),
+              base_codec::json_str(vault_id),
+              base_codec::json_str(id),
+            ],
+          ) {
+            Ok(c) => c
+            Err(e) => return Err(e)
+          }
+          Some(prev) => match (txdb.run)(
+            "UPDATE vault_items SET version = ?, body = ? WHERE ws = ? AND vault = ? AND id = ? AND body = ? AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)",
+            [
+              base_codec::json_int64(version),
+              base_codec::json_str(body),
+              base_codec::json_str(ws),
+              base_codec::json_str(vault_id),
+              base_codec::json_str(id),
+              base_codec::json_str(prev),
+              base_codec::json_str(ws),
+              base_codec::json_str(vault_id),
+              base_codec::json_str(vault_body),
+            ],
+          ) {
+            Ok(c) => c
+            Err(e) => return Err(e)
+          }
+        }
+        saved = n > 0
+        Ok(())
+      })
+      match tx_res {
+        Ok(_) => if saved { VaultWriteResult::Saved } else { VaultWriteResult::Conflict }
+        Err(e) => {
+          if e.code == -1006 {
+            VaultWriteResult::PriorMissing
+          } else if is_deleted_vault_write(e.message) {
+            VaultWriteResult::DeletedWrite
+          } else {
+            VaultWriteResult::DbError(e.message)
+          }
+        }
+      }
+    }
   }
 }
 

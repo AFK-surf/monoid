@@ -8,6 +8,23 @@ struct MarkTargets {
   threads : Array[Int]
 }
 
+struct SharedMarkGuard {
+  db : sql::Sql
+  guard_ : store::DbGuard
+}
+
+fn shared_mark_guard(db : sql::Sql) -> Option[SharedMarkGuard] {
+  let g = store::DbGuard::new(["shared_mark"], require_trusted=false)
+  match g.settle(db) {
+    store::DbSettle::Kept | store::DbSettle::Reset => Some(SharedMarkGuard::{ db, guard_: g })
+    store::DbSettle::Unusable => None
+  }
+}
+
+fn shared_mark_guard_matches(g : SharedMarkGuard, db : sql::Sql) -> Bool {
+  physical_equal(g.db, db) && g.guard_.is_current(db)
+}
+
 fn whole_marks(payload : base_codec::Json) -> Map[String, SharedMarkChange] {
   let marks : Map[String, SharedMarkChange] = Map::new()
   let add = fn(kind : String, key : String, value : String) -> Unit {
@@ -83,10 +100,10 @@ fn StationEvents::apply_whole_marks_in_burst(
   payload : base_codec::Json,
   affected : Array[String],
   seen : Map[String, Bool],
-  kept_gen : Option[Int64] = None,
+  kept_guard : Option[SharedMarkGuard] = None,
 ) -> sql::SqlResult[MarkTargets] {
-  // (an answer that is what is kept, `shared_mark` unwritten since it was read so: nothing to write or make again)
-  if kept_gen is Some(g) && g == burst.db.table_generation("shared_mark") {
+  // (an answer that is what is kept, `shared_mark` unwritten and unrolled back since it was read so: nothing to write or make again)
+  if kept_guard is Some(g) && shared_mark_guard_matches(g, burst.db) {
     return sql::SqlResult::Ok(MarkTargets::{ sessions: [], threads: [] })
   }
   let wanted = whole_marks(payload)

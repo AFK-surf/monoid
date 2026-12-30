@@ -391,6 +391,11 @@ let fx_station_back : signals::Ref[String] = signals::ref_new("")
 // origin: fixture.pion fixture_cascade_call: what the made-up core says of deleting an archived chat with its sub-chats
 pub let fixture_cascade : signals::Ref[String] = signals::ref_new("")
 
+///|
+// Whether the made-up Feishu connect (settings-connect-feishu) is shared with every conversation of its workspace, as its
+// station says where an organization keeps each to its own (sffilm's STILLFAIL_FIX_FEISHU_SHARED); None: says none of it
+pub let fixture_feishu_shared : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+
 // origin: fixture.mbt:665:1:39:51
 let fx_station_override : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -434,9 +439,6 @@ let fx_git_outdated : signals::Ref[Array[String]] = signals::ref_new([])
 
 // origin: fixture.mbt:721:1:34:46
 let fx_git_error : signals::Ref[String] = signals::ref_new("")
-
-// origin: fixture.mbt:725:1:45:64
-let fx_agy_file_input : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // What each made-up workspace's managers said is on for everyone in it (`workspaceSettings.set` `features`).
 let fx_ws_features : collections::OrderedMap[String, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
@@ -486,6 +488,10 @@ let fx_sched_on : signals::Ref[Bool] = signals::ref_new(false)
 // standard plan reached, "beta" the test channel's plan, else refused as a cloud from before refuses it:
 // settings-me-referral*)
 let fx_referral : signals::Ref[String] = signals::ref_new("")
+
+// (what the made-up account's billing status is (`account.billing`): "free", "pro", "canceling", "past_due", else
+// refused as a cloud from before refuses it: settings-me-billing*)
+let fx_billing : signals::Ref[String] = signals::ref_new("")
 
 // origin: fixture.mbt:7458:1:32:44
 let fx_many_kept : signals::Ref[Bool] = signals::ref_new(false)

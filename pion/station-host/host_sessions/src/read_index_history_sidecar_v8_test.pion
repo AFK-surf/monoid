@@ -28,26 +28,50 @@ fn rhsv8_make_rich_line(idx : Int, tag : String) -> String {
   rhs_make_line("2026-10-18T08:00:00Z", tag + " r" + a + " k" + b + " v" + c + " " + pad)
 }
 
-fn rhsv8_write_rich(fpath : String, target_bytes : Int64, head_tok : String, mid_tok : String, tail_tok : String) -> Int64 {
-  let sb = StringBuilder::new()
-  let head_line = rhs_make_line("2026-10-18T08:00:00Z", "head " + head_tok + " pad_0123456789abcdef0123456789abcdef")
-  sb.write_string(head_line)
-  let mut approx = head_line.length().to_int64()
-  let mut i = 1
-  let mut wrote_mid = false
-  let half = target_bytes / 2L
-  while approx < target_bytes {
-    let line = if !wrote_mid && approx >= half {
-      wrote_mid = true
-      rhs_make_line("2026-10-18T08:01:00Z", "mid " + mid_tok + " pad_0123456789abcdef0123456789abcdef")
-    } else {
-      rhsv8_make_rich_line(i, "fill")
+let RHSV8_RICH_CACHE : Mutex[Map[String, (String, String)]] = Mutex::new(Map::new())
+
+fn rhsv8_rich_halves(target_bytes : Int64, head_len : Int, mid_len : Int) -> (String, String) {
+  let key = target_bytes.to_string() + ":" + head_len.to_string() + ":" + mid_len.to_string()
+  RHSV8_RICH_CACHE.with_lock(fn(cache : Map[String, (String, String)]) -> (String, String) {
+    match cache.get(key) {
+      Some(pair) => pair
+      None => {
+        let sb1 = StringBuilder::new()
+        let sb2 = StringBuilder::new()
+        let mut approx = head_len.to_int64()
+        let mut i = 1
+        let mut wrote_mid = false
+        let half = target_bytes / 2L
+        while approx < target_bytes {
+          if !wrote_mid && approx >= half {
+            wrote_mid = true
+            approx = approx + mid_len.to_int64()
+          } else {
+            let line = rhsv8_make_rich_line(i, "fill")
+            if !wrote_mid { sb1.write_string(line) } else { sb2.write_string(line) }
+            approx = approx + line.length().to_int64()
+          }
+          i = i + 1
+        }
+        let pair = (sb1.to_string(), sb2.to_string())
+        cache.set(key, pair)
+        pair
+      }
     }
-    sb.write_string(line)
-    approx = approx + line.length().to_int64()
-    i = i + 1
-  }
-  sb.write_string(rhs_make_line("2026-10-18T08:02:00Z", "tail " + tail_tok + " pad_0123456789abcdef0123456789abcdef"))
+  })
+}
+
+fn rhsv8_write_rich(fpath : String, target_bytes : Int64, head_tok : String, mid_tok : String, tail_tok : String) -> Int64 {
+  let head_line = rhs_make_line("2026-10-18T08:00:00Z", "head " + head_tok + " pad_0123456789abcdef0123456789abcdef")
+  let mid_line = rhs_make_line("2026-10-18T08:01:00Z", "mid " + mid_tok + " pad_0123456789abcdef0123456789abcdef")
+  let tail_line = rhs_make_line("2026-10-18T08:02:00Z", "tail " + tail_tok + " pad_0123456789abcdef0123456789abcdef")
+  let (first_half, second_half) = rhsv8_rich_halves(target_bytes, head_line.length(), mid_line.length())
+  let sb = StringBuilder::new()
+  sb.write_string(head_line)
+  sb.write_string(first_half)
+  sb.write_string(mid_line)
+  sb.write_string(second_half)
+  sb.write_string(tail_line)
   rhs_write(fpath, sb.to_string())
   match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
 }
@@ -321,6 +345,21 @@ test "history_sidecar_v8: staged resume rejects truncate, anchor/prefix tamper, 
   debug_assert(!wr.has_in_session_staged(), "staged cleared after truncate rebuild")
   debug_assert(rhsv8_read_rows_for_path(hp, f_tr).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after truncate")
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: staged resume rejects anchor tamper with restored mtime" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-tamper")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // 2b. In-place head anchor tamper with restored mtime -> rejects resume, cleans staged, recalls new token.
   let f_tm = dir + "/tamper.jsonl"
   let _ = rhsv8_write_rich(f_tm, 4718592L, "V8_TM_HEAD_AAA", "V8_TM_MID_AAA", "V8_TM_TAIL_AAA")
@@ -347,6 +386,20 @@ test "history_sidecar_v8: staged resume rejects truncate, anchor/prefix tamper, 
   }
   rd_tm.close()
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: staged resume rejects inode swap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-swap")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // 2c. Inode swap -> rejects resume, cleans staged, recalls replacement content.
   let f_sw = dir + "/swap.jsonl"
   let _ = rhsv8_write_rich(f_sw, 4718592L, "V8_SW_OLD_01", "V8_SW_OLD_02", "V8_SW_OLD_03")
@@ -366,6 +419,21 @@ test "history_sidecar_v8: staged resume rejects truncate, anchor/prefix tamper, 
   rhsv8_assert_hit(rd_sw, w, f_sw, "v8_sw_new_99", wall, true)
   rd_sw.close()
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: strict staged resume rejects mid-file tamper" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-strict")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // 2d. Strict mode (trust_append_only=false): mid-file tamper (outside 4KiB anchors, mtime restored) rejects resume.
   let f_st = dir + "/strict_mid.jsonl"
   let _ = rhsv8_write_rich(f_st, 4718592L, "V8_ST_HEAD_01", "V8_ST_MID_01", "V8_ST_TAIL_01")
@@ -388,6 +456,20 @@ test "history_sidecar_v8: staged resume rejects truncate, anchor/prefix tamper, 
   }
   debug_assert(rhsv8_read_rows_for_path(hp, f_st).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after strict tamper rebuild")
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: foreign writer staged rows are ignored and pruned" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-orphan")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // 3. Non-session orphan status=1 row (from a closed writer) is never resumed and is pruned by prune_abandoned_staged.
   let f_orp = dir + "/orphan.jsonl"
   let _ = rhsv8_write_rich(f_orp, 4718592L, "V8_ORP_HEAD_01", "V8_ORP_MID_02", "V8_ORP_TAIL_03")

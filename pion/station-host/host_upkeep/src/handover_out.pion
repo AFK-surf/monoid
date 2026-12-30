@@ -217,6 +217,16 @@ fn row_obj(row : Map[String,base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj(f)
 }
 
+// Those of `rows` (each says that a message or letter waits for a chat) whose message or letter went: `last` is the last one sent of
+// each thread. One that came since goes with it, once the chat went: before, its number would name another one there.
+fn rows_of_sent(rows : Array[Map[String,base_codec::Json]], last : Map[String,base_codec::Json]) -> Array[Map[String,base_codec::Json]] {
+  let its : Array[Map[String,base_codec::Json]] = []
+  for r in rows {
+    match (last.get(base_codec::json_stringify(sql_db::row_val(r,"thread"))),sql_db::row_val(r,"n")) { (Some(Num(l,_)),Num(n,_)) if n <= l => its.push(r); _ => () }
+  }
+  its
+}
+
 // The chat's rows sent a page at a time (handover.ts `#sendRows`); `again`: after it went, only what was said since.
 fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool, shown : Bool, sent : Sent, again : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], let_be : Bool = false, thread_mentions : Bool = false, rows_body : Bool = false, pending_held : Map[String,OutboundPendingHeld] = Map::new()) -> Result[Unit,String] {
   let b = RowBatch::{held:[],rows:0,bytes:0,serial:0}
@@ -292,7 +302,7 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
     while true {
       let rows = match station_store::chat_page(db,table,of,limit=HANDOVER_ROWS_MOST,keys=keys,after_cursor=after) { Ok(r) => r; Err(e) => return Err(e.message) }
       if rows.length() > 0 {
-        push_table_rows(table,rows)?
+        push_table_rows(table,if table == "deliveries" { rows_of_sent(rows,sent.entries) } else { rows })?
         last = Some(rows[rows.length()-1])
       }
       if rows.length() < HANDOVER_ROWS_MOST || ["threads","sessions","thread_sessions","opened_chats","session_usage","cut_off_let_be"].contains(table) { return Ok(last) }
@@ -348,11 +358,12 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
       let (t0,n0) = at
       let sql = "SELECT thread, n, session" + (if has_held { ", held_turn" } else { "" }) + " FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL AND (thread>?2 OR (thread=?2 AND n>?3)) ORDER BY thread, n LIMIT ?4"
       let rows = match db.all(sql,[base_codec::json_str(k),base_codec::json_int64(t0),base_codec::json_int64(n0),base_codec::json_int(HANDOVER_ROWS_MOST)]) { Ok(r) => r; Err(e) => return Err(e.message) }
-      for r in rows { sent.given.push(base_codec::json_arr([sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"session")])) }
       if rows.length() > 0 {
         let last = rows[rows.length()-1]
         at = (match sql_db::row_val(last,"thread") { Num(d,_) => d.to_int64(); _ => t0 },match sql_db::row_val(last,"n") { Num(d,_) => d.to_int64(); _ => n0 })
-        push_table_rows("letter_deliveries",rows)?
+        let its = rows_of_sent(rows,sent.letters)
+        for r in its { sent.given.push(base_codec::json_arr([sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"session")])) }
+        push_table_rows("letter_deliveries",its)?
       }
       if rows.length() < HANDOVER_ROWS_MOST { break }
     }
@@ -528,7 +539,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     match note_out(w,o,"deciding",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body)) { Err(e) => return undo(e,true); Ok(_) => () }
     let now = base_codec::json_int64(clock_now_ms(w))
     // Sync the route before the other station can show the chat.
-    match db.set_synchronous_full() { Err(e) => return undo(e.message,true); Ok(_) => () }
+    match db.set_synchronous_full(drive=true) { Err(e) => return undo(e.message,true); Ok(_) => () }
     let gone = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
       // (a letter for it that came after its rows went, to a station that does not take letters: it does not go, in
       // the same step that would say it went; once said, letters to it are refused here until it is there)
@@ -555,7 +566,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
         let vault_owners = match station_store::session_vault_owners_json(t, k)? { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
-        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1,?2,?3,?4,?5,?6,?7)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners])?
+        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners, handoff) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners,base_codec::json_str(o.id)])?
       }
       Ok(())
     })

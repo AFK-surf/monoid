@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -477,28 +478,81 @@ int host_launch_socket_run(const char *sock_path, const char *profile_id, const 
     return 126;
   }
 
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0) {
-    free(b.p);
-    fprintf(stderr, "launch-socket: socket() failed: %s\n", strerror(errno));
-    return 126;
-  }
   struct sockaddr_un addr;
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
   size_t sp_len = strlen(sock_path);
   if (sp_len >= sizeof(addr.sun_path)) {
-    close(fd);
     free(b.p);
     fprintf(stderr, "launch-socket: socket path too long\n");
     return 126;
   }
   memcpy(addr.sun_path, sock_path, sp_len + 1);
-  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    int e = errno;
+
+  struct sigaction sa_conn, old_term, old_int, old_hup;
+  memset(&sa_conn, 0, sizeof(sa_conn));
+  sa_conn.sa_handler = ls_on_signal;
+  sigemptyset(&sa_conn.sa_mask);
+  sa_conn.sa_flags = 0;
+  sigaction(SIGTERM, &sa_conn, &old_term);
+  sigaction(SIGINT, &sa_conn, &old_int);
+  sigaction(SIGHUP, &sa_conn, &old_hup);
+
+  int fd = -1;
+  int connect_err = 0;
+  for (int attempt = 0; attempt <= 3; attempt++) {
+    if (g_ls_sig != 0) {
+      sigaction(SIGTERM, &old_term, NULL);
+      sigaction(SIGINT, &old_int, NULL);
+      sigaction(SIGHUP, &old_hup, NULL);
+      free(b.p);
+      return 128 + (int)g_ls_sig;
+    }
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+      connect_err = errno;
+      sigaction(SIGTERM, &old_term, NULL);
+      sigaction(SIGINT, &old_int, NULL);
+      sigaction(SIGHUP, &old_hup, NULL);
+      free(b.p);
+      fprintf(stderr, "launch-socket: socket() failed: %s\n", strerror(connect_err));
+      return 126;
+    }
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+      connect_err = 0;
+      break;
+    }
+    connect_err = errno;
     close(fd);
+    fd = -1;
+    if (g_ls_sig != 0) {
+      sigaction(SIGTERM, &old_term, NULL);
+      sigaction(SIGINT, &old_int, NULL);
+      sigaction(SIGHUP, &old_hup, NULL);
+      free(b.p);
+      return 128 + (int)g_ls_sig;
+    }
+    if ((connect_err != ENOENT && connect_err != ECONNREFUSED) || attempt == 3) {
+      break;
+    }
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 100L * 1000L * 1000L };
+    while (nanosleep(&ts, &ts) != 0) {
+      if (g_ls_sig != 0) {
+        sigaction(SIGTERM, &old_term, NULL);
+        sigaction(SIGINT, &old_int, NULL);
+        sigaction(SIGHUP, &old_hup, NULL);
+        free(b.p);
+        return 128 + (int)g_ls_sig;
+      }
+      if (errno != EINTR) break;
+    }
+  }
+  sigaction(SIGTERM, &old_term, NULL);
+  sigaction(SIGINT, &old_int, NULL);
+  sigaction(SIGHUP, &old_hup, NULL);
+  if (fd < 0) {
     free(b.p);
-    fprintf(stderr, "launch-socket: connect %s failed: %s\n", sock_path, strerror(e));
+    fprintf(stderr, "launch-socket: connect %s failed: %s\n", sock_path, strerror(connect_err));
     return 126;
   }
 
@@ -552,7 +606,9 @@ int host_launch_socket_run(const char *sock_path, const char *profile_id, const 
     if (pr < 0) {
       if (errno == EINTR) continue;
       close(fd);
-      return g_ls_sig ? (128 + (int)g_ls_sig) : 127;
+      if (g_ls_sig != 0) return 128 + (int)g_ls_sig;
+      fprintf(stderr, "launch-socket: control socket disconnected\n");
+      return 127;
     }
     if (pr == 0) continue;
     if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -571,7 +627,9 @@ int host_launch_socket_run(const char *sock_path, const char *profile_id, const 
           free(ev);
         }
       }
-      return g_ls_sig ? (128 + (int)g_ls_sig) : 127;
+      if (g_ls_sig != 0) return 128 + (int)g_ls_sig;
+      fprintf(stderr, "launch-socket: control socket disconnected\n");
+      return 127;
     }
   }
 }

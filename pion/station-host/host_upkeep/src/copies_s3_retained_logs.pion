@@ -2,14 +2,14 @@
 // Keeps large `log/` uploads (e.g., 285 MB on beta rolling restarts) resuming from the last
 // uploaded batch instead of restarting at batch 0, while failing closed if GC removed a remote object.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "station_replica"
 import "station_sys"
 
 let S3_RETAINED_LOGS_FILE_MAX : Int = 1048576
 
 fn s3_retained_logs_path(real : String, ws : String, target_id : String, origin : String) -> String {
-  let id = crypto::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
+  let id = host_shim::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
   real + "/replica/retained-logs-" + id + ".json"
 }
 
@@ -212,7 +212,7 @@ fn s3_retained_logs_after_sync(
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),retained_logs_needs_verify:false,verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,committed_since_boot:false,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),retained_logs_needs_verify:false,verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms

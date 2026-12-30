@@ -27,6 +27,16 @@ fn served_remote_methods() -> Array[String] {
   for method in PEER_CHAT_WRITES { methods.push(method) }
   methods
 }
+// What this station says of itself to the others, who go by it in what they ask of it (`describe`).
+fn remote_described() -> base_codec::Json {
+  base_codec::json_obj([
+    ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
+    ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
+    ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
+    ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
+    ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),(HANDOFF_ALL_OWED_FLAG,base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_NAMED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_ACTIVE_JOBS_FLAG,base_codec::json_bool(true)),(HANDOFF_MOVE_POST_GUARDS_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
+  ])
+}
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -38,6 +48,20 @@ struct TaskProc {
   pgid : Int
   child : station_sys::ChildProcess
   ran_at : Int64
+}
+
+// A Windows job process whose leader exited (`ProcExit`) and whose Job Object was terminated, kept
+// open until `QueryInformationJobObject` confirms `ActiveProcesses == 0` before notifying `#jobs`.
+struct EndingTaskProc {
+  id : String
+  pgid : Int
+  child : station_sys::ChildProcess
+  code : Option[Int]
+  duration_ms : Int64
+  mut deadline_ms : Int64
+  mut retries : Int
+  mut warned : Bool
+  emit_exit : Bool
 }
 
 struct Hosts {
@@ -79,6 +103,16 @@ struct Remoting {
   asks : Map[Int64,(host_mesh::PeerReply) -> Unit]
   mut next_ask : Int64
   procs : Map[Int64,TaskProc]
+  ending_procs : Map[Int,EndingTaskProc]
+  // Process groups already terminated and confirmed empty via Job Object handle; prevents
+  // `signal` / `on_end_group` from sending a stale PID-based `taskkill` after handle close.
+  handle_ended_pgids : Map[Int,Bool]
+  // Process groups whose `emit_job_exited` RPC is in flight, keyed by `<job_id>:<pgid>` so
+  // different jobs sharing a reused `pgid` remain isolated.
+  pending_exited_pgids : Map[String,Int]
+  exited_retries : Array[PendingExitedRetry]
+  mut kill_spy : Option[(Int, Int) -> Unit]
+  mut last_exited_err : Option[String]
   mut next_proc : Int64
   seen_at : Map[String,Int64]
   seen_written : Map[String,Int64]
@@ -206,6 +240,11 @@ struct Remoting {
   mut task_traces : Option[host_mesh::Traces]
   // Single-thread cache of parsed `profile_status` rows reused across `account_summary_tick` calls.
   summary_status : KeptProfileStatus
+  // In-flight outbound `session.job.notice` & `session.job.wakeDone` trackers (`left_job_notices.pion`).
+  left_job_in_flight : Map[String, Bool]
+  remote_wake_in_flight : Map[String, Bool]
+  mut left_job_seq : Int64
+  mut last_notify_err : String
 }
 
 fn Remoting::vault_door(self : Remoting) -> Option[host_vault::VaultDoor] {
@@ -226,7 +265,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let exe = match w { Some(ww) => { let argv = world_args(ww); if argv.length() > 0 { argv[0] } else { "" } }; None => "" }
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
-  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,owed:engine.owed,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,owed_ready:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),slack_answered:SlackAnswered::new(),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,round_walk:None,round_gen:0L,round_active_since:0L,round_progress_at:0L,round_active:None,room_size_cache:Map::new(),room_size_gen:Map::new(),room_close_epoch:[0L],stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new()}
+  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),ending_procs:Map::new(),handle_ended_pgids:Map::new(),pending_exited_pgids:Map::new(),exited_retries:[],kill_spy:None,last_exited_err:None,next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,owed:engine.owed,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,owed_ready:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),slack_answered:SlackAnswered::new(),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,round_walk:None,round_gen:0L,round_active_since:0L,round_progress_at:0L,round_active:None,room_size_cache:Map::new(),room_size_gen:Map::new(),room_close_epoch:[0L],stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new(),left_job_in_flight:Map::new(),remote_wake_in_flight:Map::new(),left_job_seq:0L,last_notify_err:""}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,now_fn)
@@ -286,14 +325,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
         let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
         let gate = host_mesh::SpoolGate::for_rig_check(ch)
         r.spool_check = Some(ch)
-        let described = base_codec::json_obj([
-          ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
-          ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
-          ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
-          ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
-          ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
-        ])
-        let _ = p.serve(served_remote_methods(),described,r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
+        let _ = p.serve(served_remote_methods(),remote_described(),r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
         let _ = p.members(r.members_in, MESH_WAKE)
         r.sched_watch()
       }
@@ -330,14 +362,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
           Some(ww) => {
             let (ch, gate) = spawn_rig_spool_checker(ww, s, self.data, self.devices)
             self.spool_check = Some(ch)
-            let described = base_codec::json_obj([
-              ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
-              ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
-              ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
-              ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
-              ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
-            ])
-            let _ = p.serve(served_remote_methods(),described,self.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
+            let _ = p.serve(served_remote_methods(),remote_described(),self.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
             let _ = p.members(self.members_in,MESH_WAKE)
           }
           None => ()
@@ -353,6 +378,467 @@ fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
   let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])], fn(result : Result[base_codec::Json,String]) -> Unit {
     match result { Err(e) => match self.w { Some(ww) => io_eprintln(ww,"jobs: cannot resume queue: " + e); None => () }; _ => () }
   })
+}
+
+fn Remoting::has_pending_exited_job(self : Remoting, id : String) -> Bool {
+  if id == "" { return false }
+  let prefix = id + ":"
+  for k in self.pending_exited_pgids.keys() {
+    if k.starts_with(prefix) { return true }
+  }
+  false
+}
+
+fn Remoting::has_exited_retry_job(self : Remoting, id : String) -> Bool {
+  if id == "" { return false }
+  for r in self.exited_retries {
+    if r.id == id { return true }
+  }
+  false
+}
+
+fn Remoting::owns_job(self : Remoting, id : String, local_jobs~ : Option[station_jobs::JobManager] = None) -> Bool {
+  for ev in self.procs.keys() {
+    if self.procs[ev].id == id { return true }
+  }
+  for pgid in self.ending_procs.keys() {
+    if self.ending_procs[pgid].id == id { return true }
+  }
+  if self.has_pending_exited_job(id) || self.has_exited_retry_job(id) { return true }
+  match local_jobs {
+    Some(lj) if lj.owns_local_job(id) => return false
+    _ => ()
+  }
+  id.starts_with("remote_")
+}
+
+fn pending_exited_key(id : String, pgid : Int) -> String {
+  id + ":" + pgid.to_string()
+}
+
+fn Remoting::has_pending_exited(self : Remoting, id : String, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  if id != "" {
+    return self.pending_exited_pgids.contains(pending_exited_key(id, pgid))
+  }
+  for k in self.pending_exited_pgids.keys() {
+    if self.pending_exited_pgids[k] == pgid { return true }
+  }
+  false
+}
+
+fn Remoting::is_handle_ended_group(self : Remoting, pgid : Int) -> Bool {
+  pgid > 0 && self.handle_ended_pgids.contains(pgid) && self.find_proc_child(pgid).is_none()
+}
+
+fn Remoting::pgid_still_settling(self : Remoting, id : String, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  let has_proc = if id != "" {
+    self.find_proc_child_for(id, pgid).is_some()
+  } else {
+    self.find_proc_child(pgid).is_some()
+  }
+  has_proc || self.has_pending_exited(id, pgid)
+}
+
+fn Remoting::already_drained_group(self : Remoting, id : String, pgid : Int) -> Bool {
+  pgid > 0 && (self.has_pending_exited(id, pgid) || self.is_handle_ended_group(pgid))
+}
+
+fn Remoting::find_proc_child(self : Remoting, pgid : Int) -> Option[station_sys::ChildProcess] {
+  if pgid <= 0 { return None }
+  for id in self.procs.keys() {
+    let p = self.procs[id]
+    if p.pgid == pgid { return Some(p.child) }
+  }
+  match self.ending_procs.get(pgid) {
+    Some(ep) => Some(ep.child)
+    None => None
+  }
+}
+
+fn Remoting::find_proc_child_for(self : Remoting, job_id : String, pgid : Int) -> Option[station_sys::ChildProcess] {
+  if pgid <= 0 || job_id == "" { return None }
+  for id in self.procs.keys() {
+    let p = self.procs[id]
+    if p.pgid == pgid && p.id == job_id { return Some(p.child) }
+  }
+  match self.ending_procs.get(pgid) {
+    Some(ep) if ep.id == job_id => Some(ep.child)
+    _ => None
+  }
+}
+
+struct PendingExitedRetry {
+  id : String
+  pgid : Int
+  token : String
+  ran_at : Option[Int64]
+  code : Option[Int]
+  duration_ms : Int64
+  handle_ended : Bool
+  attempts : Int
+  next_retry_ms : Int64
+}
+
+fn Remoting::other_job_owns_pgid(self : Remoting, id : String, pgid : Int) -> Bool {
+  if id == "" || pgid <= 0 { return false }
+  for k in self.procs.keys() {
+    let p = self.procs[k]
+    if p.pgid == pgid && p.id != id { return true }
+  }
+  match self.ending_procs.get(pgid) {
+    Some(ep) if ep.id != id => true
+    _ => false
+  }
+}
+
+fn Remoting::kill_job_group(self : Remoting, pgid : Int, sig : Int) -> Unit {
+  if pgid <= 0 { return }
+  match self.kill_spy {
+    Some(f) => f(pgid, sig)
+    None => ()
+  }
+  match self.find_proc_child(pgid) {
+    Some(child) => { let _ = child.kill(sig, true) }
+    None => { let _ = station_sys::proc_kill(pgid, sig, true) }
+  }
+}
+
+fn Remoting::kill_job_group_for(self : Remoting, id : String, pgid : Int, sig : Int) -> Unit {
+  if pgid <= 0 { return }
+  if id != "" {
+    match self.find_proc_child_for(id, pgid) {
+      Some(child) => {
+        match self.kill_spy {
+          Some(f) => f(pgid, sig)
+          None => ()
+        }
+        let _ = child.kill(sig, true)
+        return
+      }
+      None => if self.other_job_owns_pgid(id, pgid) { return }
+    }
+  }
+  self.kill_job_group(pgid, sig)
+}
+
+fn Remoting::job_group_alive(self : Remoting, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  if station_sys::os_name() == "win32" {
+    match self.find_proc_child(pgid) {
+      Some(child) => return child.group_alive()
+      None => ()
+    }
+  }
+  alive(pgid, true)
+}
+
+fn Remoting::job_group_alive_for(self : Remoting, id : String, pgid : Int) -> Bool {
+  if pgid <= 0 { return false }
+  if id != "" {
+    match self.find_proc_child_for(id, pgid) {
+      Some(child) => {
+        if station_sys::os_name() == "win32" { return child.group_alive() }
+        return alive(pgid, true)
+      }
+      None => if self.other_job_owns_pgid(id, pgid) { return false }
+    }
+  }
+  self.job_group_alive(pgid)
+}
+
+fn Remoting::ending_procs_delay(self : Remoting, now : Int64) -> Int64 {
+  if self.ending_procs.length() == 0 { return -1L }
+  let mut best = 100L
+  for pgid in self.ending_procs.keys() {
+    let ep = self.ending_procs[pgid]
+    let left = ep.deadline_ms - now
+    let wait = if left <= 0L { 0L } else if left < 100L { left } else { 100L }
+    if wait < best { best = wait }
+  }
+  best
+}
+
+fn Remoting::exited_retries_delay(self : Remoting, now : Int64) -> Int64 {
+  let mut best = -1L
+  for r in self.exited_retries {
+    let left = r.next_retry_ms - now
+    let wait = if left <= 0L { 0L } else { left }
+    if best < 0L || wait < best { best = wait }
+  }
+  best
+}
+
+fn Remoting::should_retry_job_exited(
+  self : Remoting,
+  id : String,
+  token : String,
+  expected_ran_at : Option[Int64],
+  err_msg : String,
+  attempts : Int,
+) -> Bool {
+  if host_runtime::cancelled(self.stop_tok) || attempts >= 5 { return false }
+  if !err_msg.contains("job_exit_uncommitted:") { return false }
+  if err_msg.contains("job row missing") || err_msg.contains("token mismatch") || err_msg.contains("not stopped") {
+    return false
+  }
+  match station_store::get_job(self.db, id) {
+    Ok(Some(cur)) => {
+      if is_terminal_job_state(cur.state) { return false }
+      if token != "" && cur.token != token { return false }
+      if token != "" && cur.ran_at != expected_ran_at { return false }
+      true
+    }
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
+fn Remoting::reconcile_dropped_exit(
+  self : Remoting,
+  id : String,
+  pgid : Int,
+  token : String,
+  ran_at : Option[Int64],
+  handle_ended : Bool,
+  err_msg : String,
+) -> Unit {
+  let pe_key = pending_exited_key(id, pgid)
+  if pgid > 0 {
+    self.pending_exited_pgids.remove(pe_key)
+    if handle_ended {
+      self.handle_ended_pgids.remove(pgid)
+    }
+  }
+  match station_store::get_job(self.db, id) {
+    Ok(None) => {
+      match self.jobs.get(id) {
+        Some(mem_j) if token == "" || (mem_j.token == token && mem_j.ran_at == ran_at) => self.jobs.forget([id])
+        _ => ()
+      }
+      fail_left_behind_group(self.left_behind, id, pgid, err_msg)
+    }
+    Ok(Some(cur)) => {
+      if (token != "" && cur.token != token) || (token != "" && cur.ran_at != ran_at) {
+        match self.jobs.get(id) {
+          Some(mem_j) if token == "" || (mem_j.token == token && mem_j.ran_at == ran_at) => self.jobs.forget([id])
+          _ => ()
+        }
+        fail_left_behind_group(self.left_behind, id, pgid, err_msg)
+      } else if is_terminal_job_state(cur.state) {
+        match self.jobs.get(id) {
+          Some(j) => {
+            let _ = self.jobs.unfollow(id)
+            self.jobs.set_state(j, state_of(cur.state))
+            j.pgid = None
+            j.queued = false
+          }
+          None => ()
+        }
+        if handle_ended {
+          settle_ended_group_confirmed(self.left_behind, id, pgid)
+        } else {
+          settle_ended_group(self.left_behind, id, pgid, fn(jid : String, g : Int) -> Bool { self.job_group_alive_for(jid, g) })
+        }
+      } else {
+        fail_left_behind_group(self.left_behind, id, pgid, err_msg)
+      }
+    }
+    Err(_) => fail_left_behind_group(self.left_behind, id, pgid, err_msg)
+  }
+}
+
+fn Remoting::dispatch_job_exited(
+  self : Remoting,
+  id : String,
+  pgid : Int,
+  token : String,
+  ran_at : Option[Int64],
+  code : Option[Int],
+  duration_ms : Int64,
+  handle_ended : Bool,
+  attempts : Int,
+) -> Unit {
+  let pe_key = pending_exited_key(id, pgid)
+  if pgid > 0 {
+    self.pending_exited_pgids.set(pe_key, pgid)
+    if handle_ended {
+      self.handle_ended_pgids.set(pgid, true)
+    }
+  }
+  match self.hosts {
+    Some(h) => {
+      let arg_pgid : Option[Int] = if attempts == 0 && pgid > 0 { Some(pgid) } else { None }
+      let _ = h.jobs.exited(id, arg_pgid, code, duration_ms, fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(_) => {
+            if pgid > 0 {
+              self.pending_exited_pgids.remove(pe_key)
+              if handle_ended {
+                self.handle_ended_pgids.remove(pgid)
+              }
+            }
+            if handle_ended {
+              settle_ended_group_confirmed(self.left_behind, id, pgid)
+            } else {
+              settle_ended_group(self.left_behind, id, pgid, fn(jid : String, g : Int) -> Bool { self.job_group_alive_for(jid, g) })
+            }
+          }
+          Err(e) => {
+            self.last_exited_err = Some(e)
+            if self.should_retry_job_exited(id, token, ran_at, e, attempts) {
+              let backoff = 200L << attempts
+              self.exited_retries.push(PendingExitedRetry::{
+                id,
+                pgid,
+                token,
+                ran_at,
+                code,
+                duration_ms,
+                handle_ended,
+                attempts: attempts + 1,
+                next_retry_ms: (self.now_fn)() + backoff,
+              })
+            } else {
+              self.reconcile_dropped_exit(id, pgid, token, ran_at, handle_ended, e)
+            }
+          }
+        }
+      })
+    }
+    None => {
+      if pgid > 0 {
+        self.pending_exited_pgids.remove(pe_key)
+        if handle_ended {
+          self.handle_ended_pgids.remove(pgid)
+        }
+      }
+    }
+  }
+}
+
+fn Remoting::emit_job_exited(self : Remoting, id : String, pgid : Int, code : Option[Int], duration_ms : Int64, handle_ended : Bool) -> Unit {
+  let (token, ran_at) = match self.jobs.get(id) {
+    Some(j) => (j.token, j.ran_at)
+    None => match station_store::get_job(self.db, id) {
+      Ok(Some(r)) => (r.token, r.ran_at)
+      _ => ("", None)
+    }
+  }
+  self.dispatch_job_exited(id, pgid, token, ran_at, code, duration_ms, handle_ended, 0)
+}
+
+fn Remoting::sweep_exited_retries(self : Remoting, now : Int64) -> Unit {
+  if self.exited_retries.length() == 0 { return }
+  let due : Array[PendingExitedRetry] = []
+  let keep : Array[PendingExitedRetry] = []
+  for r in self.exited_retries {
+    if now >= r.next_retry_ms {
+      due.push(r)
+    } else {
+      keep.push(r)
+    }
+  }
+  self.exited_retries.clear()
+  for r in keep { self.exited_retries.push(r) }
+  let cancelled = host_runtime::cancelled(self.stop_tok)
+  for r in due {
+    let pe_key = pending_exited_key(r.id, r.pgid)
+    if cancelled {
+      if r.pgid > 0 {
+        self.pending_exited_pgids.remove(pe_key)
+        if r.handle_ended {
+          self.handle_ended_pgids.remove(r.pgid)
+        }
+      }
+      fail_left_behind_group(self.left_behind, r.id, r.pgid, "station stopping")
+      continue
+    }
+    match station_store::get_job(self.db, r.id) {
+      Err(_) => {
+        if r.attempts < 5 {
+          self.exited_retries.push(PendingExitedRetry::{
+            id: r.id,
+            pgid: r.pgid,
+            token: r.token,
+            ran_at: r.ran_at,
+            code: r.code,
+            duration_ms: r.duration_ms,
+            handle_ended: r.handle_ended,
+            attempts: r.attempts + 1,
+            next_retry_ms: now + (200L << r.attempts),
+          })
+        } else {
+          if r.pgid > 0 {
+            self.pending_exited_pgids.remove(pe_key)
+            if r.handle_ended {
+              self.handle_ended_pgids.remove(r.pgid)
+            }
+          }
+          fail_left_behind_group(self.left_behind, r.id, r.pgid, "job exit retry db read failed")
+        }
+      }
+      Ok(None) => {
+        self.reconcile_dropped_exit(r.id, r.pgid, r.token, r.ran_at, r.handle_ended, "stale job exit retry dropped")
+      }
+      Ok(Some(cur)) => {
+        let is_term = is_terminal_job_state(cur.state)
+        let token_changed = r.token != "" && cur.token != r.token
+        let ran_at_changed = (r.token != "" || r.ran_at.is_some()) && cur.ran_at != r.ran_at
+        if is_term || token_changed || ran_at_changed {
+          self.reconcile_dropped_exit(r.id, r.pgid, r.token, r.ran_at, r.handle_ended, "stale job exit retry dropped")
+        } else {
+          self.dispatch_job_exited(r.id, r.pgid, r.token, r.ran_at, r.code, r.duration_ms, r.handle_ended, r.attempts)
+        }
+      }
+    }
+  }
+}
+
+fn Remoting::sweep_ending_procs(self : Remoting, now : Int64) -> Unit {
+  if self.ending_procs.length() == 0 { return }
+  let done : Array[Int] = []
+  for pgid in self.ending_procs.keys() {
+    let ep = self.ending_procs[pgid]
+    let status = ep.child.group_alive_status()
+    if status == 0 {
+      done.push(pgid)
+    } else if now >= ep.deadline_ms {
+      let rc = ep.child.kill(station_sys::SIG_KILL, true)
+      if ep.child.group_alive_status() == 0 {
+        done.push(pgid)
+      } else {
+        ep.retries += 1
+        if !ep.warned {
+          ep.warned = true
+          let msg = "jobs: process group " + pgid.to_string() + " (" + ep.id + ") still active or accounting failed (status=" + status.to_string() + ", kill_rc=" + rc.to_string() + "); keeping handle open and retrying"
+          match self.w {
+            Some(ww) => io_eprintln(ww, msg)
+            None => host_shim::write_stderr_line(msg)
+          }
+        }
+        // Fail closed: keep handle open and never write `stopped`, but after 3x5s fail any
+        // waiting stop RPC callers so HTTP requests do not hang forever.
+        if ep.retries >= 3 {
+          fail_left_behind_group(self.left_behind, ep.id, pgid, "process group " + pgid.to_string() + " failed to terminate after retries")
+        }
+        ep.deadline_ms = now + 5000L
+      }
+    }
+  }
+  for pgid in done {
+    match self.ending_procs.get(pgid) {
+      Some(ep) => {
+        self.ending_procs.remove(pgid)
+        let _ = ep.child.close()
+        if ep.emit_exit {
+          self.emit_job_exited(ep.id, ep.pgid, ep.code, ep.duration_ms, true)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 // How long until the programs' next timer is due (-1: none).
@@ -375,8 +861,8 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
     if best < 0L || wait < best { best = wait }
   }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
-  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion) and hourly `station-back/` cleanup (remote_back_tidy.pion).
-  for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now)] {
+  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion), hourly `station-back/` cleanup (remote_back_tidy.pion), and Windows Job Object drain poll after ProcExit (`ending_procs_delay`).
+  for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), self.ending_procs_delay(now), self.exited_retries_delay(now), actor_due, self.sched.delay(now), self.back_tidy.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best
@@ -391,7 +877,19 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   self.events.tick(now)
   self.event_samples_tick(now)
   let _ = self.computer_views.sweep_idle(now)
-  tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
+  self.sweep_ending_procs(now)
+  self.sweep_exited_retries(now)
+  tick_left_behind_jobs(
+    self.db,
+    self.left_behind,
+    now,
+    fn(jid : String, g : Int) -> Bool { self.job_group_alive_for(jid, g) },
+    fn(jid : String, g : Int, sig : Int) { self.kill_job_group_for(jid, g, sig) },
+    hold_on_deadline=fn(jid : String, g : Int) -> Bool { self.pgid_still_settling(jid, g) },
+    hold_on_dead=fn(jid : String, g : Int) -> Bool { self.pgid_still_settling(jid, g) },
+    already_drained=fn(jid : String, g : Int) -> Bool { self.already_drained_group(jid, g) },
+    owned_by_other=fn(jid : String, g : Int) -> Bool { self.other_job_owns_pgid(jid, g) },
+  )
   if self.revoke_retry_at >= 0L && self.revoke_retry_at <= now {
     self.revoke_retry_at = -1L
     self.revoke_from_rosters()
@@ -1043,14 +1541,39 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
   match station_sys::decode_sys_event(bytes) {
     Some(ProcExit(status)) => {
       let _ = self.procs.remove(id)
-      p.child.close()
       if let Some(j) = self.jobs.get(p.id) {
         self.invalidate_room_path(j.cwd)
       }
       let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
-      match self.hosts {
-        Some(h) => { let _ = h.jobs.exited(p.id,Some(p.pgid),code,remote_now()-p.ran_at,fn(_ : Result[base_codec::Json,String]) -> Unit { settle_ended_group(self.left_behind,p.pgid,fn(g : Int) -> Bool { alive(g,true) }) }) }
-        None => ()
+      let duration_ms = remote_now() - p.ran_at
+      if station_sys::os_name() == "win32" {
+        let _ = p.child.kill(station_sys::SIG_KILL, true)
+        if p.child.group_alive_status() != 0 {
+          match self.ending_procs.get(p.pgid) {
+            Some(prev) => {
+              self.ending_procs.remove(p.pgid)
+              let _ = prev.child.close()
+            }
+            None => ()
+          }
+          self.ending_procs.set(p.pgid, EndingTaskProc::{
+            id: p.id,
+            pgid: p.pgid,
+            child: p.child,
+            code,
+            duration_ms,
+            deadline_ms: (self.now_fn)() + 5000L,
+            retries: 0,
+            warned: false,
+            emit_exit: true,
+          })
+          return true
+        }
+        let _ = p.child.close()
+        self.emit_job_exited(p.id, p.pgid, code, duration_ms, true)
+      } else {
+        let _ = p.child.close()
+        self.emit_job_exited(p.id, p.pgid, code, duration_ms, false)
       }
     }
     _ => ()
@@ -1109,6 +1632,11 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }
   self.procs.clear()
+  for pgid in self.ending_procs.keys() { self.ending_procs[pgid].child.close() }
+  self.ending_procs.clear()
+  self.handle_ended_pgids.clear()
+  self.pending_exited_pgids.clear()
+  self.exited_retries.clear()
   match self.spool_check { Some(ch) => { ch.close(); self.spool_check = None }; None => () }
   self.logins.stop()
   // (after the hand-over, which may still tell rows)

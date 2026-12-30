@@ -85,6 +85,7 @@ struct SearchCorpusFile {
   checked_at_ms : Int64
   seq : Int
   words_mode : Int
+  has_agy : Bool
   overflow : Option[CorpusOverflow]
   by_thread : imm_map::ImmMap[Int64, CachedSearchThread]
   members_by_thread : imm_map::ImmMap[Int64, ImmArray[CachedSearchMember]]
@@ -446,13 +447,25 @@ let SEARCH_CORPUS_THREADS_STAMPS : String = ",\n    COALESCE(e.at, t.created_at)
 let SEARCH_CORPUS_THREADS_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM threads t\n  " + CHAT_SAID
 
+let SEARCH_CORPUS_THREADS_MERGED_AGY_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_AGY + SEARCH_CORPUS_THREADS_STAMPS +
+"\n  FROM threads t\n  " + CHAT_SAID
+
 let SEARCH_CORPUS_THREADS_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT + SEARCH_CORPUS_THREADS_STAMPS +
+"\n  FROM threads t\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_THREADS_DIRECT_AGY_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT_AGY + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM threads t\n  " + CHAT_SAID
 
 let SEARCH_CORPUS_REFRESH_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
 
+let SEARCH_CORPUS_REFRESH_MERGED_AGY_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_AGY + SEARCH_CORPUS_THREADS_STAMPS +
+"\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
+
 let SEARCH_CORPUS_REFRESH_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT + SEARCH_CORPUS_THREADS_STAMPS +
+"\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_REFRESH_DIRECT_AGY_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_HEAD + SEARCH_SCAN_TEXTS_DIRECT_AGY + SEARCH_CORPUS_THREADS_STAMPS +
 "\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
 
 let SEARCH_CORPUS_SESSIONS_ALL_SQL : String = "SELECT key, ws, title, model, created_by, archived_at FROM sessions"
@@ -543,6 +556,7 @@ enum CorpusScan {
 fn scan_corpus_threads(
   db : sql_db::Db,
   words : Int,
+  has_agy : Bool,
   params : Array[base_codec::Json],
   threads : Map[Int64, CachedSearchThread],
   initial : Int,
@@ -572,9 +586,19 @@ fn scan_corpus_threads(
     if invalid { return Ok(CorpusScan::Invalid) }
   }
   let sql = if refresh {
-    if words == WORDS_MERGED { SEARCH_CORPUS_REFRESH_MERGED_SQL } else { SEARCH_CORPUS_REFRESH_DIRECT_SQL }
+    if words == WORDS_MERGED {
+      if has_agy { SEARCH_CORPUS_REFRESH_MERGED_AGY_SQL } else { SEARCH_CORPUS_REFRESH_MERGED_SQL }
+    } else if has_agy {
+      SEARCH_CORPUS_REFRESH_DIRECT_AGY_SQL
+    } else {
+      SEARCH_CORPUS_REFRESH_DIRECT_SQL
+    }
+  } else if words == WORDS_MERGED {
+    if has_agy { SEARCH_CORPUS_THREADS_MERGED_AGY_SQL } else { SEARCH_CORPUS_THREADS_MERGED_SQL }
+  } else if has_agy {
+    SEARCH_CORPUS_THREADS_DIRECT_AGY_SQL
   } else {
-    if words == WORDS_MERGED { SEARCH_CORPUS_THREADS_MERGED_SQL } else { SEARCH_CORPUS_THREADS_DIRECT_SQL }
+    SEARCH_CORPUS_THREADS_DIRECT_SQL
   }
   let mut bytes = initial
   let mut outcome = CorpusScan::Complete(initial)
@@ -643,14 +667,15 @@ fn search_corpus_fill(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   } else { words }
+  let has_agy = readops_core::merged_has_agy_text(sp_db)
   let empty = SearchCorpusFile::{
     outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
     proj_gen: pg, proj_ring: pring, conn: conn_id, dv, ext_token: own_ext_token(ext_token),
-    checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), words_mode: mode, overflow: None,
+    checked_at_ms: now_ms, seq: SEARCH_CORPUS_SEQ.fetch_add(1), words_mode: mode, has_agy, overflow: None,
     by_thread: imm_map::empty(), members_by_thread: imm_map::empty(), sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
   let by_thread : Map[Int64, CachedSearchThread] = Map::new()
-  let total_bytes = match scan_corpus_threads(sp_db, mode, [], by_thread, 0)? {
+  let total_bytes = match scan_corpus_threads(sp_db, mode, has_agy, [], by_thread, 0)? {
     CorpusScan::Complete(bytes) => bytes
     CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{ ..empty, overflow: Some(reason) }))
     CorpusScan::Invalid => return Ok(None)
@@ -705,7 +730,7 @@ fn search_corpus_refresh(
         copied.remove(tid)
       }
     }
-    match scan_corpus_threads(sp_db, f.words_mode, [ids_param], copied, next_bytes)? {
+    match scan_corpus_threads(sp_db, f.words_mode, f.has_agy, [ids_param], copied, next_bytes)? {
       CorpusScan::Invalid => return Ok(None)
       CorpusScan::Complete(bytes) => next_bytes = bytes
       CorpusScan::Overflow(reason) => return Ok(Some(SearchCorpusFile::{
@@ -1562,7 +1587,7 @@ fn test_corpus_entry(
   SearchCorpusFile::{
     outflow_gen: og, outflow_ring: oring, opened_gen: vg, opened_ring: vring,
     proj_gen: pg, proj_ring: pring, conn, dv, ext_token, checked_at_ms, seq,
-    words_mode: tag, overflow: None, by_thread: imm_map::empty(), members_by_thread: imm_map::empty(),
+    words_mode: tag, has_agy: false, overflow: None, by_thread: imm_map::empty(), members_by_thread: imm_map::empty(),
     sessions_by_key: imm_map::empty(), total_bytes: 0,
   }
 }

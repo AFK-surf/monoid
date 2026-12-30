@@ -1,0 +1,580 @@
+// Byte-for-byte parity, cache-isolation, and invalidation tests for lazy auto-pool accounts.
+
+import "base_codec"
+import "crypto"
+import "present"
+import "protocol"
+import "store"
+
+fn lap_sha(v : base_codec::Json) -> String {
+  crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+}
+
+fn lap_strip_accounts(opts : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for o in opts {
+    let empty : Array[(String, base_codec::Json)] = []
+    for f in present::cj_fields(present::cj_at(o, "accounts")) {
+      empty.push((f.0, base_codec::json_arr([])))
+    }
+    out.push(present::cj_with(o, "accounts", base_codec::json_obj(empty)))
+  }
+  out
+}
+
+fn lap_assert_present_parity(label : String, ov : base_codec::Json, now : Int64, lang : String, stations : Array[present::ChooseStation]) -> Unit {
+  let full_raw = present::station_models(ov, now, lang, include_accounts=true)
+  let (full_sourced, full_used) = present::sourced_options_tracked(full_raw, ov, stations, lang)
+  let (thin_sourced, thin_used) = present::station_models_sourced(ov, now, lang, stations)
+  ch_must(thin_used == full_used, label + ": used_stations mismatch")
+  ch_must(thin_sourced.length() == full_sourced.length(), label + ": option count mismatch")
+  let got_s = base_codec::json_stringify(base_codec::json_arr(thin_sourced))
+  let want_s = base_codec::json_stringify(base_codec::json_arr(lap_strip_accounts(full_sourced)))
+  ch_must(got_s == want_s, label + ": non-accounts JSON mismatch\ngot=" + got_s + "\nwant=" + want_s)
+  for i in 0..<thin_sourced.length() {
+    let fo = full_sourced[i]
+    let to = thin_sourced[i]
+    for rt in present::ch_strings(present::cj_arr(fo, "runtimes")) {
+      let want_accts = base_codec::json_stringify(present::cj_at(present::cj_at(fo, "accounts"), rt))
+      let got_accts = base_codec::json_stringify(base_codec::json_arr(present::station_option_accounts(ov, to, rt, now, lang)))
+      ch_must(got_accts == want_accts, label + ": accounts[" + rt + "] mismatch for " + row_text(to, "model") + "\ngot=" + got_accts + "\nwant=" + want_accts)
+    }
+  }
+}
+
+fn lap_base_profile(
+  id : String,
+  name : String,
+  runtimes : Array[String],
+  models : Array[String],
+  extra : Array[(String, base_codec::Json)] = [],
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(name)),
+    ("email", base_codec::json_str(id + "@example.com")),
+    ("runtime", base_codec::json_str(runtimes[0])),
+    ("runtimes", present::ch_str_arr(runtimes)),
+    ("models", present::ch_str_arr(models)),
+    ("enabled", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/h/" + id)),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str(runtimes[0])),
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("")), ("checkedAt", base_codec::json_int64(990000L))])),
+  ]
+  for pair in extra {
+    let mut put = false
+    for i in 0..<fs.length() {
+      if fs[i].0 == pair.0 { fs[i] = pair; put = true; break }
+    }
+    if !put { fs.push(pair) }
+  }
+  base_codec::json_obj(fs)
+}
+
+fn lap_overview(profiles : Array[base_codec::Json], extra : Array[(String, base_codec::Json)] = []) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+    ("autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true)), ("canEdit", base_codec::json_bool(true))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+    ("schedulingEnforced", base_codec::json_bool(true)),
+    ("claudeTui", base_codec::json_bool(true)),
+    ("modelSpeeds", base_codec::json_bool(true)),
+    ("accountSubsets", base_codec::json_bool(true)),
+    ("sessionRuntimeChange", base_codec::json_bool(true)),
+    ("sharing", base_codec::json_bool(true)),
+    ("updates", pnb_updates()),
+    ("profiles", base_codec::json_arr(profiles)),
+    ("connects", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr([])),
+  ]
+  for pair in extra {
+    let mut put = false
+    for i in 0..<fs.length() {
+      if fs[i].0 == pair.0 { fs[i] = pair; put = true; break }
+    }
+    if !put { fs.push(pair) }
+  }
+  base_codec::json_obj(fs)
+}
+
+fn lap_quota(used_pct : Int, resets_at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(990000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("minutes", base_codec::json_int(300)),
+        ("usedPercent", base_codec::json_int(used_pct)),
+        ("resetsAt", base_codec::json_int64(resets_at)),
+      ]),
+    ])),
+  ])
+}
+
+fn lap_rich_overview() -> base_codec::Json {
+  let share_user_st3 = base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("st3")), ("id", base_codec::json_str("sh-3")), ("reachable", base_codec::json_bool(true))])
+  let share_owner = base_codec::json_obj([("role", base_codec::json_str("host")), ("host", base_codec::json_str("st1")), ("id", base_codec::json_str("sh-local"))])
+  let ps : Array[base_codec::Json] = [
+    // Borrowed-only codex model with ultrafast & per-account efforts
+    lap_base_profile("codex-lent", "Codex Lent", ["codex"], ["gpt-6-sol", "gpt-6-astra"], extra=[
+      ("share", share_user_st3),
+      ("quota", lap_quota(20, 1200000L)),
+      ("fast", base_codec::json_bool(true)),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("modelEfforts", base_codec::json_obj([("codex", base_codec::json_obj([("gpt-6-sol", present::ch_str_arr(["low", "medium", "high", "xhigh"]))]))])),
+        ("codexUltrafastModels", present::ch_str_arr(["gpt-6-sol"])),
+      ])),
+    ]),
+    // Local + borrowed mix on claude-opus-5-5 -> must stay "here"
+    lap_base_profile("cl-lent", "Claude Lent", ["claude"], ["claude-opus-5-5"], extra=[
+      ("share", share_user_st3),
+      ("quota", lap_quota(100, 1500000L)),
+    ]),
+    lap_base_profile("cl-local", "Claude Local", ["claude"], ["claude-opus-5-5"], extra=[
+      ("share", share_owner),
+      ("quota", lap_quota(10, 1500000L)),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("modelEfforts", base_codec::json_obj([("claude", base_codec::json_obj([("claude-opus-5-5", present::ch_str_arr(["medium", "high", "max"]))]))])),
+      ])),
+    ]),
+    // Borrowed MAR accounts: one fast-available, one spent, one standard-only
+    lap_base_profile("mar-fast", "MAR Fast", ["mar"], ["mar-pro"], extra=[
+      ("share", share_user_st3),
+      ("marFast", base_codec::json_bool(true)),
+      ("quota", lap_quota(15, 1600000L)),
+    ]),
+    lap_base_profile("mar-spent", "MAR Spent", ["mar"], ["mar-pro", "mar-spent-only"], extra=[
+      ("share", share_user_st3),
+      ("marFast", base_codec::json_bool(false)),
+      ("quota", lap_quota(100, 1600000L)),
+    ]),
+    // Empty-catalog borrowed ACP default profile
+    lap_base_profile("acp-empty", "ACP Empty", ["acp"], [], extra=[
+      ("share", share_user_st3),
+      ("acp", base_codec::json_obj([("command", base_codec::json_str("custom-acp")), ("args", present::ch_str_arr(["--acp"]))])),
+    ]),
+    // Qoder non-default ACP profile with concrete model + default option
+    lap_base_profile("acp-qoder", "ACP Qoder", ["acp"], ["q-model-1"], extra=[
+      ("acp", base_codec::json_obj([("builtin", base_codec::json_str("qoder")), ("command", base_codec::json_str("qodercli")), ("args", present::ch_str_arr(["--acp"]))])),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("acpModelNames", base_codec::json_obj([("q-model-1", base_codec::json_str("Q Model One"))])),
+        ("modelEfforts", base_codec::json_obj([("acp", base_codec::json_obj([("q-model-1", present::ch_str_arr(["low", "high"]))]))])),
+      ])),
+    ]),
+    // Duplicate id where last enabled profile overrides share role from owner -> user (borrowed test)
+    lap_base_profile("dup-id", "Dup Owner", ["codex"], ["dup-only"], extra=[("share", share_owner)]),
+    lap_base_profile("dup-id", "Dup Lent", ["codex"], ["dup-only"], extra=[("share", share_user_st3)]),
+    // Multi-runtime profile sharing a model id with an ACP-only profile
+    lap_base_profile("multi-rt", "Multi RT", ["claude", "acp"], ["shared-m"]),
+    lap_base_profile("acp-only-same", "ACP Same", ["acp"], ["shared-m"]),
+  ]
+  lap_overview(ps)
+}
+
+test "auto-pool lazy accounts: present parity with borrowed, duplicate ids, ACP default, ACP concrete, MAR, and 80x40 bench size" {
+  let stations : Array[present::ChooseStation] = [
+    present::ChooseStation::{ station: "ops/st1", id: "st1", name: "Alpha", online: true, joined: true, unprotected: false, overview: base_codec::Json::Null, emoji: None, icon: None },
+    present::ChooseStation::{ station: "ops/st2", id: "st2", name: "Beta", online: true, joined: true, unprotected: false, overview: base_codec::Json::Null, emoji: None, icon: None },
+    present::ChooseStation::{ station: "ops/st3", id: "st3", name: "Gamma", online: true, joined: true, unprotected: false, overview: base_codec::Json::Null, emoji: Some("G"), icon: None },
+  ]
+  let rich = lap_rich_overview()
+  lap_assert_present_parity("rich-en", rich, 1000000L, "en", stations)
+  lap_assert_present_parity("rich-zh", rich, 1000000L, "zh", stations)
+  let (thin_rich, used_rich) = present::station_models_sourced(rich, 1000000L, "en", stations)
+  ch_must(used_rich, "borrowed profiles set used_stations=true")
+  let mut saw_borrowed_sol = false
+  let mut saw_here_opus = false
+  let mut saw_borrowed_acp = false
+  let mut saw_borrowed_dup = false
+  for o in thin_rich {
+    let mid = row_text(o, "model")
+    if mid == "gpt-6-sol" {
+      saw_borrowed_sol = true
+      ch_must(cj_string(o, "availability") == Some("borrowed"), "gpt-6-sol borrowed")
+      ch_must(cj_string(o, "from") == Some("Gamma"), "gpt-6-sol from Gamma")
+      ch_must(cj_string(present::cj_at(o, "fromStation"), "emoji") == Some("G"), "gpt-6-sol emoji")
+      ch_must(present::cj_text(o, "fromText").unwrap_or("").contains("Gamma"), "gpt-6-sol fromText")
+    } else if mid == "claude-opus-5-5" {
+      saw_here_opus = true
+      ch_must(cj_string(o, "availability") == Some("here"), "mixed local+borrowed stays here")
+    } else if present::cj_true(o, "acpDefault") && cj_string(o, "acpProfile") == Some("acp-empty") {
+      saw_borrowed_acp = true
+      ch_must(cj_string(o, "availability") == Some("borrowed") && cj_string(o, "from") == Some("Gamma"), "acpDefault borrowed")
+    } else if mid == "dup-only" {
+      saw_borrowed_dup = true
+      ch_must(cj_string(o, "availability") == Some("borrowed") && cj_string(o, "from") == Some("Gamma"), "duplicate id last enabled wins")
+    }
+  }
+  ch_must(saw_borrowed_sol && saw_here_opus && saw_borrowed_acp && saw_borrowed_dup, "all rich fixture options seen")
+
+  // Verify 80x40 production-scale parity & >=85% single-station JSON reduction
+  let ov80 = cp_j(pnb_overview(1))
+  let full80 = present::station_models(ov80, 1000000L, "en", include_accounts=true)
+  let (thin80, used80) = present::station_models_sourced(ov80, 1000000L, "en", stations)
+  ch_must(!used80, "80x40 non-borrowed has used_stations=false")
+  let full_bytes = base_codec::json_stringify(base_codec::json_arr(full80)).to_bytes().length()
+  let thin_bytes = base_codec::json_stringify(base_codec::json_arr(thin80)).to_bytes().length()
+  ch_must(thin_bytes * 100 <= full_bytes * 15, "thin bytes must drop >=85%: thin=" + thin_bytes.to_string() + " full=" + full_bytes.to_string())
+  ch_must(base_codec::json_stringify(base_codec::json_arr(thin80)) == base_codec::json_stringify(base_codec::json_arr(lap_strip_accounts(present::sourced_options(full80, ov80, stations, "en")))), "80x40 thin matches full stripped")
+  if pnb_bench_on() {
+    cw_say("pick-cpu-bench single-station-json-bytes full=" + full_bytes.to_string() + " thin=" + thin_bytes.to_string() + " pct=" + ((full_bytes - thin_bytes) * 100 / full_bytes).to_string())
+  }
+}
+
+test "auto-pool lazy accounts: pick(new), preset-auto, preset-stations parity, 5 readers, ACP, cache isolation, and invalidation" {
+  let (core, dbs) = pool_open(3)
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Alpha"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("Beta"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("Gamma")), ("emoji", base_codec::json_str("G"))]),
+  ])
+  let share_st3 = base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("st3")), ("id", base_codec::json_str("sh-3")), ("reachable", base_codec::json_bool(true))])
+  let ov1_s = base_codec::json_stringify(lap_rich_overview())
+  let ov2_s = base_codec::json_stringify(lap_overview([
+    lap_base_profile("st2-codex", "St2 Codex", ["codex"], ["gpt-6-sol"], extra=[
+      ("quota", lap_quota(10, 1200000L)),
+      ("fast", base_codec::json_bool(false)),
+    ]),
+    lap_base_profile("st2-mar-std", "St2 MAR Std", ["mar"], ["mar-pro"], extra=[
+      ("marFast", base_codec::json_bool(false)),
+      ("quota", lap_quota(10, 1600000L)),
+    ]),
+    lap_base_profile("st2-unserved", "St2 Unserved", ["codex"], ["gpt-6-sol"], extra=[
+      ("serves", base_codec::json_bool(false)),
+      ("quota", lap_quota(0, 1200000L)),
+    ]),
+  ]))
+  ce_send(core, addr1, "overview", ov1_s)
+  ce_send(core, addr2, "overview", ov2_s)
+  let s1 = base_codec::json_obj([("key", base_codec::json_str("s1")), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")), ("profile", base_codec::json_str("cl-local"))])
+  store::sessions_put(core.db, addr1, [s1])
+
+  // Compare cold (thin) vs pre-warmed full pick views for new, preset-auto, and preset-stations
+  let _ = ce_refreshes(core, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] })
+  let ofs = ["new", "connect-new:preset-auto", "connect-new:preset-stations:st1,st2"]
+  for of_name in ofs {
+    let topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str(of_name))] }
+    let key = protocol::topic_key(topic)
+    // Thin cold build
+    core.choose.models_made.clear()
+    core.choose.sourced_made.clear()
+    core.choose.auto_pool_made.clear()
+    core.pick_forget(key)
+    let ev_thin = core.evaluate_pick_topic(1L, topic)
+    // Full pre-warmed reverse reuse build
+    core.choose.models_made.clear()
+    core.choose.sourced_made.clear()
+    core.choose.auto_pool_made.clear()
+    core.pick_forget(key)
+    let raw1 = core.choose_model_overview_or_null(addr1)
+    let raw2 = core.choose_model_overview_or_null(addr2)
+    let _ = core.choose_models_of_keyed(addr1, raw1, OPS_WS, Some(false))
+    let _ = core.choose_models_of_keyed(addr2, raw2, OPS_WS, Some(false))
+    let ev_full = core.evaluate_pick_topic(2L, topic)
+    match (ev_thin, ev_full) {
+      (Some(protocol::CoreEvent::Value(_, tv, _)), Some(protocol::CoreEvent::Value(_, fv, _))) =>
+      ch_must(lap_sha(tv) == lap_sha(fv), "pick(" + of_name + ") thin vs full mismatch:\nthin=" + base_codec::json_stringify(tv) + "\nfull=" + base_codec::json_stringify(fv))
+      (Some(protocol::CoreEvent::Waiting(_)), _) => panic("pick(" + of_name + ") thin Waiting" +
+        " chats=" + core.can_read_station_key(addr1, "chats:" + addr1).to_string() +
+        " kept=" + core.choose_kept_workspace(OPS_WS).is_some().to_string() +
+        " r1=" + (match core.overview_readable_cached(addr1) { Some(b) => b.to_string(); None => "None" }) +
+        " r2=" + (match core.overview_readable_cached(addr2) { Some(b) => b.to_string(); None => "None" }) +
+        " profs1=" + present::cj_get(core.choose_model_overview_or_null(addr1), "profiles").is_some().to_string() +
+        " aov1=" + core.choose_auto_model_overview(OPS_WS, addr1).is_some().to_string() +
+        " aov2=" + core.choose_auto_model_overview(OPS_WS, addr2).is_some().to_string())
+      (_, Some(protocol::CoreEvent::Waiting(_))) => panic("pick(" + of_name + ") full Waiting")
+      (Some(protocol::CoreEvent::Err(_, e)), _) => panic("pick(" + of_name + ") thin Err: " + e.message)
+      (_, Some(protocol::CoreEvent::Err(_, e))) => panic("pick(" + of_name + ") full Err: " + e.message)
+      _ => panic("pick(" + of_name + ") returned None")
+    }
+  }
+
+  // Test all 5 lazy account readers + lazy memoization + unserved filtering + ACP & profile resolve_choice
+  core.choose.models_made.clear()
+  core.choose.sourced_made.clear()
+  core.choose.auto_pool_made.clear()
+  let pool = [capc_row(addr1, 0), capc_row(addr2, 0)]
+  let agg = core.choose_auto_pool_options(OPS_WS, pool, cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  ch_must(agg.sources.length() == 2, "expected 2 sources, got " + agg.sources.length().to_string())
+  let src1 = agg.sources[0]
+  let src2 = agg.sources[1]
+  ch_must(present::cj_arr(present::cj_at(src1.options[0], "accounts"), "codex").length() == 0, "auto pool built thin source 1")
+  ch_must(present::cj_arr(present::cj_at(src2.options[0], "accounts"), "codex").length() == 0, "auto pool built thin source 2")
+  ch_must(src1.caps.is_some() && src2.caps.is_some(), "thin auto-pool sources carry fused AutoSourceCaps")
+  let sol1 = present::option_of(src1.options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  let sol2 = present::option_of(src2.options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  // AutoSourceCaps answers unrestricted offers/plan_fast without building lazy accounts
+  ch_must(src1.offers(sol1, "codex", "ultrafast"), "caps offers ultrafast")
+  ch_must(src1.offers(sol1, "codex", "plan"), "caps offers plan")
+  ch_must(src1.offers(sol1, "codex", "fast"), "caps offers fast")
+  ch_must(agg.plan_fast(Some("gpt-6-sol"), "codex", core.lang).is_none(), "caps plan_fast mixed across sources is None")
+  ch_must(src1.lazy_accounts.length() == 0 && src2.lazy_accounts.length() == 0, "caps queries did not trigger station_option_accounts")
+  // Memoization check
+  let a_first = src1.accounts_of(sol1, "codex")
+  let a_second = src1.accounts_of(sol1, "codex")
+  ch_must(physical_equal(a_first, a_second) && a_first.length() == 1, "lazy_accounts memoizes per (option, rt)")
+  // Unserved profile excluded from lazy accounts on source 2
+  let s2_accts = src2.accounts_of(sol2, "codex")
+  ch_must(s2_accts.length() == 1 && cj_string(s2_accts[0], "id") == Some("st2-codex"), "unserved profile excluded by AutoSource.served")
+  // AutoSource::offers with explicit allowed & per-account effort
+  ch_must(src1.offers(sol1, "codex", "ultrafast", effort=Some("xhigh"), allowed=Some(["codex-lent"])), "offers ultrafast + allowed + per-account effort")
+  ch_must(!src1.offers(sol1, "codex", "ultrafast", effort=Some("xhigh"), allowed=Some(["other"])), "offers rejects disallowed account")
+  // AutoOptions::accounts_for
+  let all_sol_accts = agg.accounts_for(Some("gpt-6-sol"), "codex", core.lang)
+  ch_must(all_sol_accts.length() == 2, "accounts_for unions across sources without unserved")
+  // AutoOptions::plan_fast with explicit allowed subsets
+  ch_must(agg.plan_fast(Some("gpt-6-sol"), "codex", core.lang, allowed=Some(["codex-lent"])) == Some(true), "plan_fast restricted to codex-lent is true")
+  ch_must(agg.plan_fast(Some("gpt-6-sol"), "codex", core.lang, allowed=Some(["st2-codex"])) == Some(false), "plan_fast restricted to st2-codex is false")
+  // AutoSource::mar_fast_room & mar_standard_room
+  let mar1 = present::option_of(src1.options, Some("mar-pro"), core.lang).unwrap_or(base_codec::Json::Null)
+  let mar1_spent = present::option_of(src1.options, Some("mar-spent-only"), core.lang).unwrap_or(base_codec::Json::Null)
+  let mar2 = present::option_of(src2.options, Some("mar-pro"), core.lang).unwrap_or(base_codec::Json::Null)
+  ch_must(src1.mar_fast_room(mar1) && src1.mar_standard_room(mar1), "src1 mar_fast_room=true mar_standard_room=true")
+  ch_must(!src1.mar_fast_room(mar1_spent) && !src1.mar_standard_room(mar1_spent), "src1 spent-only mar rooms=false")
+  ch_must(!src2.mar_fast_room(mar2) && src2.mar_standard_room(mar2), "src2 mar_fast_room=false mar_standard_room=true")
+  // AutoSource::resolve_choice: acpDefault, concrete ACP, and explicit profile subset
+  let r_acp_def = src1.resolve_choice(cp_j("{\"runtime\":\"acp\",\"profile\":\"acp-empty\"}"), core.lang)
+  ch_must(r_acp_def.profile == Some("acp-empty") && r_acp_def.accounts.length() == 1, "acpDefault locks profile with lazy account")
+  let r_acp_conc = src1.resolve_choice(cp_j("{\"runtime\":\"acp\",\"model\":\"q-model-1\"}"), core.lang)
+  ch_must(r_acp_conc.profile == Some("acp-qoder") && r_acp_conc.efforts == ["low", "high"], "concrete ACP locks profile and narrows efforts")
+  let r_mar_fast = src1.resolve_choice(cp_j("{\"runtime\":\"mar\",\"model\":\"mar-pro\",\"profile\":\"mar-fast\",\"speed\":\"fast\"}"), core.lang)
+  let r_mar_spent = src1.resolve_choice(cp_j("{\"runtime\":\"mar\",\"model\":\"mar-pro\",\"profile\":\"mar-spent\",\"speed\":\"fast\"}"), core.lang)
+  ch_must(r_mar_fast.speed == Some("fast") && r_mar_spent.speed.is_none(), "resolve_choice honors per-profile marFast")
+
+  // Cache isolation & reverse reuse between auto-pool pick and single-station pick
+  let stations = core.choose_station_metas(OPS_WS)
+  let raw1_cur = core.choose_model_overview_or_null(addr1)
+  let minute = core.choose_now() / 60000L
+  ch_must(core.choose_cached_sourced_for(addr1, OPS_WS, false, raw1_cur, minute, stations, allow_thin=false).is_none(), "thin cache does not satisfy full lookup")
+  let pk_s1 = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }
+  let ev_s1 = core.evaluate_pick_topic(3L, pk_s1)
+  match ev_s1 {
+    Some(protocol::CoreEvent::Value(_, v, _)) => ch_must(present::cj_arr(v, "accounts").length() > 0, "single-station pick still has full accounts")
+    _ => panic("session:s1 pick failed")
+  }
+  ch_must(core.choose_cached_sourced_for(addr1, OPS_WS, false, raw1_cur, minute, stations, allow_thin=false).is_some(), "single-station pick upgraded sourced_made to full")
+  let runs_before_reuse = core.choose.models_runs
+  let agg_pool_hit = core.choose_auto_pool_options(OPS_WS, pool, cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  ch_must(core.choose.models_runs == runs_before_reuse, "auto-pool stays warm across thin->full upgrade without rebuild")
+  let sol1_hit = present::option_of(agg_pool_hit.sources[0].options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  ch_must(agg_pool_hit.sources[0].accounts_of(sol1_hit, "codex").length() == 1, "warm pool still yields codex account lazily")
+  core.choose.auto_pool_made.clear()
+  let agg_reuse = core.choose_auto_pool_options(OPS_WS, pool, cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  ch_must(core.choose.models_runs == runs_before_reuse, "auto-pool reuses upgraded full sourced_made without rebuild")
+  let sol1_full = present::option_of(agg_reuse.sources[0].options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  let sol2_thin = present::option_of(agg_reuse.sources[1].options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_arr(present::cj_at(sol1_full, "accounts"), "codex").length() == 1, "reused full source already carries accounts")
+  ch_must(present::cj_arr(present::cj_at(sol2_thin, "accounts"), "codex").length() == 0, "untouched station remains thin in sourced_made")
+  let _ = core.evaluate_pick_topic(4L, pk_s1)
+  ch_must(core.choose.models_runs == runs_before_reuse, "single-station pick still hits full without rebuild")
+
+  // drop_station_memory clears addr1 entries while keeping addr2 entries
+  let _ = core.drop_station_memory([addr1], fn(st : String) -> Bool { st == addr1 })
+  let raw2_cur = core.choose_model_overview_or_null(addr2)
+  ch_must(core.choose_cached_sourced_for(addr1, OPS_WS, false, raw1_cur, minute, stations, allow_thin=true).is_none(), "drop_station_memory clears addr1 sourced_made")
+  ch_must(core.choose_cached_sourced_for(addr2, OPS_WS, false, raw2_cur, minute, stations, allow_thin=true).is_some(), "drop_station_memory preserves addr2 sourced_made")
+  ch_must(core.choose.auto_pool_made.length() == 0, "drop_station_memory drops pools containing addr1")
+
+  // Overview change invalidates thin sourced_made immediately
+  let _ = core.choose_auto_pool_options(OPS_WS, [capc_row(addr2, 0)], cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  let ov2_changed = base_codec::json_stringify(lap_overview([
+    lap_base_profile("st2-codex", "St2 Codex", ["codex"], ["gpt-6-sol"], extra=[("share", share_st3), ("quota", lap_quota(55, 1200000L))]),
+  ]))
+  ce_send(core, addr2, "overview", ov2_changed)
+  let raw2_new = core.choose_model_overview_or_null(addr2)
+  ch_must(core.choose_cached_sourced_for(addr2, OPS_WS, false, raw2_new, minute, stations, allow_thin=true).is_none(), "overview change invalidates thin sourced_made")
+  let agg_new = core.choose_auto_pool_options(OPS_WS, [capc_row(addr2, 0)], cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  ch_must(cj_string(agg_new.options[0], "availability") == Some("borrowed") && cj_string(agg_new.options[0], "from") == Some("Gamma"), "updated borrowed overview reflected immediately")
+  dbs.dispose()
+}
+
+test "auto-pool lazy accounts R1: P1-1 unfiltered key isolation, P1-2 ACP memo key, P2-1 Fusion, P2-3 raw source, P2-4 upgrade clock" {
+  let (core, dbs) = pool_open(3)
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  let addr3 = pcs_address(3)
+  let clock = [1020000L] // minute 17
+  core.choose.wall_now.read = Some(fn() -> Int64 { clock[0] })
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Alpha"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("Beta"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("Gamma"))]),
+  ])
+  let share_st2 = base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("st2")), ("id", base_codec::json_str("sh-2")), ("reachable", base_codec::json_bool(true))])
+  let share_host = base_codec::json_obj([("role", base_codec::json_str("host")), ("host", base_codec::json_str("st3")), ("id", base_codec::json_str("sh-host"))])
+
+  // Station 1 (P1-1 + P2-4): unserved local profile exclusively offers unserved-m + codex ultrafast;
+  // served profile offers gpt-6-sol without ultrafast and resets inside minute 17 (at 1050000ms).
+  let ov1_s = base_codec::json_stringify(lap_overview([
+    lap_base_profile("st1-served", "St1 Served", ["codex"], ["gpt-6-sol"], extra=[
+      ("serves", base_codec::json_bool(true)),
+      ("quota", lap_quota(100, 1050000L)),
+    ]),
+    lap_base_profile("st1-unserved", "St1 Unserved", ["codex"], ["unserved-m", "gpt-6-sol"], extra=[
+      ("serves", base_codec::json_bool(false)),
+      ("quota", lap_quota(0, 1200000L)),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("codexUltrafastModels", present::ch_str_arr(["gpt-6-sol"])),
+      ])),
+    ]),
+  ]))
+  // Station 2 (P1-2 + P2-1): two ACP concrete models colliding under model_key, two empty acpDefault profiles,
+  // and one Devin profile listing lead model gpt-6-sol for Fusion inheritance.
+  let ov2_s = base_codec::json_stringify(lap_overview([
+    lap_base_profile("acp-a", "ACP A", ["acp"], ["vendor-a/foo"], extra=[
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("modelEfforts", base_codec::json_obj([("acp", base_codec::json_obj([("vendor-a/foo", present::ch_str_arr(["high"]))]))])),
+      ])),
+    ]),
+    lap_base_profile("acp-b", "ACP B", ["acp"], ["vendor-b/foo"], extra=[
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("modelEfforts", base_codec::json_obj([("acp", base_codec::json_obj([("vendor-b/foo", present::ch_str_arr(["low"]))]))])),
+      ])),
+    ]),
+    lap_base_profile("acp-def-1", "ACP Default 1", ["acp"], [], extra=[
+      ("acp", base_codec::json_obj([("command", base_codec::json_str("acp-one")), ("args", present::ch_str_arr(["--acp"]))])),
+    ]),
+    lap_base_profile("acp-def-2", "ACP Default 2", ["acp"], [], extra=[
+      ("acp", base_codec::json_obj([("command", base_codec::json_str("acp-two")), ("args", present::ch_str_arr(["--acp"]))])),
+    ]),
+    lap_base_profile("devin-lead", "Devin Lead", ["devin"], ["gpt-6-sol"], extra=[
+      ("quota", lap_quota(25, 1600000L)),
+      ("check", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("detail", base_codec::json_str("")),
+        ("checkedAt", base_codec::json_int64(990000L)),
+        ("modelEfforts", base_codec::json_obj([("devin", base_codec::json_obj([("gpt-6-sol", present::ch_str_arr(["medium", "high"]))]))])),
+      ])),
+    ]),
+  ]))
+  // Station 3 (P2-3): duplicate profile id where borrowed entry serves and later local entry does not serve.
+  let ov3_s = base_codec::json_stringify(lap_overview([
+    lap_base_profile("dup-serve", "Dup Borrowed", ["codex"], ["dup-serve-m"], extra=[
+      ("share", share_st2),
+      ("serves", base_codec::json_bool(true)),
+    ]),
+    lap_base_profile("dup-serve", "Dup Local Unserved", ["codex"], ["dup-serve-m"], extra=[
+      ("share", share_host),
+      ("serves", base_codec::json_bool(false)),
+    ]),
+  ]))
+  ce_send(core, addr1, "overview", ov1_s)
+  ce_send(core, addr2, "overview", ov2_s)
+  ce_send(core, addr3, "overview", ov3_s)
+  let stations = core.choose_station_metas(OPS_WS)
+  let minute = clock[0] / 60000L
+
+  // P1-1: unfiltered choose_models_of(..., joined=None) + choose_sourced_options_tracked(..., joined=true, models_key="")
+  // must NOT link the unfiltered "-" key into joined=true sourced_made or expose unserved-m / ultrafast in auto pool.
+  let raw1 = core.choose_model_overview_or_null(addr1)
+  let opts_unfiltered = core.choose_models_of(addr1, raw1, OPS_WS, None)
+  ch_must(present::option_of(opts_unfiltered, Some("unserved-m"), core.lang).is_some(), "P1-1 setup: unfiltered includes unserved-m")
+  let _ = core.choose_sourced_options_tracked(addr1, OPS_WS, true, opts_unfiltered, raw1, stations)
+  ch_must(core.choose_cached_sourced_for(addr1, OPS_WS, true, raw1, minute, stations, allow_thin=true).is_none(), "P1-1: joined=true must not reuse unfiltered '-' models_key")
+  let agg1 = core.choose_auto_pool_options(OPS_WS, [capc_row(addr1, 0, joined=true)], cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}"))
+  ch_must(present::option_of(agg1.options, Some("gpt-6-sol"), core.lang).is_some(), "P1-1: auto pool keeps served gpt-6-sol")
+  ch_must(present::option_of(agg1.options, Some("unserved-m"), core.lang).is_none(), "P1-1: auto pool must not expose unserved-m")
+  ch_must(!agg1.offers(Some("gpt-6-sol"), "codex", "ultrafast", core.lang), "P1-1: auto pool must not expose ultrafast from unserved profile")
+  let sol1_thin = present::option_of(agg1.options, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_is_obj(present::cj_at(sol1_thin, "spent")), "P2-4 setup: thin gpt-6-sol is spent at 1020000ms")
+
+  // P2-4: advancing within the same minute past resetsAt and upgrading thin -> full must reuse m.now (1020000ms).
+  clock[0] = 1070000L // still minute 17, past resetsAt=1050000ms
+  let (full1, full1_key) = core.choose_models_of_keyed(addr1, raw1, OPS_WS, Some(true))
+  match core.choose.models_made.get(full1_key) {
+    Some(mm) => ch_must(mm.has_accounts && mm.now == 1020000L, "P2-4: upgraded full entry reuses thin m.now")
+    None => panic("P2-4: missing upgraded full entry")
+  }
+  let sol1_full = present::option_of(full1, Some("gpt-6-sol"), core.lang).unwrap_or(base_codec::Json::Null)
+  ch_must(present::cj_is_obj(present::cj_at(sol1_full, "spent")), "P2-4: upgraded full spent matches thin entry")
+  clock[0] = 1020000L
+
+  // P1-2: concrete ACP ids colliding under model_key and distinct acpDefault profiles stay isolated in lazy_accounts memo.
+  ch_must(present::model_key("vendor-a/foo") == present::model_key("vendor-b/foo"), "P1-2 setup: vendor-a/foo and vendor-b/foo share model_key")
+  let agg2 = core.choose_auto_pool_options(OPS_WS, [capc_row(addr2, 0)], cp_j("{\"runtime\":\"acp\"}"))
+  let src2 = agg2.sources[0]
+  let mut opt_a : Option[base_codec::Json] = None
+  let mut opt_b : Option[base_codec::Json] = None
+  let mut def_1 : Option[base_codec::Json] = None
+  let mut def_2 : Option[base_codec::Json] = None
+  for o in src2.options {
+    let m = row_text(o, "model")
+    if m == "vendor-a/foo" { opt_a = Some(o) }
+    else if m == "vendor-b/foo" { opt_b = Some(o) }
+    else if present::cj_true(o, "acpDefault") && cj_string(o, "acpProfile") == Some("acp-def-1") { def_1 = Some(o) }
+    else if present::cj_true(o, "acpDefault") && cj_string(o, "acpProfile") == Some("acp-def-2") { def_2 = Some(o) }
+  }
+  let oa = opt_a.unwrap_or(base_codec::Json::Null)
+  let ob = opt_b.unwrap_or(base_codec::Json::Null)
+  let d1 = def_1.unwrap_or(base_codec::Json::Null)
+  let d2 = def_2.unwrap_or(base_codec::Json::Null)
+  let accts_a = src2.accounts_of(oa, "acp")
+  let accts_b = src2.accounts_of(ob, "acp")
+  ch_must(accts_a.length() == 1 && cj_string(accts_a[0], "id") == Some("acp-a"), "P1-2: vendor-a/foo returns acp-a")
+  ch_must(accts_b.length() == 1 && cj_string(accts_b[0], "id") == Some("acp-b"), "P1-2: vendor-b/foo returns acp-b without reusing acp-a memo")
+  let b_high = cp_j("{\"runtime\":\"acp\",\"model\":\"vendor-b/foo\",\"effort\":\"high\"}")
+  let r_b = src2.resolve_choice(b_high, core.lang)
+  ch_must(r_b.profile == Some("acp-b") && r_b.effort.is_none() && !src2.ready_for(b_high, r_b), "P1-2: resolve_choice/ready_for do not leak acp-a high effort onto vendor-b/foo")
+  // Also confirm accounts_for does not corrupt subsequent memo lookup for vendor-b/foo.
+  let _ = agg2.accounts_for(Some("vendor-b/foo"), "acp", core.lang)
+  let accts_b2 = src2.accounts_of(ob, "acp")
+  ch_must(accts_b2.length() == 1 && cj_string(accts_b2[0], "id") == Some("acp-b"), "P1-2: memo remains isolated after accounts_for")
+  let d1_accts = src2.accounts_of(d1, "acp")
+  let d2_accts = src2.accounts_of(d2, "acp")
+  ch_must(d1_accts.length() == 1 && cj_string(d1_accts[0], "id") == Some("acp-def-1"), "P1-2: acpDefault acp-def-1 returns acp-def-1")
+  ch_must(d2_accts.length() == 1 && cj_string(d2_accts[0], "id") == Some("acp-def-2"), "P1-2: acpDefault acp-def-2 returns acp-def-2")
+
+  // P2-1: Devin Fusion synthetic ID inherits lead model accounts in both station_option_accounts and AutoSource::accounts_of.
+  let raw2 = core.choose_model_overview_or_null(addr2)
+  let fusion_id = "fusion-gpt-6-sol-sidekick-swe-2-high"
+  let full2 = present::station_models(raw2, clock[0], core.lang, include_accounts=true)
+  let full_fusion = present::option_of(full2, Some(fusion_id), core.lang).unwrap_or(base_codec::Json::Null)
+  let thin_fusion = present::option_of(src2.options, Some(fusion_id), core.lang).unwrap_or(base_codec::Json::Null)
+  let want_fusion_accts = base_codec::json_stringify(present::cj_at(present::cj_at(full_fusion, "accounts"), "devin"))
+  let got_fusion_direct = base_codec::json_stringify(base_codec::json_arr(present::station_option_accounts(src2.served, thin_fusion, "devin", clock[0], core.lang)))
+  let got_fusion_memo = base_codec::json_stringify(base_codec::json_arr(src2.accounts_of(thin_fusion, "devin")))
+  ch_must(present::cj_arr(present::cj_at(full_fusion, "accounts"), "devin").length() == 1, "P2-1 setup: full fusion has 1 devin account")
+  ch_must(got_fusion_direct == want_fusion_accts, "P2-1: station_option_accounts matches full fusion accounts\ngot=" + got_fusion_direct + "\nwant=" + want_fusion_accts)
+  ch_must(got_fusion_memo == want_fusion_accts, "P2-1: AutoSource::accounts_of matches full fusion accounts")
+
+  // P2-3: borrowed-served followed by local-unserved with same id stays "here" via source_overview=Some(raw).
+  let raw3 = core.choose_model_overview_or_null(addr3)
+  let served3 = present::serving_in(raw3, OPS_WS, true)
+  let full3 = present::station_models(served3, clock[0], core.lang, include_accounts=true)
+  let (full3_src, full3_used) = present::sourced_options_tracked(full3, raw3, stations, core.lang)
+  let (thin3_src, thin3_used) = present::station_models_sourced(served3, clock[0], core.lang, stations, source_overview=Some(raw3))
+  ch_must(thin3_used == full3_used && !thin3_used, "P2-3: used_stations matches full raw-tracked result")
+  ch_must(base_codec::json_stringify(base_codec::json_arr(thin3_src)) == base_codec::json_stringify(base_codec::json_arr(lap_strip_accounts(full3_src))), "P2-3: thin source_overview parity")
+  ch_must(cj_string(thin3_src[0], "availability") == Some("here"), "P2-3: local-unserved duplicate id overrides borrowed-served to here")
+  let agg3 = core.choose_auto_pool_options(OPS_WS, [capc_row(addr3, 0, joined=true)], cp_j("{\"model\":\"dup-serve-m\",\"runtime\":\"codex\"}"))
+  ch_must(cj_string(agg3.options[0], "availability") == Some("here"), "P2-3: auto pool reports here via cached source_overview=Some(raw)")
+  dbs.dispose()
+}

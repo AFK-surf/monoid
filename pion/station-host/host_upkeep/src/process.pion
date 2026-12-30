@@ -276,20 +276,27 @@ pub struct NulStreamResult {
   pub paths : Array[String]
   pub incomplete : Bool
   pub timed_out : Bool
+  pub hit_limit : Bool
 }
 
-fn nul_stream_result(paths : Array[String], incomplete : Bool, timed_out : Bool) -> NulStreamResult {
-  NulStreamResult::{ paths, incomplete, timed_out }
+fn nul_stream_result(
+  paths : Array[String],
+  incomplete : Bool,
+  timed_out : Bool,
+  hit_limit~ : Bool = false,
+) -> NulStreamResult {
+  NulStreamResult::{ paths, incomplete, timed_out, hit_limit }
 }
 
 /// Runs `argv` and streams NUL-separated stdout entries up to `lim` paths or `ms` milliseconds.
 /// Distinguishes `incomplete` (early stop at `lim`, deadline, read error, non-zero exit, spawn failure)
-/// from `timed_out` (true only when the deadline itself elapsed or `ms <= 0`).
-/// - Cancelled (`tok` already cancelled or cancelled during run): `([], false, false)`.
-/// - Reached `lim`: `(paths, true, false)` and terminates the child tree without waiting for natural exit.
-/// - Deadline elapsed: `(paths, true, true)`, keeping complete entries seen so far and dropping any unterminated tail.
-/// - Read error, spawn failure, or non-zero exit: `(paths, true, false)`.
-/// - Normal EOF with `Exited(0)`: flushes a trailing non-empty entry (if within the cap), returning `(paths, false, false)`.
+/// from `timed_out` (true only when the deadline itself elapsed or `ms <= 0`) and `hit_limit`
+/// (true only when streaming stopped normally after collecting `lim` paths).
+/// - Cancelled (`tok` already cancelled or cancelled during run): `([], false, false, hit_limit=false)`.
+/// - Reached `lim`: `(paths, true, false, hit_limit=true)` and terminates the child tree without waiting for natural exit.
+/// - Deadline elapsed: `(paths, true, true, hit_limit=false)`, keeping complete entries seen so far and dropping any unterminated tail.
+/// - Read error, spawn failure, or non-zero exit: `(paths, true, false, hit_limit=false)`.
+/// - Normal EOF with `Exited(0)`: flushes a trailing non-empty entry (if within the cap), returning `(paths, false, false, hit_limit=false)`.
 pub fn run_nul_lines_streaming(
   w : World,
   argv : Array[String],
@@ -432,7 +439,7 @@ pub fn run_nul_lines_streaming(
   }
   proc::child_close(w, child)
   if cancelled_hit || host_runtime::cancelled(tok) { return nul_stream_result([], false, false) }
-  if reached_lim { return nul_stream_result(paths, true, false) }
+  if reached_lim { return nul_stream_result(paths, true, false, hit_limit=true) }
   if timed_out { return nul_stream_result(paths, true, true) }
   if read_err { return nul_stream_result(paths, true, false) }
   if saw_eof {

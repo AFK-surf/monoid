@@ -11,7 +11,7 @@
 // unsure (a refused or failed page, a body that is not a `ListBucketResult`) yields nothing held: the caller sends
 // everything, as without a listing (fail-safe: a copy is never left short on a guess).
 
-import "crypto"
+import "host_shim"
 
 /// Most pages asked of one listing (S3 returns at most 1,000 keys a page).
 pub let S3_KNOWN_MAX_PAGES : Int = 2000
@@ -62,7 +62,7 @@ pub fn s3_known_fingerprint(target : NormalizedS3Target) -> String {
     sb.write_string(parts[i])
     sb.write_string("\n")
   }
-  crypto::sha256_hex(sb.to_string().to_bytes())
+  host_shim::sha256_hex(sb.to_string().to_bytes())
 }
 
 /// Whether `xml` has a whole `<tag ...>` ... `</tag>` element (namespace prefix allowed, as `extract_all_xml_tags`).

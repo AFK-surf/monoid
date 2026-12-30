@@ -7,7 +7,7 @@ import type { Env } from "../env";
 import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type PaidPlan, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
 /** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
@@ -349,6 +349,16 @@ export interface DirectoryHost {
   readonly enterprise: DirectoryEnterprise;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
+  activePaidPlan(sub: string): PaidPlan | null;
+  hasActiveSubscription(sub: string): boolean;
+  hasBlockingSubscription(sub: string): boolean;
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean;
+  isCreatingManaged(workspace: string): boolean;
+  hasUnexpiredPendingCheckout(sub: string): boolean;
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean;
+  activePaidPlans(subs?: readonly string[] | null): Map<string, PaidPlan>;
+  activeSubscriptionSubs(subs?: readonly string[] | null): Set<string>;
+  deleteUserBillingTx(sub: string): void;
   activateReferral(invitee: string, station: string): string[];
   forgetReferrals(sub: string): void;
   memberCap(workspace: string): number;
@@ -393,7 +403,12 @@ export interface DirectoryHost {
   resetRelays(): void;
   resetLocks(): void;
   flushDevices(force?: boolean): void;
+  /** Single-arg compatibility helper for `monoid-enterprise` (org checks run before row insertion). */
   hubUrlFor(hubEnabled: unknown): string | undefined;
+  /** Per-workspace Hub URL under the current rollout policy and entitlement rules. */
+  hubUrlForWorkspace(workspace: string, hubEnabled: unknown): string | undefined;
+  /** Batch-resolved Hub URLs (single `#routing()` read, at most one SQL query in `mode = "all"`). */
+  hubUrlsForWorkspaces(rows: ReadonlyArray<{ id: string; hub_enabled: unknown }>): Map<string, string>;
   /** Turns Hub on for a workspace (hub.ts `setWorkspaceHub`), as a managed station needs it to be woken. */
   enableHub(workspace: string): void;
   /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */

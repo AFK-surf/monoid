@@ -15,7 +15,7 @@ pub let MEMBER_MESSAGE_EVENT : String = "thread"
 pub let MEMBER_READ_EVENT : String = "read"
 
 /// A person's message `n` of thread `thread` as an entry the members are told (an entries page's row).
-pub fn member_message_entry(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64, quotes~ : Option[String] = None) -> base_codec::Json {
+pub fn member_message_entry(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64, quotes~ : Option[String] = None, agy_text~ : Option[String] = None) -> base_codec::Json {
   let items = fn(raw : Option[String]) -> base_codec::Json {
     match raw {
       Some(r) => match base_codec::json_parse(r) {
@@ -25,7 +25,7 @@ pub fn member_message_entry(thread : Int64, n : Int64, ts : String, author : Str
       None => base_codec::json_arr([])
     }
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("thread", sql_db::int64_to_json(thread)),
     ("n", sql_db::int64_to_json(n)),
     ("kind", base_codec::json_str("message")),
@@ -38,7 +38,12 @@ pub fn member_message_entry(thread : Int64, n : Int64, ts : String, author : Str
     ("quotes", items(quotes)),
     ("declared", base_codec::json_null()),
     ("at", sql_db::int64_to_json(at)),
-  ])
+  ]
+  match agy_text {
+    Some(t) if t != "" => fields.push(("agyText", base_codec::json_str(t)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 /// What a `thread` event says of thread `thread`: the entries written.

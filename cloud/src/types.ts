@@ -22,7 +22,7 @@ export type WorkspaceTransportMode = "hybrid" | "hub_only";
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console.
  * `transport_mode`: `"hub_only"` only for an org workspace opted into Hub-only routing with an active Hub URL; omitted otherwise. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; /** Tasks-only rigs (including active org one-way compute nodes); absent from a cloud before rig counts were added. */ rigs?: number; members: number; /** Version of what the workspace view says alike to every member (directory/workspaces.ts `#told`, matching `WorkspaceView.rev`); absent before the first tracked change or from an older cloud. */ rev?: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; /** Tasks-only rigs (including active org one-way compute nodes); absent from a cloud before rig counts were added. */ rigs?: number; members: number; /** Version of what the workspace view says alike to every member (directory/workspaces.ts `#told`, matching `WorkspaceView.rev`); absent before the first tracked change or from an older cloud. */ rev?: number; relays?: string[]; ways_off?: string[]; hub_url?: string; transport_mode?: WorkspaceTransportMode; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; /** Set on `?sso=1` placeholder rows when this session still owes org SSO verification. */ locked?: boolean; hub_enabled?: boolean; sso_required?: { org: string; label: string } }
 /** The org an org's workspace belongs to, with what its guardrails let the workspace do now (directory/orgs.ts
  * `allows`): guests let in, members' own stations, sharing outside the org. Absent for a workspace of no org. */
 export interface WorkspaceOrgRef { id: string; name: string; allow_guests: boolean; allow_byod_station: boolean; allow_external_xshare: boolean }
@@ -36,9 +36,10 @@ export const CLIENT_FEATURE_KEYS = [
   "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
 ] as const;
 export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
-/** What an org's workspace keeps from its people's app until its console opens it (`directory/types.ts`
- * `defaultFeatureRule`): its running and managing. The rest is shown to everyone until it is narrowed. */
-export const ORG_DEFAULT_OFF_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
+/** What an org's workspace shows its owners and admins alone until its console says otherwise (`directory/types.ts`
+ * `defaultFeatureRule`): its running and managing, which they set up in the app. The rest is shown to everyone until
+ * it is narrowed. */
+export const ORG_MANAGED_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
 /** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
  * under it), these accounts, and with `managers` the workspace's owners and admins. */
 export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
@@ -47,8 +48,8 @@ export interface ClientFeatureAudience { teams?: string[]; users?: string[]; man
 export type ClientFeatureRule = "all" | "off" | "managers" | ClientFeatureAudience;
 /** A workspace's `ui_config` as it is kept: what the operator and the org's console (`chats_mine_only`) and the org's
  * console (`features`) set apart from the workspace's defaults. A workspace of no org shows every chat and feature; an
- * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and keeps
- * `ORG_DEFAULT_OFF_FEATURES` off. Read by the org's console alone; a member is told what it comes to for them
+ * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and
+ * `ORG_MANAGED_FEATURES` to its owners and admins. Read by the org's console alone; a member is told what it comes to for them
  * (`WorkspaceUiConfig`), never whom it names. */
 export interface WorkspaceUiPolicy { chats_mine_only?: boolean; features?: Partial<Record<ClientFeatureKey, ClientFeatureRule>> }
 
@@ -97,7 +98,7 @@ export interface WorkspaceGarden { origin: string; tenant_slug: string; handle: 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again; or its sandbox ended before it joined. */ failed?: true; /** Why it did not join, for the app to say in its words: its sandbox `ended`, is `gone` from L4ES, or its enrollment ran out (`late`). */ failed_code?: "ended" | "gone" | "late"; /** Its sandbox in one line, where L4ES said. */ failed_why?: string; created_at: number }
 
-export interface WorkspaceView { org?: WorkspaceOrgRef; transport_mode?: WorkspaceTransportMode; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: WorkspaceOrgRef; transport_mode?: WorkspaceTransportMode; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Manager-only: this workspace may use L4ES compute (allowlisted, admin-created, or existing binding/managed station); absent when not. */ l4es_allowed?: true; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; /** Manager-only: platform operators may make its provisioning keys without being its owners; absent when not. */ operator_provision?: true; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -244,8 +245,10 @@ export type StationEvent =
  * creating a workspace on the free plan, or three referrals counted (`referral`, the standard plan).
  */
 export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free" | "referral";
+/** Billing environment configured in Stripe (live vs test). */
+export type BillingEnv = "test" | "live";
 /** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
-export type PlanName = "free" | "standard" | "beta" | "admin";
+export type PlanName = "free" | "standard" | "pro" | "team" | "beta" | "admin";
 export interface AdminUser extends UserView {
   created_at: number;
   /** When they last signed in or opened still.fail (its events socket); null before this was recorded. */
@@ -257,10 +260,12 @@ export interface AdminUser extends UserView {
   beta?: boolean;
   /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
   may_create?: boolean;
-  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else may_create as
-   * a plan. Missing from a cloud from before; creator is false from the free plan on. */
+  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else active
+   * subscription (`team` / `pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
   plan?: PlanName;
   creator?: boolean;
+  /** Operator override for Stripe billing environment (`test`, `live`, or `null` for default). */
+  billing_env?: BillingEnv | null;
   /** Blocked by the admin from the console. Missing from a cloud from before. */
   blocked?: boolean;
 }
@@ -291,6 +296,8 @@ export interface AdminWorkspace {
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */
   plan?: PlanName | "enterprise";
+  /** Its creator's operator billing environment override, if set. */
+  billing_env?: BillingEnv | null;
   /** Emails added that have not signed in yet (a company's owners, at first). Missing from a cloud from before. */
   added?: AddedView[];
   /** Whether the admin may put a station in it: made for a company, none of its owners signed in yet. */
@@ -299,6 +306,8 @@ export interface AdminWorkspace {
   rigs?: RigView[];
   /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
   hub_enabled?: boolean;
+  /** Whether this workspace is explicitly allowlisted for L4ES compute (admin console). */
+  l4es_enabled?: boolean;
   /** Transport routing mode for an org workspace (`"hub_only"` or `"hybrid"`); omitted for personal workspaces. */
   transport_mode?: WorkspaceTransportMode;
   /** Whether platform operators may make its provisioning keys without being its owners (until its owners turn it off). */

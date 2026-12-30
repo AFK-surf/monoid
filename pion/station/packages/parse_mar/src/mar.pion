@@ -107,7 +107,7 @@ pub fn outcome(v : j::JValue) -> j::JValue {
         "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" => reason
         _ => "other"
       }
-      w::failed(safe, "Monoid Agent Runtime failed (" + safe + ")" + safe_detail(v,safe))
+      w::failed(safe, "Monoid Agent Runtime failed (" + safe + ")" + safe_detail(v))
     }
     _ => w::failed("other", "Invalid Monoid Agent Runtime outcome")
   }
@@ -339,56 +339,20 @@ fn sanitize_error_detail(raw : String) -> String {
   if clean.length() > 200 { clean.slice(0, 200) + "..." } else { clean }
 }
 
-// For rate limits, reconstruct only a recognized limit and clock value (used for
-// model-specific cooldowns). For other failures, include HTTP status_code and a
-// bounded, single-line, credential-redacted excerpt of detail so errors are actionable.
-fn safe_detail(v : j::JValue, reason : String) -> String {
-  if reason != "rate_limit" {
-    let code = j::jval_num_of(v.get("status_code")).unwrap_or(0.0)
-    let status = if j::is_safe_integer(code) && code >= 100.0 && code <= 999.0 {
-      "HTTP " + code.to_int().to_string()
-    } else {
-      ""
-    }
-    let raw = word(v, "detail")
-    let snippet = sanitize_error_detail(if raw != "" { raw } else { word(v, "message") })
-    if status != "" && snippet != "" { return ": " + status + " — " + snippet }
-    if status != "" { return ": " + status }
-    if snippet != "" { return ": " + snippet }
-    return ""
+// Include HTTP status_code and a bounded, single-line, credential-redacted
+// excerpt of detail (or message) so all failures, including rate limits, are
+// actionable and distinguish quota exhaustion from temporary rate limits.
+fn safe_detail(v : j::JValue) -> String {
+  let code = j::jval_num_of(v.get("status_code")).unwrap_or(0.0)
+  let status = if j::is_safe_integer(code) && code >= 100.0 && code <= 999.0 {
+    "HTTP " + code.to_int().to_string()
+  } else {
+    ""
   }
-  let detail = word(v,"detail")
-  let text = if detail.length() > 512 { detail.slice(0,512) } else { detail }
-  let mut out = ""
-  for prefix in ["hit your ","reached your "] {
-    let pos = text.index_of(prefix)
-    if pos < 0 { continue }
-    let rest = text.slice(pos+prefix.length(),text.length())
-    let end = rest.index_of(" limit")
-    if end <= 0 || end > 48 { continue }
-    let model = rest.slice(0,end)
-    let mut ok = false
-    for name in ["Opus","Sonnet","Haiku","GPT","gpt","Claude","Codex","Gemini","Grok"] {
-      if model.starts_with(name) {
-        ok = true
-        for i in name.length()..<model.length() {
-          if !"0123456789.- ".contains(model.slice(i,i+1)) { ok = false }
-        }
-      }
-    }
-    if ok { out = " — hit your "+model+" limit"; break }
-  }
-  for prefix in ["Resets at ","resets at ","resets "] {
-    let pos = text.index_of(prefix)
-    if pos < 0 { continue }
-    let i = pos+prefix.length()
-    if i+5 > text.length() { continue }
-    let clock = text.slice(i,i+5)
-    let mut ok = clock.code_unit_at(2) == 58
-    for k in [0,1,3,4] {
-      if clock.code_unit_at(k) < 48 || clock.code_unit_at(k) > 57 { ok = false }
-    }
-    if ok { out = out + " (resets at "+clock+if text.slice(i+5,text.length()).starts_with(" UTC") { " UTC)" } else { ")" }; break }
-  }
-  out
+  let raw = word(v, "detail")
+  let snippet = sanitize_error_detail(if raw != "" { raw } else { word(v, "message") })
+  if status != "" && snippet != "" { return ": " + status + " — " + snippet }
+  if status != "" { return ": " + status }
+  if snippet != "" { return ": " + snippet }
+  ""
 }

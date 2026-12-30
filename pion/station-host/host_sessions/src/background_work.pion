@@ -158,11 +158,14 @@ fn tell_background(agent : WarmAgent, input : RunnerInput, stamp : String) -> Un
     None => ()
   }
   match agent.bg {
-    Some(bg) if (bg.holding)() => {
-      let _ = input.report(Request::BackgroundTasks(key, stamp, agy_background(true)))
-      let _ = input.report(Request::WarmBackground(key, stamp, true))
+    Some(bg) => match (bg.holding)() {
+      Some(holding) => {
+        let _ = input.report(Request::BackgroundTasks(key, stamp, agy_background(holding)))
+        if holding { let _ = input.report(Request::WarmBackground(key, stamp, true)) }
+      }
+      None => ()
     }
-    _ => ()
+    None => ()
   }
 }
 
@@ -303,7 +306,7 @@ fn left_background(data : String, key : String, runtime : String, snap : String,
   if dir == "" || session == "" { return "[]" }
   match agy_state_parts(dir, data, key, path_sep(station_sys::os_name())) {
     Ok((root, leaf)) => {
-      let state = AgyState::{ tracker: station_drivers::AgyStateTracker::new(session, Some(root + path_sep(station_sys::os_name()) + leaf)), root, leaf, fd: -1 }
+      let state = AgyState::{ tracker: station_drivers::AgyStateTracker::new(session, Some(root + path_sep(station_sys::os_name()) + leaf)), root, leaf, fd: -1, synced: false }
       state.sync(now)
       agy_background(state.tracker.holding)
     }

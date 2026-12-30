@@ -109,8 +109,7 @@ fn comma_handle_self_session_msg(
   m : base_codec::Json,
   now : Int64,
 ) -> Result[Bool, sql_db::SqlError] {
-  let author_session = field(author_obj, "session").trim()
-  if author_session == "" { return Ok(false) }
+  let author_session = match base_codec::json_get(author_obj, "session") { Some(Str(v)) => v; _ => return Ok(false) }
   if author_session == key {
     let text = field(m, "text")
     let bot_user = "stillfail:" + connect_id

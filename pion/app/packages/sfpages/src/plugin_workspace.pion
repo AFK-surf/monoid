@@ -97,6 +97,7 @@ fn plugin_grant_words(key : String) -> String {
     "ui.view" => sf::t("web-pages.plugins.ws.perm.uiView")
     "ui.service" => sf::t("web-pages.plugins.ws.perm.uiService")
     "ui.file" => sf::t("web-pages.plugins.ws.perm.uiFile")
+    "ui.actions" => sf::t("web-pages.plugins.ws.perm.uiActions")
     _ => sf::t("web-pages.plugins.ws.perm.other", args=[("key", key)])
   }
 }
@@ -411,6 +412,15 @@ fn plugin_detail_views(pv : Option[codec::Json]) -> Array[(String, String)] {
   }
   for mp in settings::items(pv, "mainPages") {
     let m = Some(mp)
+    let vid = settings::text(m, "id")
+    if vid != "" && !seen.contains(vid) {
+      let title = settings::text(m, "title")
+      seen.push(vid)
+      out.push((vid, if title != "" { title } else { vid }))
+    }
+  }
+  for cl in settings::items(pv, "chatListViews") {
+    let m = Some(cl)
     let vid = settings::text(m, "id")
     if vid != "" && !seen.contains(vid) {
       let title = settings::text(m, "title")

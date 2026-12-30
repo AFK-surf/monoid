@@ -901,6 +901,20 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
       ("token", base_codec::json_str(u.fragment)),
     ])
   }
+  if s.length() == 1 && s[0] == "account" {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("opens", base_codec::json_str("account")),
+    ]
+    match query_param(u.query, "billing") {
+      Some(b) if b.length() > 0 => fs.push(("billing", base_codec::json_str(b)))
+      _ => ()
+    }
+    match query_param(u.query, "session_id") {
+      Some(sid) if sid.length() > 0 => fs.push(("session_id", base_codec::json_str(sid)))
+      _ => ()
+    }
+    return base_codec::json_obj(fs)
+  }
   if s.length() == 4 && s[0] == "w" && s[2] == "s" {
     return base_codec::json_obj([
       ("opens", base_codec::json_str("station")),

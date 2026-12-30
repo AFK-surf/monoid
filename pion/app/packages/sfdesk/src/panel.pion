@@ -193,7 +193,7 @@ pub fn side_tab_shown_at(r : sfbase::ChatRef, tab : String) -> String {
 ///|
 /// Which model agent `tab` of chat `r`'s panel runs on (the `pick` topic's), said over its history.
 fn side_pick_ask(station : String, tab : String) -> collections::OrderedMap[String, codec::Json] {
-  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String("session:" + tab))]
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String("session:" + tab)), ("summary", codec::Json::True)]
   collections::ordered_map_from_array(pairs)
 }
 
@@ -231,6 +231,7 @@ fn side_change_from(src : sfbase::Source, r : sfbase::ChatRef, action : String, 
     "close" => collections::arr_iter(tabs).any(fn(t) { Option::Some(t) != tab })
     _ => false
   }
+  sfpages::station_tab_changing(r)
   side_changing(sfpages::chat_key(r), tabs, front, any)
   // (opened from none: as wide as its first tab has it, a page of the open web's wider, kept so while it is open)
   if tabs.is_empty() && any {

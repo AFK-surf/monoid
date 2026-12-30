@@ -1,0 +1,300 @@
+// Adversarial unit tests for `read_index_history_legacy_cleanup.pion` (zero `sleep(`):
+// - Never deletes legacy files before `history-current` is published.
+// - Deletes `history-bloom-v1.db{,-wal,-shm}` and whitelisted `.hbf` / `.tmp` files plus empty dir after publish,
+//   while keeping `history-v2-<gen>.db`, `history-current`, `v1-*.db`, `jobs-v1-*.db`, and `history-perm-errors.json`.
+// - Bounds work to <= 64 unlinks per step and memoizes completion per `dir` (O(1) no-op on re-trigger).
+// - Refuses symlinks (`search-index`, `history-bloom-v1.db`, `history-filter-v2`, `.hbf` entries) and preserves unknown files.
+// - Emits strictly zero-PII numeric logs only when at least one file or byte was removed.
+
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rlc_hex32(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<28 {
+    let _ = i
+    sb.write_string("0")
+  }
+  let mut v = n
+  let hex = ["", "", "", ""]
+  for k in 0..<4 {
+    let d = v & 15
+    hex[3 - k] = digits.slice(d, d + 1)
+    v = v >> 4
+  }
+  for k in 0..<4 {
+    sb.write_string(hex[k])
+  }
+  sb.to_string()
+}
+
+fn rlc_count_hbf_entries(hbf_dir : String) -> Int {
+  match station_sys::read_dir_strict(hbf_dir) {
+    Ok(Some(xs)) => xs.length()
+    _ => 0
+  }
+}
+
+fn rlc_find_cleanup_log(logs : Array[String]) -> Option[String] {
+  for l in logs {
+    if l.starts_with("history legacy cleanup ") {
+      return Some(l)
+    }
+  }
+  None
+}
+
+test "history_legacy_cleanup: waits for publish, cleans retired files, preserves siblings, and logs zero PII" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("legclean-pub")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  let sidx = builders_search::history_sidecar_dir(dir)
+  let hbf_dir = sidx + "/history-filter-v2"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(station_sys::mkdir_p(hbf_dir), "mkdir hbf_dir")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+
+  let hbf1 = hbf_dir + "/" + rlc_hex32(1) + ".hbf"
+  let tmp1 = hbf_dir + "/" + rlc_hex32(2) + ".abc.tmp"
+  let bloom = sidx + "/history-bloom-v1.db"
+  let bloom_wal = sidx + "/history-bloom-v1.db-wal"
+  let bloom_shm = sidx + "/history-bloom-v1.db-shm"
+  rhs_write(bloom, "bloom-data")
+  rhs_write(bloom_wal, "wal-data")
+  rhs_write(bloom_shm, "shm-data")
+  rhs_write(hbf1, "hbf-123")
+  rhs_write(tmp1, "tmp-4567")
+  rhs_write(sidx + "/v1-1.db", "keep-entries")
+  rhs_write(sidx + "/jobs-v1-1.db", "keep-jobs")
+  rhs_write(sidx + "/history-perm-errors.json", "{}")
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+
+  // 1. Before history-current is published (empty sessions), NOTHING legacy is deleted and no cleanup log emitted.
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir).is_none(), "no published gen yet")
+  debug_assert(station_sys::lstat_raw(bloom).is_some(), "bloom preserved before publish")
+  debug_assert(station_sys::lstat_raw(bloom_wal).is_some(), "bloom wal preserved before publish")
+  debug_assert(station_sys::lstat_raw(bloom_shm).is_some(), "bloom shm preserved before publish")
+  debug_assert(station_sys::lstat_raw(hbf1).is_some(), "hbf preserved before publish")
+  debug_assert(station_sys::lstat_raw(tmp1).is_some(), "tmp preserved before publish")
+  debug_assert(rlc_find_cleanup_log(logs).is_none(), "no cleanup log before publish")
+  debug_assert(st.legacy_cleaned_dir == "", "must not memoize before publish")
+
+  // 2. Publish gen 1 via real Step 3 path; legacy files and empty dir are deleted while siblings stay intact.
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "legacy_cleanup_needle"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+  logs.clear()
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+  debug_assert(station_sys::lstat_raw(bloom).is_none(), "bloom removed")
+  debug_assert(station_sys::lstat_raw(bloom_wal).is_none(), "bloom wal removed")
+  debug_assert(station_sys::lstat_raw(bloom_shm).is_none(), "bloom shm removed")
+  debug_assert(station_sys::lstat_raw(hbf1).is_none(), "hbf removed")
+  debug_assert(station_sys::lstat_raw(tmp1).is_none(), "tmp removed")
+  debug_assert(station_sys::lstat_raw(hbf_dir).is_none(), "empty hbf dir removed")
+  debug_assert(station_sys::lstat_raw(builders_search::history_sidecar_db_path(dir, 1L)).is_some(), "history-v2-1.db kept")
+  debug_assert(station_sys::lstat_raw(builders_search::history_sidecar_current_path(dir)).is_some(), "history-current kept")
+  debug_assert(station_sys::lstat_raw(sidx + "/v1-1.db").is_some(), "v1-1.db kept")
+  debug_assert(station_sys::lstat_raw(sidx + "/jobs-v1-1.db").is_some(), "jobs-v1-1.db kept")
+  debug_assert(station_sys::lstat_raw(sidx + "/history-perm-errors.json").is_some(), "perm errors kept")
+  let want_bytes = 10 + 8 + 8 + 7 + 8
+  match rlc_find_cleanup_log(logs) {
+    Some(l) => {
+      debug_assert(l.contains("removedFiles=5"), "removedFiles=5: " + l)
+      debug_assert(l.contains("removedBytes=" + want_bytes.to_string()), "removedBytes exact: " + l)
+      debug_assert(l.contains("ms="), "ms field present: " + l)
+      debug_assert(!l.contains(dir) && !l.contains(rlc_hex32(1)) && !l.contains("history-bloom"), "zero PII: " + l)
+    }
+    None => panic("expected history legacy cleanup log")
+  }
+  debug_assert(st.legacy_cleaned_dir == sidx, "legacy_cleaned_dir memoized")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_legacy_cleanup: bounded 64-file yield across >=3 steps and O(1) memoized no-op" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("legclean-bound")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  let sidx = builders_search::history_sidecar_dir(dir)
+  let hbf_dir = sidx + "/history-filter-v2"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  rhs_write(prof + "/projects/-w-s/rs1.jsonl", rhs_make_line("2026-10-18T08:00:00Z", "bounded_cleanup_needle"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'rs1','W');",
+    ).is_ok(),
+    "insert session",
+  )
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st_pub = HistorySidecarWorkerState::new()
+  let wall = host_shim::wall_ms() + 10000L
+  let pub_logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st_pub, w, wall, pub_logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // Seed 135 valid .hbf files and run a fresh HistorySidecarWorkerState with scan_done=true.
+  debug_assert(station_sys::mkdir_p(hbf_dir), "mkdir hbf_dir")
+  for i in 0..<135 {
+    rhs_write(hbf_dir + "/" + rlc_hex32(i) + ".hbf", "x")
+  }
+  let st = HistorySidecarWorkerState::new()
+  st.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
+  st.scan_done = true
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+  let wall_fn = Some(fn() -> Int64 { wall })
+
+  let r1 = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn)
+  debug_assert(r1 is Ok(false), "step 1 yields Ok(false)")
+  debug_assert(rlc_count_hbf_entries(hbf_dir) == 71, "step 1 unlinked exactly 64")
+
+  let r2 = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn)
+  debug_assert(r2 is Ok(false), "step 2 yields Ok(false)")
+  debug_assert(rlc_count_hbf_entries(hbf_dir) == 7, "step 2 unlinked exactly 64")
+
+  let r3 = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn)
+  debug_assert(r3 is Ok(true), "step 3 finishes Ok(true)")
+  debug_assert(station_sys::lstat_raw(hbf_dir).is_none(), "empty hbf dir removed after step 3")
+  match rlc_find_cleanup_log(logs) {
+    Some(l) => {
+      debug_assert(l.contains("removedFiles=135") && l.contains("removedBytes=135"), "exact 135 count: " + l)
+      debug_assert(!l.contains(dir), "zero PII in bounded cleanup log: " + l)
+    }
+    None => panic("expected cleanup log after step 3")
+  }
+
+  // Re-trigger after completion is an O(1) memoized no-op (even if a legacy file appears later).
+  logs.clear()
+  let sentinel = sidx + "/history-bloom-v1.db"
+  rhs_write(sentinel, "after-memo")
+  let r4 = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn)
+  debug_assert(r4 is Ok(true), "memoized step returns Ok(true)")
+  debug_assert(station_sys::lstat_raw(sentinel).is_some(), "memoized no-op did not touch disk")
+  debug_assert(rlc_find_cleanup_log(logs).is_none(), "no log on memoized no-op")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_legacy_cleanup: refuses symlinks and preserves non-matching files and subdirs" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Case A: symlinked history-bloom-v1.db and symlinked history-filter-v2 are never followed.
+  let dir_a = rhs_tmp("legclean-sym-a")
+  let out_a = rhs_tmp("legclean-out-a")
+  let sidx_a = builders_search::history_sidecar_dir(dir_a)
+  debug_assert(station_sys::mkdir_p(sidx_a), "mkdir sidx_a")
+  debug_assert(station_sys::mkdir_p(out_a + "/hbf_target"), "mkdir hbf_target")
+  debug_assert(builders_search::write_history_sidecar_current(dir_a, 1L).is_ok(), "write history-current A")
+  let out_bloom = out_a + "/real-bloom.txt"
+  let out_hbf = out_a + "/hbf_target/" + rlc_hex32(7) + ".hbf"
+  rhs_write(out_bloom, "keep-outside-bloom")
+  rhs_write(out_hbf, "keep-outside-hbf")
+  debug_assert(station_sys::symlink(out_bloom, sidx_a + "/history-bloom-v1.db", is_dir=false), "symlink bloom")
+  debug_assert(station_sys::symlink(out_a + "/hbf_target", sidx_a + "/history-filter-v2", is_dir=true), "symlink hbf_dir")
+  let st_a = HistorySidecarWorkerState::new()
+  let logs_a : Array[String] = []
+  let ok_a = cleanup_legacy_history_step(dir_a, st_a, fn() -> Int64 { wall * 1000L }, Some(w), Some(fn(m : String) -> Unit { logs_a.push(m) }))
+  debug_assert(ok_a, "case A completes")
+  debug_assert(station_sys::lstat_raw(out_bloom).is_some(), "outside bloom target untouched")
+  debug_assert(station_sys::lstat_raw(out_hbf).is_some(), "outside hbf target untouched")
+  debug_assert(station_sys::lstat_raw(sidx_a + "/history-bloom-v1.db").is_some(), "bloom symlink preserved")
+  debug_assert(station_sys::lstat_raw(sidx_a + "/history-filter-v2").is_some(), "hbf_dir symlink preserved")
+  debug_assert(rlc_find_cleanup_log(logs_a).is_none(), "no log when nothing deleted")
+
+  // Case B: real history-filter-v2 with symlink .hbf, keep-me.txt, uppercase hex, bad ..tmp, subdir, and 1 valid .hbf.
+  let dir_b = rhs_tmp("legclean-sym-b")
+  let out_b = rhs_tmp("legclean-out-b")
+  let sidx_b = builders_search::history_sidecar_dir(dir_b)
+  let hbf_b = sidx_b + "/history-filter-v2"
+  debug_assert(station_sys::mkdir_p(hbf_b), "mkdir hbf_b")
+  debug_assert(station_sys::mkdir_p(out_b), "mkdir out_b")
+  debug_assert(builders_search::write_history_sidecar_current(dir_b, 1L).is_ok(), "write history-current B")
+  let valid_hbf = hbf_b + "/" + rlc_hex32(1) + ".hbf"
+  let sym_target = out_b + "/victim.hbf"
+  let sym_hbf = hbf_b + "/" + rlc_hex32(2) + ".hbf"
+  let keep_txt = hbf_b + "/keep-me.txt"
+  let upper_hbf = hbf_b + "/0123456789ABCDEF0123456789abcdef.hbf"
+  let bad_tmp = hbf_b + "/" + rlc_hex32(3) + "..tmp"
+  let sub_dir = hbf_b + "/" + rlc_hex32(4) + ".hbf"
+  rhs_write(valid_hbf, "rm")
+  rhs_write(sym_target, "keep-victim")
+  debug_assert(station_sys::symlink(sym_target, sym_hbf, is_dir=false), "symlink .hbf")
+  rhs_write(keep_txt, "keep-user")
+  rhs_write(upper_hbf, "keep-upper")
+  rhs_write(bad_tmp, "keep-bad-tmp")
+  debug_assert(station_sys::mkdir_p(sub_dir), "mkdir subdir")
+  let st_b = HistorySidecarWorkerState::new()
+  let logs_b : Array[String] = []
+  let ok_b = cleanup_legacy_history_step(dir_b, st_b, fn() -> Int64 { wall * 1000L }, Some(w), Some(fn(m : String) -> Unit { logs_b.push(m) }))
+  debug_assert(ok_b, "case B completes")
+  debug_assert(station_sys::lstat_raw(valid_hbf).is_none(), "valid regular .hbf deleted")
+  debug_assert(station_sys::lstat_raw(sym_target).is_some(), "symlink target untouched")
+  debug_assert(station_sys::lstat_raw(sym_hbf).is_some(), "symlink .hbf preserved")
+  debug_assert(station_sys::lstat_raw(keep_txt).is_some(), "keep-me.txt preserved")
+  debug_assert(station_sys::lstat_raw(upper_hbf).is_some(), "uppercase hex preserved")
+  debug_assert(station_sys::lstat_raw(bad_tmp).is_some(), "empty-tag ..tmp preserved")
+  debug_assert(station_sys::lstat_raw(sub_dir).is_some(), "subdir preserved")
+  debug_assert(station_sys::lstat_raw(hbf_b).is_some(), "non-empty hbf_dir preserved")
+  match rlc_find_cleanup_log(logs_b) {
+    Some(l) => debug_assert(l.contains("removedFiles=1") && l.contains("removedBytes=2"), "only 1 file deleted: " + l)
+    None => panic("expected cleanup log for valid_hbf")
+  }
+
+  // Case C: symlinked <data>/search-index directory is skipped without touching target.
+  let dir_c = rhs_tmp("legclean-sym-c")
+  let out_c = rhs_tmp("legclean-out-c")
+  debug_assert(station_sys::mkdir_p(out_c), "mkdir out_c")
+  rhs_write(out_c + "/history-current", "history-v2-1.db")
+  let out_c_bloom = out_c + "/history-bloom-v1.db"
+  rhs_write(out_c_bloom, "keep-outside-sidx")
+  debug_assert(station_sys::symlink(out_c, builders_search::history_sidecar_dir(dir_c), is_dir=true), "symlink search-index")
+  let st_c = HistorySidecarWorkerState::new()
+  let logs_c : Array[String] = []
+  let ok_c = cleanup_legacy_history_step(dir_c, st_c, fn() -> Int64 { wall * 1000L }, Some(w), Some(fn(m : String) -> Unit { logs_c.push(m) }))
+  debug_assert(ok_c, "case C completes")
+  debug_assert(station_sys::lstat_raw(out_c_bloom).is_some(), "outside search-index bloom untouched")
+  debug_assert(st_c.legacy_cleaned_dir == builders_search::history_sidecar_dir(dir_c), "memoized skip on symlink search-index")
+  debug_assert(rlc_find_cleanup_log(logs_c).is_none(), "no log on symlinked search-index")
+
+  rhs_cleanup(dir_a)
+  rhs_cleanup(out_a)
+  rhs_cleanup(dir_b)
+  rhs_cleanup(out_b)
+  rhs_cleanup(dir_c)
+  rhs_cleanup(out_c)
+}

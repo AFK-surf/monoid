@@ -136,7 +136,10 @@ fn closing_runner(owner : TurnOwner, key : String) -> String {
 // connection. Answers whether it is so. As the station leaves its workspace its process is let be, and nothing begins here.
 fn written_steers_ended(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, log_err : (String) -> Unit) -> Bool {
   let id = if run.queue.lost != "" { run.queue.lost } else { closing_runner(owner, key) }
-  let lost = id != "" && written_steers_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(run.turn)]) is Ok(None))
+  let check_ws = id != "" || owner.failover.turn_deliveries.contains(key)
+  let had_ws = check_ws && written_steers_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(run.turn)]) is Ok(None))
+  if had_ws { ledger_note_steer_commit(owner, key, run.turn) }
+  let lost = id != "" && had_ws
   let mut held = false
   if lost {
     let away = owner.suspending.get(key) == Some(run.turn)
@@ -240,8 +243,13 @@ fn written_held_ended(db : sql_db::Db, owner : TurnOwner, key : String, id : Str
     match written_given(db, owner, key, found~) {
       Ok(_) => {
         owner.left_drop(id)
-        // (what waits again, or no longer does, by its file)
-        if h.look.is_some() { match station_store::count_pending_in_tx(db, key) { Ok(n) => told_session_pending(owner, key, n); Err(_) => () } }
+        // (what waits again, or no longer does, by its file: how many and which are read at one moment, for others write)
+        if h.look.is_some() {
+          match db.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[LeftToTake, sql_db::SqlError] { left_to_take(db, key) }) {
+            Ok(left) => told_session_pending(owner, key, left)
+            Err(_) => ()
+          }
+        }
         return true
       }
       Err(e) => log_err("messages held not given back: " + e.message)

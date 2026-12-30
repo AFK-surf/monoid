@@ -122,6 +122,7 @@ export function validRedirect(env: Env, value: string): boolean {
   const org = orgOrigin(env);
   if (
     [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    [...publicOrigins(env), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/sso/complete`) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)

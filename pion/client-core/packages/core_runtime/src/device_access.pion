@@ -1,0 +1,101 @@
+// An organization's device policy, as the cloud answers this device's asks for a workspace's credential (`sync`'s
+// `cc_device_access.pion` keeps what stands and shows it): the links of a workspace it is kept out of let go of, those
+// of one it is let into again dialled at once, and the ask made again as a person presses, as the app comes back or the
+// network changes, and as `/v1/events` opens again. The cloud tells an applicant nothing as a request is decided, and
+// nothing here asks on a timer.
+
+import "effect"
+import "mesh"
+import "protocol"
+import "sync"
+
+/// What an ask for workspace `ws`'s credential said of this device, for the core, and its stations' links after it.
+fn runtime_device_access(sess : RuntimeSession, cs : sync::CloudSync, ws : String, said : sync::DeviceAccessSaid) -> Unit {
+  if sess.stopped || sess.core.membership.is_session_invalidated() || cs.bound_sub() != sess.core.membership.effective_sub() {
+    return
+  }
+  let gen = sess.session_gen
+  match sess.core.device_access_said(ws, said) {
+    sync::DeviceAccessMoved::Same => return
+    // (in a task of its own: said from inside a dial that waits on this very answer)
+    sync::DeviceAccessMoved::Blocked => device_access_links(sess, gen, ws, true)
+    sync::DeviceAccessMoved::Opened => device_access_links(sess, gen, ws, false)
+    sync::DeviceAccessMoved::Changed => ()
+  }
+  let _ = drain_and_emit(sess)
+}
+
+fn device_access_links(sess : RuntimeSession, gen : Int64, ws : String, blocked : Bool) -> Unit {
+  let _ = sess.core.rt.fork_quiet_named("device-access:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if !sess.stopped && sess.session_gen == gen && sess.core.device_blocked_in(ws) == blocked {
+      for st in sess.mesh_transports.keys() {
+        if sess.core.membership.station_workspace(st, fallback_ws=sess.core.workspace) != ws { continue }
+        match sess.mesh_transports.get(st) {
+          Some(ctrl) => if blocked {
+            if ctrl.link().is_some() { ctrl.drop_link(reason="device_blocked") }
+          } else {
+            ctrl.end_admission_wait()
+            readmit_unless_hub_carried(sess, ws, st, ctrl, gen)
+          }
+          None => ()
+        }
+      }
+      let _ = drain_and_emit(sess)
+    }
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+/// Asks the cloud again for workspace `ws`'s credential, with this device's claim (`pair_mesh.pion`
+/// `pair_credential_k`, which asks as this does); `k` once it answered, let in or refused by the device policy.
+fn device_access_ask_k(sess : RuntimeSession, ws : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let cs = match sess.cloud {
+    Some(c) => c
+    None => {
+      k(Err(sync::host_failure(sess_lang(sess), "offline", what="cloud")))
+      return
+    }
+  }
+  let gen = sess.session_gen
+  let answer = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    k(r)
+    if !sess.stopped { let _ = drain_and_emit(sess) }
+  }
+  pair_mesh_k(sess, fn(r : Result[mesh::Mesh, String]) -> Unit {
+    let m = match r {
+      Ok(m) if !sess.stopped && sess.session_gen == gen => m
+      Ok(_) => { answer(Err(sync::signed_out_error(sess_lang(sess)))); return }
+      Err(e) => { answer(Err(sync::host_failure(sess_lang(sess), e, what="cloud"))); return }
+    }
+    let device = m.device_id()
+    if device.length() == 0 {
+      answer(Err(sync::host_failure(sess_lang(sess), "no device key", what="cloud")))
+      return
+    }
+    let said = sess.core.credential_said(sync::endpoint_claim(m, ws, device))
+    let _ = sess.core.rt.fork_quiet_named("device access ask", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      cs.fetch_member_credential_k(ws, device, unsafe { pion_core_wall_now_ms() } / 1000L, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+        fk(effect::Exit::Succeeded(()))
+        match ex {
+          effect::Exit::Succeeded(mc) => {
+            if !sess.stopped && sess.session_gen == gen { give_relay_token(sess, device, mc) }
+            answer(Ok(()))
+          }
+          effect::Exit::Failed(e) => {
+            let message = sync::effect_error_text(e)
+            answer(if sync::device_refusal_code(message).is_some() { Ok(()) } else { Err(sync::credential_failure(sess_lang(sess), sess.core.cloud_origin, message)) })
+          }
+          effect::Exit::Interrupted => answer(Err(sync::host_failure(sess_lang(sess), "interrupted", what="cloud")))
+        }
+      }, fresh=true, said=Some(said))
+    })
+  })
+}
+
+/// Whether this device is let in by now, asked of each workspace it is kept out of; one of no refusal asks nothing.
+fn device_access_recheck(sess : RuntimeSession) -> Unit {
+  if sess.stopped { return }
+  for ws in sess.core.device_blocked_workspaces() {
+    sess.core.device_access_check(ws, fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  }
+}

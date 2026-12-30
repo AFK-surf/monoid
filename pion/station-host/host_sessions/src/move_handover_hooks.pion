@@ -28,7 +28,7 @@ pub enum HoldOutcome {
   Failed(String, String)
 }
 
-fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, keys : Array[String], ch : Channel[HoldOutcome]) -> Unit {
+fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, keys : Array[String], ch : Channel[HoldOutcome], reserve_token~ : Int64 = 0L) -> Unit {
   // Prefer a real turn in any of the chat's agents. The actor alone owns
   // active/suspended state. Workers can only finish writes while we register.
   let mut turn = ""
@@ -56,7 +56,7 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
   }
   let held : Array[String] = []
   for key in keys {
-    match hold_for_move(db, jobs, owner, key) {
+    match hold_for_move(db, jobs, owner, key, reserve_token=reserve_token) {
       MoveHoldResult::Held => held.push(key)
       MoveHoldResult::Busy => {
         for hk in held { owner.rooms.end(hk) }
@@ -404,13 +404,14 @@ fn MoveHandle::hold_all_for_move_with(
   Err(move_words(lang, "station.move.why.stopping", []))
 }
 
-fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[Request], lang : host_upkeep::Words, wait_turn : Bool) -> (Array[String]) -> Result[Unit, String] {
+fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[Request], lang : host_upkeep::Words, wait_turn : Bool, reserve_token~ : Int64 = 0L) -> (Array[String]) -> Result[Unit, String] {
   fn(keys : Array[String]) -> Result[Unit, String] {
     self.hold_all_for_move_with(
       lang, keys,
       fn(ks : Array[String]) -> Option[HoldOutcome] {
         let ch : Channel[HoldOutcome] = Channel::new(1)
-        if !box.send(Request::HoldAllOrWait(ks.join("\n"), ch)) { return None }
+        let req = if reserve_token != 0L { Request::HoldAllOrWaitWithReserve(ks.join("\n"), reserve_token, ch) } else { Request::HoldAllOrWait(ks.join("\n"), ch) }
+        if !box.send(req) { return None }
         wake()
         ch.recv()
       },
@@ -421,6 +422,19 @@ fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[
       TURN_WAIT_MS,
       wait_turn=wait_turn,
     )
+  }
+}
+
+/// As `hold_all_for_move`, of chats that go to station `to` with their files. A move of one that was under way is over once it is held
+/// here, and none begins: only then is it known all that `to` may still have of those (`handoff_let_go_there`), and it lets go of it. An
+/// error: it did not, and none is held.
+fn MoveHandle::hold_all_to_hand(self : MoveHandle, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], lang : host_upkeep::Words, ws : String, to : String, wait_turn : Bool, reserve_token~ : Int64 = 0L) -> (Array[String]) -> Result[Unit, String] {
+  let hold = self.hold_all_for_move(box, lang, wait_turn, reserve_token~)
+  fn(keys : Array[String]) -> Result[Unit, String] {
+    hold(keys)?
+    let let_go = handoff_let_go_there(data, ws, keys, to, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, st, req, None) })
+    if let_go.is_err() { for k in keys { if box.send(Request::Release(k)) { wake() } } }
+    let_go
   }
 }
 

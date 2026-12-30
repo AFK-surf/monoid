@@ -2,8 +2,10 @@ import "codec"
 import "collections"
 import "dmath"
 import "halt"
+import "hostapi"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 
 // How a hand drives a station's screen beyond a tap (screen_stage.mbt, screen_bars_node.mbt, screen.mbt): the
@@ -2047,4 +2049,835 @@ test "floating keys row: press in near-touch reach margin above pill and drift +
   if !(got == ["down", "up"]) { panic("near-touch reach +10px drift click failed: \{got.length()}") }
   if u.left_locked.untracked() { panic("near-touch reach +10px drift locked mouseLeft") }
   screen_done(r.t)
+}
+
+///|
+test "stage unmount and screen_left_force release active touch drags (deduped with left_locked) and clear deck/tap_open" {
+  for kind in [0, 1, 2] {
+    for use_force in [false, true] {
+      let r = if kind == 1 { screen_rig(screen="simulator:ios-1") } else if kind == 2 { screen_rig(touch="direct") } else { screen_rig() }
+      if kind == 1 { simulator_touch_live(r) } else { desktop_live(r) }
+      let (s, u) = (r.sess(), r.ui())
+      let key = screen_key(s.station, s.screen)
+      let (px, py) = r.at(0.45, 0.5)
+      if kind == 2 { u.held.press(mod_shift) }
+      let from = r.inputs().length()
+      r.t.press_at(px, py)
+      if kind == 2 { r.t.move_to(px + 40.0, py) } else { r.t.run_for(screen_hold_ms) }
+      if use_force { screen_left_force(s.src, key); u.full.set(true); r.t.draw() } else { u.full.set(true); r.t.draw(); screen_left_force(s.src, key) }
+      let ptrs = collections::arr_map(r.ptr_xy_since(from), fn(p) { p.0 })
+      if !(ptrs.length() >= 2 && ptrs[0] == "down" && ptrs[ptrs.length() - 1] == "up") || !(collections::arr_iter(ptrs).filter(fn(k) { k == "up" }).count() == 1) { panic("kind=\{kind} force=\{use_force} bad up") }
+      if kind == 2 && !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) { panic("Shift mismatch") }
+      screen_done(r.t)
+    }
+  }
+  for use_force in [false, true] {
+    let r = screen_rig(touch="direct"); desktop_live(r)
+    let (s, u) = (r.sess(), r.ui()); let key = screen_key(s.station, s.screen)
+    r.tap_at(0.5, 0.5); r.t.run_for(ripple_ms + screen_double_tap_ms)
+    let from = r.inputs().length(); left_hold(s, u); let (ax, ay) = r.at(0.3, 0.5)
+    r.t.press_at(ax, ay); r.t.move_to(ax + 40.0, ay)
+    if use_force { screen_left_force(s.src, key); u.full.set(true); r.t.draw() } else { u.full.set(true); r.t.draw(); screen_left_force(s.src, key) }
+    if !(collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() == 1) { panic("left_locked+drag force=\{use_force}") }
+    screen_done(r.t)
+  }
+  let r = deck_pad_rig(hold_menu=false); let s = r.sess(); let (gx, gy) = deck_key_at(r, "G"); let from = r.inputs().length()
+  finger_down(r, 199, gx, gy); r.t.run_for(screen_hold_ms); screen_left_force(s.src, screen_key(s.station, s.screen))
+  if !(collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() == 1) { panic("deck drag not released") }
+  screen_done(r.t)
+  let r = screen_rig()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))])); r.config(); r.frame(1000.0)
+  let u = r.ui()
+  let zoom_was = u.zoom.zoomed_at(r.t.time())
+  r.tap_at(0.5, 0.5)
+  if !u.gesture.tap_open { panic("expected tap_open") }
+  u.full.set(true); r.t.draw()
+  if u.gesture.tap_open || u.gesture.direct_tap is Some(_) { panic("remount left tap_open") }
+  r.t.run_for(1200.0); r.tap_at(0.5, 0.5)
+  if u.zoom.zoomed_at(r.t.time()) != zoom_was { panic("tap 1200ms after remount zoomed") }
+  u.grab.set((true, r.t.time(), 1.0)); u.grab_live = false; screen_gesture_let_go(r.sess(), u, at=r.t.time())
+  if u.grab.untracked().0 { panic("grab not cleared when !grab_live") }
+  ui::set_pointing(Some(.Finger))
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))])); r.t.draw()
+  ui::set_pointing(Option::None)
+  if u.mouse.over.untracked() { panic("touch regain set m.over=true") }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window unmount never interrupts the other window's touch drag or two-finger zoom" {
+  for pinch in [false, true] {
+    let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+    desktop_live(r)
+    let (s, u) = (r.sess(), r.ui())
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.45, 0.5)
+    let from = r.inputs().length()
+    r.t.in_window(wid, fn() { r.t.press_at(ax, ay); if pinch { r.t.touch(4, ax + 60.0, ay) } else { r.t.move_to(ax + 40.0, ay) } })
+    sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+    if pinch { if u.gesture.mode != 3 || u.gesture.fingers.length() != 2 { panic("W0 unmount broke W1 pinch") } } else { if u.gesture.mode != 1 || collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() != 0 { panic("W0 unmount killed W1 touch drag") } }
+    r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    screen_done(r.t)
+  }
+}
+
+///|
+test "idle departing window unmount preserves surviving window left_locked+Shift, scroll fling, and input-deck drag" {
+  // (a) left_locked + Shift
+  let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  u.held.press(mod_shift)
+  r.t.in_window(wid, fn() { left_hold(s, u) })
+  let from_w0 = r.inputs().length()
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.left_locked.untracked() || r.inputs().length() != from_w0 {
+    panic("idle W0 unmount released W1 left_locked")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.left_locked.untracked() { panic("W1 close did not release left_locked") }
+  screen_done(r.t)
+
+  // (b) active scroll fling
+  let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let mut started = false
+  r.t.in_window(wid, fn() { started = u.fling.start(r.t.time(), 0.0, 2.0, (0.5, 0.5)) })
+  if !started || !u.fling.goes_at(r.t.time()) { panic("fling failed to start") }
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.fling.goes_at(r.t.time()) { panic("idle W0 unmount stopped W1 scroll fling") }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.fling.goes_at(r.t.time()) { panic("W1 close did not stop scroll fling") }
+  screen_done(r.t)
+
+  // (c) active input-deck drag
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.in_window(wid, fn() {
+    deck_toggled(u)
+    r.t.draw()
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx = 0.0
+  let mut gy = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx = pt.0
+    gy = pt.1
+  })
+  let from_drag = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx, gy)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 deck failed to enter deck_drag_mode: \{u.deck.mode}") }
+  let at_unmount = r.inputs().length()
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.input_deck.get() || u.deck.mode != deck_drag_mode || r.inputs().length() != at_unmount {
+    panic("idle W0 unmount tore down W1 input-deck drag: open=\{u.input_deck.get()} mode=\{u.deck.mode} delta=\{r.inputs().length() - at_unmount}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("W1 close did not release deck drag cleanly")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window input deck: foreign tap during drag never crashes, close_page keeps active deck, mounts refcount preserves deck_h and Shift lock" {
+  // 1. W0 enters deck_drag_mode, THEN mounts W1, W1 taps/lifts deck -> zero crash, W0 owner_win & drag preserved, W0 moves & lifts cleanly
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  deck_toggled(u)
+  r.t.draw()
+  deck_tab(r, "web-pages.screen.deck.pad")
+  r.t.run_for(deck_morph_in_ms)
+  let (gx, gy) = deck_key_at(r, "G")
+  let from_w0 = r.inputs().length()
+  finger_down(r, 0, gx, gy)
+  r.t.run_for(screen_hold_ms)
+  if u.deck.mode != deck_drag_mode { panic("W0 failed to enter deck_drag_mode") }
+  let owner0 = u.deck.owner_win
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let mut w1x = 0.0
+  let mut w1y = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    w1x = pt.0
+    w1y = pt.1
+    finger_down(r, 0, w1x, w1y)
+    finger_up(r, 0, w1x, w1y)
+    r.t.draw()
+  })
+  if u.deck.owner_win != owner0 || u.deck.mode != deck_drag_mode || u.deck.fingers.length() != 1 {
+    panic("foreign W1 tap broke W0 deck drag: owner=\{u.deck.owner_win} mode=\{u.deck.mode} fingers=\{u.deck.fingers.length()}")
+  }
+  finger_move(r, 0, gx + 40.0, gy)
+  finger_up(r, 0, gx + 40.0, gy)
+  r.t.draw()
+  let w0_ups = collections::arr_iter(r.ptr_xy_since(from_w0)).filter(fn(p) { p.0 == "up" }).count()
+  if w0_ups != 1 || u.deck.owner_win != -1 {
+    panic("W0 deck lift mismatch: ups=\{w0_ups} owner=\{u.deck.owner_win}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  screen_done(r.t)
+
+  // 2. W1 in active deck_drag_mode -> idle W0 calls its own close() -> input_deck stays open and W1 drag continues -> W1 closes & releases cleanly
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  let w0_close = u.close_page
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.in_window(wid, fn() {
+    deck_toggled(u)
+    r.t.draw()
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx2 = 0.0
+  let mut gy2 = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx2 = pt.0
+    gy2 = pt.1
+  })
+  let from_drag2 = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx2, gy2)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 failed to enter deck_drag_mode for close_page test") }
+  let at_close = r.inputs().length()
+  w0_close()
+  nav_rested(r.t); r.t.draw()
+  if !u.input_deck.get() || u.deck.mode != deck_drag_mode || r.inputs().length() != at_close {
+    panic("idle W0 close_page() broke W1 deck drag: open=\{u.input_deck.get()} mode=\{u.deck.mode} owner=\{u.deck.owner_win} mounts=\{u.deck.mounts} delta=\{r.inputs().length() - at_close}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag2)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("W1 close after W0 close_page() did not release deck drag cleanly")
+  }
+  screen_done(r.t)
+
+  // 3. Dual-window mounts refcount: closing idle W1 preserves W0 deck_h & Shift lock; closing active W1 releases drag while keeping W0 deck_h; closing last W0 zeroes deck_h and unlocks Shift
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  deck_toggled(u)
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  if u.deck.mounts != 2 || !(u.deck_h.get() > 0.0) {
+    panic("expected mounts==2 and deck_h>0, got mounts=\{u.deck.mounts} h=\{u.deck_h.get()}")
+  }
+  // Lock Shift
+  u.held.press(mod_shift)
+  u.held.press(mod_shift)
+  if !u.held.is_locked(mod_shift) { panic("expected Shift locked") }
+  // Closing idle W1 while W0 stays mounted preserves W0 deck_h & Shift lock
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mounts != 1 || !(u.deck_h.get() > 0.0) || !u.held.is_locked(mod_shift) {
+    panic("closing idle W1 while W0 still mounted broke deck_h/Shift lock: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  // Reopen W1, W1 enters deck_drag_mode and closes while W0 stays mounted
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("reopen_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  if u.deck.mounts != 2 { panic("expected mounts==2 after reopen, got \{u.deck.mounts}") }
+  r.t.in_window(wid, fn() {
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx3 = 0.0
+  let mut gy3 = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx3 = pt.0
+    gy3 = pt.1
+  })
+  let from_drag3 = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx3, gy3)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 failed to enter deck_drag_mode for mounts refcount test") }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mounts != 1 || !(u.deck_h.get() > 0.0) || !u.held.is_locked(mod_shift) {
+    panic("closing active W1 while W0 still mounted broke deck_h/Shift lock: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag3)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("closing active W1 did not release W1 drag cleanly")
+  }
+  // Closing last window W0 unmounts final deck view -> deck_h==0 and Shift unlocked
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if u.deck.mounts != 0 || u.deck_h.get() != 0.0 || u.held.is_locked(mod_shift) {
+    panic("closing last window W0 did not zero deck_h/unlock Shift: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window input deck preserves surviving window key geometry after other window resizes and closes during linger" {
+  for sz in [(390.0, 844.0), (640.0, 900.0)] {
+    let (w1, h1) = sz
+    let r = screen_rig(w=390.0, h=844.0, platform=1, in_tab=true)
+    desktop_live(r)
+    let (s, u) = (r.sess(), r.ui())
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, w1, h1)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    deck_toggled(u)
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let mut gx = 0.0
+    let mut gy = 0.0
+    r.t.in_window(wid, fn() {
+      let pt = collections::opt_unwrap(r.labelled("G"))
+      gx = pt.0
+      gy = pt.1
+      finger_down(r, 101, gx, gy)
+      r.t.run_for(20.0)
+      finger_move(r, 101, gx + 40.0, gy)
+      r.t.run_for(20.0)
+      finger_up(r, 101, gx + 40.0, gy)
+      r.t.draw()
+    })
+    if !u.deck.live { panic("w1=\{w1}x\{h1}: expected W1 deck lingering after slide") }
+    r.t.resize(480.0, 844.0)
+    r.t.draw()
+    sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+    if !u.input_deck.get() { panic("w1=\{w1}x\{h1}: W0 close hid surviving W1 deck") }
+    r.t.in_window(wid, fn() {
+      r.t.run_for(deck_linger_ms + deck_morph_out_ms + 20.0)
+      r.t.draw()
+    })
+    if u.deck.live { panic("w1=\{w1}x\{h1}: W1 deck stayed lingering past timeout") }
+    let from_tap = r.inputs().length()
+    r.t.in_window(wid, fn() {
+      let (tx, ty) = collections::opt_unwrap(r.labelled("G"))
+      finger_down(r, 102, tx, ty)
+      r.t.run_for(40.0)
+      finger_up(r, 102, tx, ty)
+      r.t.draw()
+    })
+    let codes = collections::arr_map(r.keys_since(from_tap), fn(k) { (k.0, k.1) })
+    if !(codes == [("down", "KeyG"), ("up", "KeyG")]) {
+      panic("w1=\{w1}x\{h1}: tapping visible G sent wrong key (len=\{codes.length()})")
+    }
+    let left_lbl = tr("android-misc.screen.key.left")
+    let from_left = r.inputs().length()
+    r.t.in_window(wid, fn() {
+      let (lx, ly) = collections::opt_unwrap(r.labelled(left_lbl))
+      finger_down(r, 103, lx, ly)
+      r.t.run_for(40.0)
+      finger_up(r, 103, lx, ly)
+      r.t.draw()
+    })
+    let left_codes = collections::arr_map(r.keys_since(from_left), fn(k) { (k.0, k.1) })
+    if !(left_codes == [("down", "ArrowLeft"), ("up", "ArrowLeft")]) {
+      panic("w1=\{w1}x\{h1}: tapping visible ArrowLeft sent wrong key (len=\{left_codes.length()})")
+    }
+    r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    screen_done(r.t)
+  }
+}
+
+///|
+test "主舞台触控板长按 host_clock stall 跨 400ms 与 850ms: +851/+900/+1500ms 位移抬指打开右键菜单再左击，frame-first 等待欠账触摸事件，+600ms 仅左键拖拽，原地抬指仅右键，400..850ms 失控零输出，Moved 唤醒保留速度基准" {
+  // Stall past both screen_hold_ms (400) and screen_menu_hold_ms (850) with no intermediate frames;
+  // wake at +851/+900/+1500ms with Up +14px (> screen_slop): all must emit right click -> move(0) -> left click
+  // with zero left drag, delta matching 14 * pad_fine_gain in the slow-gain floor, and identical final left-click x
+  // across wake durations (g.last_at pace is checked directly by the Moved-wake subcase below).
+  let mut click_ref_x : Option[Double] = Option::None
+  for wake_ms in [851.0, 900.0, 1500.0] {
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let start = u.pad.at()
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 141, sx, sy, t0)
+    r.t.touch_raw(2, 141, sx + 14.0, sy, t0 + wake_ms)
+    r.t.draw()
+    let ps = r.pointer_since(from)
+    let seq = collections::arr_map(ps, fn(p) { (p.0, p.1) })
+    let want = [("down", btn_secondary), ("up", btn_secondary), ("move", 0), ("down", btn_primary), ("up", btn_primary)]
+    if seq != want {
+      panic("stage host_clock +\{wake_ms}ms drag seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    let mx = ps[2].2
+    let lx = ps[3].2
+    let shown = u.shown_at(t0 + wake_ms)
+    let delta_px = (lx - start.0) * shown.w
+    let want_px = 14.0 * pad_fine_gain
+    if (mx - lx).abs() >= 1.0e-9 || (delta_px - want_px).abs() >= 1.0e-6 {
+      panic("stage host_clock +\{wake_ms}ms wake drift: mx=\{mx} lx=\{lx} delta_px=\{delta_px} want=\{want_px}")
+    }
+    match click_ref_x {
+      Option::None => click_ref_x = Some(lx)
+      Some(rx) => if (lx - rx).abs() >= 1.0e-9 { panic("stage host_clock +\{wake_ms}ms click x drifted: \{lx} vs \{rx}") }
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms grab still lifted") }
+    r.t.run_for(wake_ms + grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms grab_live still on") }
+    screen_done(r.t)
+  }
+
+  // Frame-first wake while the host still owes delayed touch events (touch_hold_wait > 0):
+  // split into (a) explicit mode-5 setup and (b) cross-threshold stall decoupled from internal mode.
+  //
+  // (a) Explicit mode-5 setup (+450ms unblocked frame arms menu_off, verifying mode == 5 && grab):
+  // hold=true must leave menu_off waiting during frame_at(t0 + 900) so:
+  //   1. delayed Up +14px @ +500ms left-drags only,
+  //   2. delayed Up +14px @ +900ms opens menu, moves, and left-clicks,
+  //   3. clearing owes.v = 0.0 + next frame @ +960ms with no further touch opens menu once,
+  //   4. delayed Cancel, blur, background, and 2nd-finger Down emit 0 spurious right-clicks.
+  let run_frame_first_mode5 = fn(case_name : String, id : Int, act : (ScreenRig, Double, Double, Double, signals::Ref[Double]) -> Unit, want : Array[(String, Int)], expect_right_after_down : Bool) {
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    let prev_hold_wait = hostapi::host().touch_hold_wait
+    let restore = fn() { hostapi::host().touch_hold_wait = prev_hold_wait }
+    let owes = signals::ref_new(0.0)
+    hostapi::host().touch_hold_wait = fn() { owes.v }
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, id, sx, sy, t0)
+    r.t.frame_at(t0 + screen_hold_ms + 50.0)
+    if u.gesture.mode != 5 || !u.grab.untracked().0 || !u.grab_live {
+      restore()
+      panic("stage frame-first mode5 \{case_name} setup failed: mode=\{u.gesture.mode} grab=\{u.grab.untracked().0} live=\{u.grab_live}")
+    }
+    owes.v = 60.0
+    r.t.frame_at(t0 + 900.0)
+    let early_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !early_seq.is_empty() {
+      restore()
+      panic("stage frame-first mode5 \{case_name} opened menu early: seq=" + collections::arr_map(early_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    act(r, sx, sy, t0, owes)
+    restore()
+    if expect_right_after_down {
+      let mid_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+      if !mid_seq.is_empty() {
+        panic("stage frame-first mode5 \{case_name} emitted spurious input before lift: " + collections::arr_map(mid_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+      }
+      r.t.touch_raw(2, id + 1, sx + 32.0, sy, t0 + 912.0)
+      r.t.touch_raw(2, id, sx, sy, t0 + 930.0)
+      r.t.draw()
+    }
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if seq != want {
+      panic("stage frame-first mode5 \{case_name} seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage frame-first mode5 \{case_name} grab still lifted") }
+    r.t.run_for(grab_out_ms + 50.0)
+    if u.grab_live { panic("stage frame-first mode5 \{case_name} grab_live still on") }
+    screen_done(r.t)
+  }
+  run_frame_first_mode5(
+    "delayed-up",
+    161,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(2, 161, sx + 14.0, sy, t0 + 500.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)],
+    false,
+  )
+  run_frame_first_mode5(
+    "delayed-up-900",
+    168,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(2, 168, sx + 14.0, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_secondary), ("up", btn_secondary), ("move", 0), ("down", btn_primary), ("up", btn_primary)],
+    false,
+  )
+  run_frame_first_mode5(
+    "clear-wait-next-frame",
+    162,
+    fn(r, _, _, t0, owes) {
+      owes.v = 0.0
+      r.t.frame_at(t0 + 960.0)
+    },
+    [("down", btn_secondary), ("up", btn_secondary)],
+    false,
+  )
+  run_frame_first_mode5(
+    "delayed-cancel",
+    163,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(3, 163, sx, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [],
+    false,
+  )
+  run_frame_first_mode5(
+    "delayed-blur",
+    164,
+    fn(r, _, _, _, owes) {
+      r.t.app_state(true, false)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [],
+    false,
+  )
+  run_frame_first_mode5(
+    "delayed-background",
+    165,
+    fn(r, _, _, _, owes) {
+      r.t.app_state(false, false)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [],
+    false,
+  )
+  run_frame_first_mode5(
+    "delayed-second-finger",
+    166,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(0, 167, sx + 32.0, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_secondary), ("up", btn_secondary)],
+    true,
+  )
+
+  // (b) Cross-threshold frame-first stall (Down at t0, owes.v = 60.0, frame_at(t0 + 900)):
+  // assert ONLY external pointer output and final grab state (never internal early_mode).
+  let run_frame_first_cross = fn(case_name : String, id : Int, act : (ScreenRig, Double, Double, Double, signals::Ref[Double]) -> Unit, want : Array[(String, Int)], expect_right_after_down : Bool) {
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    let prev_hold_wait = hostapi::host().touch_hold_wait
+    let restore = fn() { hostapi::host().touch_hold_wait = prev_hold_wait }
+    let owes = signals::ref_new(0.0)
+    hostapi::host().touch_hold_wait = fn() { owes.v }
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, id, sx, sy, t0)
+    owes.v = 60.0
+    r.t.frame_at(t0 + 900.0)
+    let early_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !early_seq.is_empty() {
+      restore()
+      panic("stage frame-first cross \{case_name} emitted early input: seq=" + collections::arr_map(early_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    act(r, sx, sy, t0, owes)
+    restore()
+    if expect_right_after_down {
+      let mid_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+      if !mid_seq.is_empty() {
+        panic("stage frame-first cross \{case_name} emitted spurious input before lift: " + collections::arr_map(mid_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+      }
+      r.t.touch_raw(2, id + 1, sx + 32.0, sy, t0 + 912.0)
+      r.t.touch_raw(2, id, sx, sy, t0 + 930.0)
+      r.t.draw()
+    }
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if seq != want {
+      panic("stage frame-first cross \{case_name} seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage frame-first cross \{case_name} grab still lifted") }
+    r.t.run_for(grab_out_ms + 50.0)
+    if u.grab_live { panic("stage frame-first cross \{case_name} grab_live still on") }
+    screen_done(r.t)
+  }
+  run_frame_first_cross(
+    "delayed-up",
+    171,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(2, 171, sx + 14.0, sy, t0 + 500.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)],
+    false,
+  )
+  run_frame_first_cross(
+    "delayed-up-900",
+    176,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(2, 176, sx + 14.0, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_secondary), ("up", btn_secondary), ("move", 0), ("down", btn_primary), ("up", btn_primary)],
+    false,
+  )
+  run_frame_first_cross(
+    "delayed-cancel",
+    172,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(3, 172, sx, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [],
+    false,
+  )
+  run_frame_first_cross(
+    "delayed-blur",
+    173,
+    fn(r, _, _, _, owes) {
+      r.t.app_state(true, false)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [],
+    false,
+  )
+  run_frame_first_cross(
+    "delayed-second-finger",
+    174,
+    fn(r, sx, sy, t0, owes) {
+      r.t.touch_raw(0, 175, sx + 32.0, sy, t0 + 900.0)
+      owes.v = 0.0
+      r.t.draw()
+    },
+    [("down", btn_secondary), ("up", btn_secondary)],
+    true,
+  )
+
+  // Intermediate stall window (+600ms, between 400ms and 850ms): wake with Up +14px must left-drag only, never open menu.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 151, sx, sy, t0)
+  r.t.touch_raw(2, 151, sx + 14.0, sy, t0 + 600.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if seq != [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)] {
+    panic("stage host_clock +600ms seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock +600ms grab still lifted") }
+  r.t.run_for(600.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock +600ms grab_live still on") }
+  screen_done(r.t)
+
+  // Same stall past 850ms, wake with stationary Up (0 px): right-click only, no extra left click.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 142, sx, sy, t0)
+  r.t.touch_raw(2, 142, sx, sy, t0 + 900.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if seq != [("down", btn_secondary), ("up", btn_secondary)] {
+    panic("stage host_clock +900ms still seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock +900ms still grab lifted") }
+  r.t.run_for(900.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock +900ms still grab_live still on") }
+  screen_done(r.t)
+
+  // Control-loss guard in the armed 400..850ms menu_off window: menu_off is armed and grab ring is lifted,
+  // then control=false lowers grab and waking at +900ms emits zero pointer events.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 152, sx, sy, t0)
+  r.t.run_for(screen_hold_ms + 50.0)
+  if u.gesture.mode != 5 || !u.grab.untracked().0 || !u.grab_live {
+    panic("stage host_clock control-loss setup not in armed menu_wait: mode=\{u.gesture.mode} grab=\{u.grab.untracked().0} live=\{u.grab_live}")
+  }
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  if u.grab.untracked().0 { panic("stage host_clock control-loss did not lower grab immediately") }
+  r.t.touch_raw(2, 152, sx + 14.0, sy, t0 + 900.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if !seq.is_empty() {
+    panic("stage host_clock control-loss emitted input: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock control-loss grab still lifted") }
+  r.t.run_for(grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock control-loss grab_live still on") }
+  screen_done(r.t)
+
+  // Moved-wake + pre-slop g.last_at pace check: jitter within slop at +200ms, stall to +900ms with +14px Moved.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 171, sx, sy, t0)
+  r.t.touch_raw(1, 171, sx + 3.0, sy + 4.0, t0 + 200.0)
+  r.t.touch_raw(1, 171, sx + 17.0, sy + 4.0, t0 + 900.0)
+  r.t.draw()
+  let move_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if move_seq != [("down", btn_secondary), ("up", btn_secondary), ("move", 0)] {
+    panic("stage host_clock moved-wake seq mismatch: " + collections::arr_map(move_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  let want_speed = 14.0 / (900.0 - 200.0)
+  match u.gesture.speed {
+    Some(sp) if (sp - want_speed).abs() < 1.0e-6 => ()
+    Some(sp) => panic("stage host_clock moved-wake speed drifted: \{sp} vs \{want_speed}")
+    Option::None => panic("stage host_clock moved-wake speed missing")
+  }
+  let from2 = r.inputs().length()
+  r.t.touch_raw(2, 171, sx + 17.0, sy + 4.0, t0 + 916.0)
+  r.t.draw()
+  let up_seq = collections::arr_map(r.pointer_since(from2), fn(p) { (p.0, p.1) })
+  if up_seq != [("down", btn_primary), ("up", btn_primary)] {
+    panic("stage host_clock moved-wake up seq mismatch: " + collections::arr_map(up_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock moved-wake grab still lifted") }
+  r.t.run_for(916.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock moved-wake grab_live still on") }
+  screen_done(r.t)
+}
+
+///|
+test "主舞台触控板长按 host_clock hold stall 跨 850ms: Cancel、blur、background 零误触，二指 Down 抬起仅一次右键" {
+  // Event-first cross-threshold stalls (Down at t0, no intermediate frames, waking at +851/+900/+1500ms):
+  // guard mode 2 stimuli must suppress screen_menu_held so no spurious right-click is emitted.
+  for wake_ms in [851.0, 900.0, 1500.0] {
+    // Cancel
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 201, sx, sy, t0)
+    r.t.touch_raw(3, 201, sx, sy, t0 + wake_ms)
+    r.t.draw()
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !seq.is_empty() {
+      panic("stage host_clock +\{wake_ms}ms cancel emitted input: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms cancel grab still lifted") }
+    r.t.run_for(wake_ms + grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms cancel grab_live still on") }
+    screen_done(r.t)
+
+    // Blur (app_state(true, false))
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 202, sx, sy, t0)
+    r.t.advance(wake_ms)
+    r.t.app_state(true, false)
+    r.t.draw()
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !seq.is_empty() {
+      panic("stage host_clock +\{wake_ms}ms blur emitted input: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms blur grab still lifted") }
+    r.t.run_for(grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms blur grab_live still on") }
+    screen_done(r.t)
+
+    // Background (app_state(false, false))
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 203, sx, sy, t0)
+    r.t.advance(wake_ms)
+    r.t.app_state(false, false)
+    r.t.draw()
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !seq.is_empty() {
+      panic("stage host_clock +\{wake_ms}ms background emitted input: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms background grab still lifted") }
+    r.t.run_for(grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms background grab_live still on") }
+    screen_done(r.t)
+
+    // 2nd-finger Down then lift both (+12ms, +30ms): exactly 1 right-click (NOT 2).
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 204, sx, sy, t0)
+    r.t.touch_raw(0, 205, sx + 32.0, sy, t0 + wake_ms)
+    r.t.draw()
+    let mid_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if !mid_seq.is_empty() {
+      panic("stage host_clock +\{wake_ms}ms second-finger down emitted spurious input: " + collections::arr_map(mid_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    r.t.touch_raw(2, 205, sx + 32.0, sy, t0 + wake_ms + 12.0)
+    r.t.touch_raw(2, 204, sx, sy, t0 + wake_ms + 30.0)
+    r.t.draw()
+    let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+    if seq != [("down", btn_secondary), ("up", btn_secondary)] {
+      panic("stage host_clock +\{wake_ms}ms second-finger tap seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms second-finger grab still lifted") }
+    r.t.run_for(wake_ms + 30.0 + grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms second-finger grab_live still on") }
+    screen_done(r.t)
+  }
 }

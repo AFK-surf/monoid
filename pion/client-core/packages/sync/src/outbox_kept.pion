@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "crypto"
+import "shell"
 import "sql"
 import "store"
 
@@ -59,6 +60,68 @@ pub fn outbox_set_aside_on(db : sql::Sql, station : String, thread : Int) -> sql
   outbox_set_aside_k(fn(q, ps) { db.all(q, params=ps) }, fn(q, ps) { db.run(q, params=ps) }, station, thread)
 }
 
+/// True while `db0`, `db_now`, and `self_db` are the same physical open handle (writable or read-only).
+fn outbox_handle_same_open(db0 : sql::Sql, db_now : sql::Sql, self_db : sql::Sql) -> Bool {
+  physical_equal(db0, db_now) && physical_equal(db0, self_db) && !db0.is_closed()
+}
+
+/// True while `db0`, `db_now`, and `self_db` are the same physical writable open handle.
+fn outbox_handle_ok(db0 : sql::Sql, db_now : sql::Sql, self_db : sql::Sql) -> Bool {
+  outbox_handle_same_open(db0, db_now, self_db) && !db0.is_read_only()
+}
+
+/// True while `db0`, `db_now`, and `self_db` are the same physical open handle opened read-only.
+fn outbox_entry_read_only(db0 : sql::Sql, db_now : sql::Sql, self_db : sql::Sql) -> Bool {
+  outbox_handle_same_open(db0, db_now, self_db) && db0.is_read_only()
+}
+
+/// Capture a pre-write `outbox` guard (`require_trusted=false`). Returns `(guard, usable)`.
+fn outbox_write_guard(db : sql::Sql) -> (store::DbGuard, Bool) {
+  let pre = store::DbGuard::new(["outbox"], require_trusted=false)
+  let ok = pre.settle(db) != store::DbSettle::Unusable && pre.is_valid()
+  (pre, ok)
+}
+
+/// Return `(before_gen, after_gen)` only when `db0` and `db_now` are the same physical handle,
+/// `pre` kept its rollback epoch, and a post-write `outbox` guard settles validly at `before_gen + 1L`.
+fn outbox_write_gen_pair(
+  db0 : sql::Sql,
+  db_now : sql::Sql,
+  pre : store::DbGuard,
+  pre_ok : Bool,
+) -> Option[(Int64, Int64)] {
+  if !pre_ok || !physical_equal(db0, db_now) || !pre.same_epoch(db_now) {
+    return None
+  }
+  let post = store::DbGuard::new(["outbox"], require_trusted=false)
+  if post.settle(db_now) == store::DbSettle::Unusable || !post.is_valid() {
+    return None
+  }
+  let before = pre.gen_at(0)
+  let after = post.gen_at(0)
+  if before < 0L || after != before + 1L {
+    return None
+  }
+  Some((before, after))
+}
+
+/// Notify `LocalOutbox` of an `outbox` write only when the guard pair stands on `self.db`.
+fn LocalOutbox::notify_outbox_write(
+  self : LocalOutbox,
+  db0 : sql::Sql,
+  db_now : sql::Sql,
+  pre : store::DbGuard,
+  pre_ok : Bool,
+  station : String,
+  thread : Int,
+) -> Unit {
+  if !physical_equal(db0, self.db) { return }
+  match outbox_write_gen_pair(db0, db_now, pre, pre_ok) {
+    Some((before_gen, after_gen)) => self.notify_outbox_db_changed(station, thread, before_gen, after_gen)
+    None => ()
+  }
+}
+
 /// `station`'s `thread` outbox as held here, written (or its row deleted where it holds none), its row read again
 /// first (`outbox_set_aside_in_burst`).
 fn LocalOutbox::write_thread_outbox_in_burst(
@@ -68,32 +131,37 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   thread : Int,
   omit~ : Option[OutboxMessage] = None,
 ) -> sql::SqlResult[Unit] {
+  let db0 = b.db
+  let (pre, pre_ok) = outbox_write_guard(db0)
+  if !pre_ok || !outbox_handle_ok(db0, b.db, self.db) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "outbox write handle unavailable" })
+  }
   match outbox_set_aside_in_burst(b, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
+  }
+  if !outbox_handle_ok(db0, b.db, self.db) || !pre.is_current_at(b.db, 0) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "outbox write handle invalidated" })
   }
   let items : Array[base_codec::Json] = []
   self.threads.each(thread_flight_key(station, thread), fn(m : OutboxMessage) -> Unit {
     if omit is Some(skip) && physical_equal(skip, m) { return }
     items.push(encode_outbox_item(m))
   })
-  let before_gen = b.db.table_generation("outbox")
-  if items.length() == 0 {
-    match b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        self.notify_outbox_db_changed(station, thread, before_gen, b.db.table_generation("outbox"))
-        sql::SqlResult::Ok(())
-      }
-    }
+  let run_res = if items.length() == 0 {
+    b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)])
   } else {
     let raw = base_codec::json_stringify(base_codec::json_arr(items))
-    match b.run(sql_outbox_put(), params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(raw)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        self.notify_outbox_db_changed(station, thread, before_gen, b.db.table_generation("outbox"))
-        sql::SqlResult::Ok(())
+    b.run(sql_outbox_put(), params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(raw)])
+  }
+  match run_res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "outbox write invalidated" })
       }
+      self.notify_outbox_write(db0, b.db, pre, pre_ok, station, thread)
+      sql::SqlResult::Ok(())
     }
   }
 }

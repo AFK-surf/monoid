@@ -18,6 +18,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["effort", opt("String")],
     ["fast", opt("bool")],
     ["tui", opt("bool"), { doc: "Run Claude Code in interactive terminal mode." }],
+    ["agyFileInput", opt("bool"), { doc: "Send Antigravity messages as temporary files read by the agent." }],
     ["speed", opt("String"), { doc: "Explicit speed: standard, fast or ultrafast; absent uses the legacy fast flag or account default." }],
     ["afresh", opt("bool"), { doc: "Whether it goes on afresh once its prompt cache is over, as chosen in its chat (`session.settings`);\nabsent: as its station is set (`StationContext::afreshWhenCold`)." }],
     ["context", opt("u32"), { doc: "The most context it runs with, in tokens: its runtime compacts at it (`session.settings`); absent, the\nmodel's whole window." }],

@@ -1024,29 +1024,19 @@ fn ClientCore::vault_delete_k(self : ClientCore, ws : String, id : String, k : (
       k(Err(self.vault_stale()))
       return
     }
-    let unsigned = self.vault_next_of(v, ["recovery", "recoveryPub", "recoveryEpoch"], [
-      ("epoch", base_codec::json_int64(vj_num(v, "epoch") + 1L)),
-      ("keys", base_codec::json_arr([])),
-      ("deleted", base_codec::json_bool(true)),
-    ])
-    match self.vault_sign(unsigned, vault_core::tag_vault) {
+    match self.vault_delete_next(ws, id, v) {
       Err(e) => k(Err(e))
       Ok(next) =>
-      self.vault_put_vault_k(ws, next, self.vault_host_of(ws, id), cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      self.vault_put_vault_k(ws, next, self.vault_host_of(ws, id), cap, true, allow_self_delete=true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         match r {
           Err(e) => k(Err(e))
           Ok(_) => {
-            let slot = vault_key_slot(ws, id, vj_num(v, "epoch"))
-            match self.vault.keys.get(slot) {
-              Some(kh) => {
-                vault_core::zero_bytes(kh.key)
-                self.vault.keys.remove(slot)
-              }
-              None => ()
+            if !self.vault_deleted_here(ws, id) {
+              k(Err(vault_err("vault_conflict", "the vault changed while it was being written")))
+              return
             }
-            if self.vault_cap_ok(cap, epoch) {
-              let _ = self.vault_forget_items(ws, id)
-            }
+            self.vault_drop_vault_keys(ws, id)
+            if self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == cap.auth_gen && self.auth.vault_global_gen() == cap.vault_global_gen { let _ = self.vault_forget_items(ws, id) }
             k(Ok(base_codec::json_obj([("deleted", base_codec::json_str(id))])))
           }
         }
@@ -1183,7 +1173,7 @@ fn ClientCore::vault_put_item_call_now_k(
         return
       }
     }
-    if !self.vault_cap_ok(cap, epoch) {
+    if !self.vault_cap_ok(cap, epoch) || !self.vault_key_current_ok(ws, v, key) {
       k(Err(self.vault_stale()))
       return
     }
@@ -1383,114 +1373,5 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
     None => vj_text(v, "name")
   }
   let reason = i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)])
-  if vj_num(i, "epoch") < vj_num(v, "epoch") {
-    // (left under an earlier key, as a rekey whose writes did not all land leaves it: its items read again of the
-    // station it is written to first, then, still under it, carried on, then found again, `open`'s `carryOn`)
-    let host = self.vault_host_of(ws, vid)
-    if host.length() == 0 {
-      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
-      return
-    }
-    self.vault_read_items_k(ws + "/" + host, vid, fn() -> Unit {
-      if !self.vault_cap_ok(cap, epoch) {
-        k(Err(self.vault_stale()))
-        return
-      }
-      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
-    })
-    return
-  }
-  self.vault_open_found_k(ws, read_by, v, i, device, reason, cap, epoch, k)
-}
-
-/// `open` of an item found under an earlier key: found again, and, still under it, carried on first, then found again
-/// and opened (`open`'s `carryOn`); the vault it is found in the same throughout.
-fn ClientCore::vault_open_carried_k(self : ClientCore, ws : String, item : String, declared : Option[String], vid : String, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  let (lock0, _, _) = match self.vault_ready(ws) {
-    Ok(x) => x
-    Err(e) => {
-      k(Err(e))
-      return
-    }
-  }
-  match self.vault_find(ws, lock0, item, declared) {
-    Ok((v0, i0, as0)) => {
-      if vj_text(v0, "id") != vid {
-        k(Err(self.vault_stale()))
-        return
-      }
-      if vj_num(i0, "epoch") >= vj_num(v0, "epoch") {
-        self.vault_open_found_k(ws, as0, v0, i0, device, reason, cap, epoch, k)
-        return
-      }
-    }
-    Err(e) => {
-      k(Err(e))
-      return
-    }
-  }
-  {
-    self.vault_carry_on_k(ws, vid, device, reason, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      match r {
-        Err(e) => {
-          k(Err(e))
-          return
-        }
-        Ok(_) => ()
-      }
-      if !self.vault_cap_ok(cap, epoch) {
-        k(Err(self.vault_stale()))
-        return
-      }
-      let (lock2, _, _) = match self.vault_ready(ws) {
-        Ok(x) => x
-        Err(e) => {
-          k(Err(e))
-          return
-        }
-      }
-      match self.vault_find(ws, lock2, item, declared) {
-        Ok((v2, i2, as2)) =>
-        if vj_text(v2, "id") != vid {
-          k(Err(self.vault_stale()))
-        } else {
-          self.vault_open_found_k(ws, as2, v2, i2, device, reason, cap, epoch, k)
-        }
-        Err(e) => k(Err(e))
-      }
-    })
-  }
-}
-
-/// `open` of item `i` of vault `v` once found where it is to be opened: its key, then its plain words.
-fn ClientCore::vault_open_found_k(self : ClientCore, ws : String, lock : vault::LockView, v : base_codec::Json, i : base_codec::Json, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  let vid = vj_text(v, "id")
-  self.vault_key_k(ws, v, device, reason, cap, fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
-    let key = match r {
-      Ok(x) => x
-      Err(e) => {
-        k(Err(e))
-        return
-      }
-    }
-    if !self.vault_cap_ok(cap, epoch) {
-      k(Err(self.vault_stale()))
-      return
-    }
-    self.vault_give_unsealed_soon(ws, v, cap)
-    if !self.vault_item_trusted(lock, v, i) || vj_num(i, "epoch") != vj_num(v, "epoch") {
-      k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
-      return
-    }
-    match self.vault_open_with(ws, vid, i, key) {
-      Some(plain) =>
-      k(Ok(base_codec::json_obj([
-        ("vault", base_codec::json_str(vid)),
-        ("id", base_codec::json_str(vj_text(i, "id"))),
-        ("version", base_codec::json_int64(vj_num(i, "version"))),
-        ("plain", plain),
-      ])))
-      None => k(Err(vault_err("vault_invalid", "the item does not open with its vault's key")))
-    }
-  })
+  self.vault_open_with_priors_k(ws, item, declared, vid, device, reason, cap, epoch, false, k)
 }

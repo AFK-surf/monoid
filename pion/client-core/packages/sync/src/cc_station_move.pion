@@ -183,21 +183,18 @@ fn ClientCore::move_size_value(self : ClientCore, topic : protocol::Topic) -> Op
 }
 
 fn move_targets_only(topic : protocol::Topic) -> Bool {
-  match topic.param("targetsOnly") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  topic.param_bool("targetsOnly").unwrap_or(false)
 }
 
 /// Whether what is asked is where a chat of a station not reached may go on from its backup (`handoff`, `copies.handoff`):
 /// answered while that station is down.
 fn move_hands_off(topic : protocol::Topic) -> Bool {
-  topic.param("handoff") is Some(base_codec::Json::Bool(true))
+  topic.param_bool("handoff") == Some(true)
 }
 
 /// Whether the size of the topic's chat is left out (`noSize`): measuring it walks its files on its station.
 fn move_no_size(topic : protocol::Topic) -> Bool {
-  topic.param("noSize") is Some(base_codec::Json::Bool(true))
+  topic.param_bool("noSize") == Some(true)
 }
 
 /// A `stationMove` shown: read whole, or where `targetsOnly` (its stations need no read) the size of its chat alone.

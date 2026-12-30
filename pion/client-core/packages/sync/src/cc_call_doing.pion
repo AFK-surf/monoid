@@ -60,7 +60,7 @@ enum CoalescedSlots {
 /// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
-    "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
+    "account.billingCheckout" | "account.billingPortal" | "account.billingSync" | "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
     "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" | "adb.personalRestart" |
     "adb.revoke" | "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
@@ -117,7 +117,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.reset" | "vault.revertReset" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
-    "workspace.create" | "org.createProvisionKey" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
+    "workspace.create" | "org.createProvisionKey" | "org.device_request.create" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" | "workspace.setGardenFiles" |
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
@@ -140,7 +140,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
     "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" |
-    "remote.organizePlan" | "screen.screenshot" |
+    "remote.organizePlan" | "screen.screenshot" | "workspace.deviceCheck" | "org.device_request.mine" |
     "adb.personalForget" | "lock.forgetOwn" | "lock.pendingDismiss" | "slack.createAppUrl" | "vault.dismissJoin" |
     "vault.revealPendingRecovery" => true
     "client.wake" => j_bool(params, "retry")

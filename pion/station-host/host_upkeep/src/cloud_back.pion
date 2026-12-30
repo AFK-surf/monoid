@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "locate"
 import "sql_db"
 import "station_common"
@@ -70,7 +71,7 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
     wake
   })
   match wake {
-    Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
+    Some(c) => if taken { let _ = c.try_send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
   }
   while true {
@@ -100,7 +101,7 @@ fn cloud_archive_kick(now : Int64) -> Unit {
     wake
   })
   match wake {
-    Some(c) => { let _ = c.send(true) }
+    Some(c) => { let _ = c.try_send(true) }
     None => ()
   }
 }
@@ -164,7 +165,7 @@ pub fn cloud_back_ask(threads : Array[Int64], sessions : Array[String], whole : 
     wake
   })
   match wake {
-    Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
+    Some(c) => if taken { let _ = c.try_send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
   }
   while true {
@@ -384,6 +385,7 @@ fn worker_archive(
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
   holder.push(archive)
+  archive.retry_sleep = Some(fn(ms : Int) -> Bool { s3_pace_sleep(w, stop, ms.to_double()) })
   archive
 }
 
@@ -440,20 +442,20 @@ fn run_cloud_back_on(
   // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
   let mut startup = true
+  let boot_mono_ms = clock_monotonic_us() / 1000L; let last_probe_ms = [-1L]; let last_kick_ts = [-1L]
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
     if run_manual_compaction(w, archive, startup) { startup = false; continue }
-    let kick_now = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
-      let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
-      kicks.clear()
-      kick_now
-    })
+    let kick_now = match CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { if kicks.length() > 0 { Some(kicks[0]) } else { None } }) {
+      Some(kts) if cloud_archive_can_pop_kick(data, boot_mono_ms, clock_monotonic_us() / 1000L, clock_now_ms(w), kts, last_probe_ms, last_kick_ts, fn() { read_disk_low_paused(data) || station_ops::is_disk_low(data) }, fn() { cloud_archive_has_writable_live_target(w, data) }) => CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { let k = if kicks.length() > 0 { Some(kicks[0]) } else { None }; kicks.clear(); k })
+      _ => None
+    }
     match kick_now {
-      Some(now) => {
+      Some(_) => {
         match archive.open_store() {
           Ok(db) => {
             // (round after round while each moves something, this thread's asks answered between them)
-            match archive.during("upkeep", fn() { archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) },
+            match archive.during("upkeep", fn() { archive.drain(db, clock_now_ms(w), fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) },
               on_round=fn(_) { note_cloud_round(w, data, clock_now_ms(w)) }) }) {
               Ok(_) => ()
               Err(_) if host_runtime::cancelled(stop) => ()
@@ -716,7 +718,7 @@ pub fn cloud_bring_back(
               Ok(Some(r)) => match r.get("workspace") { Some(Str(s)) => s; _ => continue }
               _ => continue
             }
-            let up = if ws.starts_with(data+"/sessions/") { ws+"/uploads" } else { data+"/session-uploads/"+crypto::sha256_hex(key.to_bytes()).slice(0,24) }
+            let up = if ws.starts_with(data+"/sessions/") { ws+"/uploads" } else { data+"/session-uploads/"+host_shim::sha256_hex(key.to_bytes()).slice(0,24) }
             dirs.set(key,up)
             if src.replay_owners.contains(key) { uploads.set(up,key) }
           }
@@ -778,7 +780,7 @@ pub fn cloud_bring_back(
         }
         let up_dir = match station_sys::realpath(workspace) {
           Some(real_ws) if real_ws.starts_with(real_data + "/sessions/") => real_ws + "/uploads"
-          _ => real_data + "/session-uploads/" + crypto::sha256_hex(a.session.to_bytes()).slice(0, 24)
+          _ => real_data + "/session-uploads/" + host_shim::sha256_hex(a.session.to_bytes()).slice(0, 24)
         }
         if !up_dir.starts_with(real_data + "/") { continue }
         let path = up_dir + "/" + a.name
@@ -941,9 +943,9 @@ fn cloud_transcript_piece(src : CloudSource, c : station_replica::CloudChunk, st
   let ctx = station_replica::Sfb1Context::{ ws:src.manifest.ws, origin:src.origin,logical_path:logical }
   let opened = src.read_item(c.key,ctx,6291456)?
   if (strict || c.stored_sha256 != "") && opened.length().to_int64() != c.comp_size { return Err("Archive chunk changed") }
-  if c.stored_sha256 != "" && crypto::sha256_hex(opened) != c.stored_sha256 { return Err("Archive chunk changed") }
+  if c.stored_sha256 != "" && host_shim::sha256_hex(opened) != c.stored_sha256 { return Err("Archive chunk changed") }
   let piece = if c.raw { opened } else if strict { replica_zstd_decompress_bounded(opened, 6291456)? } else { unzstd_all(opened)? }
-  if piece.length().to_int64() != c.raw_size || crypto::sha256_hex(piece) != c.sha256 {
+  if piece.length().to_int64() != c.raw_size || host_shim::sha256_hex(piece) != c.sha256 {
     return Err("a transcript piece in the cloud archive is not the one sealed")
   }
   Ok(piece)

@@ -12,15 +12,16 @@ let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY
 
 /// Retires connect session `key` of workspace `ws` in one transaction: every thread binding of it left, the
 /// conversation's anchor passed to its oldest live sibling (with any pins on `key` migrated to that sibling), the
-/// session hidden as `handed:<ws>` and its pending messages and letters marked taken. Answers the siblings whose `conv`
-/// changed, the new anchor (empty when none), and whether any pin moved.
-fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[(Array[String], String, Bool), String] {
+/// session hidden as `handed:<ws>` and its pending messages and letters marked taken, once `first` read there what waits.
+/// Answers the siblings whose `conv` changed, the new anchor (empty when none), and whether any pin moved.
+fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64, first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) }) -> Result[(Array[String], String, Bool), String] {
   let moved : Array[String] = []
   let mut next_anchor = ""
   let mut moved_pins = false
   let k = base_codec::json_str(key)
   let now = sql_db::int64_to_json(now_ms)
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    first(t)?
     match t.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [now, k]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -89,7 +90,7 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
       Err(e) => return Err(e.message)
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  })?
   enqueue_usage_maintenance()
   Ok((moved, next_anchor, moved_pins))
 }
@@ -119,13 +120,13 @@ fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err
 /// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
 /// every client drops it from its lists at once. Returns `Err(e)` if the DB retirement fails so callers retain
 /// `handoff_in_flight` and retry via recovery instead of unlocking the source session prematurely.
-fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None) -> Result[Unit, String] {
+fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None, first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) }) -> Result[Unit, String] {
   let tids : Array[Int64] = []
   match db.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
     Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
     Err(_) => ()
   }
-  let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(db, key, ws, now_ms) {
+  let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(db, key, ws, now_ms, first~) {
     Ok(m) => m
     Err(e) => {
       match w_opt { Some(w) => io_eprintln(w, "handoff: session " + key + " was not retired here: " + e); None => () }

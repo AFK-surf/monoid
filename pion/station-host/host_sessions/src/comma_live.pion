@@ -471,6 +471,7 @@ fn handle_comma_put(
     Some(comma_task_run(w, db, owner, run_cfg, target_ws, optional(home_ws), connect_id, bind_runtime, bind_profile, req_rt, model, auto, effective_console_only(owner.borrow.share, data)))
   } else { None }
   let mut thread_made = 0L
+  let mut away = false
   let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // Ensure session row exists and belongs to the connect's current workspace (P0-1)
     let sess_exists = t.first("SELECT key, COALESCE(ws, ?2) AS ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws)])?
@@ -533,6 +534,9 @@ fn handle_comma_put(
     if links_json != "" {
       let _ = station_store::merge_thread_links_in_tx(t, tid, links_json)?
     }
+    // (a chat put away in its cloud archive left its last entry alone here: whether a Message was given before is known
+    // again once the others are back)
+    let cold = t.first("SELECT 1 FROM threads WHERE id=?1 AND cloud_evicted_at IS NOT NULL", [sql_db::int64_to_json(tid)])?.is_some()
     // Insert each new inbound message
     for m in msgs {
       let seq = json_i64_or(m, "seq", -1L)
@@ -558,6 +562,11 @@ fn handle_comma_put(
         [sql_db::int64_to_json(tid), base_codec::json_str(mts)],
       )?
       if dup.is_some() { continue }
+      if cold {
+        away = true
+        return Err(reject("this Task's chat is coming back from its cloud archive: give this again"))
+      }
+      if !delivered_any { show_mentioned_in_tx(t, tid, key, eff_ws, home_ws, now)? }
       let msg_id_str = field(m, "id").trim()
       let att_opt : Option[String] = if files_arr.length() > 0 {
         let aout : Array[base_codec::Json] = []
@@ -608,7 +617,11 @@ fn handle_comma_put(
     Ok(())
   })
   match tx_res {
-    Err(e) => return Err(e.message)
+    Err(e) => {
+      // (Comma gives it again after a while, as it does what any put refuses: its older entries are here by then)
+      if away { begin_restore(w, s, owner, key) }
+      return Err(e.message)
+    }
     Ok(_) => ()
   }
   // (the session made or handed the message: what it has to take changed, store.ts `addEntries`' sessions)
@@ -619,6 +632,8 @@ fn handle_comma_put(
     ask_new(w, db, owner, "connect", key, comma_first_text(msgs, answered), auto, connect_visibility(run_cfg, connect_id, false), Map::new(), target_ws, thread_made)
   }
   if delivered_any {
+    // (its files are asked for anew: why they did not come for words refused before is not said to its next turn)
+    consume_restore_error(key)
     match deliver_pending(w, s, engine, db, owner) {
       Err(e) => io_eprintln(w, "comma deliver_pending error: " + e)
       Ok(_) => ()

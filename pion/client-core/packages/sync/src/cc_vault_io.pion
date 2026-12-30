@@ -119,10 +119,54 @@ fn ClientCore::vault_station_of(self : ClientCore, address : String) -> (String,
   (ws, station)
 }
 
+/// Reset per-station prior caches, convergence failure state, and read freshness on stream open.
+/// Returns `true` if `station` was removed from any workspace convergence `failed_stations` list.
+fn ClientCore::vault_station_stream_reset(self : ClientCore, address : String, resumed~ : Bool = false) -> Bool {
+  let (ws, station) = self.vault_station_of(address)
+  self.vault_station_priors_clear_station(ws, station)
+  self.vault_station_prior_rejected_clear_station(ws, station)
+  let ws_prefix = ws + "\n"
+  let mut reset_conv = false
+  for key in self.vault.converging.keys() {
+    if !key.starts_with(ws_prefix) { continue }
+    match self.vault.converging.get(key) {
+      Some((sk, _r, failed)) if failed.contains(station) => {
+        reset_conv = true
+        let next_failed : Array[String] = []
+        for f in failed {
+          if f != station { next_failed.push(f) }
+        }
+        if next_failed.length() == 0 {
+          self.vault.converging.remove(key)
+        } else {
+          self.vault.converging.set(key, (sk, 0, next_failed))
+        }
+      }
+      _ => ()
+    }
+  }
+  if !resumed {
+    self.vault.station_read_fresh.set(address, false)
+    let gen = (match self.vault.station_read_gen.get(address) { Some(g) => g; None => 0L }) + 1L
+    self.vault.station_read_gen.set(address, gen)
+  }
+  reset_conv
+}
+
+/// Whether any vault in `ws` currently holds local `priors` records.
+fn ClientCore::vault_ws_has_priors(self : ClientCore, ws : String) -> Bool {
+  let h = match self.vault_held(ws) { Ok(x) => VaultHeldEdit::of(x); Err(_) => return false }
+  for f in h.map("priors") {
+    if vj_fields(Some(f.1)).length() > 0 { return true }
+  }
+  false
+}
+
 /// A station's stream opened (`also.read`): what it holds of the vault read again, then a vault whose keying anew no
 /// station took while it was away keyed anew (`rekeyOn`).
 fn ClientCore::vault_station_opened(self : ClientCore, address : String) -> Unit {
   let (ws, _) = self.vault_station_of(address)
+  let _ = self.vault_station_stream_reset(address, resumed=false)
   let epoch = self.account_epoch
   self.vault_read_station_k(address, false, fn() -> Unit {
     if self.account_epoch == epoch {
@@ -148,8 +192,15 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
 }
 
 /// Same single-flight read as `vault_read_station_k`, passing `true` only when `/vault/vaults`, `/vault/items`,
-/// and `/vault/boxes` all succeeded for this turn (R3 P2: never masked by an earlier queued read's success).
+/// and `/vault/boxes` all succeeded for this turn (never masked by an earlier queued read's success).
 fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
+  self.vault_read_station_status_k(address, force, fn(ok_this : Bool, _save_failed : Bool) -> Unit { done(ok_this) })
+}
+
+/// Same single-flight read as `vault_read_station_ok_k`, reporting `(ok, save_failed)` so callers can distinguish
+/// unreachable/HTTP/cancelled reads `(false, false)` from HTTP 200 responses whose local SQLite save failed `(false, true)`.
+fn ClientCore::vault_read_station_status_k(self : ClientCore, address : String, force : Bool, done : (Bool, Bool) -> Unit) -> Unit {
+  self.vault.station_read_fresh.set(address, false)
   match self.vault.station_reads.get(address) {
     Some(r) => {
       r.again = true
@@ -162,7 +213,7 @@ fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, forc
   let r = VaultStationRead::{ again: false, again_force: false, again_dones: [] }
   self.vault.station_reads.set(address, r)
   let epoch = self.account_epoch
-  self.vault_read_station_once(address, force, fn(ok_this : Bool) -> Unit {
+  self.vault_read_station_once(address, force, fn(ok_this : Bool, save_failed : Bool) -> Unit {
     let mine = match self.vault.station_reads.get(address) {
       Some(cur) => physical_equal(cur, r)
       None => false
@@ -170,17 +221,17 @@ fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, forc
     if mine {
       self.vault.station_reads.remove(address)
     }
-    done(ok_this)
+    done(ok_this, save_failed)
     // (asked while it ran: read once more, after it; let go of with the account, those waiting told already)
     if mine && r.again {
       let dones = r.again_dones
       if self.account_epoch != epoch {
         // (its account went as it ended: those asked behind it told, nothing read after it)
-        for d in dones { d(false) }
+        for d in dones { d(false, false) }
         return
       }
-      self.vault_read_station_ok_k(address, r.again_force, fn(ok_next : Bool) -> Unit {
-        for d in dones { d(ok_next) }
+      self.vault_read_station_status_k(address, r.again_force, fn(ok_next : Bool, save_failed_next : Bool) -> Unit {
+        for d in dones { d(ok_next, save_failed_next) }
       })
     }
   })
@@ -229,15 +280,15 @@ fn vault_plain_takes(h : VaultHeldEdit, stations : Option[Array[String]], statio
 }
 
 /// One `readStation` of `address`.
-fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
+fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : (Bool, Bool) -> Unit) -> Unit {
   let ended = [false]
-  let done_res = fn(succeeded : Bool) -> Unit {
+  let done_res = fn(succeeded : Bool, save_failed : Bool) -> Unit {
     if !ended[0] {
       ended[0] = true
-      done(succeeded)
+      done(succeeded, save_failed)
     }
   }
-  let fail = fn() -> Unit { done_res(false) }
+  let fail = fn() -> Unit { done_res(false, false) }
   if !force && (!self.stars_reached(address) || self.station_down(address)) {
     fail()
     return
@@ -249,7 +300,15 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
   }
   let epoch = self.account_epoch
   let cap = self.vault_ws_cap(ws)
-  let ok = fn() -> Bool { self.vault_ws_cap_ok(cap, epoch) && self.can_read_workspace(ws) }
+  let read_gen = (match self.vault.station_read_gen.get(address) { Some(g) => g; None => 0L }) + 1L
+  self.vault.station_read_gen.set(address, read_gen)
+  self.vault.station_read_fresh.set(address, false)
+  self.vault_station_prior_rejected_clear_station(ws, station)
+  let ok = fn() -> Bool {
+    self.vault_ws_cap_ok(cap, epoch) &&
+    self.can_read_workspace(ws) &&
+    self.vault.station_read_gen.get(address) == Some(read_gen)
+  }
   let sent = self.vault_get(address, "/vault/plain", fn(pst : Int, plain : base_codec::Json) -> Unit {
     let plain_items = if vault_ok_status(pst) { Some(vj_arr(base_codec::json_get(plain, "items"))) } else { None }
     if plain_items.is_some() || pst == 404 {
@@ -360,8 +419,8 @@ fn vault_core_scope(s : String) -> Bool {
 }
 
 /// `readStation`'s vaults: what was held as they were asked (a listing says nothing of a vault written there after).
-fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, ok : () -> Bool, done : (Bool) -> Unit, plain_read : Bool) -> Unit {
-  let fail = fn() -> Unit { done(false) }
+fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : String, station : String, requests : Array[base_codec::Json], force : Bool, ok : () -> Bool, done : (Bool, Bool) -> Unit, plain_read : Bool) -> Unit {
+  let fail = fn() -> Unit { done(false, false) }
   let then = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => {
@@ -389,6 +448,7 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
       return
     }
     let list = vj_arr(base_codec::json_get(vs, "vaults"))
+    let priors = vj_arr(base_codec::json_get(vs, "priors"))
     let discoverable = vj_arr(base_codec::json_get(vs, "discoverable"))
     let a = self.vault_get(address, "/vault/items", fn(ist : Int, its : base_codec::Json) -> Unit {
       if !vault_ok_status(ist) {
@@ -412,8 +472,18 @@ fn ClientCore::vault_read_vaults(self : ClientCore, address : String, ws : Strin
           // (a station from before joins answers none: no joins read)
           self.vault_read_joins_pages(address, ok, fn(joins : Option[VaultJoinsRead]) -> Unit {
             if ok() {
-              self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins, ok, plain_read)
-              done(true)
+              let saved = self.vault_took_station(address, ws, station, then, list, all, bx, asks, requests, force, discoverable, joins, ok, plain_read, priors=priors)
+              let save_failed = !saved && ok()
+              if save_failed {
+                self.vault.station_save_failed.set(address, true)
+                let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+                  match h.get_in("saveFailedStations", station) {
+                    Some(base_codec::Json::Bool(true)) => ()
+                    _ => h.set_in("saveFailedStations", station, Some(base_codec::json_bool(true)))
+                  }
+                })
+              }
+              done(saved, save_failed)
             } else {
               fail()
             }
@@ -453,15 +523,17 @@ fn ClientCore::vault_took_station(
   joins : Option[VaultJoinsRead],
   ok : () -> Bool,
   plain_read : Bool,
-) -> Unit {
-  if !ok() { return }
+  priors~ : Array[base_codec::Json] = [],
+) -> Bool {
+  if !ok() { return false }
   let prev_seq = match self.vault.vault_read_seq.get(address) { Some(n) => n; None => 0L }
   self.vault.vault_read_seq.set(address, prev_seq + 1L)
   let boxes = vj_arr(base_codec::json_get(bx, "boxes"))
   let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
-  if self.vault_take_chains(ws, sub, bx, listed=list, station=station) {
+  let chains_ok = self.vault_take_chains(ws, sub, bx, listed=list, station=station)
+  if chains_ok {
     self.vault_maybe_replay_reset(ws, station, bx)
   }
   // (the plain library's uses where the station said it keeps one, then each vault's: `readStationChecked`)
@@ -469,15 +541,32 @@ fn ClientCore::vault_took_station(
     self.vault_read_uses(address, VAULT_PLAIN)
   }
   for v in list {
-    if !ok() { return }
+    if !ok() { return false }
     match vj_field(v, "id") {
       Some(id) => self.vault_read_uses(address, id)
       None => ()
     }
   }
-  if !ok() { return }
+  if !ok() { return false }
   self.vault_read_cross_uses(address)
-  if !ok() { return }
+  if !ok() { return false }
+  // Refresh in-memory `station_priors` across the entire station prefix (drops deleted vaults too).
+  let priors_by_vault : Map[String, Array[base_codec::Json]] = Map::new()
+  self.vault_station_priors_clear_station(ws, station)
+  for p in priors {
+    let vid = vj_text(p, "vault")
+    let id = if vid.length() > 0 { vid } else { vj_text(p, "id") }
+    let sig = vj_sig(p)
+    if id.length() == 0 || sig.length() == 0 || !vault_core::vault_prior_leaf_ok(ws, id, sig, p) { continue }
+    self.vault_station_prior_mark(ws, station, id, sig)
+    match priors_by_vault.get(id) {
+      Some(xs) => xs.push(p)
+      None => priors_by_vault.set(id, [p])
+    }
+  }
+  // Initialize `vaultCarryAllowed` on upgrade before merging station items (never snapshots arriving station items).
+  self.vault_snapshot_carry_allowed(ws, only_if_missing=true)
+  let buffered_priors : Array[base_codec::Json] = []
   let fit = self.vault_fits(ws)
   // (a station read anew, its lock maybe caught up or itself updated: a version it refused tried once more)
   for v in list {
@@ -535,7 +624,7 @@ fn ClientCore::vault_took_station(
         Some(xs) => xs
         None => []
       }
-      vault_holds(h, v, station, Some(mine), fit)
+      vault_holds(h, v, station, Some(mine), fit, buffered_priors=Some(buffered_priors))
     }
     for c in boxes {
       vault_merge_box(h, c, fit)
@@ -556,19 +645,27 @@ fn ClientCore::vault_took_station(
       None => ()
     }
     vault_requests_in(h, station, requests, settled)
-  }, from=VaultWriteFrom::Read)
+  }, from=VaultWriteFrom::Read, extra_keep_priors=buffered_priors)
   if !recorded || !ok() {
-    return
+    return false
+  }
+  for bp in buffered_priors {
+    let bid = vj_text(bp, "id")
+    if bid.length() == 0 { continue }
+    match priors_by_vault.get(bid) {
+      Some(xs) => xs.push(bp)
+      None => priors_by_vault.set(bid, [bp])
+    }
   }
   // Each item as the latest version any station holds.
-  let mut items_saved = true
+  let mut items_saved = chains_ok
   let mut held_after : Option[VaultHeldEdit] = match self.vault_held(ws) {
     Ok(x) => Some(VaultHeldEdit::of(x))
     Err(_) => None
   }
   let fit_after = self.vault_fits(ws)
   for v in list {
-    if !ok() { return }
+    if !ok() { return false }
     let id = vj_text(v, "id")
     let h_cur = match held_after {
       Some(x) => Some(x)
@@ -592,7 +689,7 @@ fn ClientCore::vault_took_station(
     }
     if deleted_here {
       let forgotten = self.vault_forget_items(ws, id)
-      if !ok() { return }
+      if !ok() { return false }
       let asks_cleared = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         if h.get_in("asks", id).is_some() { h.set_in("asks", id, None) }
         if h.get_in("extraAsks", id).is_some() { h.set_in("extraAsks", id, None) }
@@ -609,16 +706,20 @@ fn ClientCore::vault_took_station(
             Some(xs) => xs
             None => []
           }
-          let kept = self.vault_take_items_for(ws, id, mine, fit_after, he)
-          if !ok() { return }
+          let incoming_priors = priors_by_vault.get(id).unwrap_or([])
+          let kept = self.vault_take_items_for(ws, id, mine, fit_after, he, extra_priors=incoming_priors)
+          if !ok() { return false }
           match kept {
             None => items_saved = false
-            Some(items_kept) =>
-            if vj_fields(he.get_in("before", id)).length() > 0 {
-              if !self.vault_settle_before_with(ws, id, items_kept) {
-                items_saved = false
-              } else {
-                held_after = None
+            Some(items_kept) => {
+              let has_before = vj_fields(he.get_in("before", id)).length() > 0
+              let has_priors = incoming_priors.length() > 0 || vj_fields(he.get_in("priors", id)).length() > 0
+              if has_before || has_priors {
+                if !self.vault_settle_before_with(ws, id, items_kept, incoming_priors=incoming_priors, assume_fresh=Some(address), extra_keep_priors=buffered_priors) {
+                  items_saved = false
+                } else {
+                  held_after = None
+                }
               }
             }
           }
@@ -626,14 +727,44 @@ fn ClientCore::vault_took_station(
       }
     }
   }
-  if !ok() { return }
+  if !ok() { return false }
   if items_saved {
+    let has_disk_sf = match held_after {
+      Some(he) =>
+      match he.get_in("saveFailedStations", station) {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      None =>
+      match self.vault_held(ws) {
+        Ok(x) =>
+        match VaultHeldEdit::of(x).get_in("saveFailedStations", station) {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        Err(_) => true
+      }
+    }
+    if has_disk_sf {
+      let cleared = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+        if h.get_in("saveFailedStations", station).is_some() {
+          h.set_in("saveFailedStations", station, None)
+        }
+      })
+      if !cleared {
+        items_saved = false
+      }
+    }
+  }
+  if items_saved {
+    self.vault.station_save_failed.remove(address)
     self.vault.read_ok.set(address, (match self.vault.read_ok.get(address) { Some(n) => n; None => 0 }) + 1)
+    self.vault.station_read_fresh.set(address, true)
   }
   if missing.length() > 0 {
     self.vault_ask_latest(address, missing)
   }
-  if !ok() { return }
+  if !ok() { return false }
   // (this device's certificate brought to a station that lacks it, so what its agents ask to keep is sealed to it too)
   let mut publish : Option[base_codec::Json] = None
   let mut mine_here = false
@@ -668,10 +799,10 @@ fn ClientCore::vault_took_station(
   // (this device's own asks and asks to join, and the dismissals it signed, brought where the station lacks them)
   if mine_here {
     self.vault_backfill_asks(address, asks)
-    if !ok() { return }
+    if !ok() { return false }
     self.vault_backfill_joins(address, joins)
   }
-  if !ok() { return }
+  if !ok() { return false }
   // (what it lacks brought once the certificate is there: a copy sealed to this device is taken by it then)
   match publish {
     Some(mine) => {
@@ -688,18 +819,20 @@ fn ClientCore::vault_took_station(
   }
   // (members' devices set up meanwhile: given the keys unsealed here; items left under an earlier key, a keying anew
   // stopped half-way: written again under the vault's where the keys are unsealed here still)
-  if !ok() { return }
+  if !ok() { return false }
   if boxes.length() > 0 {
     self.vault_give_kept_soon(ws)
   }
   for v in list {
-    if !ok() { return }
+    if !ok() { return false }
     self.vault_flush_for(ws, v)
   }
-  if !ok() { return }
+  if !ok() { return false }
   self.vault_carry_kept_soon(ws)
+  self.vault_converge_epochs_soon(ws)
   // (this device not set up while the person's vault is on elsewhere: set up by itself, `autoBox`)
   self.vault_auto_box(ws)
+  items_saved
 }
 
 /// The requests a station keeps put in place of those it was said to keep (`asked`), none answered here meanwhile.
@@ -735,6 +868,32 @@ fn ClientCore::vault_take_requests(self : ClientCore, ws : String, station : Str
   let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_requests_in(h, station, requests, settled) })
 }
 
+/// Whether `sid` in `ws` currently carries a pending HTTP-200 local save failure in memory or on disk.
+fn ClientCore::vault_station_save_failed(self : ClientCore, ws : String, sid : String, h_opt : Option[VaultHeldEdit]) -> Bool {
+  if self.vault.station_save_failed.get(ws + "/" + sid) == Some(true) {
+    return true
+  }
+  match h_opt {
+    Some(h) =>
+    match h.get_in("saveFailedStations", sid) {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Count stations currently in `ws` with a pending HTTP-200 local save failure.
+fn ClientCore::vault_ws_save_failed_count(self : ClientCore, ws : String, h_opt : Option[VaultHeldEdit]) -> Int {
+  let mut n = 0
+  for sid in self.vault_station_ids(ws) {
+    if self.vault_station_save_failed(ws, sid, h_opt) {
+      n += 1
+    }
+  }
+  n
+}
+
 /// Merge pre-grouped items `mine` for vault `id` using already-loaded `fit` and `h`, returning the resulting held items
 /// on success (`None` on read/write error). Uses an index map over `held` so merging is O(I) rather than O(I^2).
 fn ClientCore::vault_take_items_for(
@@ -744,6 +903,7 @@ fn ClientCore::vault_take_items_for(
   mine : Array[base_codec::Json],
   fit : VaultFits,
   h : VaultHeldEdit,
+  extra_priors~ : Array[base_codec::Json] = [],
 ) -> Option[Array[(String, base_codec::Json)]] {
   self.vault_change_items_out(ws, id, fn(held : Array[(String, base_codec::Json)]) -> Bool {
     if mine.length() == 0 {
@@ -766,7 +926,7 @@ fn ClientCore::vault_take_items_for(
         Some(pos) => (Some(pos), Some(held[pos].1))
         None => (None, None)
       }
-      if vault_item_newer(h, fit, i, had) {
+      if vault_item_newer(h, fit, i, had, extra_priors=extra_priors) {
         match pos_opt {
           Some(pos) => held[pos] = (iid, i)
           None => {
@@ -792,25 +952,125 @@ fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all
   self.vault_take_items_for(ws, id, all, fit, h).is_some()
 }
 
-/// Forget earlier envelopes in `before[id]` unused by any item in `all` (`settleBefore` reusing already-read items).
-fn ClientCore::vault_settle_before_with(self : ClientCore, ws : String, id : String, all : Array[(String, base_codec::Json)]) -> Bool {
+/// Persist needed incoming priors (single write after item merge for steady-state 0 double-write),
+/// forget unused `before[id]` envelopes, and safely prune unneeded `priors[id]` only when all stations
+/// holding `id` were fully read this session and serve `"vault-priors"`.
+fn ClientCore::vault_settle_before_with(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  all : Array[(String, base_codec::Json)],
+  incoming_priors~ : Array[base_codec::Json] = [],
+  assume_fresh~ : Option[String] = None,
+  extra_keep_priors~ : Array[base_codec::Json] = [],
+) -> Bool {
+  let under_i64 = vault_live_epochs_of(all)
   let under : Array[String] = []
-  for it in all {
-    if !vj_true(it.1, "deleted") {
-      under.push(vj_num(it.1, "epoch").to_string())
-    }
-  }
+  for ep in under_i64 { under.push(ep.to_string()) }
+  let lock_opt = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
+  let verified_fn = Some(fn(p : base_codec::Json) -> Bool { self.vault_prior_verified(ws, lock_opt, p) })
   self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-    vault_edit_nested(h, "before", id, fn(m : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
-      let out : Array[(String, base_codec::Json)] = []
-      for e in m {
-        if under.contains(e.0) {
-          out.push(e)
+    let cur_opt = h.get_in("vaults", id)
+    let mut can_prune = false
+    let mut all_fresh = false
+    match cur_opt {
+      Some(cur) if !vj_true(cur, "deleted") => {
+        let on_fields = vj_fields(h.get_in("on", id))
+        let not_incomplete = !vault_incomplete(h, id) && !vault_incomplete_word(h, id)
+        all_fresh = on_fields.length() > 0 && not_incomplete
+        can_prune = all_fresh
+        for o in on_fields {
+          let addr = ws + "/" + o.0
+          let queued = match self.vault.station_reads.get(addr) { Some(r) => r.again; None => false }
+          let is_fresh = (assume_fresh == Some(addr) || self.vault.station_read_fresh.get(addr) == Some(true)) && !self.station_down(addr) && !queued
+          if !is_fresh {
+            all_fresh = false
+            can_prune = false
+          } else if !vault_serves_priors(h, o.0) {
+            can_prune = false
+          }
+        }
+        let cur_epoch = vj_num(cur, "epoch")
+        let cur_sig = vj_sig(cur)
+        let reanchor_epochs = vj_fields(h.get_in("reanchorBefore", id))
+        let is_base_needed = fn(p : base_codec::Json) -> Bool {
+          let pe = vj_num(p, "epoch")
+          pe > cur_epoch ||
+          under_i64.contains(pe) ||
+          (pe == cur_epoch && (vault_gone(p, cur) || !vault_share_key_enc(p, cur))) ||
+          base_codec::json_obj_get(reanchor_epochs, pe.to_string()).is_some()
+        }
+        // Build base keep set `K` across held `priors`, `before`, and `incoming_priors`, then retain earlier evidence too.
+        let base_keep : Array[(Int64, Int64)] = []
+        let add_k = fn(p : base_codec::Json) -> Unit {
+          if is_base_needed(p) {
+            let pair = (vj_num(p, "epoch"), vj_num(p, "seq"))
+            if !base_keep.contains(pair) { base_keep.push(pair) }
+          }
+        }
+        for e in vj_fields(h.get_in("priors", id)) { add_k(e.1) }
+        for e in vj_fields(h.get_in("before", id)) { add_k(e.1) }
+        for p in incoming_priors {
+          let psig = vj_sig(p)
+          if psig.length() == 0 || psig == cur_sig { continue }
+          if is_base_needed(p) || !can_prune { add_k(p) }
+        }
+        let protect_sigs : Array[String] = []
+        for e in vj_fields(h.get_in("priors", id)) {
+          if is_base_needed(e.1) || vault_is_evidence_for(e.1, base_keep) {
+            let ps = vj_sig(e.1)
+            if ps.length() > 0 && !protect_sigs.contains(ps) { protect_sigs.push(ps) }
+          }
+        }
+        for p in incoming_priors {
+          let psig = vj_sig(p)
+          if psig.length() == 0 || psig == cur_sig { continue }
+          if is_base_needed(p) || vault_is_evidence_for(p, base_keep) {
+            if !protect_sigs.contains(psig) { protect_sigs.push(psig) }
+          }
+        }
+        for p in incoming_priors {
+          let psig = vj_sig(p)
+          if psig.length() == 0 || psig == cur_sig { continue }
+          let keep_it = !can_prune || is_base_needed(p) || vault_is_evidence_for(p, base_keep)
+          if keep_it {
+            vault_put_prior(ws, h, p, cur_epoch, keep_epochs=under_i64, verified_fn=verified_fn, protect_sigs=protect_sigs)
+          }
+        }
+        // Settle `before[id]` only when every station in `on[id]` has completed a fresh, non-queued read;
+        // prune `priors[id]` only when `can_prune` also confirms every station serves `vault-priors`.
+        if not_incomplete && all_fresh {
+          vault_edit_nested(h, "before", id, fn(m : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+            let out : Array[(String, base_codec::Json)] = []
+            for e in m {
+              if under.contains(e.0) || vault_is_evidence_for(e.1, base_keep) {
+                out.push(e)
+              }
+            }
+            out
+          })
+        }
+        if can_prune {
+          vault_edit_nested(h, "priors", id, fn(m : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+            let out : Array[(String, base_codec::Json)] = []
+            for e in m {
+              let pe = vj_num(e.1, "epoch")
+              let protected = pe > cur_epoch ||
+              under_i64.contains(pe) ||
+              (pe == cur_epoch && (vault_gone(e.1, cur) || !vault_share_key_enc(e.1, cur))) ||
+              base_codec::json_obj_get(reanchor_epochs, pe.to_string()).is_some() ||
+              vault_is_evidence_for(e.1, base_keep)
+              if protected {
+                out.push(e)
+              }
+            }
+            out
+          })
         }
       }
-      out
-    })
-  })
+      _ => ()
+    }
+  }, extra_keep_priors=extra_keep_priors)
 }
 
 /// After a whole list is saved, forget earlier envelopes unused by any held item (`settleBefore`).
@@ -836,7 +1096,13 @@ fn ClientCore::vault_read_items_k(self : ClientCore, address : String, id : Stri
 
 /// `vault_read_items`, `done` once it ended with what came of it (once only): the station's refusal, or none
 /// answering, a failure (`readItems`'s).
-fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : String, done : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_read_items_r_k(
+  self : ClientCore,
+  address : String,
+  id : String,
+  done : (Result[Unit, protocol::CoreError]) -> Unit,
+  on_raw~ : Option[(Array[base_codec::Json]) -> Unit] = None,
+) -> Unit {
   let (ws, station) = self.vault_station_of(address)
   let cap = self.vault_cap(ws, id)
   let epoch = self.account_epoch
@@ -859,6 +1125,7 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
         return
       }
     }
+    match on_raw { Some(f) => f(all); None => () }
     // (what came not written down here is no read: a failure, never taken as read)
     if !self.vault_take_items(ws, id, all) || !self.vault_settle_before(ws, id) {
       end_with(Err(self.vault_unwritten()))
@@ -1049,21 +1316,49 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
       return
     }
   }
-  let wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], VaultCapability)] = []
+  let wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], VaultCapability)] = []
+  let serves_p = vault_serves_priors(h, station)
+  let lock_opt = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
+  let seen_wanted : Array[String] = []
   for w in vault_lacks(h, fn(id : String) -> Array[(String, base_codec::Json)] { self.vault_items_or_none(ws, id) }, station) {
     let (id, v, items) = w
     match only {
       Some(o) => if o != id { continue }
       None => ()
     }
-    wanted.push((id, v, items, self.auth.capture_vault(ws, id, sub=Some(sub))))
+    seen_wanted.push(id)
+    let need_priors = if serves_p {
+      match h.get_in("vaults", id) {
+        Some(cur) if !vj_true(cur, "deleted") =>
+        self.vault_needed_priors_for_vault(ws, station, h, cur, vault_live_epochs_of(self.vault_items_or_none(ws, id)), lock_opt)
+        _ => []
+      }
+    } else {
+      []
+    }
+    wanted.push((id, v, need_priors, items, self.auth.capture_vault(ws, id, sub=Some(sub))))
+  }
+  // Include vaults already at latest `seq`/items on `station` that still lack a verified needed prior.
+  if serves_p {
+    for f in h.map("vaults") {
+      let id = f.0
+      match only {
+        Some(o) => if o != id { continue }
+        None => ()
+      }
+      if seen_wanted.contains(id) || vj_true(f.1, "deleted") { continue }
+      let need_priors = self.vault_needed_priors_for_vault(ws, station, h, f.1, vault_live_epochs_of(self.vault_items_or_none(ws, id)), lock_opt)
+      if need_priors.length() > 0 {
+        wanted.push((id, None, need_priors, [], self.auth.capture_vault(ws, id, sub=Some(sub))))
+      }
+    }
   }
   // (however the run ends, answered, refused or let go of, what its receipts said is written first)
   let ended = fn() -> Unit {
     self.vault_copied_flush(ws)
     done()
   }
-  self.vault_spread_vault(VaultSpread::{ address, ws, station, wanted, done: ended, may }, 0)
+  self.vault_spread_vault(VaultSpread::{ address, ws, station, wanted, done: ended, may, serves_priors: serves_p }, 0)
 }
 
 /// What one spread run carries vault to vault (`vault_spread_run`).
@@ -1071,22 +1366,32 @@ struct VaultSpread {
   address : String
   ws : String
   station : String
-  wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], VaultCapability)]
+  wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], VaultCapability)]
   done : () -> Unit
   may : () -> Bool
+  serves_priors : Bool
 }
 
-/// The `n`-th vault the station lacks brought, then its items; past the last, `done`.
+/// The `n`-th vault the station lacks brought, then its needed priors (`?copy=1&priorOf`), then its items (`?copy=1&needPrior`).
 fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -> Unit {
   if n >= s.wanted.length() {
     (s.done)()
     return
   }
-  let (id, v, items, cap) = s.wanted[n]
+  let (id, v, need_priors, items, cap) = s.wanted[n]
   let ok = fn() -> Bool { (s.may)() && cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) }
   if !ok() {
     self.vault_spread_vault(s, n + 1)
     return
+  }
+  let cur_sig_of = fn(fallback : Option[base_codec::Json]) -> String {
+    match fallback {
+      Some(r) => vj_sig(r)
+      None => match self.vault_held(s.ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) { Some(hv) => vj_sig(hv); None => "" }
+        Err(_) => ""
+      }
+    }
   }
   match v {
     Some(vv) => {
@@ -1101,7 +1406,7 @@ fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -
             let fit = self.vault_fits(s.ws)
             let _ = self.vault_change(s.ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, s.station, None, fit) }, from=VaultWriteFrom::Copy)
             self.vault_flush_for(s.ws, raw)
-            self.vault_spread_item(s, n, id, items, ok, 0)
+            self.vault_spread_priors(s, n, id, cur_sig_of(Some(raw)), need_priors, items, ok, [], 0)
           }
           None => self.vault_spread_vault(s, n + 1)
         }
@@ -1110,44 +1415,7 @@ fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -
         self.vault_spread_vault(s, n + 1)
       }
     }
-    None => self.vault_spread_item(s, n, id, items, ok, 0)
-  }
-}
-
-/// The `m`-th item of the `n`-th vault brought as a copy; past the last, or its capability gone, the next vault.
-fn ClientCore::vault_spread_item(
-  self : ClientCore,
-  s : VaultSpread,
-  n : Int,
-  id : String,
-  items : Array[base_codec::Json],
-  ok : () -> Bool,
-  m : Int,
-) -> Unit {
-  if m >= items.length() || !ok() {
-    self.vault_spread_vault(s, n + 1)
-    return
-  }
-  let i = items[m]
-  let sent = self.vault_send(s.address, "PUT", "/vault/items?copy=1", i, fn(st : Int, said : base_codec::Json) -> Unit {
-    self.vault_note_refusal(s.address, "/vault/items?copy=1", st, said)
-    // (said held there only by a receipt that holds the copy sent or later: an empty 2xx or another item holds
-    // nothing, so a plain row is never deleted on it)
-    if vault_ok_status(st) && ok() {
-      match base_codec::json_get(said, "item") {
-        // (what it holds put with the items held here as the rules choose first, a later tombstone among them, so
-        // what is held and what each station holds never part)
-        Some(r) => if self.vault_item_receipt_ok(s.ws, id, i, r) {
-          let _ = self.vault_take_items(s.ws, id, [r])
-          self.vault_copied_said(s.ws, s.station, id, r)
-        }
-        None => ()
-      }
-    }
-    self.vault_spread_item(s, n, id, items, ok, m + 1)
-  }, on_drop=s.done, may=ok)
-  if !sent {
-    self.vault_spread_vault(s, n + 1)
+    None => self.vault_spread_priors(s, n, id, cur_sig_of(None), need_priors, items, ok, [], 0)
   }
 }
 

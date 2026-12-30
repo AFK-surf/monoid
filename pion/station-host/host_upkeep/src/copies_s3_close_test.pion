@@ -129,7 +129,7 @@ fn s3_close_offline(rig : CaRig) -> CloudArchive {
 }
 
 fn s3_close_ledger_case(order : String, finish : String) -> Unit {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 1700000000000L
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
@@ -421,7 +421,7 @@ test "S3 deletion shutdown does not let an independent queue head or its failure
 
 test "S3 deletion shutdown keeps an unchanged sibling target and excludes a changed target binding" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
   let backup = (archive.cfg.backup)()
@@ -488,7 +488,7 @@ test "S3 deletion shutdown builds locally without a target or usable stamps and 
 
 test "S3 deletion shutdown clears retirement only after a complete input head with no missing files" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let archive = rig.cloud(include_transcripts=false)
   let target = (archive.cfg.backup)().s3[0]
@@ -517,7 +517,7 @@ test "S3 deletion shutdown clears retirement only after a complete input head wi
 
 test "S3 clears retirement after a privacy deletion even with originals disabled" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let archive = rig.cloud(include_attachments=false)
   let target = (archive.cfg.backup)().s3[0]
   let ws = "ws"

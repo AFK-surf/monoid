@@ -229,7 +229,7 @@ fn pmf_detail(share : codec::Json) -> ui::Tester {
   let profile = pmf_with(pmf_json("{\"id\":\"cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"serves\":true,\"checkText\":\"已被源站停用\",\"checkTone\":\"amber\",\"check\":{\"time\":{\"checkedAt\":{\"ago\":\"5 分钟前\"}}}}"), [("share", share)])
   let station = pmf_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true}}")
   let account = pmf_json("{\"key\":\"share:sh1\",\"several\":false,\"items\":[{\"station\":\"ws1/st2\",\"stationId\":\"st2\",\"profileId\":\"host-cc\",\"role\":\"host\"}]}")
-  let places = pmf_json("{\"items\":[{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true}]}")
+  let places = pmf_json("{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"allowed\":true}],\"total\":1}")
   let detail = settings::obj([("state", settings::str("fresh")), ("station", station), ("profile", profile), ("account", account)])
   setting_tester(.Profile("ws1/st1", "cc"), 390.0, platform=2, h=1100.0, over_pages=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {

@@ -357,12 +357,13 @@ test "job_fence_probe: jobEnded failed preserves Stopped and close preserves que
     watch: false, queued: false, screen: false, small: false, ran_at: None, notices: [],
     next_restart_at: None, stop_deadline_at: None,
   }
+  jl_must(station_store::insert_job(db, saved_job(stopped)).is_ok(), "insert stopped job row")
   let _ = jm.load_from_store(stopped)
   match jobs_store_dispatch_op("jobEnded", db, jm, Map::new(), [base_codec::json_str("j_stop"), base_codec::json_str("failed"), base_codec::json_null()]) {
     Some(Ok(_)) => ()
     _ => panic("jobEnded dispatch failed")
   }
-  jl_must(stopped.state is Stopped, "jobEnded failed must not downgrade Stopped to Failed")
+  jl_must(stopped.state is Stopped && job_store_state(db, "j_stop") == "stopped", "jobEnded failed must not downgrade Stopped to Failed")
   // Shutdown cleanup must cancel immediate non-queued spawns while preserving queued/restarted ones and keeping fence_pending intact.
   let queued_job = station_jobs::JobRecord::{
     id: "j_queued", session: "remote:w1:p1:c1", name: "q", command: "true", cwd: dir, port: None, token: "tok_q",

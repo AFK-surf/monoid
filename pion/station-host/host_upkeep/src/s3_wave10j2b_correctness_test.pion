@@ -41,7 +41,7 @@ fn w10j2b_make_raw_file(root : String, label : String, size : Int) -> (String, B
 
 test "s3_wave10j2b: landed_chunks drops cat.released and inv.broken chunks and repins on reuse" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 1700000000000L
   let backup = rig.cloud(include_transcripts=true, origin=ORIGIN).cfg.backup
   let raw_target = backup().s3[0]
@@ -427,7 +427,7 @@ test "s3_wave10j2b: E6 does not step-commit away at-risk B when partial h1 relea
 
 test "s3_wave10j2b: real delete_session syncs same generation and drops deleted chat on restore" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 1700000000000L
   debug_assert(host_native::acquire_shell(rig.root), "acquire shell")
   let shell = builders_core::ShellClient::new()

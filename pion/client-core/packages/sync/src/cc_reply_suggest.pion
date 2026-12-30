@@ -229,12 +229,12 @@ fn ClientCore::garden_suggests_take(self : ClientCore, ws : String, by : String,
   } else {
     match was { Some(w) if w.origin == origin && w.tenant == tenant => was; _ => None }
   }
-  let before = base_codec::json_stringify(self.garden_suggests_shown(ws))
+  let before = self.garden_suggests_shown(ws)
   match next {
     Some(n) => self.garden_suggests.set(ws, n)
     None => { let _ = self.garden_suggests.remove(ws) }
   }
-  if base_codec::json_stringify(self.garden_suggests_shown(ws)) != before { self.device_touch("settings") }
+  if !base_codec::json_stringify_equal(self.garden_suggests_shown(ws), before) { self.device_touch("settings") }
 }
 
 /// Whether `ws` has a Garden of which it is not known here that it offers suggestions: its owner may have turned them on

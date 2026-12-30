@@ -135,7 +135,8 @@ test "share(borrow-roster): refuses removed host and unauthorized workspace; deg
   let e_ws = nr_err(ch_ws, "unauthorized workspace refused")
   debug_assert(says_not_lent(e_ws), "unauthorized ws returns not_lent_for: " + e_ws)
   debug_assert(b.sharing.lending.borrow_waiting.length() == 0, "unauthorized ws must not queue")
-  debug_assert(nr_unavailable(events).length() == 1, "BorrowUnavailable emitted for unauthorized ws")
+  // `other-ws` is outside `serves` (`["w"]`), so refusing it must not emit global BorrowUnavailable that poisons `w`.
+  debug_assert(nr_unavailable(events).length() == 0, "no global BorrowUnavailable for unserved ws")
 
   // (c1) !rosters.known + valid ws + rejected != "" -> no UseKept, queues in borrow_waiting, timeout refuses.
   let ch_rej = host_mesh::ReplyQueue::new(4)

@@ -88,7 +88,7 @@ test "session fanout running acknowledgements preserve earlier reads and same-ba
   fanout_open(ev, db, box)
   let rows : Array[base_codec::Json] = []
   let owner = wt_test_owner(dir, told=Some(fn(changes) { rows.extend(changes) }))
-  told_session_pending(owner, "home", 0L, running=true)
+  told_session_pending(owner, "home", LeftToTake::{ count: 0L, waits: None }, running=true)
   let ack = rows[0]
   let at = ev.log.at()
   ev.changed([ack])
@@ -96,8 +96,16 @@ test "session fanout running acknowledgements preserve earlier reads and same-ba
   let frames = ev.log.after(at)
   tc_must(frames.length() == 1 && frames[0].text.contains("event: session-pending\ndata: {\"key\":\"home\",\"pending\":0}\n\n"), "wire payload")
   tc_must(lane_take(ev).is_none() && !ev.shared_has_pending() && ev.overviews.due < 0L, "only pending")
+  // (which messages wait goes on beside how many)
+  let named = ev.log.at()
+  told_session_pending(owner, "home", LeftToTake::{ count: 2L, waits: Some(base_codec::json_obj([("1", base_codec::json_arr([base_codec::json_int(3)]))])) }, running=true)
+  ev.changed([rows[1]])
+  let _ = rows.pop()
+  ev.flush_shared()
+  let which = ev.log.after(named)
+  tc_must(which.length() == 1 && which[0].text.contains("event: session-pending\ndata: {\"key\":\"home\",\"pending\":2,\"waits\":{\"1\":[3]}}\n\n"), "which wait")
   let change = session_changed("home")[0]
-  told_session_pending(owner, "home", 0L)
+  told_session_pending(owner, "home", LeftToTake::{ count: 0L, waits: None })
   for batch in [[change, ack], [ack, change], [rows[1]]] {
     ev.changed(batch)
     ev.flush_shared()

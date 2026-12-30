@@ -1563,6 +1563,7 @@ fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
   let mods = u.held.consume_once()
   u.lock_at = at
   u.lock_mods = mods
+  u.lock_win = ui::current_window_id()
   mods_round(send, mods, "down")
   send(pointer_input("down", at, btn_primary))
   u.left_locked.set(true)
@@ -1577,6 +1578,7 @@ fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> U
   guard u.left_locked.untracked() else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   u.left_locked.set(false)
+  u.lock_win = -1
   send(pointer_input("up", at.unwrap_or(u.lock_at), 0))
   mods_round(send, u.lock_mods, "up")
   u.lock_mods = 0

@@ -329,6 +329,7 @@ fn ClientCore::chat_opened_summary(
   let mut ctx : Option[present::OpenedItemCtx] = None
   match store::chat_opened_summary_active(self.db, ask) {
     sql::SqlResult::Ok(found) => {
+      self.record_opened_summary_stats(ask, found)
       for pair in ask {
         let (at, req) = pair
         let tk = at + "\u{1}" + req
@@ -419,11 +420,39 @@ fn OpenedSummaryHeld::tone(self : OpenedSummaryHeld) -> String {
   tone
 }
 
+fn ClientCore::record_opened_summary_stats(
+  self : ClientCore,
+  pairs : Array[(String, String)],
+  found : Map[String, store::SummaryChild],
+) -> Unit {
+  let mut plain = 0L
+  let mut nonplain = 0L
+  let mut alias_miss = 0L
+  for pair in pairs {
+    let (at, req) = pair
+    match found.get(store::listed_target_key(at, req)) {
+      None => alias_miss += 1L
+      Some(hit) => {
+        if hit.id != req { alias_miss += 1L }
+        match hit.record {
+          None => plain += 1L
+          Some(_) => nonplain += 1L
+        }
+      }
+    }
+  }
+  self.spent_add("chat.opened_stats.ask", pairs.length().to_int64())
+  self.spent_add("chat.opened_stats.plain", plain)
+  self.spent_add("chat.opened_stats.nonplain", nonplain)
+  self.spent_add("chat.opened_stats.alias_miss", alias_miss)
+}
+
 fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
   if h.dirty_reqs.length() == 0 { return true }
   let pairs : Array[(String, String)] = []
   for key in h.dirty_reqs.keys() { if h.req_pairs.get(key) is Some(pair) { pairs.push(pair) } }
   guard store::chat_opened_summary_active(self.db, pairs) is sql::SqlResult::Ok(found) else { return false }
+  self.record_opened_summary_stats(pairs, found)
   for pair in pairs {
     let tk = pair.0 + "\u{1}" + pair.1
     let hit = found.get(store::listed_target_key(pair.0, pair.1))

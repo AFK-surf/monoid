@@ -184,9 +184,20 @@ fn MemberSearchJob::run(
   }
 }
 
-fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, data : String, ask : host_mesh::MemberAsk, id : String) -> host_http::Reply {
-  if ask.viewer.read_only() { return said(403, "read-only") }
-  if id == "" { return said(400, "missing job id") }
+fn member_stop_job_async(
+  w : World,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  schedule : Option[JobSchedule],
+  remoting : Option[Remoting],
+  data : String,
+  ask : host_mesh::MemberAsk,
+  id : String,
+  send_later : (host_http::Reply) -> Unit,
+  pending_move_stops~ : Option[Array[PendingMoveStop]] = None,
+) -> Option[host_http::Reply] {
+  if ask.viewer.read_only() { return Some(said(403, "read-only")) }
+  if id == "" { return Some(said(400, "missing job id")) }
   let home = home_workspace(w, data).unwrap_or("")
   let visible = match db.first(
     "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
@@ -195,10 +206,89 @@ fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
     Ok(Some(row)) => text_column(row, "ws") == ask.viewer.workspace
     _ => false
   }
-  if !visible { return said(404, "no such job") }
-  let stopped = admin_stop_job(w, db, jobs, id)
-  if stopped.status == 200 { tell_stopped_from_page(db, jobs, id, ask.viewer.email, clock_now_ms(w)) }
-  stopped
+  if !visible { return Some(said(404, "no such job")) }
+  match is_schedule_job(db, id) {
+    Ok(true) => {
+      match schedule_stop(db, jobs, id, clock_now_ms(w)) {
+        Ok(_) => {
+          if jobs.once_group_kill_failed(id) {
+            return Some(move_stop_kill_failed_reply())
+          } else if jobs.once_group_active(id) {
+            match pending_move_stops {
+              Some(pms) => {
+                let who = ask.viewer.email
+                pms.push(PendingMoveStop::{
+                  job_id: id,
+                  snap: base_codec::json_null(),
+                  send: send_later,
+                  plain_ok: true,
+                  on_ok: Some(fn() -> Unit { tell_stopped_from_page(db, jobs, id, who, clock_now_ms(w)) }),
+                })
+                return None
+              }
+              None => return Some(move_stop_kill_failed_reply())
+            }
+          }
+          tell_stopped_from_page(db, jobs, id, ask.viewer.email, clock_now_ms(w))
+          return Some(reply(200, "{\"ok\":true}"))
+        }
+        Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+      }
+    }
+    Err(e) => return Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+    Ok(false) => ()
+  }
+  match remoting {
+    Some(rem) if rem.owns_job(id, local_jobs=Some(jobs)) => {
+      return match rem.hosts {
+        Some(hosts) => {
+          let who = ask.viewer.email
+          let _ = hosts.jobs.stop(id, fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Ok(v) if remote_stop_settled(db, id, v) => {
+                tell_stopped_from_page(db, jobs, id, who, clock_now_ms(w))
+                send_later(reply(200, "{\"ok\":true}"))
+              }
+              Ok(_) => send_later(reply(500, "{\"error\":\"remote job did not reach terminal state\"}"))
+              Err(e) => send_later(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+            }
+          })
+          None
+        }
+        None => Some(said(503, "remote job host unavailable"))
+      }
+    }
+    _ => ()
+  }
+  match jobs.stop(id, clock_now_ms(w), true) {
+    Ok(j) => {
+      if j.state is Stopping {
+        match schedule {
+          Some(sched) => {
+            let who = ask.viewer.email
+            let waiter = AdminStopWaiter::{
+              send: send_later,
+              on_stopped: Some(fn() -> Unit { tell_stopped_from_page(db, jobs, id, who, clock_now_ms(w)) }),
+            }
+            match sched.admin_stop_waiters.get(j.id) {
+              Some(ws) => ws.push(waiter)
+              None => sched.admin_stop_waiters.set(j.id, [waiter])
+            }
+            return None
+          }
+          None => return Some(said(503, "job stop scheduler unavailable"))
+        }
+      }
+      match persist_local_immediate_stop(db, jobs, j, clock_now_ms(w)) {
+        Ok(_) => {
+          tell_stopped_from_page(db, jobs, id, ask.viewer.email, clock_now_ms(w))
+          Some(reply(200, "{\"ok\":true}"))
+        }
+        Err(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+      }
+    }
+    Err(e) => Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
+  }
 }
 
 // How lately an agent was at work to be told of a job a person stopped (jobs.ts `AWAKE_MS`).
@@ -263,7 +353,7 @@ fn cloud_origin_refusal(viewer : host_mesh::Viewer, words : host_upkeep::Words) 
   None
 }
 
-fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], connects : Option[host_connects::ConnectsHandle], control_fd : Int, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[Option[host_http::Reply]] {
+fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], connects : Option[host_connects::ConnectsHandle], control_fd : Int, ask : host_mesh::MemberAsk, path : String, query : String, schedule~ : Option[JobSchedule] = None, remoting~ : Option[Remoting] = None, pending_move_stops~ : Option[Array[PendingMoveStop]] = None) -> Option[Option[host_http::Reply]] {
   let parts = path.split("/")
   match (ask.method, parts.length()) {
     ("GET", 2) if parts[1] == "host" => {
@@ -292,7 +382,9 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
     }
     ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && parts[3] == "stop" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      Some(Some(member_stop_job(w, db, jobs, owner.data, ask, id)))
+      Some(member_stop_job_async(w, db, jobs, schedule, remoting, owner.data, ask, id, fn(rep : host_http::Reply) -> Unit {
+        ask.answer(rep.status, "application/json", rep.body)
+      }, pending_move_stops=pending_move_stops))
     }
     _ => None
   }

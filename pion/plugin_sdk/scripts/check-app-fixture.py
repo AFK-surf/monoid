@@ -20,6 +20,7 @@ FIXTURES = [
     ("view_signin", "view_signin_demo", "pion/app/packages/sfplugin_fixture/src/view_signin.pion"),
     ("view_list", "view_list_demo", "pion/app/packages/sfplugin_fixture/src/view_list.pion"),
     ("view_github", "view_github_pr", "pion/app/packages/sfplugin_fixture/src/view_github.pion"),
+    ("view_chat_list", "view_chat_list_demo", "pion/app/packages/sfplugin_fixture/src/view_chat_list.pion"),
     ("stt_stream", "provider_stt_stream_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_stream_test.pion"),
     ("stt_batch", "provider_stt_batch_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_batch_test.pion"),
     ("stt_dashscope", "provider_stt_dashscope", "pion/client-core/packages/core_runtime/src/builtin_stt_dashscope.pion"),

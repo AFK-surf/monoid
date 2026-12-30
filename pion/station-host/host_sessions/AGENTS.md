@@ -17,7 +17,7 @@
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
   account. For a chat with context, including a local import, wait on its account when only concurrency blocks it.
-  Only an explicit choice may switch it, since this starts a new model session even though chat history stays available.
+  Only an explicit choice may switch it: that starts a new model session.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
@@ -122,12 +122,12 @@
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
   written straight to the store never reached people's Slack or Feishu thread.
-- A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
-  the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
-  untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and
-  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that
-  station takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never
-  because a station went quiet.
+- A connect message is told taken to its platform's reader (`ack`) only once kept: written here, or answered by the
+  station its thread is with (any answer, whatever its `delivered` says, but `THREAD_WENT`: it goes after its thread).
+  One with no settled route is left untold: it comes again, kept once by its ts. A thread's first station is pinned and
+  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that station
+  takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never because a
+  station went quiet.
 - A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
   refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
   it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
@@ -146,6 +146,7 @@
 - A person's move of one chat is light by default (`files: "without"`, `Go` `light`): the hand-over's own zero-file
   turn; no `files` is full, for older apps. What it cannot carry is refused with the full move
   offered, never made one. One asked back goes as it came (`came_light`), whole if unsure. Auto-move
-  caps and other moves never refuse it (`move_queue.pion`); a stop naming one stops no other.
+  caps and other moves never refuse it (`move_queue.pion`); a stop naming one stops no other. One that ends with no
+  `handed_over` row is called off here at once, answered or not (`handoff_call_off.pion`).
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

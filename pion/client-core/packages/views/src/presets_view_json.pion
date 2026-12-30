@@ -193,6 +193,10 @@ pub fn model_of_json(v : base_codec::Json) -> Option[base_codec::Json] {
     Some(base_codec::Json::Bool(true)) => out.push(("tui", base_codec::json_bool(true)))
     _ => ()
   }
+  match base_codec::json_get(v, "agyFileInput") {
+    Some(base_codec::Json::Bool(b)) => out.push(("agyFileInput", base_codec::json_bool(b)))
+    _ => ()
+  }
   match j_str_pv(v, "speed") {
     Some(sp) => {
       if sp == "standard" || sp == "fast" || sp == "ultrafast" {

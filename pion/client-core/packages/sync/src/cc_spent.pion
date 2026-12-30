@@ -42,8 +42,8 @@ pub fn ClientCore::md_tree_max(self : ClientCore) -> Int64 {
 }
 
 /// How much of the Markdown spent on (`spent_now`) there was so far: rows of `md_kept` read and the bytes of their
-/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`). And how each
-/// opened summary was answered (`chat.summary.*`, `SUMMARY_COUNTED`).
+/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`), how each
+/// opened summary was answered (`chat.summary.*`, `SUMMARY_COUNTED`), and extra low-cost counters (`spent_add`).
 pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
   let out : Map[String, Int64] = Map::new()
   for w in self.md_stores.default_store.work() {
@@ -53,7 +53,14 @@ pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
   }
   out.set("md.math", views::math_drawn_work().0)
   for k in self.opened_kept.summary_counts.keys() { out.set(k, self.opened_kept.summary_counts.get(k).unwrap_or(0L)) }
+  for k in self.spent_extra.keys() { out.set(k, self.spent_extra.get(k).unwrap_or(0L)) }
   out
+}
+
+fn ClientCore::spent_add(self : ClientCore, key : String, delta : Int64) -> Unit {
+  if delta > 0L {
+    self.spent_extra.set(key, self.spent_extra.get(key).unwrap_or(0L) + delta)
+  }
 }
 
 fn ClientCore::spent_now_us(self : ClientCore) -> Int64 {

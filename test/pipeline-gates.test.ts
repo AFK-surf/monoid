@@ -2134,7 +2134,8 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   assert.doesNotMatch(mqPack, /PION_NO_PROVENANCE=1.*build\.sh/);
 
   const macCache = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
-  const warmBuild = macCache.slice(macCache.indexOf("            macos-build)"), macCache.indexOf("          esac"));
+  const warmBuildStart = macCache.indexOf("            macos-build)");
+  const warmBuild = macCache.slice(warmBuildStart, macCache.indexOf("          esac", warmBuildStart));
   const warmDebugBuilds = warmBuild.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
   assert.equal(warmDebugBuilds.length, 6, "six debug pionc build calls in macos-pion-cache.yml macos-build");
   for (const line of warmDebugBuilds) {
@@ -2142,15 +2143,26 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   }
   assert.doesNotMatch(warmBuild, /export PION_NO_PROVENANCE/);
   assert.doesNotMatch(warmBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
+
+  const combinedBuild = macCache.slice(macCache.indexOf("id: warm-build"));
+  const combinedDebugBuilds = combinedBuild.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
+  assert.equal(combinedDebugBuilds.length, 6, "six debug pionc build calls in macos-pion-cache.yml warm-combined");
+  for (const line of combinedDebugBuilds) {
+    assert.match(line, /^\s+PION_NO_PROVENANCE=1 pionc build pion\/station-host\//, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(combinedBuild, /export PION_NO_PROVENANCE/);
+  assert.doesNotMatch(combinedBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
 });
 
-test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
+test("pion-station-main: station-host-sessions, station-host-upkeep, and station-host-connects run every host_upkeep suite, each once", () => {
   const sessions = jobBlock(stationMain, "station-host-sessions");
   const upkeep = jobBlock(stationMain, "station-host-upkeep");
+  const connects = jobBlock(stationMain, "station-host-connects");
   const gate = "needs.pion-main-unit.outputs.host_upkeep == 'true'";
-  assert.ok(sessions.includes(gate) && upkeep.includes(gate), "both run under the plan's host_upkeep");
+  assert.ok(sessions.includes(gate) && upkeep.includes(gate) && connects.includes(gate), "all three run under the plan's host_upkeep");
   assert.match(sessions, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   assert.match(upkeep, /^    needs: \[pion-main-unit, wait-shell\]$/m);
+  assert.match(connects, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   const suites: [string, RegExp][] = [
     ["hub_rig", /pionc build pion\/station-host\/tests\/hub_rig /],
     ["host_mesh unit", /pionc test --json --timings --package host_mesh pion\/station-host/],
@@ -2171,30 +2183,33 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   ];
   const count = (text: string, re: RegExp) => text.split("\n").filter((l) => re.test(l)).length;
   for (const [name, re] of suites) {
-    assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
+    assert.equal(count(sessions, re) + count(upkeep, re) + count(connects, re), 1, `${name} runs in exactly one of the three jobs`);
   }
   const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
   assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
+  assert.equal(count(connects, upkeepGuard), 0, "host_upkeep reach guard is not station-host-connects'");
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
   assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
   for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
-    assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
+    assert.equal(count(connects, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-connects`);
   }
-  // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
-  // host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts are station-host-sessions'.
+  // station-host-upkeep runs host_upkeep unit tests alone on 4 cores; host_connects and its unit tests live in
+  // station-host-connects, and the host_upkeep/vault/runtime/streams/plugins/devices/mesh contracts live in station-host-sessions.
   for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc build pion\/station-host\/host_vault\/tests /,
     /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /,
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
   // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS it filled;
-  // the host_connects unit tests in station-host-upkeep after the host_connects tests built, on the CAS they filled
-  // there: neither job compiles more than two things at once.
+  // the host_connects unit tests in station-host-connects after the host_connects tests built, on the CAS they filled
+  // there.
   const meshUnit = /pionc test --json --timings --package host_mesh pion\/station-host/;
   const connectsUnit = /pionc test --json --timings --package host_connects pion\/station-host/;
   assert.equal(count(upkeep, meshUnit), 0, "host_mesh unit tests are not station-host-upkeep's");
+  assert.equal(count(connects, meshUnit), 0, "host_mesh unit tests are not station-host-connects'");
   assert.equal(count(sessions, connectsUnit), 0, "host_connects unit tests are not station-host-sessions'");
+  assert.equal(count(upkeep, connectsUnit), 0, "host_connects unit tests are not station-host-upkeep'");
   const meshAt = sessions.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/);
   assert.ok(meshAt >= 0 && sessions.search(meshUnit) > meshAt, "host_mesh unit tests run after the mesh contract");
   // The mesh contract and the host_mesh unit tests take hub_rig's lane once it no longer builds (written after hub_rig's
@@ -2206,8 +2221,8 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   }
   const devicesAt = sessions.search(/pionc run pion\/station-host\/host_devices\/tests\/integration /);
   assert.ok(devicesAt > upkeepBuilt, "the vault..devices contracts stay in the host_upkeep contract's lane");
-  const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
-  assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
+  const hcBuilt = connects.search(/pionc build pion\/station-host\/host_connects\/tests /);
+  assert.ok(hcBuilt >= 0 && connects.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
   // (ARCHIVE_RS, with the runner and the cli, is exported once the natives' own inbox is ensured, before hub_rig's
   // shards or the Node suites start)
@@ -2239,7 +2254,7 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
   };
   const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
-    "station-host-upkeep"];
+    "station-host-upkeep", "station-host-connects"];
   for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
   // (station-host-token builds no host, only the client core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
   const token = jobBlock(stationMain, "station-host-token");
@@ -5261,6 +5276,14 @@ test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lo
         seen++;
         const key = String(step.with?.key);
         const at = `${file}::${name}: ${key}`;
+        if (key === "${{ needs.check.outputs.git_key }}") {
+          const checkSteps = doc.jobs?.check?.steps ?? [];
+          assert.ok(
+            checkSteps.some((s) => s.run?.includes("hash.mjs")),
+            `${at} is made by check's hash.mjs`,
+          );
+          continue;
+        }
         if (made[key]) {
           assert.ok(runs(made[key]), `${at} is made by ${made[key]}`);
           continue;
@@ -5341,7 +5364,7 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
       checkMainRestoreTwin(".github/workflows/pion-station-main.yml", jobName, steps, save);
     }
   }
-  assert.equal(psmBoth, 8, "expected 8 split actions/cache@v6 steps in pion-station-main.yml");
+  assert.equal(psmBoth, 9, "expected 9 split actions/cache@v6 steps in pion-station-main.yml");
   const mainOnlyPipelineJobs = [
     "natives-mac-reader",
     "natives-mac-station-pion",
@@ -5435,6 +5458,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
     "station-host-e2e",
     "station-host-token",
     "station-host-upkeep",
+    "station-host-connects",
     "station-host-engines",
     "station-host-rows-parity",
     "launcher-guards-and-harness",
@@ -6402,5 +6426,101 @@ exit 1
     assert.equal(existsSync(failDir), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("pipeline plan uses full-tree pack seed, undone history on non-main, and build_number only when needed", () => {
+  const planSteps = docs[".github/workflows/pipeline.yml"]!.jobs!.plan!.steps!;
+  const histStep = planSteps.find((s) => String(s.run ?? "").includes("git-history.sh"))!;
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --tags main/);
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --undone main/);
+
+  const planRun = planSteps.find((s) => s.id === "plan")!.run!;
+  assert.match(planRun, /grep -qx 'release_smoke=true' "\$RUNNER_TEMP\/plan"/);
+  assert.match(planRun, /bash scripts\/git-history\.sh main/);
+  assert.match(planRun, /build_number=\$\(git rev-list --count HEAD\)/);
+
+  const restore = planSteps.find((s) => s.id === "full-pack-seed")!;
+  assert.equal(restore.uses, "actions/cache/restore@v6");
+  assert.equal(restore.with?.path, ".git-pack-seed");
+  assert.equal(restore.with?.enableCrossOsArchive, true);
+  assert.equal(restore.with?.["restore-keys"], "pion-full-pack-seed-v1-");
+  assert.equal(restore["continue-on-error"], true);
+  assert.equal(restore.if, "github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && steps.plan.outputs.check_linux == 'false'");
+
+  const keyStep = planSteps.find((s) => s.id === "full-pack-seed-key")!;
+  const checkStep = planSteps.find((s) => s.id === "full-pack-seed-check")!;
+  const buildStep = planSteps.find((s) => s.id === "full-pack-seed-build")!;
+  const saveStep = planSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
+    assert.ok(step, `missing full-pack-seed ${label} step`);
+    assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'schedule'/, label);
+  }
+  assert.equal(buildStep.run?.trim(), "bash scripts/build-full-pack-seed.sh");
+  assert.equal(checkStep.with?.["lookup-only"], true);
+  assert.equal(saveStep.with?.key, "${{ steps.full-pack-seed-key.outputs.key }}");
+  const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-full-pack-seed.sh"), "utf8");
+  assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
+  assert.match(buildScript, /gc\.auto 0/);
+
+  // Verify plan-inline-guards.sh seeded path: 0 missing (no lazy fetch, no fetch), >0 missing (delta sparse-checkout retry).
+  const repoRoot = join(import.meta.dirname, "..");
+  for (const [label, missingOut, failFirst] of [["zero-missing", "aaa\nbbb\n", false], ["delta-missing", "aaa\n?ccc\n", true]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "plan-seeded-"));
+    try {
+      const seedDir = join(dir, "seed");
+      const packDir = join(dir, "packs");
+      const runnerTemp = join(dir, "tmp");
+      mkdirSync(seedDir, { recursive: true });
+      mkdirSync(packDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(join(seedDir, "pack-test.pack"), "p");
+      writeFileSync(join(seedDir, "pack-test.idx"), "i");
+      const traceFile = join(dir, "trace");
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+        source scripts/plan-inline-guards.sh
+        sleep() { :; }
+        timeout() { shift 3; "$@"; }
+        git() {
+          if [ "$1" = rev-parse ] && [ "$2" = --git-path ]; then echo "$PACK_DIR"; return 0; fi
+          if [ "$1" = rev-list ]; then printf '%b' "$MISSING_OUT"; return 0; fi
+          if [ "$1" = -c ]; then
+            while [ "\${1:-}" = -c ]; do shift 2; done
+            if [ "$1" = fetch ]; then echo fetch >> "$TRACE"; return 9; fi
+            if [ "$1" = sparse-checkout ] && [ "$2" = disable ]; then
+              echo "sparse:lazy=\${GIT_NO_LAZY_FETCH:-}" >> "$TRACE"
+              if [ "$FAIL_FIRST" = true ] && [ ! -e "$RUNNER_TEMP/retried" ]; then
+                : > "$RUNNER_TEMP/retried"
+                return 1
+              fi
+              return 0
+            fi
+          fi
+          return 0
+        }
+        sh() { echo "check:$*" >> "$TRACE"; return 0; }
+        plan_guards_start true false
+        plan_guards_finish base..head
+      `], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, SEED_DIR: seedDir, PACK_DIR: packDir, RUNNER_TEMP: runnerTemp, MISSING_OUT: missingOut, FAIL_FIRST: String(failFirst), TRACE: traceFile },
+      });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}\n${r.stderr}`);
+      assert.equal(existsSync(seedDir), false, `${label}: seed dir cleaned`);
+      assert.equal(existsSync(join(packDir, "pack-test.pack")), true, `${label}: pack copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.idx")), true, `${label}: idx copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.promisor")), true, `${label}: promisor written`);
+      const trace = readFileSync(traceFile, "utf8").trim().split("\n");
+      assert.ok(!trace.includes("fetch"), `${label}: must not run full tree-fetch`);
+      if (label === "zero-missing") {
+        assert.deepEqual(trace, ["sparse:lazy=1", "check:scripts/check.sh full base..head"]);
+      } else {
+        assert.deepEqual(trace, ["sparse:lazy=", "sparse:lazy=", "check:scripts/check.sh full base..head"]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

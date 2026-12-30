@@ -181,9 +181,15 @@ function makeHarness(opts?: {
       },
     },
   };
+  let exists = false;
   const dir = {
-    identityProfile: async () => null,
-    upsertUser: async () => {},
+    identityProfile: async () => (exists ? { blocked: false, name: "", picture: "", instanceId: "inst-test" } : null),
+    userInstanceId: async () => (exists ? "inst-test" : null),
+    upsertUser: async () => {
+      const created = !exists;
+      exists = true;
+      return { created, instanceId: "inst-test" };
+    },
     revokeSessions: async (sub: string, sids: string[] | null) => {
       opts?.onRevokeSessions?.(sub, sids);
     },

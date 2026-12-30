@@ -46,6 +46,8 @@ export type WorkspacePage = Timed & {
   customLimits?: boolean;
   /** Whether this workspace is enabled on the Monoid Hub allowlist. */
   hubEnabled?: boolean;
+  /** Whether this workspace is enabled on the L4ES compute allowlist. */
+  l4esEnabled?: boolean;
   /** Whether platform operators may make its provisioning keys without being its owners (made so, not turned off). */
   operatorProvision?: boolean;
   /** What the operator turned off of its members' app (cloud `WorkspaceUiConfig`); missing from a cloud from before. */

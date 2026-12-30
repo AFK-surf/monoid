@@ -155,6 +155,7 @@ fn NrChat::goes(self : NrChat, s : Scope, lock : NrLock) -> Unit {
 test "notices rest: a store that refuses every change for a while, whenever that begins and ends, leaves them resting" (w : World) {
   // (told that a "job" of it is over, how the chat it leads "ended", or "both"; `rested`, see `has`. "done": what its turn had
   // and did not read is told by itself then, once, though it had rested before)
+  let pool = nr_pool_new(w, "refused-lock")
   for c in [
     ("ended", "adopted", false, "stopped", "here", 1, 2),
     ("ended", "adopted", false, "stopped", "here", 1, 3),
@@ -202,7 +203,7 @@ test "notices rest: a store that refuses every change for a while, whenever that
   ] {
     let (told, had, rested, over, next, from, to) = c
     let at = told + ", " + had + (if rested { ", rested" } else { "" }) + ", " + over + ", " + next + ", " + from.to_string() + " to " + to.to_string()
-    nr_run(w, "refused " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let lock = chat.locks(from, to)
       let words = match told { "job" => "the build"; "ended" => "words of c1"; _ => "the build, words of c1" }
       chat.has(s, had, rested, words, fn() -> Unit { chat.told(if told == "ended" { "" } else { "the build" }, if told == "job" { "" } else { "c1" }) }, state=if over == "done" { "all_done" } else { "" }, lock=Some(lock))
@@ -232,13 +233,15 @@ test "notices rest: a store that refuses every change for a while, whenever that
       let _ = lock.other.close()
     })
   }
+  nr_pool_close(pool)
 }
 
 test "notices rest: what comes while the turn that a stop ends is at work yet rests with the rest, what comes once that is over begins a turn" (w : World) {
   // ("killed" or "handed": its station goes before that turn is over, which ends in the next process, or as it hands over)
+  let pool = nr_pool_new(w, "refused-at-work")
   for stop in ["pressed", "pressed twice", "done", "from the hub"] { for next in ["here", "killed", "handed"] {
     let at = stop + ", " + next
-    nr_run(w, "at work yet " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       chat.has(s, "beside", false, "", fn() -> Unit { chat.told("the build", "c1") })
       chat.stops(s, if stop == "pressed twice" { "pressed" } else { stop })
       chat.clock.advance(1000L)
@@ -251,13 +254,15 @@ test "notices rest: what comes while the turn that a stop ends is at work yet re
       chat.begins(s, "1: the build, words of c1, the tests, words of c2, the deploy, words of c3", at + ", told since")
     })
   } }
+  nr_pool_close(pool)
 }
 
 test "notices rest: a turn that a person stopped, found open by the next process, ends by that stop there: what was told till that turn was over rests, and nothing told since" (w : World) {
   // (killed as it was "at work", or once it was "over", the store taking nothing as it ended: "stopped again" after that)
+  let pool = nr_pool_new(w, "refused-found-open")
   for has in ["at work", "over", "over, stopped again"] { for told in ["the tests", "words of c2"] {
     let at = has + ", " + told
-    nr_run(w, "found open " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       chat.has(s, "beside", false, "the build", fn() -> Unit { chat.told("the build", "") })
       chat.stops(s, "pressed")
       if has != "at work" {
@@ -276,12 +281,14 @@ test "notices rest: a turn that a person stopped, found open by the next process
       chat.begins(s, "1: the build, " + told + (if has == "at work" { ", from lin" } else { "" }), at + ", then")
     })
   } }
+  nr_pool_close(pool)
 }
 
 test "notices rest: what rings again after a stop begins a turn, once, though it was given to a turn that did nothing with it" (w : World) {
+  let pool = nr_pool_new(w, "refused-rung")
   for has in ["told", "its limit"] { for next in ["here", "handed"] {
     let at = has + ", " + next
-    nr_run(w, "rung " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let rings = fn() -> Bool { wake_with(chat.db, chat.owner, "chat", "the tests", chat.clock.now_wall()) }
       chat.was_over()
       sched_must(rings() && !rings(), at + ", rung")
@@ -299,12 +306,14 @@ test "notices rest: what rings again after a stop begins a turn, once, though it
       chat.begins(s, "1: the tests", at + ", since")
     })
   } }
+  nr_pool_close(pool)
 }
 
 test "notices rest: what rings again as a turn since the stop is about to begin with it is told by that, once, or begins the next where that turn did nothing" (w : World) {
+  let pool = nr_pool_new(w, "refused-rung-begins")
   for how in ["done", "its limit"] { for next in ["here", "handed"] {
     let at = how + ", " + next
-    nr_run(w, "rung as it begins " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let rings = fn() -> Bool { wake_with(chat.db, chat.owner, "chat", "the tests", chat.clock.now_wall()) }
       chat.was_over()
       sched_must(rings(), at + ", rung")
@@ -322,13 +331,15 @@ test "notices rest: what rings again as a turn since the stop is about to begin 
       chat.begins(s, if how == "done" { "" } else { "1: the tests" }, at + ", over")
     })
   } }
+  nr_pool_close(pool)
 }
 
 test "notices rest: what comes after a stop begins a turn though the store has yet to take that stop, and the end of the turn that it ends" (w : World) {
   // ("killed": its station goes first, so nothing says there when its chat was stopped)
+  let pool = nr_pool_new(w, "refused-yet")
   for told in ["the tests", "words of c2"] { for next in ["here", "handed", "killed"] {
     let at = told + ", " + next
-    nr_run(w, "yet to take " + at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let lock = chat.locks(1, 3)
       chat.has(s, "beside", false, "", fn() -> Unit { chat.told("the build", "") })
       nt_refuses(chat.db, "")
@@ -344,17 +355,19 @@ test "notices rest: what comes after a stop begins a turn though the store has y
       let _ = lock.other.close()
     })
   } }
+  nr_pool_close(pool)
 }
 
 test "notices rest: what a turn since the stop had and did not read begins the next, all at once, though the store takes no note of that" (w : World) {
   // (told as above. As that turn ends the store does not take what became of what a leader is owed ("noted"), does not say
   // what it is owed ("read"), nor takes what became of it once it does ("read or noted"), or takes the end no more than that
   // ("over"))
+  let pool = nr_pool_new(w, "refused-no-note")
   let no_note = "CREATE TEMP TRIGGER no_note BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(ABORT,'disk full'); END"
   for c in [("both", "noted"), ("ended", "noted"), ("job", "read"), ("both", "read"), ("ended", "read"), ("ended", "read or noted"), ("job", "over"), ("both", "over"), ("ended", "over")] {
     let (told, what) = c
     let at = told + ", not " + what
-    nr_run(w, at, fn(s : Scope, chat : NrChat) -> Unit {
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let words = match told { "job" => "the build"; "ended" => "words of c1, words of c2"; _ => "the build, words of c1, words of c2" }
       chat.has(s, "written", true, words, fn() -> Unit {
         if told != "ended" { chat.told("the build", "") }
@@ -378,6 +391,7 @@ test "notices rest: what a turn since the stop had and did not read begins the n
       let _ = lock.other.close()
     })
   }
+  nr_pool_close(pool)
 }
 
 test "notices rest: where what was said next begins its turn before the end of the stopped one is written, they are written into that" (w : World) {

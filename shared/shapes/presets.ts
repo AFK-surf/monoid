@@ -12,6 +12,7 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["effort", opt("String")],
     ["fast", opt("bool")],
     ["tui", opt("bool"), { doc: "Run Claude Code in interactive terminal mode." }],
+    ["agyFileInput", opt("bool"), { doc: "Send Antigravity messages as temporary files read by the agent." }],
     ["speed", opt("String"), { doc: "Explicit speed: standard, fast or ultrafast; absent uses the legacy fast flag or account default." }],
     ["context", opt("u32")],
     ["profile", opt("String")],

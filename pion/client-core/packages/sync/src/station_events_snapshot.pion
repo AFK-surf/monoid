@@ -506,12 +506,22 @@ pub fn StationEvents::commit_thread_entries_side_effects(
   after : Int64,
   quiet : Bool,
   added_entries : Array[(Int, store::Entry, Option[String])],
+  write_db : Option[sql::Sql] = None,
+  tbl_before : Int64 = -1L,
+  tbl_after : Int64 = -1L,
+  drop_log_index : Bool = false,
 ) -> Unit {
+  let wdb = write_db.unwrap_or(self.db)
+  if !physical_equal(wdb, self.db) || wdb.is_closed() || wdb.is_read_only() {
+    if self.log_indices is Some(cache) { cache.clear() }
+    return
+  }
   match self.log_indices {
-    Some(cache) if !self.db.is_read_only() => {
+    Some(cache) if drop_log_index => cache.drop(log_index_key(self.station, expected_thread.to_string(), true))
+    Some(cache) => {
       let added : Array[Int] = []
       for item in entries { added.push(j_int(item, "n")) }
-      cache.committed(log_index_key(self.station, expected_thread.to_string(), true), before, after, added, None)
+      cache.committed(wdb, self.db, log_index_key(self.station, expected_thread.to_string(), true), before, after, added, None, tbl_before~, tbl_after~)
     }
     _ => ()
   }
@@ -540,12 +550,19 @@ pub fn StationEvents::apply_thread_entries(
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
   }
-  let before = self.db.write_generation()
+  let write_db = self.db
+  if write_db.is_closed() || write_db.is_read_only() {
+    return sql::SqlResult::Err(shell::ShellError::{ message: if write_db.is_closed() { "closed" } else { "read_only" } })
+  }
+  let write_losses = write_db.soon_rollback_count()
+  let before = write_db.write_generation()
   if self.revisions.stale(expected_thread, cut) {
     (self.on_thread_dirty)(expected_thread)
     return sql::SqlResult::Ok(0)
   }
-  let before_entry = self.db.table_generation("entry")
+  let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = pre_entry.settle(write_db)
+  let before_entry = pre_entry.gen_at(0)
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Array[base_codec::Json], Array[(Int, store::Entry, Option[String])], Int)] {
     self.apply_thread_entries_in_burst(b, expected_thread, payload, quiet=quiet, around_found=around_found)
   })
@@ -555,14 +572,29 @@ pub fn StationEvents::apply_thread_entries(
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok((count, entries, added_entries, writes)) => {
+      let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+      let after_ok = after_g.settle(write_db) != store::DbSettle::Unusable
+      let after_entry = after_g.gen_at(0)
+      if !physical_equal(write_db, self.db) || write_db.is_closed() || write_db.is_read_only() ||
+      write_db.soon_rollback_count() != write_losses || !after_ok ||
+      after_entry - before_entry != writes.to_int64() {
+        self.burst_rolled_back()
+        if self.log_indices is Some(cache) { cache.clear() }
+        self.with_entry_write(write_db, write_losses, writes, 0, fn() -> Unit {
+          (self.on_entries_committed)(before_entry, after_entry, [expected_thread])
+        })
+        return sql::SqlResult::Err(shell::ShellError::{ message: "entry_write_invalidated" })
+      }
       self.burst_committed()
       if entries.length() > 0 {
         let numbers : Array[(Int, Int)] = []
         for e in entries { numbers.push((expected_thread, j_int(e, "n"))) }
-        self.notify_entry_numbers(before_entry, self.db.table_generation("entry"), numbers, [], writes)
-        (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), [expected_thread])
+        self.with_entry_write(write_db, write_losses, writes, 0, fn() -> Unit {
+          self.notify_entry_numbers(before_entry, after_entry, numbers, [], writes)
+          (self.on_entries_committed)(before_entry, after_entry, [expected_thread])
+        })
       }
-      self.commit_thread_entries_side_effects(expected_thread, entries, before, self.db.write_generation(), quiet, added_entries)
+      self.commit_thread_entries_side_effects(expected_thread, entries, before, write_db.write_generation(), quiet, added_entries, write_db=Some(write_db), tbl_before=before_entry, tbl_after=after_entry)
       sql::SqlResult::Ok(count)
     }
   }
@@ -697,6 +729,7 @@ fn StationEvents::write_chat_listing_in_burst(
   }
   // Even a row without a clientKey can confirm a pending chat by id. Keep
   // callbacks in wire order and stop skipping if one moves other chat rows.
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   for i in 0..<chats.length() {
     let item = chats[i]
     let id = if skipped.length() > 0 && skipped[i] {
@@ -720,9 +753,9 @@ fn StationEvents::write_chat_listing_in_burst(
         }
       }
     }
-    let chat_gen = b.db.table_generation("chat")
+    let _ = chat_guard.settle(b.db)
     if (self.on_chat_client_key)(b, id, j_opt_str(item, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    if b.db.table_generation("chat") != chat_gen {
+    if !chat_guard.is_current(b.db) {
       known.forget()
       skipped.clear()
     }
@@ -794,14 +827,15 @@ fn StationEvents::confirm_kept_listing_in_burst(
 ) -> sql::SqlResult[Int] {
   if moved { listing.unskip = true }
   let late : Array[base_codec::Json] = []
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   for row in kept {
     if listing.unskip {
       if late.length() < room { late.push(row) } else { listing.carry.push(row) }
       continue
     }
-    let chat_gen = b.db.table_generation("chat")
+    let _ = chat_guard.settle(b.db)
     if (self.on_chat_client_key)(b, j_str(row, "id"), j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    if b.db.table_generation("chat") != chat_gen { listing.unskip = true }
+    if !chat_guard.is_current(b.db) { listing.unskip = true }
   }
   if late.length() == 0 { return sql::SqlResult::Ok(kept.length()) }
   match self.apply_shared_delta_in_burst(b, late, [], viewer, affected, concurrent=Some(Map::new())) {
@@ -826,7 +860,11 @@ pub fn StationEvents::apply_snapshot(
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
   let entry_writes = [0]
-  let before_entry = self.db.table_generation("entry")
+  let write_db = self.db
+  let write_losses = write_db.soon_rollback_count()
+  let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = pre_entry.settle(write_db)
+  let before_entry = pre_entry.gen_at(0)
   let snap_events : Array[CoreEvent] = []
   let (has_chats_arr, chats_arr) : (Bool, Array[base_codec::Json]) = match snapshot {
     base_codec::Json::Arr(xs) => (true, xs)
@@ -1015,8 +1053,12 @@ pub fn StationEvents::apply_snapshot(
       threads.push(e.0)
       numbers.push((e.0, e.1.n))
     }
-    self.notify_entry_numbers(before_entry, self.db.table_generation("entry"), numbers, [], entry_writes[0])
-    (self.on_entries_committed)(before_entry, self.db.table_generation("entry"), threads)
+    let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+    let after_entry = if after_g.settle(write_db) != store::DbSettle::Unusable { after_g.gen_at(0) } else { -1L }
+    self.with_entry_write(write_db, write_losses, entry_writes[0], 0, fn() -> Unit {
+      self.notify_entry_numbers(before_entry, after_entry, numbers, [], entry_writes[0])
+      (self.on_entries_committed)(before_entry, after_entry, threads)
+    })
   }
   self.burst_committed()
   if shared_fence is Some(fence) {
@@ -1111,9 +1153,10 @@ fn StationEvents::apply_shared_row_in_burst(
     affected.push(cid)
   }
   let cb = self.on_chat_client_key
-  let chat_gen = b.db.table_generation("chat")
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  let _ = chat_guard.settle(b.db)
   if cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-  if b.db.table_generation("chat") != chat_gen {
+  if !chat_guard.is_current(b.db) {
     known.forget()
     if moved.length() > 0 { moved[0] = true }
   }

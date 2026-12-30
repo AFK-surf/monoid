@@ -92,12 +92,21 @@ fn ClientCore::vault_carry_kept_soon(self : ClientCore, ws : String) -> Unit {
   }
   let ids : Array[String] = []
   for f in h.map("vaults") {
-    if vj_true(f.1, "deleted") || h.get_in("before", f.0).is_none() {
+    if vj_true(f.1, "deleted") { continue }
+    let priors = vault_all_prior_candidates(h, f.0, exclude_sig=vj_sig(f.1))
+    if priors.length() == 0 {
       continue
     }
     let e = vj_num(f.1, "epoch")
+    let mut has_same_diff = false
+    for p in priors {
+      if vj_num(p, "epoch") == e && !vault_share_key_enc(p, f.1) {
+        has_same_diff = true
+        break
+      }
+    }
     for it in self.vault_items_or_none(ws, f.0) {
-      if !vj_true(it.1, "deleted") && vj_num(it.1, "epoch") < e {
+      if !vj_true(it.1, "deleted") && (vj_num(it.1, "epoch") < e || (vj_num(it.1, "epoch") == e && has_same_diff)) {
         ids.push(f.0)
         break
       }
@@ -130,29 +139,218 @@ fn ClientCore::vault_carry_kept_one(self : ClientCore, ws : String, vid : String
       }
     }
     let known : Array[(Int64, Bytes)] = []
-    match h.get_in("vaults", vid) {
-      Some(v) =>
-      match self.vault_kept_key(ws, v) {
-        Some(k) => known.push((vj_num(v, "epoch"), k))
+    let known_by_sig : Array[(String, Bytes)] = []
+    let cur_sig = match h.get_in("vaults", vid) {
+      Some(v) => {
+        match self.vault_kept_key(ws, v) {
+          Some(k) => known.push((vj_num(v, "epoch"), k))
+          None => ()
+        }
+        vj_sig(v)
+      }
+      None => ""
+    }
+    for cand in vault_all_prior_candidates(h, vid, exclude_sig=cur_sig) {
+      match self.vault_kept_key(ws, cand) {
+        Some(k) => {
+          known_by_sig.push((vj_sig(cand), k))
+          let e = vj_num(cand, "epoch")
+          let mut has_e = false
+          for x in known { if x.0 == e { has_e = true; break } }
+          if !has_e { known.push((e, k)) }
+        }
         None => ()
       }
-      None => ()
     }
-    match h.get_in("before", vid) {
-      Some(m) => {
-        for b in vj_fields(Some(m)) {
-          match self.vault_kept_key(ws, b.1) {
-            Some(k) => known.push((vj_num(b.1, "epoch"), k))
-            None => ()
+    if (known.length() < 2 && known_by_sig.length() == 0) || !self.vault_cap_ok(cap, epoch) {
+      end()
+      return
+    }
+    self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit { end() }, known_by_sig=known_by_sig)
+  }, fn() -> Unit { () })
+}
+
+/// Collect eligible `(item, prior_key)` pairs to carry onto `v`'s current key (enforcing member and signer guards).
+fn ClientCore::vault_collect_carry_todo(
+  self : ClientCore,
+  ws : String,
+  lock : vault::LockView,
+  h : VaultHeldEdit,
+  vid : String,
+  v : base_codec::Json,
+  key : Bytes,
+  key_of_sig : (String) -> Option[Bytes],
+) -> Array[(base_codec::Json, Bytes)] {
+  let cur_ep = vj_num(v, "epoch")
+  let cur_sig = vj_sig(v)
+  let allow_state : Result[Option[CarryAllowedState], String] = self.vault_carry_allowed_raw(ws)
+  let todo : Array[(base_codec::Json, Bytes)] = []
+  for it in self.vault_items_or_none(ws, vid) {
+    let i = it.1
+    let ie = vj_num(i, "epoch")
+    if vj_true(i, "deleted") || ie > cur_ep {
+      continue
+    }
+    let cands : Array[base_codec::Json] = []
+    for p in vault_prior_candidates(h, vid, ie) {
+      if vj_sig(p) != cur_sig {
+        cands.push(p)
+      }
+    }
+    if cands.length() == 0 {
+      continue
+    }
+    if ie == cur_ep {
+      let mut has_diff = false
+      for p in cands {
+        if !vault_share_key_enc(p, v) { has_diff = true; break }
+      }
+      if !has_diff { continue }
+      // Never re-encrypt healthy items already readable under `v`'s current key.
+      if vault_decrypt_ok(key, vj_text(i, "ct"), vault_core::item_context(ws, vid, vj_text(i, "id"), vj_num(i, "version"), ie)) {
+        continue
+      }
+    }
+    let ctx = vault_core::item_context(ws, vid, vj_text(i, "id"), vj_num(i, "version"), ie)
+    for bv in cands {
+      // Strictly match `key_of_sig(sig)`; never fall back across branches by epoch.
+      let old = match key_of_sig(vj_sig(bv)) {
+        Some(x) => x
+        None => continue
+      }
+      let p_lock = match self.vault_took_as(ws, bv) {
+        Some(was) => was
+        None => continue
+      }
+      if !self.vault_item_trusted(p_lock, bv, i) { continue }
+      if !self.vault_member_guard_allows(ws, h, bv, v) || !self.vault_signer_guard_allows(ws, lock, v, i, pre_read=Some(allow_state)) {
+        continue
+      }
+      if vault_decrypt_ok(old, vj_text(i, "ct"), ctx) {
+        todo.push((i, old))
+        break
+      }
+    }
+  }
+  todo
+}
+
+fn ClientCore::vault_out_matches(self : ClientCore, ws : String, gone : Array[(String, String)]) -> Array[(String, String)] {
+  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return [] }
+  let hit : Array[(String, String)] = []
+  for x in gone {
+    if x.1.length() > 0 && outs.contains(x) && !hit.contains(x) { hit.push(x) }
+  }
+  hit
+}
+
+fn ClientCore::vault_consume_out(self : ClientCore, ws : String, consumed : Array[(String, String)]) -> Unit {
+  if consumed.length() == 0 { return }
+  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return }
+  let left : Array[(String, String)] = []
+  for o in outs {
+    if !consumed.contains(o) { left.push(o) }
+  }
+  self.vault.out.set(ws, left)
+}
+
+fn ClientCore::vault_open_refresh_station(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String) -> String {
+  let host = self.vault_host_of(ws, vid)
+  if host.length() > 0 && !self.station_down(ws + "/" + host) {
+    return host
+  }
+  for o in vj_fields(h.get_in("on", vid)) {
+    if !self.station_down(ws + "/" + o.0) {
+      return o.0
+    }
+  }
+  host
+}
+
+fn vault_any_online_serves_priors(self : ClientCore, ws : String, h : VaultHeldEdit, vid : String) -> Bool {
+  for o in vj_fields(h.get_in("on", vid)) {
+    if !self.station_down(ws + "/" + o.0) && vault_serves_priors(h, o.0) {
+      return true
+    }
+  }
+  false
+}
+
+fn vault_open_answer(vid : String, i : base_codec::Json, plain : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("vault", base_codec::json_str(vid)),
+    ("id", base_codec::json_str(vj_text(i, "id"))),
+    ("version", base_codec::json_int64(vj_num(i, "version"))),
+    ("plain", plain),
+  ])
+}
+
+fn vault_zero_key_pairs(xs : Array[(String, Bytes)]) -> Unit {
+  for pair in xs {
+    vault_core::zero_bytes(pair.1)
+  }
+}
+
+/// Zero-prompt fast path for `vault_open_with_priors_k` when `K_cur` and a matching candidate prior key are already
+/// unsealed in memory (e.g. immediately after an interrupted rekey). Returns `true` if handled.
+fn ClientCore::vault_open_from_kept_prior_k(
+  self : ClientCore,
+  ws : String,
+  lock : vault::LockView,
+  h : VaultHeldEdit,
+  v : base_codec::Json,
+  i : base_codec::Json,
+  read_by : vault::LockView,
+  cands : Array[base_codec::Json],
+  cap : VaultCapability,
+  epoch : Int64,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Bool {
+  let k_cur = match self.vault_kept_key(ws, v) {
+    Some(x) => x
+    None => return false
+  }
+  let vid = vj_text(v, "id")
+  let v_ep = vj_num(v, "epoch")
+  let mut matched : Option[(base_codec::Json, base_codec::Json)] = None
+  let kept_by_sig : Array[(String, Bytes)] = []
+  for p in cands {
+    match self.vault_kept_key(ws, p) {
+      Some(pk) => {
+        kept_by_sig.push((vj_sig(p), pk))
+        if matched.is_none() {
+          let p_lock = if self.vault_trusted(lock, p) { Some(lock) } else { self.vault_took_as(ws, p) }
+          match p_lock {
+            Some(pl) if self.vault_item_trusted(pl, p, i) =>
+            match self.vault_open_with(ws, vid, i, pk) {
+              Some(plain) => matched = Some((p, plain))
+              None => ()
+            }
+            _ => ()
           }
         }
       }
       None => ()
     }
-    if known.length() < 2 || !self.vault_cap_ok(cap, epoch) {
+  }
+  let (p, plain) = match matched {
+    Some(x) => x
+    None => return false
+  }
+  let can_carry = v_ep >= vj_num(p, "epoch") &&
+  self.vault_member_guard_allows(ws, h, p, v) &&
+  self.vault_signer_guard_allows(ws, read_by, v, i)
+  if !can_carry {
+    k(Ok(vault_open_answer(vid, i, plain)))
+    return true
+  }
+  let v_sig = vj_sig(v)
+  let conflict_unread : Array[String] = []
+  self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
+    self.vault_carry_now_k(ws, vid, [(v_ep, k_cur)], cap, epoch, fn(_n : Int) -> Unit {
       end()
-      return
-    }
-    self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit { end() })
-  }, fn() -> Unit { () })
+      self.vault_open_after_carry(ws, vid, v_sig, i, plain, k_cur, cap, epoch, k, conflict_unread=conflict_unread.contains(vj_text(i, "id")))
+    }, known_by_sig=kept_by_sig, conflict_unread=conflict_unread)
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
+  true
 }

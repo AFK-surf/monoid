@@ -368,13 +368,14 @@ test "R1 P1-1: where an account may be used follows a list chosen by hand as ask
   let core = pst_real_core(rt, s, st1, ov=shared)
   pst_settle(core)
   let allowed = fn() -> String {
-    let v = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
-      _ => base_codec::Json::Null
+    let items = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ProfilePlaces(v))) =>
+      match v.items { Some(rs) => rs.items.to_array(); None => [] }
+      _ => []
     }
     let out = StringBuilder::new()
-    for it in present::cj_arr(v, "items") {
-      out.write_string(present::cj_text(it, "id").unwrap_or("?") + "=" + (if present::cj_true(it, "allowed") { "1" } else { "0" }) + ";")
+    for it in items {
+      out.write_string(it.id + "=" + (if it.allowed { "1" } else { "0" }) + ";")
     }
     out.to_string()
   }
@@ -396,15 +397,16 @@ test "profilePlaces filters console_only stations and profileDetail exposes prof
   core.invalidate_overview_cache(ch_st("st2"))
   pst_settle(core)
   let places_v = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => base_codec::Json::Null
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ProfilePlaces(v))) => v
+    _ => panic("expected TypedView::ProfilePlaces")
   }
   let ids : Array[String] = []
-  for it in present::cj_arr(places_v, "items") {
-    ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  match places_v.items {
+    Some(rs) => { for it in rs.items { ids.push(it.id) } }
+    None => ()
   }
   ch_must(ids.join(",") == "st1", "profilePlaces excludes console_only station st2: " + ids.join(","))
-  ch_must(base_codec::json_eq(present::cj_at(places_v, "total"), base_codec::json_int(1)), "profilePlaces total excludes console_only station: " + base_codec::json_stringify(places_v))
+  ch_must(places_v.total == Some(1), "profilePlaces total excludes console_only station: " + core_bus::view_text(core_bus::TypedView::ProfilePlaces(places_v)).1)
   // Add a 3rd standard station st3 and verify paginated total/cursor with console_only st2 in the middle.
   let raw3 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw3), base_codec::json_int64(1001L)])
@@ -413,19 +415,20 @@ test "profilePlaces filters console_only stations and profileDetail exposes prof
   core.invalidate_overview_cache(ch_st("st3"))
   pst_settle(core)
   let page1 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => base_codec::Json::Null
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ProfilePlaces(v))) => v
+    _ => panic("expected page1 TypedView::ProfilePlaces")
   }
-  ch_must(base_codec::json_eq(present::cj_at(page1, "total"), base_codec::json_int(2)) && present::cj_string(page1, "cursor") == Some("1"), "page1 total=2 cursor=1: " + base_codec::json_stringify(page1))
+  ch_must(page1.total == Some(2) && page1.cursor == Some("1"), "page1 total=2 cursor=1: " + core_bus::view_text(core_bus::TypedView::ProfilePlaces(page1)).1)
   let page2 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1)), ("cursor", base_codec::json_str("1"))] }) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => base_codec::Json::Null
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ProfilePlaces(v))) => v
+    _ => panic("expected page2 TypedView::ProfilePlaces")
   }
   let p2_ids : Array[String] = []
-  for it in present::cj_arr(page2, "items") {
-    p2_ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  match page2.items {
+    Some(rs) => { for it in rs.items { p2_ids.push(it.id) } }
+    None => ()
   }
-  ch_must(p2_ids.join(",") == "st3" && base_codec::json_eq(present::cj_at(page2, "total"), base_codec::json_int(2)) && present::cj_string(page2, "cursor").is_none(), "page2 yields st3 with total=2 and no cursor: " + base_codec::json_stringify(page2))
+  ch_must(p2_ids.join(",") == "st3" && page2.total == Some(2) && page2.cursor.is_none(), "page2 yields st3 with total=2 and no cursor: " + core_bus::view_text(core_bus::TypedView::ProfilePlaces(page2)).1)
   let co_st1 = shared.replace("\"profiles\":[", "\"profileMode\":\"console_only\",\"profiles\":[")
   ch_overview(core, "st1", co_st1)
   core.invalidate_overview_cache(ch_st("st1"))

@@ -266,7 +266,7 @@ fn Sharing::pool_legacy(self : Sharing, w : Option[World]) -> Unit {
 
 // Re-signs any narrowed console records in `pool_meet` (index.ts `poolMeet`).
 fn Sharing::pool_meet_resign(self : Sharing, before : base_codec::Json, next : base_codec::Json, home : String) -> base_codec::Json {
-  let out = pool_meet(before, next)
+  let out = pool_meet(before, next, profiles=config_profiles_disk(self.data))
   let recs = pool_clone(jget(next, "records"))
   for kv in obj_fields(recs) {
     let ws = kv.0

@@ -116,6 +116,9 @@ struct FailoverState {
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
   // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
   mut sched_signals : Option[host_plugins::SignalStore]
+  // Shared memory-pressure watch from `host_upkeep`, read on the sessions actor to tighten the warm pool cap to 0 under
+  // `high`/`critical` pressure without touching test `TurnOwner` literals.
+  mut memory_pressure : Option[host_upkeep::MemoryWatch]
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
@@ -187,7 +190,7 @@ struct FailoverState {
   handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
-  handoff_prepared : Map[String, Bool]
+  handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
   handoff_failed_at : Map[String, Int64]
@@ -214,8 +217,10 @@ struct FailoverState {
   mut handoff_recover_running : Bool
   mut handoff_recover_next_mono : Int64
   mut handoff_recover_backoff_ms : Int64
-  mut handoff_recover_gen : Int64
-  mut handoff_recover_started_gen : Int64
+  // Since when, by this process's own time, each `id-*` and `abandoned-*` record is known to be there.
+  handoff_names_seen : Map[String, Int64]
+  // Of the request that each station sends here in pieces (`handoff_whole`): the move it is of, and those that came.
+  handoff_pieces : Map[String, (String, Array[String])]
   mut handoff_sweep_next_mono : Int64
   mut handoff_sweep_backoff_ms : Int64
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
@@ -259,6 +264,14 @@ struct FailoverState {
   mut pending_held_stamp_due_ms : Int64
   // Optional observer callback for structured zero-output rate_limit / borrow_not_lent failure logs.
   mut on_zero_output_failed : Option[(Array[(String, base_codec::Json)]) -> Unit]
+  // session_key -> explicit account/billing lock carried across async borrow/login waits for reassign_session.
+  explicit_target : Map[String, ExplicitTargetLock]
+}
+
+struct ExplicitTargetLock {
+  profile : String
+  only_paid : Bool
+  input_newest : Option[String]
 }
 
 fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> FailoverState {
@@ -300,6 +313,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
+    memory_pressure: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     pass_status: PassStatus::new(),
@@ -370,8 +384,8 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_recover_running: false,
     handoff_recover_next_mono: 0L,
     handoff_recover_backoff_ms: 0L,
-    handoff_recover_gen: 0L,
-    handoff_recover_started_gen: 0L,
+    handoff_names_seen: Map::new(),
+    handoff_pieces: Map::new(),
     handoff_sweep_next_mono: 0L,
     handoff_sweep_backoff_ms: 0L,
     account_leases: AccountLeases::new(),
@@ -382,6 +396,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     pending_held_stamps: Map::new(),
     pending_held_stamp_due_ms: 0L,
     on_zero_output_failed: None,
+    explicit_target: Map::new(),
   }
 }
 

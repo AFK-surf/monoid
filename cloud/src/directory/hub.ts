@@ -1,6 +1,7 @@
 // Monoid Hub configuration, dynamic ML-DSA-87 signing key lifecycle, per-workspace allowlist,
 // and zero-secret ML-DSA-87 Hub identity verification — all managed in Directory SQLite.
 import { ulid } from "ulid";
+import { isAdmin } from "../admin";
 import { clock, nowSeconds } from "../auth";
 import { generateHubSigningSeed, hubKickUrl, hubPublicKeyFromSeed, normalizeHubUrl, signHubKickJwtWithSeed, validKeyHex } from "../grants";
 import {
@@ -59,6 +60,8 @@ export interface HubTokenMaterial {
   orgWorkspaces?: string[];
   /** The soonest an org workspace it names lets its member in until, by an org's rules (directory/orgs.ts `credentialLimit`). */
   expiresAt?: number;
+  /** Workspaces omitted from a batch token because this session still owes org SSO verification. */
+  ssoBlocked?: string[];
 }
 
 export class DirectoryHub {
@@ -140,27 +143,88 @@ export class DirectoryHub {
     this.#identityLastRefreshFailed = false;
   }
 
-  /** Whether a workspace with `hubEnabled` (0/1/null) gets a Hub URL under the current rollout policy. */
-  urlForWorkspace(hubEnabled: unknown): string | undefined {
+  /** Whether Hub is globally configured with a URL and not turned off. */
+  isConfigured(): boolean {
+    return this.#routing() !== null;
+  }
+
+  /** Single-arg Hub URL helper kept for `monoid-enterprise` compatibility (org checks run before row insertion). */
+  urlFor(hubEnabled: unknown): string | undefined {
     const r = this.#routing();
     if (!r) return undefined;
-    if (r.mode === "all") return r.url;
-    return hubEnabled === 1 || hubEnabled === true ? r.url : undefined;
+    return r.mode === "all" || hubEnabled === 1 || hubEnabled === true ? r.url : undefined;
+  }
+
+  /** Batch-resolves Hub URLs with a single `#routing()` read and at most one SQL query when `mode === "all"`. */
+  urlsForWorkspaces(rows: ReadonlyArray<{ id: string; hub_enabled: unknown }>): Map<string, string> {
+    const out = new Map<string, string>();
+    const r = this.#routing();
+    if (!r || rows.length === 0) return out;
+    const needLookup: string[] = [];
+    const seenLookup = new Set<string>();
+    for (const row of rows) {
+      if (row.hub_enabled === 1 || row.hub_enabled === true) {
+        out.set(row.id, r.url);
+      } else if (r.mode === "all" && row.id && !seenLookup.has(row.id)) {
+        seenLookup.add(row.id);
+        needLookup.push(row.id);
+      }
+    }
+    if (needLookup.length === 0) return out;
+    const hasOrg = this.#db.enterprise.hasOrgSchema;
+    const found = this.#db.rows(
+      `SELECT w.id, ${hasOrg ? "w.org" : "NULL AS org"}, w.max_members, w.max_stations, u.sub, u.email,
+         EXISTS (SELECT 1 FROM managed_stations WHERE workspace = w.id) AS has_managed
+       FROM workspaces w
+       LEFT JOIN users u ON u.sub = w.created_by
+       WHERE w.id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(needLookup),
+    );
+    for (const w of found) {
+      const allowed =
+        (hasOrg && w.org !== null) ||
+        (w.max_members !== null && w.max_stations !== null) ||
+        (w.sub !== null && isAdmin(this.#db.env, w.email as string, w.sub as string)) ||
+        Boolean(w.has_managed);
+      if (allowed) out.set(w.id as string, r.url);
+    }
+    return out;
+  }
+
+  /** Whether a workspace may use Monoid Hub under the current rollout policy and entitlement rules. */
+  workspaceCanUseHub(workspace: string, hubEnabled: unknown): boolean {
+    return this.urlsForWorkspaces([{ id: workspace, hub_enabled: hubEnabled }]).size > 0;
+  }
+
+  /** Whether a workspace with `hubEnabled` (0/1/null) gets a Hub URL under the current rollout policy. */
+  urlForWorkspace(workspace: string, hubEnabled: unknown): string | undefined {
+    return this.urlsForWorkspaces([{ id: workspace, hub_enabled: hubEnabled }]).get(workspace);
   }
 
   /** Hub routing summary for a station's `state` frame (full memberships only; rigs never connect to Hub). */
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null {
-    const r = this.#routing();
-    if (!r) return null;
-    const workspaces: string[] = [];
+    const candidates: Array<{ id: string; hub_enabled: unknown }> = [];
     for (const row of rows) {
       if (row.rig === 1 || row.access === "oneway") continue;
-      if (r.mode === "all" || row.hub_enabled === 1) {
-        const ws = row.workspace as string;
-        if (ws && !workspaces.includes(ws)) workspaces.push(ws);
+      const ws = row.workspace as string;
+      if (ws) candidates.push({ id: ws, hub_enabled: row.hub_enabled });
+    }
+    const urls = this.urlsForWorkspaces(candidates);
+    if (urls.size === 0) return null;
+    const workspaces: string[] = [];
+    const seenWorkspaces = new Set<string>();
+    let url: string | undefined;
+    for (const row of candidates) {
+      const u = urls.get(row.id);
+      if (u) {
+        url = u;
+        if (!seenWorkspaces.has(row.id)) {
+          seenWorkspaces.add(row.id);
+          workspaces.push(row.id);
+        }
       }
     }
-    return workspaces.length > 0 ? { url: r.url, workspaces } : null;
+    return url && workspaces.length > 0 ? { url, workspaces } : null;
   }
 
   /** Public ML-DSA-87 verification keys served at `GET /.well-known/monoid-hub-keys` (active + grace previous key). */
@@ -391,7 +455,7 @@ export class DirectoryHub {
       workspace,
       station,
     );
-    if (!member || !this.#db.enterprise.isWorkspaceHubActive(workspace) || !this.urlForWorkspace(member.hub_enabled)) return { error: "station_not_member" } as const;
+    if (!member || !this.#db.enterprise.isWorkspaceHubActive(workspace) || !this.urlForWorkspace(workspace, member.hub_enabled)) return { error: "station_not_member" } as const;
     return this.#host.managedWakeTarget(workspace, station);
   }
 
@@ -404,7 +468,7 @@ export class DirectoryHub {
     const prevMode: "hub_only" | null = ws.transport_mode === "hub_only" ? "hub_only" : null;
     const effectiveHub = enabled ? 1 : null;
     const effectiveMode: "hub_only" | null = parsedMode !== undefined ? parsedMode : prevMode;
-    if (effectiveMode === "hub_only" && !this.urlForWorkspace(effectiveHub)) fail(409, "transport_mode_requires_hub");
+    if (effectiveMode === "hub_only" && !this.urlForWorkspace(workspace, effectiveHub)) fail(409, "transport_mode_requires_hub");
     const changed = prevHub !== effectiveHub || prevMode !== effectiveMode;
     if (parsedMode !== undefined) {
       this.#db.run("UPDATE workspaces SET hub_enabled = ?, transport_mode = ? WHERE id = ?", effectiveHub, parsedMode, workspace);
@@ -744,7 +808,7 @@ export class DirectoryHub {
 
   /** Returns signing material for a signed-in user's Hub-enabled workspaces (`POST /v1/hub/token`).
    * Fixes `iat` at authorization snapshot time so async signing can never leapfrog a revocation `cutoff`. */
-  tokenMaterialForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
+  tokenMaterialForUser(sub: string, requestedWs: string | null, sid?: string): HubTokenMaterial | { sso_required: { org: string; label: string } } {
     const iat = nowSeconds();
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
@@ -757,9 +821,22 @@ export class DirectoryHub {
     );
     const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
     if (requestedWs && matched.length === 0) fail(403, "forbidden");
-    const eligible = row.mode === "all" ? matched : matched.filter((w) => w.hub_enabled === 1);
-    const { enabled, expiresAt } = this.#db.enterprise.hubUserWorkspaceFilter(sub, eligible, iat, requestedWs !== null);
-    if (enabled.length === 0) fail(403, "hub_not_enabled");
+    if (requestedWs) {
+      const sso = this.#db.enterprise.checkWorkspaceSso?.(sub, sid, requestedWs) ?? null;
+      if (sso) return { sso_required: sso };
+    }
+    const allowedUrls = this.urlsForWorkspaces(matched.map((w) => ({ id: w.id as string, hub_enabled: w.hub_enabled })));
+    const eligible = matched.filter((w) => allowedUrls.has(w.id as string));
+    const ssoBlocks = requestedWs
+      ? new Map<string, { org: string; label: string }>()
+      : (this.#db.enterprise.workspaceSsoBlocks?.(sub, sid, eligible.map((w) => w.id as string)) ?? new Map());
+    const unblocked = ssoBlocks.size > 0 ? eligible.filter((w) => !ssoBlocks.has(w.id as string)) : eligible;
+    const { enabled, expiresAt } = this.#db.enterprise.hubUserWorkspaceFilter(sub, unblocked, iat, requestedWs !== null, sid);
+    const ssoBlocked = [...ssoBlocks.keys()];
+    if (enabled.length === 0) {
+      if (ssoBlocks.size > 0) return { sso_required: [...ssoBlocks.values()][0]! };
+      fail(403, "hub_not_enabled");
+    }
     const workspaces = enabled.map((w) => w.id as string);
     const orgWorkspaces = enabled.filter((w) => w.org !== null).map((w) => w.id as string);
     if (orgWorkspaces.length > 0) {
@@ -784,6 +861,7 @@ export class DirectoryHub {
       readOnly,
       ...(orgWorkspaces.length > 0 ? { orgWorkspaces } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
+      ...(ssoBlocked.length > 0 ? { ssoBlocked } : {}),
     };
   }
 
@@ -800,7 +878,8 @@ export class DirectoryHub {
        ORDER BY m.enrolled_at, m.rowid`,
       station,
     );
-    const enabled = this.#db.enterprise.hubStationWorkspaceFilter(row.mode === "all" ? rows : rows.filter((r) => r.hub_enabled === 1));
+    const allowedUrls = this.urlsForWorkspaces(rows.map((r) => ({ id: r.workspace as string, hub_enabled: r.hub_enabled })));
+    const enabled = this.#db.enterprise.hubStationWorkspaceFilter(rows.filter((r) => allowedUrls.has(r.workspace as string)));
     if (enabled.length === 0) fail(403, "hub_not_enabled");
     return {
       hubUrl: row.url,

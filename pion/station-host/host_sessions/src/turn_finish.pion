@@ -28,7 +28,7 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
       TurnFailKind::Exited | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "station.failure.other"
       TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
       TurnFailKind::RuntimeMissing(_) => return failed_turn_notice_payload(msg, words=Some(words), kind=fail_kind)
-      TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
+      TurnFailKind::Other | TurnFailKind::AgyTransient400 => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
         "auth" => "station.failure.auth"
         "refused" => "station.failure.refused"
         "blocked" => "station.failure.blocked"
@@ -88,6 +88,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
   let mut unsaid : Option[(String, station_store::EntryNotice)] = None
   match error {
     Some(msg) => {
+      let exited_exhausted = match owner { Some(o) => o.retries.take_exited_exhausted(key); None => false }
       let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
       let mut turn_profile = text_column(row, "profile")
       if turn_profile == "" {
@@ -103,12 +104,12 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
         None if text_column(row, "kind") == CODEX_RETRY && codex_too_old(msg) => failed_notice(words_or_station(said_in), "station.notice.codexStillOld", [], msg)
         None => match rate_limit_meta {
           Some(meta) if failure_detail(fail_kind, msg, ran=ran).starts_with("rate_limit:") && (model_limit_of(msg.trim()) is None || meta.retry_at.is_none()) => rate_limit_notice_payload(words_or_station(said_in), msg.trim(), meta, now_ms)
-          _ => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
+          _ => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt, exited_exhausted=exited_exhausted)
         }
       }
       if post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) is Err(_) { unsaid = Some((text, coded)) }
     }
-    None => ()
+    None => match owner { Some(o) => { let _ = o.retries.take_exited_exhausted(key) }; None => () }
   }
   let detail = match error {
     Some(msg) => base_codec::json_str(encode_rate_limit_detail(failure_detail(fail_kind, msg, ran=ran), rate_limit_meta, unread=unread))
@@ -132,6 +133,38 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     }
   }
   if keep_running { return Ok(None) }
+  let decl_core = text_column(row, "declared")
+  let detail_str = match detail { Str(s) => s; _ => text_column(row, "need") }
+  let remote_settle : Option[(String, String)] = match error {
+    Some(em) => Some(("failed", em))
+    None if status == "failed" || status == "aborted" => Some(("failed", detail_str))
+    None => if decl_core != "" {
+      Some((if decl_core == "all_done" || decl_core == "final" { "changed" } else { "ok" }, text_column(row, "need")))
+    } else {
+      None
+    }
+  }
+  match remote_settle {
+    Some((remote_outcome, remote_detail)) => {
+      let has_bound = match db.has_schema("table", "remote_schedule_runs") {
+        Ok(true) => match db.first(
+          "SELECT 1 FROM remote_schedule_runs WHERE turn_id = ?1 AND settled = 0 AND ended_at IS NULL LIMIT 1",
+          [base_codec::json_str(turn)],
+        ) {
+          Ok(Some(_)) => true
+          _ => false
+        }
+        _ => false
+      }
+      if has_bound {
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = mark_remote_schedule_runs_ended_in_tx(t, turn, remote_outcome, remote_detail, now_ms)?
+          Ok(())
+        })
+      }
+    }
+    None => ()
+  }
   Ok(Some(row))
 }
 

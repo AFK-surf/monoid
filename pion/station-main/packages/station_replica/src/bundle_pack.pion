@@ -1,5 +1,6 @@
 // Supply a fresh salt from the host for each bundle. Wait for emit before the next load.
 import "crypto"
+import "host_shim"
 
 pub struct BundleItem {
   pub tier : String
@@ -38,7 +39,7 @@ fn BundleWriter::flush(self : BundleWriter) -> Result[Unit, String] {
   let toc = seal_frame(self.key, self.salt, self.ctx, n, plain, true)?
   let tail = toc.length() + bundle_pointer
   if self.size + tail >= bundle_limit || tail > bundle_toc_max { return Err(bad_bundle) }
-  let descriptor = BundleRef::{ id: crypto::sha256_hex(toc), size: self.size + tail, toc_bytes: Some(tail) }
+  let descriptor = BundleRef::{ id: host_shim::sha256_hex(toc), size: self.size + tail, toc_bytes: Some(tail) }
   let dir = bundle_directory(descriptor, self.salt, n, plain)?
   let parts : Array[Bytes] = ["SFB1".to_bytes(), self.salt]
   for sealed in self.frames { parts.push(sealed) }
@@ -71,7 +72,7 @@ fn BundleWriter::append(self : BundleWriter, batch : Array[BundleItem]) -> Resul
   for item in batch {
     let data = (item.load)()?
     if data.length() > bundle_frame_max || (!stored && data.length() != item.raw_size) ||
-    crypto::sha256_hex(data) != item.hash { return Err(bad_bundle) }
+    host_shim::sha256_hex(data) != item.hash { return Err(bad_bundle) }
     parts.push(data)
     rows.push(match crypto::hex_to_bytes(item.hash) { Some(b) => b; None => return Err(bad_bundle) })
     rows.push(u32_be_bytes(data.length()))

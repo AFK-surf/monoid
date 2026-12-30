@@ -414,6 +414,12 @@ fn profile_view_with(
   out.push(("loginCommand",base_codec::json_str(login_command)))
   out.push(("machine",base_codec::json_bool(machine)))
   out.push(("enabled",base_codec::json_bool(enabled)))
+  let billed_per_use = match station_drivers::access_kind_from_str(kind) {
+    station_drivers::AccessKind::AnthropicApi | station_drivers::AccessKind::Env => true
+    station_drivers::AccessKind::ApiProvider => !station_drivers::is_kimi_code(optional(field(access, "provider")))
+    _ => false
+  }
+  out.push(("billedPerUse",base_codec::json_bool(billed_per_use)))
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
   if has_name(string_items(runtimes),"claude") {
     out.push(("claudeArtifacts",base_codec::json_bool(claude_artifacts_enabled(p))))

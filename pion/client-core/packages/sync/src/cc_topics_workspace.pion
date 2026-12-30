@@ -31,7 +31,7 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
     me_doc_override=me_override,
   ) {
     sql::SqlResult::Ok(j) => {
-      let own = self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j)))
+      let own = self.ws_device_access_list(self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j))))
       let value = match self.workspaces_merge {
         Some(merge) => merge(own)
         None => own
@@ -62,7 +62,7 @@ pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[core_bus::T
     active_me_loaded=self.membership.cloud_me_loaded,
     me_doc_override=me_override,
   ) {
-    sql::SqlResult::Ok(j) => Some(self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j))))
+    sql::SqlResult::Ok(j) => Some(self.ws_device_access_list(self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j)))))
     sql::SqlResult::Err(_) => None
   }
 }
@@ -124,10 +124,7 @@ pub fn ClientCore::set_cloud_me_error(self : ClientCore, err : Option[protocol::
 
 /// The `workspace` topic.
 fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws = topic.param_str("workspace").unwrap_or(self.workspace)
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -163,10 +160,7 @@ fn ClientCore::scoped_stations_topic(self : ClientCore, id : Int64, topic : prot
   if id != 0L {
     self.overview_cache.stations_runs += 1
   }
-  let ws = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws = topic.param_str("scope").unwrap_or(self.workspace)
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || (ws.length() > 0 && !self.can_read_workspace(ws)) {
     return Some(protocol::CoreEvent::Value(id, base_codec::json_arr([]), None))
   }
@@ -470,10 +464,7 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Value(id, views::project_board_drafts([], ""), None))
   }
-  let ws = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let ws = topic.param_str("scope").unwrap_or("")
   match self.board_drafts_value(ws) {
     Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
@@ -487,7 +478,10 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
 /// `ProfilePartsMemo`, which parses only a station's whose rows or part moved): the same parts, the entry stands as it
 /// is; others, the list made again, each account's item that came out the same kept as it was (`pr_same_items`).
 struct ProfileRowsKept {
-  mut db_gen : (Int64, Int64, Int64, Int64)
+  db : sql::Sql
+  mut overview_gen : Int64
+  mut guard_ : store::DbGuard
+  mut stale : Bool
   mut profiles_rev : (Int64, Int64)
   lang : String
   origin : String
@@ -509,16 +503,20 @@ struct ProfileRowsKept {
   /// only of a station whose part or rows are not the very ones it was made of.
   built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)]
   /// What the list made last (`present::WorkspaceProfilesMemo`), kept of as the next is made.
+  seq : Int64
   memo : present::WorkspaceProfilesMemo
 }
 
-fn ClientCore::profile_rows_db_gen(self : ClientCore) -> (Int64, Int64, Int64, Int64) {
-  (
-    store::station_overview_gen_sync(self.db),
-    self.db.table_generation("station_part_profiles"),
-    self.db.table_generation("profile_row"),
-    self.db.table_generation("workspace"),
-  )
+fn profile_rows_guard(db : sql::Sql) -> (store::DbGuard, Bool) {
+  let g = store::DbGuard::new(["station_part_profiles", "profile_row", "workspace"], require_trusted=false)
+  let ok = !(g.settle(db) is store::DbSettle::Unusable)
+  (g, ok)
+}
+
+fn ClientCore::profile_rows_snap(self : ClientCore) -> (Int64, store::DbGuard, Bool) {
+  let ov = store::station_overview_gen_sync(self.db)
+  let (g, ok) = profile_rows_guard(self.db)
+  (ov, g, ok)
 }
 
 fn pr_write_sig_entry(
@@ -565,26 +563,8 @@ fn ClientCore::profile_rows_sig(self : ClientCore, ws : String, infos : Array[pr
       pr_write_sig_entry(sb, s.address, s.id, s.name, s.online, s.joined, false, can_ch, false, false, false, "")
       continue
     }
-    let row = ws_station_row(by_id, listed, s.id)
-    let unprotected = match safe {
-      Some((named, _)) => !present::ch_has(named, s.id)
-      None => false
-    }
-    let block = if unprotected { self.choose_safe_mode_block(s.address, Some(row)) } else { base_codec::Json::Null }
-    pr_write_sig_entry(
-      sb,
-      s.address,
-      s.id,
-      s.name,
-      s.online,
-      s.joined,
-      true,
-      can_ch,
-      unprotected,
-      unprotected && cj_string(block, "reason") == Some("tooOld"),
-      unprotected && present::cj_true(block, "canProtect"),
-      cj_string(row, "mode").unwrap_or(""),
-    )
+    let (unprotected, too_old, can_protect, mode) = self.profile_station_meta(s, listed, safe, by_id)
+    pr_write_sig_entry(sb, s.address, s.id, s.name, s.online, s.joined, true, can_ch, unprotected, too_old, can_protect, mode)
   }
   sb.to_string()
 }
@@ -611,17 +591,25 @@ fn ClientCore::profile_rows_sig_from_stations(
 }
 
 /// What the list made of every station's part is made of, as one text: what `ProfileRowsKept` is held under.
+fn ClientCore::profile_rows_stamp_of(self : ClientCore, db_id : Int, ov_gen : Int64, g : store::DbGuard, ok : Bool, rev : (Int64, Int64), auth : Int, sig : String) -> String {
+  let g_losses = if ok { g.losses.to_string() } else { "-1" }
+  let g0 = if ok { g.gens[0].to_string() } else { "-1" }
+  let g1 = if ok { g.gens[1].to_string() } else { "-1" }
+  let g2 = if ok { g.gens[2].to_string() } else { "-1" }
+  [
+    "parts", db_id.to_string(), ov_gen.to_string(), g_losses, g0, g1, g2, rev.0.to_string(), rev.1.to_string(),
+    auth.to_string(), self.lang, self.cloud_origin, sig,
+  ].join("\u{1}")
+}
+
 fn ClientCore::profile_rows_stamp(self : ClientCore, ws : String, infos : Array[present::StationInfo]) -> String {
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
   let addrs : Array[String] = []
   for s in infos { addrs.push(s.address) }
-  let g = self.profile_rows_db_gen()
+  let (ov_gen, g, ok) = self.profile_rows_snap()
   let rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, addrs)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
-  [
-    "parts", self.db.id.to_string(), g.0.to_string(), g.1.to_string(), g.2.to_string(), g.3.to_string(), rev.0.to_string(), rev.1.to_string(),
-    auth.to_string(), self.lang, self.cloud_origin, self.profile_rows_sig(ws, infos, scope_ok),
-  ].join("\u{1}")
+  self.profile_rows_stamp_of(self.db.id, ov_gen, g, ok, rev, auth, self.profile_rows_sig(ws, infos, scope_ok))
 }
 
 /// A broad notice can change any station's contribution. Recheck every list, retaining its rows
@@ -630,7 +618,7 @@ fn ClientCore::stale_profile_rows_memos(self : ClientCore) -> Unit {
   self.profiles_resume.forget_all()
   for cache in [self.profile_rows_memo, self.profiles_overview_rows_memo] {
     for ws in cache.keys() {
-      match cache.get(ws) { Some(kept) => kept.db_gen = PR_STALE; None => () }
+      match cache.get(ws) { Some(kept) => { kept.stale = true; kept.guard_.clear() }; None => () }
     }
   }
 }
@@ -655,12 +643,12 @@ fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String, sta
       cache.remove(ws)
     } else {
       match cache.get(ws) {
-        Some(kept) => kept.db_gen = PR_STALE
+        Some(kept) => { kept.stale = true; kept.guard_.clear() }
         None => ()
       }
     }
     match cache.get("") {
-      Some(kept) => kept.db_gen = PR_STALE
+      Some(kept) => { kept.stale = true; kept.guard_.clear() }
       None => ()
     }
   }
@@ -669,9 +657,6 @@ fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String, sta
     self.profile_parts.forget_workspace(ws, stations=stations)
   }
 }
-
-/// The generations of none: an entry so marked is read again before it is said.
-let PR_STALE : (Int64, Int64, Int64, Int64) = (-1L, -1L, -1L, -1L)
 
 /// Whether `a` and `b` are the same parts, value for value.
 fn pr_same_parts(
@@ -770,23 +755,43 @@ fn ClientCore::profile_rows_cached(
 ) -> Result[ProfileRowsKept, String] {
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
   let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
-  let db_gen = self.profile_rows_db_gen()
-  let info_addrs : Array[String] = if ws.length() > 0 && self.overview_readings.db_id == self.db.id && (self.overview_readings.profile_slots.length() > 0 || self.overview_readings.station_profiles_rev.length() > 0) {
+  let db0 = self.db
+  let (overview_gen, pre_guard, snap_ok) = self.profile_rows_snap()
+  let info_addrs : Array[String] = if ws.length() > 0 && self.overview_readings.db_id == db0.id && (self.overview_readings.profile_slots.length() > 0 || self.overview_readings.station_profiles_rev.length() > 0) {
     let xs : Array[String] = []
     for s in infos { xs.push(s.address) }
     xs
   } else {
     []
   }
-  let profiles_rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, info_addrs)
+  let profiles_rev = self.overview_readings.workspace_profiles_rev_of(db0.id, ws, info_addrs)
   // (the authGen it is read under: the workspace's own, the aggregate's where it is of every workspace)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
   // (edits shown are made of every station's overview, nothing of them held: never a part at a time)
   if !edits_empty { self.profiles_yield_now = None }
   let list = pr_list_key(if overview_only { "profilesOverview" } else { "profiles" }, ws)
   let gives_way = self.profiles_yield_now.is_some()
+  let sig_box : Array[String] = []
+  let get_sig = fn() {
+    if sig_box.length() == 0 { sig_box.push(self.profile_rows_sig(ws, infos, scope_ok)) }
+    sig_box[0]
+  }
+  let after_snap = fn() {
+    let (nov, ng, nok) = self.profile_rows_snap()
+    let iok = snap_ok && nok && physical_equal(db0, self.db) && nov == overview_gen &&
+    pre_guard.for_table(0).is_current(self.db) &&
+    pre_guard.for_table(2).is_current(self.db)
+    (nov, ng, nok, iok)
+  }
+  let stamp = fn(fresh : Bool) {
+    if fresh {
+      let (nov, ng, nok, iok) = after_snap()
+      if iok { return self.profile_rows_stamp_of(self.db.id, nov, ng, nok, profiles_rev, auth, get_sig()) }
+    }
+    self.profile_rows_stamp_of(db0.id, overview_gen, pre_guard, snap_ok, profiles_rev, auth, get_sig())
+  }
   let going = match self.profiles_resume.rows.get(list) {
-    Some(p) if edits_empty && p.stamp == self.profile_rows_stamp(ws, infos) => Some(p)
+    Some(p) if edits_empty && p.stamp == stamp(false) => Some(p)
     _ => None
   }
   self.profiles_resume.rows.remove(list)
@@ -796,18 +801,18 @@ fn ClientCore::profile_rows_cached(
     _ => None
   }
   match was {
-    Some(kept) if kept.db_gen == db_gen && kept.profiles_rev == profiles_rev && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
-      if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), true) }
+    Some(kept) if snap_ok && !kept.stale && physical_equal(kept.db, db0) && kept.overview_gen == overview_gen && kept.guard_.is_current(db0) && kept.profiles_rev == profiles_rev && kept.sig == get_sig() => {
+      if gives_way { self.profiles_making(stamp(false), true) }
       return Ok(kept)
     }
     _ => ()
   }
-  if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), going.is_some()) }
+  if gives_way { self.profiles_making(stamp(false), going.is_some()) }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
   let shared = match other.get(ws) {
-    Some(o) if edits_empty && o.db_gen == db_gen && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
+    Some(o) if edits_empty && snap_ok && !o.stale && physical_equal(o.db, db0) && o.overview_gen == overview_gen && o.guard_.is_current(db0) && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == get_sig() => Some(o.parts)
     _ => None
   }
   let parts = match (going, shared) {
@@ -817,16 +822,29 @@ fn ClientCore::profile_rows_cached(
       Ok(ps) => ps
       Err(e) => {
         // (its stations' rows made so far are held by `profile_parts`, written beside them: nothing more of it here)
-        if self.profiles_yielded { self.profiles_gave_way(self.profile_rows_stamp(ws, infos), false) }
+        if self.profiles_yielded { self.profiles_gave_way(stamp(true), false) }
         return Err(e)
       }
     }
   }
+  let same_db = physical_equal(db0, self.db)
   // (the stations' parts as they were: the list as it was)
   match was {
-    Some(kept) if pr_same_parts(kept.parts, parts) && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
-      kept.db_gen = db_gen
-      kept.profiles_rev = profiles_rev
+    Some(kept) if same_db && physical_equal(kept.db, self.db) && pr_same_parts(kept.parts, parts) && kept.sig == get_sig() => {
+      let (next_ov, next_guard, _, inputs_ok) = after_snap()
+      if physical_equal(db0, self.db) {
+        if inputs_ok {
+          kept.overview_gen = next_ov
+          kept.guard_ = next_guard
+          kept.stale = false
+          kept.profiles_rev = profiles_rev
+        } else {
+          kept.stale = true
+          kept.guard_.clear()
+          // An uncached read-only or invalidated entry cannot resume `profiles_said` on the next wake.
+          self.profiles_yield_now = None
+        }
+      }
       return Ok(kept)
     }
     _ => ()
@@ -840,7 +858,7 @@ fn ClientCore::profile_rows_cached(
   let stop = fn() -> Bool {
     if !self.profiles_give_way_after() { return false }
     // (stamped once the parts are read: what reading them wrote is of its own making)
-    let stamp = self.profile_rows_stamp(ws, infos)
+    let stamp = stamp(true)
     pr_partial_room(self.profiles_resume.rows, list)
     self.profiles_resume.rows.set(list, PrPartial::{ stamp, parts, built, memo })
     self.profiles_gave_way(stamp, true)
@@ -862,8 +880,13 @@ fn ClientCore::profile_rows_cached(
   } else {
     present::as_shaped("ListNote", present::cj_at(listed, "wait"), tolerant=true)
   }
+  let (post_ov, post_guard, _, inputs_ok) = after_snap()
+  if !inputs_ok { post_guard.clear() }
   let entry = ProfileRowsKept::{
-    db_gen: self.profile_rows_db_gen(),
+    db: self.db,
+    overview_gen: post_ov,
+    guard_: post_guard,
+    stale: !inputs_ok,
     profiles_rev,
     lang: self.lang,
     origin: self.cloud_origin,
@@ -882,25 +905,25 @@ fn ClientCore::profile_rows_cached(
     named: None,
     usage_meta_sig: None,
     built,
+    seq: { self.profiles_resume.next_seq += 1L; self.profiles_resume.next_seq },
     memo,
   }
-  if edits_empty {
+  if edits_empty && inputs_ok {
     if cache.length() >= 8 && cache.get(ws).is_none() {
       let ks = cache.keys()
       if ks.length() > 0 { cache.remove(ks[0]) }
     }
     cache.set(ws, entry)
   } else {
-    cache.remove(ws)
+    if !edits_empty && physical_equal(db0, self.db) { cache.remove(ws) }
+    // An uncached entry gets a fresh `seq` on the next wake, so `profiles_said` cannot resume it across wakes.
+    if edits_empty { self.profiles_yield_now = None }
   }
   Ok(entry)
 }
 
 fn ClientCore::profiles_scope(self : ClientCore, t : protocol::Topic) -> String {
-  match t.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  t.param_str("scope").unwrap_or(self.workspace)
 }
 
 fn pr_same_strings(a : Array[String], b : Array[String]) -> Bool {
@@ -949,91 +972,30 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   let listed = kept.listed
   // (each window's refill said of now, `windowShown`: a window refilling later says it again each minute;
   // unchanged rows reuse their conformed `ProfileRow` without re-walking `as_shaped` or `present_times`)
-  let items : Array[base_codec::Json] = []
-  // (a window of it where one is asked: `rows` of them after `cursor`, the whole place of the last before)
   let all_items = present::cj_arr(listed, "items")
   let window = match pr_window(topic, all_items) {
     Ok(w) => w
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: why }))
   }
-  let (from, upto) = match window {
-    Some((f, u)) => (f, u)
-    None => (0, all_items.length())
-  }
-  let mut fresh = 0
-  for wi in from..<upto {
-    // (each row shaped is held by the list kept: one gone on with shapes none of them again)
-    if fresh >= PROFILES_SLICE {
-      fresh = 0
-      if self.profiles_give_way_after() {
-        self.profiles_gave_way(self.profile_rows_stamp(ws_scope, infos), true)
-        return None
-      }
-    }
+  let (from, upto) = match window { Some((f, u)) => (f, u); None => (0, all_items.length()) }
+  let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp_of(kept.db.id, kept.overview_gen, kept.guard_, !kept.stale, kept.profiles_rev, kept.auth, kept.sig) } else { "" }
+  let shape = fn(wi : Int, c : present::PresentClock) -> Option[base_codec::Json] {
     let item = all_items[wi]
-    let row_key = present::cj_string(item, "key").unwrap_or("")
-    let profile = present::cj_at(item, "profile")
-    let quota = present::cj_at(profile, "quota")
-    let windows = present::cj_arr(quota, "windows")
-    let reauth_at = match present::cj_num(profile, "reauthAt") {
-      Some(n) if n > 0.0 => Some(n)
-      _ => None
-    }
-    if windows.length() == 0 && reauth_at.is_none() && !present::cj_is_obj(present::cj_at(quota, "last")) {
-      let shaped_row = match kept.shaped_rows.get(row_key) {
-        Some((was_refills, was_row)) if was_refills.length() == 0 => was_row
-        _ => {
-          let r = present::as_shaped("ProfileRow", item, tolerant=true)
-          kept.shaped_rows.set(row_key, ([], r))
-          fresh += 1
-          r
-        }
-      }
-      if !present::cj_none(shaped_row) { items.push(shaped_row) }
-      continue
-    }
-    let shown : Array[base_codec::Json] = []
-    let refill_sig : Array[String] = []
-    for w in windows {
-      let sw = present::kept_window_refills(w, clock)
-      shown.push(sw)
-      refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
-      refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
-    }
-    let said_quota = present::quota_row_last_said(quota, clock, refill_sig)
-    let has_last = !physical_equal(said_quota, quota)
-    let reauth_str = match reauth_at {
-      Some(at) => {
-        let rt = present::reauth_text(at, clock)
-        let rs = present::reauth_short(at, clock)
-        refill_sig.push(rt)
-        refill_sig.push(rs)
-        Some((rt, rs))
-      }
-      None => None
-    }
-    let shaped_row = match kept.shaped_rows.get(row_key) {
-      Some((was_refills, was_row)) if pr_same_strings(was_refills, refill_sig) => was_row
-      _ => {
-        let mut next_profile = profile
-        if windows.length() > 0 || has_last {
-          next_profile = present::cj_with(next_profile, "quota", present::cj_with(said_quota, "windows", base_codec::json_arr(shown)))
-        }
-        match reauth_str {
-          Some((rt, rs)) => next_profile = present::cj_with(present::cj_with(next_profile, "reauthText", base_codec::json_str(rt)), "reauthShort", base_codec::json_str(rs))
-          None => ()
-        }
-        let with_ws = present::cj_with(item, "profile", next_profile)
-        let r = present::as_shaped("ProfileRow", with_ws, tolerant=true)
-        kept.shaped_rows.set(row_key, (refill_sig, r))
-        fresh += 1
-        r
-      }
-    }
-    if !present::cj_none(shaped_row) { items.push(shaped_row) }
+    let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, c, kept.shaped_rows)
+    if present::cj_none(r) { None } else { Some(r) }
   }
-  let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp(ws_scope, infos) } else { "" }
-  let machine_logins = match self.profiles_logins_said("profiles", ws_scope, stamp, stations.length(), fn(i : Int) -> Option[base_codec::Json] { self.profile_station_logins(stations[i]) }) {
+  let items = match window {
+    Some(_) => {
+      let out : Array[base_codec::Json] = []
+      for wi in from..<upto { match shape(wi, clock) { Some(r) => out.push(r); None => () } }
+      out
+    }
+    None => match self.profiles_said("profiles:rows", ws_scope, stamp, kept.seq, clock, all_items.length(), shape, hold=stations.length() > PROFILES_SLICE) {
+      Some(xs) => xs
+      None => return None
+    }
+  }
+  let machine_logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), fn(i, _) { self.profile_station_logins(stations[i]) }, drop=if window.is_none() { "profiles:rows" } else { "" }) {
     Some(xs) => xs
     None => return None
   }
@@ -1319,10 +1281,7 @@ fn ClientCore::overview_said(self : ClientCore, ws_scope : String) -> String {
 
 /// The `profilesOverview` topic.
 fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   // (the accounts as the list makes them of the rows each station's part keeps, `workspaceProfiles`, of the stations
   // the workspace says and whether each is up: none while they are not read; every workspace's, where none is named)
   // (and the stations their members name: made once of the list kept, as long as it stands)
@@ -1385,21 +1344,15 @@ fn listed_stations(items : Array[base_codec::Json]) -> Array[String] {
 /// The `modelCache` topic (`views.ts`' `modelCache`, `present`'s `model_caches`): of the last hours each station of the
 /// scope up said (`cc_profile_pace.pion`, read as it is shown), none where none is held yet.
 fn ClientCore::evaluate_model_cache_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let span = match topic.param("span") {
-    Some(base_codec::Json::Str(s)) if s == "h6" || s == "h24" || s == "d7" => s
-    _ => "h24"
-  }
-  let scope_ws = match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => self.workspace }
+  let span = match topic.param_str("span") { Some("h6") => "h6"; Some("d7") => "d7"; _ => "h24" }
+  let scope_ws = topic.param_str("scope").unwrap_or(self.workspace)
   let rows = self.model_cache_view(scope_ws, span)
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ModelCache(rows)))
 }
 
 /// The `settings` topic.
 fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   match views::project_settings(self.db, if scope_ok { ws_scope } else { "" }, viewer_sub=self.viewer_sub) {
     sql::SqlResult::Ok(j) => {
@@ -1419,10 +1372,7 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
 
 /// The `stationUpdates` topic.
 fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
   match views::project_station_updates(
     self.db,

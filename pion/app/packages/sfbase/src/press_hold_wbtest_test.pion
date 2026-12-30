@@ -181,3 +181,97 @@ test "bounded press waits settle at the answer or deadline and release at most o
     lone_shown.v.set(Option::None)
   }
 }
+
+///|
+test "independent window press_wait ignores main window nav changes and cancels on own page, overlay, or close" {
+  let chat = ChatRef::{ station: "ws1/st1", session: "s-ind", title: "Detached", station_name: "Willow" }
+  for reason in ["main nav ignored", "own lone_shown changed", "own overlay", "own window closed", "main window nav cancels"] {
+    reset()
+    sf::presenters_reset()
+    let t = ui::Tester::tree(fn(root) {
+      sf::presented_nodes(root, loc="src/sfbase/press_hold_wbtest_test.pion@stillfail")
+    }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/press_hold_wbtest_test.pion:ind@stillfail")
+    ui::set_window_tree(fn(_, _) {
+      fn(root) {
+        sf::presented_nodes(root, loc="src/sfbase/press_hold_wbtest_test.pion@stillfail")
+      }
+    })
+    t.set_window_beside_size(1, 700.0, 560.0)
+    app.nav.push(.Chat(chat))
+    let child = if reason == "main window nav cancels" {
+      0
+    } else {
+      let wid = ui::window_open_here("ind-chat")
+      if wid <= 0 { panic("failed to open child window") }
+      t.in_window(wid, fn() { lone_shown.v.set(Some(.Chat(chat))) })
+      wid
+    }
+    t.run_for(ui::move_most_ms)
+    let ready = signals::signal(false)
+    let opened = signals::ref_new(0)
+    let released = signals::ref_new(0)
+    let wait : signals::Ref[Option[PressWait]] = signals::ref_new(Option::None)
+    t.in_window(child, fn() {
+      wait.v = Some(press_wait(fn() { ready.get() }, fn() { opened.v += 1 }, let_go=fn() { released.v += 1 }, holds=false))
+    })
+    let press = collections::opt_unwrap(wait.v)
+    if !press.waiting() { panic("\{reason}: expected waiting before action") }
+    match reason {
+      "main nav ignored" => {
+        app.nav.push(.Settings)
+        t.run_for(ui::move_most_ms)
+        if !press.waiting() || released.v != 0 {
+          panic("\{reason}: main window nav must not cancel independent window press_wait (waiting=\{press.waiting()}, released=\{released.v})")
+        }
+        ready.set(true)
+        t.run_for(ui::move_most_ms)
+        if opened.v != 1 || released.v != 0 || press.waiting() {
+          panic("\{reason}: expected answer to fire once (opened=\{opened.v}, released=\{released.v}, waiting=\{press.waiting()})")
+        }
+      }
+      "own lone_shown changed" => {
+        t.in_window(child, fn() { lone_page_replace(.Archived) })
+        t.run_for(ui::move_most_ms)
+        if press.waiting() || released.v != 1 || opened.v != 0 {
+          panic("\{reason}: changing lone_shown must cancel (waiting=\{press.waiting()}, released=\{released.v}, opened=\{opened.v})")
+        }
+      }
+      "own overlay" => {
+        t.in_window(child, fn() {
+          sf::menu([Some(sf::menu_item_of("Overlay", fn() { }))], from=sf::at_point(20.0, 20.0))
+        })
+        t.run_for(ui::move_most_ms)
+        ready.set(true)
+        t.run_for(ui::move_most_ms)
+        if press.waiting() || released.v != 1 || opened.v != 0 {
+          panic("\{reason}: overlay in same window must cancel (waiting=\{press.waiting()}, released=\{released.v}, opened=\{opened.v})")
+        }
+      }
+      "own window closed" => {
+        t.close_window_beside(child)
+        t.run_for(ui::move_most_ms)
+        ready.set(true)
+        t.run_for(ui::move_most_ms)
+        if press.waiting() || opened.v != 0 {
+          panic("\{reason}: closing child window must cancel (waiting=\{press.waiting()}, opened=\{opened.v})")
+        }
+      }
+      "main window nav cancels" => {
+        app.nav.push(.Settings)
+        t.run_for(ui::move_most_ms)
+        if press.waiting() || released.v != 1 || opened.v != 0 {
+          panic("\{reason}: main window nav must cancel main window wait (waiting=\{press.waiting()}, released=\{released.v}, opened=\{opened.v})")
+        }
+      }
+      _ => ()
+    }
+    if child > 0 && ui::window_tree_of(child) is Some(_) {
+      t.close_window_beside(child)
+      t.run_for(ui::move_most_ms)
+    }
+    ui::set_window_tree(fn(_, _) { fn(_) { () } })
+    t.dispose()
+    reset()
+    sf::presenters_reset()
+  }
+}

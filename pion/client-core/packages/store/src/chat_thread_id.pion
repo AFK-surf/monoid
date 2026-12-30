@@ -73,7 +73,7 @@ let HEAD_FROM : String = " FROM (SELECT 1) AS seed LEFT JOIN thread AS t ON t.st
 pub let SQL_CHAT_OPEN_HEAD_3 : String = HEAD_COLUMNS + HEAD_FROM
 pub let SQL_CHAT_OPEN_HEAD_4 : String = HEAD_COLUMNS + ",(SELECT json FROM workspace_pref WHERE workspace=?3 AND key=?4)" + HEAD_FROM
 
-pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active : Array[OpenChatRead], place_ws~ : String = "", place_key~ : String = "") -> Option[(ThreadRead, Int, Int64)] {
+pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active : Array[OpenChatRead], place_ws~ : String = "", place_key~ : String = "") -> Option[(ThreadRead, Int, DbGuard)] {
   if db.is_closed() || !row_cache_trusted(db) { return None }
   let place = place_ws != "" && place_key != "" && cached_workspace_pref(db, place_ws, place_key).is_none()
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]
@@ -101,5 +101,5 @@ pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active
   if !g.is_current(db) { return None }
   keep_open_chat(db, station, thread, active, g.gens[2], row)
   if place { row_cache_put_workspace_pref_read(db, g.gens[3], place_ws, place_key, pref) }
-  Some((ThreadRead::{ station, thread, gen: g.gens[0], rec }, n, g.gens[1]))
+  Some((ThreadRead::{ station, thread, gen: g.gens[0], rec }, n, g.for_table(1)))
 }

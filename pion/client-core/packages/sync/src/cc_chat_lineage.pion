@@ -72,7 +72,10 @@ fn ClientCore::lineage_find(
     }
   }
   seen_reads.set(self.drawn_named_seq, key, found)
-  found
+  match found {
+    Some(hit) => Some(hit)
+    None => linked_meta_hit(self.linked_meta_named_fallback([(station, session)], Map::new()), key)
+  }
 }
 
 fn shown_opener(source : base_codec::Json, station : String, session : String, found : Option[store::ChatNamed], lang : String) -> base_codec::Json {
@@ -111,10 +114,12 @@ fn ClientCore::chat_list_openers(self : ClientCore, rows : Array[core_bus::Typed
   }
   if positions.length() == 0 { return rows }
   let names = self.chat_find_by_ids(targets, columns_only=true)
+  let lm_fb = self.linked_meta_named_fallback(targets, names)
   for i in positions.keys() {
     match positions.get(i) {
       Some((station, session, opener)) => {
-        let name = names.get(station + "\u{1}" + session)
+        let key = station + "\u{1}" + session
+        let name = match names.get(key) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, key) }
         rows[i] = core_bus::TypedChatItem::{ ..rows[i], opener: Some(shown_opener_typed(opener, station, session, name, lang)) }
       }
       None => ()

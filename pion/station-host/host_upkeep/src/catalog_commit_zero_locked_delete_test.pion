@@ -372,8 +372,8 @@ test "czld case 3: large unconfirmed previous (>256) defers out of lock without 
   }, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
   debug_assert(r_live == Ok(0) && injected[0], "live_publish must retry, drain 260 unlocked, and commit")
   let lcat = match last_cat { Some(c) => c; None => panic("missing last_cat") }
-  debug_assert(opens.load() >= 3 && w_locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && w_unlocked_dels.load() >= 1,
-    "live_publish 260 retry expected opens>=3 locked=0 delete_ms=0: opens=" + opens.load().to_string() + " " + lcat.commit_detail())
+  debug_assert(opens.load() == 2 && w_locked_dels.load() == 0 && lcat.last_stats.delete_ms == 0L && w_unlocked_dels.load() >= 1,
+    "live_publish 260 retry expected opens==2 locked=0 delete_ms=0: opens=" + opens.load().to_string() + " " + lcat.commit_detail())
   for p in side_260 { debug_assert(!wrig.bucket.objects_in(wrig.target.bucket).contains(p), "all 260 deleted unlocked") }
   wrig.close()
   brd_rm_rf(lrig.root)

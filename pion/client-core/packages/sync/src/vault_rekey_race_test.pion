@@ -1,0 +1,2931 @@
+// Deterministic Layer 1 regression tests for concurrent vault rekeys (all protocol PUTs gated by real
+// `vault::vault_ok` / `vault::item_ok` rules via `VrrGate`; synthetic pre-seeded `st.vaults.set` setups are checked
+// with `before_vault` wherever protocol-valid, and exceptional ceiling/pre-removal setups are noted inline):
+// 1. Late losing same-epoch PUT receipt (`locks-as-moved`) does not poison `self.vault.keys` or carry items.
+// 2. Competing same-epoch winner arriving after local rekey immediately zeroes and evicts the stale cached key.
+// 3. Same-epoch non-rekey updates (setLasts, rename, addDevice, addMember) keep the cached key with zero extra prompts.
+// 4. Public `vault.recover` handles SSE before HTTP 200 (including `heal=true` dual wrap change), valid distinct
+//    `device_wrap`s sharing `recovery_wrap` keep the key, and a competing different-key record evicts and zeroes it.
+// 5. Evicted zeroed key never encrypts login renewal, and queued `putItem` invalidated before dispatch sends 0 PUTs.
+// 6. Async `vault_key_k` unlock paused at system prompt cannot overwrite or zero a same-epoch winner's key slot.
+// 7. `removeMember` retries on SSE-before-200 loss, `setMembers` returns `vault_conflict`, auto-rekey requeues on
+//    SSE-before-200 loss and real `VrrGate` 409s (cap 4, independent removal budget, dual-vault isolation, in-window
+//    `vault.lock` abort), and same-key successor keeps key.
+// 8. Remote delete, multi-station `vault-gone` self-removal (incl. pending `allow_history` and `putItem` callbacks),
+//    and `vault_let_go_account` zero all epoch slots and aux maps; `vault.delete` covers confirm race, station loss,
+//    200-before-SSE, same-sig SSE-before-200, diff-sig SSE-before-200, lock-before-200, and account switch;
+//    `VAULT_MAX_SAFE_INT` errors explicitly.
+// 9. Auto-rekey requeues after reconnect bypass scan + seq advance at prompt and after real 409 landing on `vault_take_before`.
+// 10. Unlocked vault saves exact task-local intersection without `vault.lock`ing it and without leaking unrelated removals.
+// 11. Empty `"recovery": ""` is treated as absent by `vault_recovery_wrapped`, `vault_key_matches_vault`, and `vault_same_key_records`.
+// 12. Two-station concurrent same-epoch rekey (`V_E` wins) and consecutive `removeMember` (event-first and reply-first, both stations verified).
+
+import "base_codec"
+import "effect"
+import "form"
+import "sql"
+import "store"
+import "vault_core"
+
+/// Real station rule gate matching `station_vault/src/routes.pion` (`handle_put_vault` / `handle_put_item`).
+struct VrrGate {
+  st : VtStation
+  core : ClientCore
+  tag : String
+  refused : Array[String]
+}
+
+fn vrr_gate(st : VtStation, core : ClientCore, tag : String) -> VrrGate {
+  VrrGate::{ st, core, tag, refused: [] }
+}
+
+fn vrr_parse(b : Bytes) -> base_codec::Json {
+  if b.length() == 0 {
+    return base_codec::json_null()
+  }
+  match base_codec::json_parse(bytes_to_str(b)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+}
+
+fn vrr_refuse(status : Int, code : String, words : String) -> effect::Exit[HttpReply] {
+  vt_reply(status, base_codec::json_obj([("error", base_codec::json_str(words)), ("code", base_codec::json_str(code))]))
+}
+
+fn VrrGate::lock(self : VrrGate) -> vault::LockView {
+  match self.core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("gate lock: " + e.message)
+  }
+}
+
+fn VrrGate::before_vault(self : VrrGate, copy : Bool, body : base_codec::Json) -> Option[effect::Exit[HttpReply]] {
+  let seq = vj_num(body, "seq")
+  let mut against : Option[form::Json] = None
+  match self.st.vaults.get(vj_text(body, "id")) {
+    Some(had) => {
+      let had_seq = vj_num(had, "seq")
+      against = Some(codec_to_form(had))
+      if copy && seq <= had_seq {
+        if seq < had_seq || !vault_supersedes(body, had) {
+          return Some(vt_reply(200, base_codec::json_obj([("vault", had)])))
+        }
+        against = None
+      }
+      if !copy && seq != had_seq + 1L {
+        self.refused.push(self.tag + " 409 vault seq " + seq.to_string() + " over " + had_seq.to_string())
+        return Some(vt_reply(409, base_codec::json_obj([
+          ("error", base_codec::json_str("seq " + (had_seq + 1L).to_string() + " is the one that follows")),
+          ("code", base_codec::json_str("vault_conflict")),
+          ("vault", had),
+        ])))
+      }
+    }
+    None => if !copy && seq != 0L {
+      return Some(vrr_refuse(409, "vault_conflict", "seq 0 is the one that follows"))
+    }
+  }
+  match vault::vault_ok(self.lock(), against, codec_to_form(body), copy, native_vault_crypto()) {
+    Some(why) => {
+      self.refused.push(self.tag + " 400 vault: " + why)
+      Some(vrr_refuse(400, "vault_invalid", why))
+    }
+    None => None
+  }
+}
+
+fn VrrGate::before_item(self : VrrGate, copy : Bool, body : base_codec::Json) -> Option[effect::Exit[HttpReply]] {
+  let v = match self.st.vaults.get(vj_text(body, "vault")) {
+    Some(x) => x
+    None => return Some(vrr_refuse(404, "vault_unknown", "no such vault"))
+  }
+  if vj_true(v, "deleted") {
+    return Some(vrr_refuse(404, "vault_unknown", "deleted"))
+  }
+  let ver = vj_num(body, "version")
+  let mut against : Option[form::Json] = None
+  match self.st.items.get(vj_text(body, "vault") + "/" + vj_text(body, "id")) {
+    Some(had) => {
+      let had_ver = vj_num(had, "version")
+      against = Some(codec_to_form(had))
+      if copy && ver <= had_ver {
+        if ver < had_ver || !views::item_supersedes(codec_to_form(body), codec_to_form(had)) {
+          return Some(vt_reply(200, base_codec::json_obj([("item", had)])))
+        }
+        against = None
+      }
+      if !copy && ver != had_ver + 1L {
+        self.refused.push(self.tag + " 409 item ver " + ver.to_string() + " over " + had_ver.to_string())
+        return Some(vt_reply(409, base_codec::json_obj([
+          ("error", base_codec::json_str("version " + (had_ver + 1L).to_string() + " is the one that follows")),
+          ("code", base_codec::json_str("vault_conflict")),
+          ("item", had),
+        ])))
+      }
+    }
+    None => if !copy && ver != 0L {
+      return Some(vrr_refuse(409, "vault_conflict", "version 0 is the one that follows"))
+    }
+  }
+  match vault::item_ok(self.lock(), codec_to_form(v), against, codec_to_form(body), copy, native_vault_crypto()) {
+    Some(why) => {
+      self.refused.push(self.tag + " 400 item: " + why)
+      Some(vrr_refuse(400, "vault_invalid", why))
+    }
+    None => None
+  }
+}
+
+fn VrrGate::transport(self : VrrGate) -> StationTransport {
+  let under = self.st.transport()
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && (p.starts_with("/vault/vaults") || p.starts_with("/vault/items")) {
+        let copy = vt_query(p, "copy") == Some("1")
+        let body = vrr_parse(b)
+        let said = if p.starts_with("/vault/vaults") { self.before_vault(copy, body) } else { self.before_item(copy, body) }
+        match said {
+          Some(r) => {
+            self.st.seen.push(m + " " + p)
+            self.st.bodies.push(bytes_to_str(b))
+            k(r)
+            return
+          }
+          None => ()
+        }
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+}
+
+fn vrr_attach_gated(core : ClientCore, addr : String, gate : VrrGate) -> Unit {
+  core.attach_station_transport(addr, gate.transport(), workspace=LW_WS)
+  core.note_station_link(addr, ConnectionState::Connected)
+}
+
+fn vrr_sign_vault_over(signer : Bytes, base : base_codec::Json, more : Array[(String, form::Json)]) -> base_codec::Json {
+  let fs : Array[(String, form::Json)] = []
+  for f in vj_fields(Some(base)) {
+    if f.0 != "sig" {
+      fs.push((f.0, codec_to_form(f.1)))
+    }
+  }
+  for m in more {
+    form::json_obj_set(fs, m.0, m.1)
+  }
+  match vault_core::sign_record(signer, vault_core::tag_vault, form::Json::Obj(fs)) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic("sign vault: " + e)
+  }
+}
+
+fn vrr_seal_entries(certs : Array[base_codec::Json], key : Bytes, ws : String, vid : String, epoch : Int64, seed_base : Int) -> Array[form::Json] {
+  let ctx = vault_core::key_context(ws, vid, epoch)
+  let out : Array[form::Json] = []
+  for i in 0..<certs.length() {
+    let w = match vault_core::seal_with(vj_text(certs[i], "box"), key, ctx, lw_seed(seed_base + i)) {
+      Ok(s) => s
+      Err(e) => panic("seal: " + e)
+    }
+    out.push(form::Json::Obj([("cert", codec_to_form(certs[i])), ("wrapped", lw_s(w))]))
+  }
+  out
+}
+
+/// Build a competing signed vault record at the exact same `seq` and `epoch` as `ours`, sealed to `k_e` and
+/// guaranteed to supersede `ours` under canonical tie-breaking.
+fn vrr_competing_vault(ours : base_codec::Json, signer : Bytes, ws : String, k_e : Bytes, certs : Array[base_codec::Json]) -> base_codec::Json {
+  let vid = vj_text(ours, "id")
+  let epoch = vj_num(ours, "epoch")
+  let wrapped = vrr_seal_entries(certs, k_e, ws, vid, epoch, 180)
+  for attempt in 1..<11 {
+    let candidate = vrr_sign_vault_over(signer, ours, [
+      ("at", form::Json::Num((vj_num(ours, "at") + attempt.to_int64()).to_double())),
+      ("name", lw_s("ZZZ-winner-" + attempt.to_string())),
+      ("keys", form::Json::Arr(wrapped)),
+    ])
+    if vault_supersedes(candidate, ours) {
+      return candidate
+    }
+  }
+  panic("could not construct a competing vault that supersedes ours")
+}
+
+/// Build a signed item version encrypted under `key` at `(version, epoch)`.
+fn vrr_signed_item(signer : Bytes, ws : String, vid : String, item_id : String, version : Int64, epoch : Int64, key : Bytes, secret : String) -> base_codec::Json {
+  let plain = "{\"kind\":\"token\",\"name\":\"Token\",\"fields\":{\"value\":\"" + secret + "\"}}"
+  let ct = match vault_core::encrypt_with(key, plain.to_bytes(), vault_core::item_context(ws, vid, item_id, version, epoch), lw_seed(46).slice(0, 12)) {
+    Ok(s) => s
+    Err(e) => panic("encrypt competing item: " + e)
+  }
+  let rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(ws)),
+    ("id", lw_s(item_id)),
+    ("vault", lw_s(vid)),
+    ("version", form::Json::Num(version.to_double())),
+    ("epoch", form::Json::Num(epoch.to_double())),
+    ("at", form::Json::Num(500.0)),
+    ("ct", lw_s(ct)),
+  ])
+  match vault_core::sign_record(signer, vault_core::tag_item, rec) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic("sign competing item: " + e)
+  }
+}
+
+fn vrr_empty_recovering(core : ClientCore, lock : vault::LockView, cert : base_codec::Json, ent : Bytes, rpub : String, rpriv : Bytes, spub : String, sseed : Bytes) -> VaultRecovering {
+  VaultRecovering::{
+    ws: LW_WS,
+    sub: "u-alice",
+    device: core.device_id,
+    lock,
+    here: Some(cert),
+    cert_published: true,
+    start: core.auth.capture(),
+    epoch: core.account_epoch,
+    rpub,
+    rpriv,
+    spub,
+    sseed,
+    entropy: ent,
+    tag: "",
+    ids: [],
+    recovered: 0,
+    others: 0,
+    root: None,
+    waited: None,
+    roots: [],
+    succession: 0,
+    cert: Some(cert),
+    at_base: 0L,
+    unrecoverable: 0,
+    incomplete: 0,
+    root_missing: false,
+    unverified: 0,
+    key_err: None,
+    init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
+  }
+}
+
+test "vault_rekey_race 1: late losing same-epoch PUT receipt does not poison cache or carry items" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vrr-losing-receipt", st, host)
+  vrr_attach_gated(core, vt_addr(), vrr_gate(st, core, "S1"))
+  let item = vj_text(vk_station_item(st, vid), "id")
+  let keys = lw_keys()
+  let k_e = lw_seed(171)
+  let mac_cert = vt_cert(keys, 100)
+  let items_before = st.count("PUT /vault/items")
+  st.hold_request = Some("PUT /vault/vaults")
+  let _ = vt_call(core, 20, "lock.removeDevice", "{" + vt_ws() + ",\"device\":\"" + vs_phone_device() + "\"}")
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  let _ = rt.run_ready()
+  vt_must(st.held.length() == 1, "station processed V_B and held its 200 receipt")
+  let v_b = vs_body(st, "PUT /vault/vaults")
+  let rekey_epoch = vj_num(v_b, "epoch")
+  vt_must(rekey_epoch == 1L, "Layer 1 rekey increments epoch by 1: " + rekey_epoch.to_string())
+  let v_e = vrr_competing_vault(v_b, keys.a1_sign, LW_WS, k_e, [mac_cert])
+  let i_e = vrr_signed_item(keys.a1_sign, LW_WS, vid, item, 1L, rekey_epoch, k_e, "winner-secret-e")
+  st.vaults.set(vid, v_e)
+  st.items.set(vid + "/" + item, i_e)
+  core.station_memory_told(vt_addr(), "vault", v_e)
+  core.station_memory_told(vt_addr(), "vault-item", i_e)
+  let _ = rt.run_ready()
+  vt_must(vj_sig(vk_held_vault(core, vid)) == vj_sig(v_e), "V_E won locally before V_B receipt arrived")
+  st.hold_request = None
+  vr_release(rt, st.held)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, v_b).is_none(), "losing K_B must not be cached for V_B")
+  vt_must(core.vault_kept_key(LW_WS, v_e).is_none(), "losing K_B must not match winning V_E")
+  vt_must(core.vault.keys.get(vault_key_slot(LW_WS, vid, rekey_epoch)).is_none(), "losing epoch slot must stay empty")
+  vt_must(st.count("PUT /vault/items") == items_before, "losing end must not write any item under K_B")
+  let opened = vt_ok(vt_call(core, 21, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
+  vault_core::zero_bytes(k_e)
+  vt_must(base_codec::json_stringify(opened).contains("winner-secret-e"), "vault.open unseals V_E and opens I_E cleanly: " + base_codec::json_stringify(opened))
+}
+
+test "vault_rekey_race 2: competing same-epoch winner arriving after local rekey evicts cached key" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vrr-late-winner", st, host)
+  vrr_attach_gated(core, vt_addr(), vrr_gate(st, core, "S1"))
+  let item = vj_text(vk_station_item(st, vid), "id")
+  let keys = lw_keys()
+  let k_e = lw_seed(172)
+  let mac_cert = vt_cert(keys, 100)
+  let _ = vk_remove_phone(core, cloud, 30)
+  let v_b = vk_station_vault(st, vid)
+  let rekey_epoch = vj_num(v_b, "epoch")
+  let k_b = match core.vault_kept_key(LW_WS, v_b) {
+    Some(k) => k
+    None => panic("expected K_B cached after local rekey")
+  }
+  vt_must(core.vault_owns_key(LW_WS, vid, rekey_epoch, k_b), "local device owns K_B before V_E arrives")
+  let v_e = vrr_competing_vault(v_b, keys.a1_sign, LW_WS, k_e, [mac_cert])
+  let i_e = vrr_signed_item(keys.a1_sign, LW_WS, vid, item, 2L, rekey_epoch, k_e, "late-winner-e")
+  st.vaults.set(vid, v_e)
+  st.items.set(vid + "/" + item, i_e)
+  core.station_memory_told(vt_addr(), "vault", v_e)
+  core.station_memory_told(vt_addr(), "vault-item", i_e)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, v_e).is_none(), "cached K_B must not match V_E")
+  vt_must(!core.vault_owns_key(LW_WS, vid, rekey_epoch, k_b), "K_B ownership must be evicted")
+  vt_must(vault_core_same(k_b, Bytes::new(32)), "evicted K_B buffer must be zeroed")
+  let asked_before = host.asked.length()
+  let opened = vt_ok(vt_call(core, 31, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
+  vault_core::zero_bytes(k_e)
+  vt_must(host.asked.length() == asked_before + 1, "opening I_E unseals K_E once")
+  vt_must(base_codec::json_stringify(opened).contains("late-winner-e"), "vault.open decrypts I_E: " + base_codec::json_stringify(opened))
+}
+
+test "vault_rekey_race 3: same-epoch non-rekey updates preserve cached key with no extra prompt" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-non-rekey", st, host)
+  let gate = vrr_gate(st, core, "S1")
+  vrr_attach_gated(core, vt_addr(), gate)
+  let keys = lw_keys()
+  st.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 200))
+  st.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let args = "{" + vt_ws()
+  let made = vt_ok(vt_call(core, 2, "vault.create", args + ",\"name\":\"Team\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}"))
+  let vid = vj_text(made, "id")
+  let item = vs_item(core, vid, "stable-secret")
+  let _ = vt_ok(vt_call(core, 3, "vault.open", args + ",\"item\":\"" + item + "\"}"))
+  let asked = host.asked.length()
+  let _ = vt_ok(vt_call(core, 4, "vault.setLasts", args + ",\"vault\":\"" + vid + "\",\"lasts\":\"hour\"}"))
+  vt_must(core.vault_kept_key(LW_WS, vk_station_vault(st, vid)).is_some(), "setLasts preserves cached key")
+  let renamed = vrr_sign_vault_over(keys.a1_sign, vk_station_vault(st, vid), [
+    ("seq", form::Json::Num((vj_num(vk_station_vault(st, vid), "seq") + 1L).to_double())),
+    ("name", lw_s("Team Renamed")),
+  ])
+  vt_must(gate.before_vault(false, renamed).is_none(), "rename passes real station rules")
+  st.vaults.set(vid, renamed)
+  core.station_memory_told(vt_addr(), "vault", renamed)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, vk_station_vault(st, vid)).is_some(), "rename preserves cached key")
+  let _ = vt_ok(vt_call(core, 5, "vault.addDevice", args + ",\"vault\":\"" + vid + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  vt_must(core.vault_kept_key(LW_WS, vk_station_vault(st, vid)).is_some(), "addDevice preserves cached key")
+  let _ = vt_ok(vt_call(core, 6, "vault.addMember", args + ",\"vault\":\"" + vid + "\",\"sub\":\"u-bob\"}"))
+  vt_must(core.vault_kept_key(LW_WS, vk_station_vault(st, vid)).is_some(), "addMember preserves cached key")
+  let opened = vt_ok(vt_call(core, 7, "vault.open", args + ",\"item\":\"" + item + "\"}"))
+  vt_must(host.asked.length() == asked, "zero extra box-key prompts after non-rekey updates")
+  vt_must(base_codec::json_stringify(opened).contains("stable-secret"), "item opens cleanly")
+}
+
+test "vault_rekey_race 4: vault.recover SSE before 200, heal dual wrap change, and real same-key rewrap" {
+  // Part A: Public `vault.recover` reinstall with server `"vault"` SSE arriving before HTTP 200.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let sim = SimAccountDb::new(rt)
+  let host = VtHost::new()
+  let initial = vt_core(rt, "vrr-sse-first", st, host, kept=Some(sim), box_ready=false)
+  let args = "{" + vt_ws()
+  let setup = vt_ok(vt_call(initial, 10, "vault.setup", args + "}"))
+  let vid = vj_text(setup, "made")
+  let words = vj_text(setup, "words")
+  let item = vs_item(initial, vid, "sse-before-200")
+  let _ = vt_ok(vt_call(initial, 11, "vault.lock", args + "}"))
+  initial.stop()
+  host.secure.remove(VAULT_BOX_KEY)
+  host.storage.remove(VAULT_BOX_PUB)
+  let core = vt_core(rt, "vrr-sse-first", st, host, kept=Some(sim), box_ready=false)
+  let gate = vrr_gate(st, core, "S1")
+  let under = gate.transport()
+  let delivered_sse = [false]
+  let sse_first = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !delivered_sse[0] {
+        let body = vrr_parse(b)
+        delivered_sse[0] = true
+        (under.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+          core.station_memory_told(vt_addr(), "vault", body)
+          k(reply)
+        })
+        return
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+  core.attach_station_transport(vt_addr(), sse_first, workspace=LW_WS)
+  core.note_station_link(vt_addr(), ConnectionState::Connected)
+  let _ = vt_ok(vt_call(core, 12, "vault.setup", args + "}"))
+  let recovered = vt_ok(vt_call(core, 13, "vault.recover", args + ",\"words\":\"" + words + "\"}"))
+  vt_must(delivered_sse[0] && vj_num(recovered, "recovered") == 1L, "public vault.recover succeeds when SSE arrives before HTTP 200")
+  let after = vk_station_vault(st, vid)
+  let same_key = match core.vault_kept_key(LW_WS, after) {
+    Some(k) => vault_bytes_copy(k)
+    None => panic("key must stay bound across SSE-before-200")
+  }
+  let asked_before = host.asked.length()
+
+  // Part B (Astra R2 P2 #5): Two valid distinct device wraps sharing the exact same recovery wrap pass `VrrGate`.
+  let keys = lw_keys()
+  let mac_cert = match vault_device_entry(after, core.device_id) {
+    Some(entry) => vj_or_null(base_codec::json_get(entry, "cert"))
+    None => panic("missing mac cert in recovered vault")
+  }
+  let old_mac_wrap = vault_device_wrapped(after, core.device_id).unwrap_or("")
+  let other_cert = vs_cert(keys.a2_sign, vs_phone_device(), 63, 200)
+  let peer_keys = vrr_seal_entries([mac_cert, other_cert], same_key, LW_WS, vid, vj_num(after, "epoch"), 211)
+  let peer_rewrap = vrr_sign_vault_over(keys.a1_sign, after, [
+    ("seq", form::Json::Num((vj_num(after, "seq") + 1L).to_double())),
+    ("keys", form::Json::Arr(peer_keys)),
+  ])
+  let new_mac_wrap = vault_device_wrapped(peer_rewrap, core.device_id).unwrap_or("")
+  vt_must(new_mac_wrap.length() > 0 && new_mac_wrap != old_mac_wrap, "peer rewrap produced a distinct valid device_wrap")
+  vt_must(vj_field(peer_rewrap, "recovery") == vj_field(after, "recovery"), "peer rewrap kept the exact same recovery_wrap")
+  vt_must(gate.before_vault(false, peer_rewrap).is_none(), "distinct-wrap same-key rewrap passes real station rules")
+  st.vaults.set(vid, peer_rewrap)
+  core.station_memory_told(vt_addr(), "vault", peer_rewrap)
+  let _ = rt.run_ready()
+  vt_must(vj_sig(vk_held_vault(core, vid)) == vj_sig(peer_rewrap), "peer rewrap signature is held")
+  vt_must(core.vault_kept_key(LW_WS, peer_rewrap).is_some(), "matching recovery_wrap keeps key when device_wrap differs")
+  let opened = vt_ok(vt_call(core, 14, "vault.open", args + ",\"item\":\"" + item + "\"}"))
+  vt_must(host.asked.length() == asked_before && base_codec::json_stringify(opened).contains("sse-before-200"), "no extra prompt on valid same-key rewrap")
+  vault_core::zero_bytes(same_key)
+
+  // Part C: A competing same-seq record with a different key and valid distinct recovery wrap still evicts and zeroes.
+  let held_key = match core.vault_kept_key(LW_WS, peer_rewrap) {
+    Some(k) => k
+    None => panic("missing held_key")
+  }
+  let k_e = lw_seed(175)
+  let rpub_cur = vj_text(peer_rewrap, "recoveryPub")
+  let ctx = vault_core::key_context(LW_WS, vid, vj_num(peer_rewrap, "epoch"))
+  let rival_rec = match vault_core::try_seal_with(rpub_cur, k_e, ctx, lw_seed(215), kem=core.vault_kem()) {
+    Some(s) => s
+    None => panic("seal rival recovery")
+  }
+  let rival_base = vrr_competing_vault(peer_rewrap, keys.a1_sign, LW_WS, k_e, [mac_cert])
+  let rival = vrr_sign_vault_over(keys.a1_sign, rival_base, [("recovery", lw_s(rival_rec))])
+  vt_must(vault_supersedes(rival, peer_rewrap), "rival supersedes peer_rewrap")
+  vt_must(gate.before_vault(true, rival).is_none(), "rival passes real station copy rules")
+  vault_core::zero_bytes(k_e)
+  st.vaults.set(vid, rival)
+  core.station_memory_told(vt_addr(), "vault", rival)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, rival).is_none() && vault_core_same(held_key, Bytes::new(32)), "competing signature still evicts and zeroes key")
+
+  // Part D: Direct `!keyed && rewrap` (`heal=true` dual wrap change) with SSE arriving before HTTP 200.
+  let rt2 = effect::Runtime::new()
+  let st2 = VtStation::new()
+  let host2 = VtHost::new()
+  let core2 = vt_core(rt2, "vrr-recover-heal", st2, host2)
+  let gate2 = vrr_gate(st2, core2, "S1")
+  let under2 = gate2.transport()
+  let heal_sse = [false]
+  let t2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !heal_sse[0] {
+        let body = vrr_parse(b)
+        if vj_num(body, "seq") >= 2L {
+          heal_sse[0] = true
+          (under2.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            core2.station_memory_told(vt_addr(), "vault", body)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under2.request_k)(m, p, h, b, k)
+    },
+    stream_k: under2.stream_k,
+  }
+  core2.attach_station_transport(vt_addr(), t2, workspace=LW_WS)
+  core2.note_station_link(vt_addr(), ConnectionState::Connected)
+  let _ = vt_topic(core2, 1, "vaults", "")
+  let _ = rt2.run_ready()
+  let vid2 = vt_made(core2, st2)
+  let item2 = vs_item(core2, vid2, "rewrap-heal-secret")
+  let v2 = vk_station_vault(st2, vid2)
+  let key2 = match core2.vault_kept_key(LW_WS, v2) {
+    Some(k) => vault_bytes_copy(k)
+    None => panic("expected key2 in memory")
+  }
+  let e2_next = vj_num(v2, "epoch") + 1L
+  let phone_wrap = vrr_seal_entries([vs_cert(keys.a2_sign, vs_phone_device(), 63, 200)], key2, LW_WS, vid2, e2_next, 218)
+  let v2_nokey = vrr_sign_vault_over(keys.a1_sign, v2, [
+    ("seq", form::Json::Num((vj_num(v2, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num(e2_next.to_double())),
+    ("keys", form::Json::Arr(phone_wrap)),
+  ])
+  vt_must(gate2.before_vault(false, v2_nokey).is_none(), "v2_nokey passes real station rules: " + gate2.refused.join("; "))
+  st2.vaults.set(vid2, v2_nokey)
+  core2.station_memory_told(vt_addr(), "vault", v2_nokey)
+  let _ = rt2.run_ready()
+  let entropy = match vault_core::from_words(words) { Ok(b) => b; Err(e) => panic(e) }
+  let (rpub, rpriv) = match vault_core::recovery_pair(entropy) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(entropy) { Ok(p) => p; Err(e) => panic(e) }
+  let lock2 = match core2.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let r_ctx = vrr_empty_recovering(core2, lock2, vt_cert(keys, 100), entropy, rpub, rpriv, spub, sseed)
+  let out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  let done_flag = [false]
+  core2.vault_recover_one(r_ctx, v2_nokey, key2, true, core2.vault_cap(LW_WS, vid2), fn() -> Unit { done_flag[0] = true }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit { out.push(res) })
+  let _ = rt2.run_ready()
+  vault_core::zero_bytes(entropy)
+  vault_core::zero_bytes(rpriv)
+  vault_core::zero_bytes(sseed)
+  vt_must(heal_sse[0] && done_flag[0] && out.length() == 0, "heal=true dual wrap change with SSE-before-200 succeeded without auth_stale")
+  let after_b = vk_station_vault(st2, vid2)
+  vt_must(vj_field(after_b, "recovery").is_some() && vault_device_wrapped(after_b, core2.device_id).is_some(), "heal=true wrote both recovery seal and device wrap")
+  vt_must(core2.vault_kept_key(LW_WS, after_b).is_some(), "held key refreshed after heal=true recovery")
+  let opened_b = vt_ok(vt_call(core2, 20, "vault.open", args + ",\"item\":\"" + item2 + "\"}"))
+  vt_must(base_codec::json_stringify(opened_b).contains("rewrap-heal-secret"), "item opens cleanly after heal=true recovery")
+}
+
+fn vault_device_entry(v : base_codec::Json, device : String) -> Option[base_codec::Json] {
+  for entry in vault_keys(v) {
+    match base_codec::json_get(entry, "cert") {
+      Some(cert) if vj_field(cert, "device") == Some(device) => return Some(entry)
+      _ => ()
+    }
+  }
+  None
+}
+
+test "vault_rekey_race 5: evicted zeroed key cannot encrypt renewal and queued putItem sends 0 PUTs" {
+  // Part A: public `vault.approve` (`mine: true` + `renewal`) paused in `PUT /vault/items` while V_E evicts key.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-renewal-approve", st, host)
+  vrr_attach_gated(core, vt_addr(), vrr_gate(st, core, "S1"))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let put = vt_ok(vt_call(core, 2, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"plain\":{\"kind\":\"browser\",\"name\":\"Site\",\"domains\":[\"example.com\"],\"fields\":{\"cookies\":\"old=b\"}},\"listing\":{\"name\":\"Site\",\"kind\":\"browser\",\"modes\":[\"browser\"],\"hosts\":[\"example.com\"]}}"))
+  let item_id = vj_text(put, "id")
+  let v0 = vk_station_vault(st, vid)
+  let k0 = match core.vault_kept_key(LW_WS, v0) { Some(k) => k; None => panic("missing k0") }
+  let sealed = match vault_core::seal_with(vt_box_pub(), "{\"cookies\":\"new=b2\"}".to_bytes(), vault_core::save_context(LW_WS, "r_zero_pub"), lw_seed(47)) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let renewal = base_codec::json_obj([
+    ("id", base_codec::json_str("r_zero_pub")),
+    ("sealed", base_codec::json_arr([base_codec::json_obj([
+      ("device", base_codec::json_str(core.device_id)),
+      ("box", base_codec::json_str(vt_box_pub())),
+      ("secret", base_codec::json_str(sealed)),
+    ])])),
+  ])
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])
+  let req = vault_merge(b6b3c_request("req_renew_pub", vid, item_id, [("renewal", renewal)]), [
+    ("mode", base_codec::json_str("browser")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("example.com")])),
+    ("mine", base_codec::json_bool(true)),
+    ("timeout", timeout),
+  ])
+  st.requests.push(req)
+  core.station_memory_told(vt_addr(), "vault-request", req)
+  let _ = rt.run_ready()
+  let puts_before = st.count("PUT /vault/items")
+  st.hold_request = Some("PUT /vault/items")
+  let pending_approve = vt_call(core, 3, "vault.approve", "{" + vt_ws() + ",\"request\":\"req_renew_pub\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"mine\":true}")
+  let _ = rt.run_ready()
+  vt_must(pending_approve is base_codec::Json::Null && st.held.length() == 1, "vault.approve paused on mine PUT /vault/items")
+  let keys = lw_keys()
+  let k_e = lw_seed(173)
+  let v_e = vrr_competing_vault(v0, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100)])
+  let i_e = vrr_signed_item(keys.a1_sign, LW_WS, vid, item_id, 2L, 0L, k_e, "old=b")
+  st.vaults.set(vid, v_e)
+  st.items.set(vid + "/" + item_id, i_e)
+  core.station_memory_told(vt_addr(), "vault", v_e)
+  core.station_memory_told(vt_addr(), "vault-item", i_e)
+  st.hold_request = None
+  vr_release(rt, st.held)
+  let _ = rt.run_ready()
+  vt_must(vault_core_same(k0, Bytes::new(32)), "k0 was zeroed on eviction")
+  vt_must(st.count("PUT /vault/items") == puts_before + 1, "no renewal write attempted with zeroed key")
+  let opened = vt_ok(vt_call(core, 4, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item_id + "\"}"))
+  vault_core::zero_bytes(k_e)
+  vt_must(base_codec::json_stringify(opened).contains("old=b"), "item remains decryptable after paused approve")
+
+  // Part B (Astra R2 P1 #5): queued `vault.putItem` invalidated before dispatch is blocked by `may_extra` (0 PUTs).
+  let rt2 = effect::Runtime::new()
+  let st2 = VtStation::new()
+  let host2 = VtHost::new()
+  let core2 = vt_core(rt2, "vrr-queued-put", st2, host2)
+  vrr_attach_gated(core2, vt_addr(), vrr_gate(st2, core2, "S1"))
+  let _ = vt_topic(core2, 1, "vaults", "")
+  let _ = rt2.run_ready()
+  let vid2 = vt_made(core2, st2)
+  let v2 = vk_station_vault(st2, vid2)
+  let puts_before2 = st2.count("PUT /vault/items")
+  // Enqueue `vault.putItem` without pumping `rt2.run_ready()`, then let a same-epoch winner arrive before send runs.
+  let immediate = core2.handle_wire("{\"id\":30,\"call\":\"vault.putItem\",\"params\":{" + vt_ws() + ",\"vault\":\"" + vid2 + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Queued\",\"fields\":{\"value\":\"stale-write\"}}}}")
+  vt_must(immediate.is_none(), "putItem queued asynchronously before dispatch")
+  let k_e2 = lw_seed(174)
+  let v_e2 = vrr_competing_vault(v2, keys.a1_sign, LW_WS, k_e2, [vt_cert(keys, 100)])
+  vault_core::zero_bytes(k_e2)
+  st2.vaults.set(vid2, v_e2)
+  core2.station_memory_told(vt_addr(), "vault", v_e2)
+  let _ = rt2.run_ready()
+  vt_must(vt_code(r3_answer(core2, 30)) == "auth_stale", "queued putItem aborted with auth_stale before sending")
+  vt_must(st2.count("PUT /vault/items") == puts_before2, "may_extra blocked queued PUT so station received 0 PUT /vault/items")
+}
+
+test "vault_rekey_race 6: async vault_key_k unlock cannot overwrite or zero a same-epoch winner" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-unlock-race", st, host)
+  vrr_attach_gated(core, vt_addr(), vrr_gate(st, core, "S1"))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let v_b = vk_station_vault(st, vid)
+  let _ = vt_ok(vt_call(core, 2, "vault.lock", "{" + vt_ws() + ",\"vault\":\"" + vid + "\"}"))
+  host.hold = true
+  let puts_before = st.count("PUT /vault/items")
+  let pending_put = vt_call(core, 3, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Bad\",\"fields\":{\"value\":\"bad-key\"}}}")
+  vt_must(pending_put is base_codec::Json::Null && host.held.length() == 1 && host.asked.length() == 1, "putItem paused at box key prompt")
+  let keys = lw_keys()
+  let k_e = lw_seed(174)
+  let v_e = vrr_competing_vault(v_b, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100)])
+  st.vaults.set(vid, v_e)
+  core.station_memory_told(vt_addr(), "vault", v_e)
+  let _ = rt.run_ready()
+  host.hold = false
+  let cap_e = core.vault_cap(LW_WS, vid)
+  let k_e_copy = vault_bytes_copy(k_e)
+  vt_must(core.vault_keep_key(LW_WS, v_e, k_e_copy, cap_e), "V_E key cached")
+  vr_release(rt, host.held)
+  let _ = rt.run_ready()
+  vt_must(vt_code(r3_answer(core, 3)) == "auth_stale", "late putItem fails auth_stale")
+  vt_must(st.count("PUT /vault/items") == puts_before, "no item written under losing V_B key")
+  vt_must(core.vault_owns_key(LW_WS, vid, vj_num(v_e, "epoch"), k_e_copy), "winner K_E slot was not overwritten")
+  vt_must(!vault_core_same(k_e_copy, Bytes::new(32)), "winner K_E buffer was not zeroed")
+  vault_core::zero_bytes(k_e)
+}
+
+test "vault_rekey_race 7: member rekey loss, auto-rekey 200 and real 409 requeue, and same-key successor" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-member-loss", st, host)
+  let keys = lw_keys()
+  st.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let args = "{" + vt_ws()
+  let made = vt_ok(vt_call(core, 2, "vault.create", args + ",\"name\":\"Team\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}"))
+  let vid = vj_text(made, "id")
+  let gate_a = vrr_gate(st, core, "S1")
+  let under = gate_a.transport()
+
+  // Part A: `removeMember` loses via SSE-before-200 competing vault (original PUT forwarded), retries, and removes Bob.
+  let injected_a = [false]
+  let t_a = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected_a[0] {
+        let body = vrr_parse(b)
+        if !vault_members(body).contains("u-bob") {
+          injected_a[0] = true
+          (under.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(177)
+            let bob_base = vrr_sign_vault_over(keys.a1_sign, body, [("members", form::Json::Arr([lw_s("u-alice"), lw_s("u-bob")]))])
+            let rival_bob = vrr_competing_vault(bob_base, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.b_sign, vs_bob_device(), 61, 200)])
+            vt_must(vault_supersedes(rival_bob, body), "rival_bob supersedes body")
+            vt_must(gate_a.before_vault(true, rival_bob).is_none(), "rival_bob passes real station copy rules: " + gate_a.refused.join("; "))
+            vault_core::zero_bytes(k_e)
+            st.vaults.set(vid, rival_bob)
+            core.station_memory_told(vt_addr(), "vault", rival_bob)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+  core.attach_station_transport(vt_addr(), t_a, workspace=LW_WS)
+  let removed = vt_ok(vt_call(core, 3, "vault.removeMember", args + ",\"vault\":\"" + vid + "\",\"sub\":\"u-bob\"}"))
+  vt_must(injected_a[0] && vj_true(removed, "removed") && !vault_members(vk_station_vault(st, vid)).contains("u-bob"), "removeMember retried on loss and removed Bob")
+
+  // Part B: `setMembers` losing via SSE-before-200 returns `vault_conflict`.
+  let _ = vt_ok(vt_call(core, 4, "vault.addMember", args + ",\"vault\":\"" + vid + "\",\"sub\":\"u-bob\"}"))
+  let injected_b = [false]
+  let t_b = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected_b[0] {
+        let body = vrr_parse(b)
+        if !vault_members(body).contains("u-bob") {
+          injected_b[0] = true
+          (under.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(178)
+            let bob_base = vrr_sign_vault_over(keys.a1_sign, body, [("members", form::Json::Arr([lw_s("u-alice"), lw_s("u-bob")]))])
+            let rival_bob = vrr_competing_vault(bob_base, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.b_sign, vs_bob_device(), 61, 200)])
+            vt_must(vault_supersedes(rival_bob, body), "rival_bob supersedes body")
+            vt_must(gate_a.before_vault(true, rival_bob).is_none(), "rival_bob B passes real station copy rules: " + gate_a.refused.join("; "))
+            vault_core::zero_bytes(k_e)
+            st.vaults.set(vid, rival_bob)
+            core.station_memory_told(vt_addr(), "vault", rival_bob)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+  core.attach_station_transport(vt_addr(), t_b, workspace=LW_WS)
+  let set_res = vt_call(core, 5, "vault.setMembers", args + ",\"vault\":\"" + vid + "\",\"members\":[\"u-alice\"]}")
+  vt_must(injected_b[0] && vt_code(set_res) == "vault_conflict", "setMembers reports vault_conflict on losing receipt: " + base_codec::json_stringify(set_res))
+
+  // Part C: Auto-rekey losing via SSE-before-200 requeues and removes phone; same-key successor (SSE-before-200) keeps key and carries items.
+  let rt2 = effect::Runtime::new()
+  let st2 = VtStation::new()
+  let host2 = VtHost::new()
+  let (core2, cloud2, vid2) = vk_world(rt2, "vrr-auto-loss-200", st2, host2)
+  let item2 = vj_text(vk_station_item(st2, vid2), "id")
+  let pre_lock2 = match core2.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let gate2 = vrr_gate(st2, core2, "S1")
+  let under2 = gate2.transport()
+  let injected_c = [false]
+  let injected_succ = [false]
+  let t_c = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected_c[0] {
+        let body = vrr_parse(b)
+        injected_c[0] = true
+        (under2.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+          let k_e = lw_seed(179)
+          let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+          let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, certs)
+          // `rival` was written before the station saw phone's removal: valid copy under `pre_lock2`.
+          vt_must(vault::vault_ok(pre_lock2, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival C valid under pre-removal lock")
+          vault_core::zero_bytes(k_e)
+          st2.vaults.set(vid2, rival)
+          core2.station_memory_told(vt_addr(), "vault", rival)
+          k(reply)
+        })
+        return
+      }
+      if m == "PUT" && p == "/vault/vaults" && injected_c[0] && !injected_succ[0] {
+        let body = vrr_parse(b)
+        injected_succ[0] = true
+        (under2.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+          let succ = vrr_sign_vault_over(keys.a1_sign, body, [
+            ("seq", form::Json::Num((vj_num(body, "seq") + 1L).to_double())),
+            ("lasts", lw_s("hour")),
+          ])
+          vt_must(gate2.before_vault(false, succ).is_none(), "successor passes real station rules: " + gate2.refused.join("; "))
+          st2.vaults.set(vid2, succ)
+          core2.station_memory_told(vt_addr(), "vault", succ)
+          k(reply)
+        })
+        return
+      }
+      (under2.request_k)(m, p, h, b, k)
+    },
+    stream_k: under2.stream_k,
+  }
+  core2.attach_station_transport(vt_addr(), t_c, workspace=LW_WS)
+  let _ = vk_remove_phone(core2, cloud2, 40)
+  let _ = rt2.run_ready()
+  let final_v = vk_station_vault(st2, vid2)
+  vt_must(injected_c[0] && injected_succ[0] && !vk_devices(final_v).contains(vs_phone_device()) && vj_text(final_v, "lasts") == "hour", "auto-rekey requeued after 200 loss and kept same-key successor")
+  vt_must(core2.vault_kept_key(LW_WS, final_v).is_some(), "same-key successor kept new key cached")
+  let opened2 = vt_ok(vt_call(core2, 41, "vault.open", args + ",\"item\":\"" + item2 + "\"}"))
+  vt_must(base_codec::json_stringify(opened2).contains("sk-live-6c") && vj_num(vk_station_item(st2, vid2), "epoch") == vj_num(final_v, "epoch"), "item opens and carried under successor")
+
+  // Part D (Astra R2 P1 #6 / R5 P2-3, P2-4, P3-7): Real `VrrGate` consecutive HTTP 409s hit retry cap 4 (5 PUTs, 5 prompts);
+  // then an independent `lock.removeDevice(bob)` gets its own retry budget (eats 1 real 409, then removes both devices).
+  let rt3 = effect::Runtime::new()
+  let st3 = VtStation::new()
+  let host3 = VtHost::new()
+  let core3 = vt_core(rt3, "vrr-auto-loss-409", st3, host3)
+  let cloud3 = LwCloud::new(rt3)
+  cloud3.wire(core3)
+  st3.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  st3.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core3, 1, "vaults", "")
+  let _ = rt3.run_ready()
+  let made3 = vt_ok(vt_call(core3, 41, "vault.create", args + ",\"name\":\"Cap\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}"))
+  let vid3 = vj_text(made3, "id")
+  let _ = vt_ok(vt_call(core3, 42, "vault.addDevice", args + ",\"vault\":\"" + vid3 + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core3, 43, "vault.addMember", args + ",\"vault\":\"" + vid3 + "\",\"sub\":\"u-bob\"}"))
+  let pre_lock3 = match core3.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core3, 44, "vault.lock", args + ",\"vault\":\"" + vid3 + "\"}"))
+  let gate3 = vrr_gate(st3, core3, "S1")
+  let under3 = gate3.transport()
+  let puts_409 = [0]
+  let bob_409_left = [0]
+  let force_409 = [true]
+  let t_409 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && (force_409[0] || bob_409_left[0] > 0) {
+        if !force_409[0] {
+          bob_409_left[0] = bob_409_left[0] - 1
+        }
+        let cur = vk_station_vault(st3, vid3)
+        let k_e = lw_seed(181 + puts_409[0])
+        let next_ep = vj_num(cur, "epoch") + 1L
+        let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300), vs_cert(keys.b_sign, vs_bob_device(), 61, 200)]
+        let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+          ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+          ("epoch", form::Json::Num(next_ep.to_double())),
+          ("keys", form::Json::Arr(vrr_seal_entries(certs, k_e, LW_WS, vid3, next_ep, 220 + puts_409[0]))),
+        ])
+        vault_core::zero_bytes(k_e)
+        vt_must(vault::vault_ok(pre_lock3, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved 409 vault valid under pre-removal lock")
+        st3.vaults.set(vid3, moved)
+        puts_409[0] = puts_409[0] + 1
+      }
+      (under3.request_k)(m, p, h, b, k)
+    },
+    stream_k: under3.stream_k,
+  }
+  core3.attach_station_transport(vt_addr(), t_409, workspace=LW_WS)
+  let asked_before3 = host3.asked.length()
+  let _ = vk_remove_phone(core3, cloud3, 45)
+  for _ in 0..<8 {
+    rt3.advance(5000)
+    let _ = rt3.run_ready()
+  }
+  vt_must(puts_409[0] == 5, "real 409 loop sent 1 initial + 4 retries = 5 PUTs: " + puts_409[0].to_string())
+  vt_must(host3.asked.length() == asked_before3 + 5, "real 409 loop prompted 5 times: " + (host3.asked.length() - asked_before3).to_string())
+  vt_must(vk_devices(vk_station_vault(st3, vid3)).contains(vs_phone_device()), "phone still wrapped when retries capped")
+  // Independent new removal eats 1 real HTTP 409 on its first PUT, then retries cleanly and removes both devices.
+  force_409[0] = false
+  bob_409_left[0] = 1
+  let _ = vt_call(core3, 46, "lock.removeDevice", "{" + vt_ws() + ",\"device\":\"" + vs_bob_device() + "\"}")
+  let _ = rt3.run_ready()
+  cloud3.reply(200, base_codec::json_obj([]))
+  rt3.advance(LOCK_ASKED_MS)
+  let _ = rt3.run_ready()
+  rt3.advance(5000)
+  let _ = rt3.run_ready()
+  let after_bob = vk_station_vault(st3, vid3)
+  vt_must(puts_409[0] == 6 && bob_409_left[0] == 0, "independent removal survived 1 real 409 using its own retry budget: " + puts_409[0].to_string())
+  vt_must(!vk_devices(after_bob).contains(vs_phone_device()) && !vk_devices(after_bob).contains(vs_bob_device()), "both phone and bob removed after independent removal retry: " + vk_devices(after_bob).join(","))
+
+  // Part E (R5 Astra P2-3): Dual-vault cap isolation — vault A capping at 5 PUTs never blocks or wakes vault B's retry.
+  let rt_iso = effect::Runtime::new()
+  let st_iso = VtStation::new()
+  let host_iso = VtHost::new()
+  let core_iso = vt_core(rt_iso, "vrr-dual-cap-iso", st_iso, host_iso)
+  let cloud_iso = LwCloud::new(rt_iso)
+  cloud_iso.wire(core_iso)
+  st_iso.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core_iso, 1, "vaults", "")
+  let _ = rt_iso.run_ready()
+  let vid_a = vj_text(vt_ok(vt_call(core_iso, 47, "vault.create", args + ",\"name\":\"IsoA\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let vid_b = vj_text(vt_ok(vt_call(core_iso, 48, "vault.create", args + ",\"name\":\"IsoB\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_iso, 49, "vault.addDevice", args + ",\"vault\":\"" + vid_a + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_iso, 50, "vault.addDevice", args + ",\"vault\":\"" + vid_b + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let pre_lock_iso = match core_iso.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_iso, 51, "vault.lock", args + "}"))
+  let gate_iso = vrr_gate(st_iso, core_iso, "S1")
+  let under_iso = gate_iso.transport()
+  let puts_a = [0]
+  let b_held_once = [false]
+  let held_b : Array[() -> Unit] = []
+  let t_iso = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        let id = vj_text(body, "id")
+        if id == vid_a {
+          let cur = vk_station_vault(st_iso, vid_a)
+          let k_e = lw_seed(190 + puts_a[0])
+          let next_ep = vj_num(cur, "epoch") + 1L
+          let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+          let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+            ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+            ("epoch", form::Json::Num(next_ep.to_double())),
+            ("keys", form::Json::Arr(vrr_seal_entries(certs, k_e, LW_WS, vid_a, next_ep, 230 + puts_a[0]))),
+          ])
+          vault_core::zero_bytes(k_e)
+          vt_must(vault::vault_ok(pre_lock_iso, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved A valid under pre-removal lock")
+          st_iso.vaults.set(vid_a, moved)
+          puts_a[0] = puts_a[0] + 1
+          (under_iso.request_k)(m, p, h, b, k)
+          return
+        }
+        if id == vid_b && !b_held_once[0] {
+          b_held_once[0] = true
+          held_b.push(fn() -> Unit {
+            let cur = vk_station_vault(st_iso, vid_b)
+            let k_e = lw_seed(199)
+            let next_ep = vj_num(cur, "epoch") + 1L
+            let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+            let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+              ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+              ("epoch", form::Json::Num(next_ep.to_double())),
+              ("keys", form::Json::Arr(vrr_seal_entries(certs, k_e, LW_WS, vid_b, next_ep, 239))),
+            ])
+            vault_core::zero_bytes(k_e)
+            vt_must(vault::vault_ok(pre_lock_iso, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved B valid under pre-removal lock")
+            st_iso.vaults.set(vid_b, moved)
+            (under_iso.request_k)(m, p, h, b, k)
+          })
+          return
+        }
+      }
+      (under_iso.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_iso.stream_k,
+  }
+  core_iso.attach_station_transport(vt_addr(), t_iso, workspace=LW_WS)
+  let _ = vk_remove_phone(core_iso, cloud_iso, 52)
+  for _ in 0..<8 {
+    rt_iso.advance(5000)
+    let _ = rt_iso.run_ready()
+  }
+  vt_must(puts_a[0] == 5 && held_b.length() == 1, "vault A capped at 5 PUTs while vault B's first PUT stayed held: " + puts_a[0].to_string())
+  (held_b[0])()
+  for _ in 0..<4 {
+    rt_iso.advance(5000)
+    let _ = rt_iso.run_ready()
+  }
+  vt_must(!vk_devices(vk_station_vault(st_iso, vid_b)).contains(vs_phone_device()), "vault B retried and removed phone after vault A capped")
+  vt_must(puts_a[0] == 5 && vk_devices(vk_station_vault(st_iso, vid_a)).contains(vs_phone_device()), "vault A stayed strictly capped at 5 PUTs")
+
+  // Part F (R5 Astra P2-4): Calling `vault.lock` in the window before retry runs yields 0 new prompts and 0 new PUTs.
+  let rt_l = effect::Runtime::new()
+  let st_l = VtStation::new()
+  let host_l = VtHost::new()
+  let (core_l, cloud_l, vid_l) = vk_world(rt_l, "vrr-lock-window", st_l, host_l)
+  let pre_lock_l = match core_l.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_l, 53, "vault.lock", args + ",\"vault\":\"" + vid_l + "\"}"))
+  let gate_l = vrr_gate(st_l, core_l, "S1")
+  let under_l = gate_l.transport()
+  let puts_l = [0]
+  let locked_l = [false]
+  let t_l = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        puts_l[0] = puts_l[0] + 1
+        if puts_l[0] == 1 {
+          let cur = vk_station_vault(st_l, vid_l)
+          let k_e = lw_seed(245)
+          let next_ep = vj_num(cur, "epoch") + 1L
+          let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+          let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+            ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+            ("epoch", form::Json::Num(next_ep.to_double())),
+            ("keys", form::Json::Arr(vrr_seal_entries(certs, k_e, LW_WS, vid_l, next_ep, 246))),
+          ])
+          vault_core::zero_bytes(k_e)
+          vt_must(vault::vault_ok(pre_lock_l, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved L valid under pre-removal lock")
+          st_l.vaults.set(vid_l, moved)
+          (under_l.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            k(reply)
+            if !locked_l[0] {
+              locked_l[0] = true
+              let _ = core_l.handle_wire("{\"id\":55,\"call\":\"vault.lock\",\"params\":{" + vt_ws() + "}}")
+            }
+          })
+          return
+        }
+      }
+      (under_l.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_l.stream_k,
+  }
+  core_l.attach_station_transport(vt_addr(), t_l, workspace=LW_WS)
+  let _ = vk_remove_phone(core_l, cloud_l, 54)
+  let asked_at_lock = host_l.asked.length()
+  let puts_at_lock = puts_l[0]
+  rt_l.advance(5000)
+  let _ = rt_l.run_ready()
+  vt_must(locked_l[0] && puts_at_lock == 1, "window lock fired right after first 409 queued retry")
+  vt_must(host_l.asked.length() == asked_at_lock && puts_l[0] == puts_at_lock, "vault.lock in retry window yielded 0 new prompts and 0 new PUTs")
+
+  // Part F(i) (Astra R5 P2-2): SSE-before-200 loss queues retry; locking immediately after callback yields 0 prompts and 0 PUTs.
+  let rt_s = effect::Runtime::new()
+  let st_s = VtStation::new()
+  let host_s = VtHost::new()
+  let (core_s, cloud_s, vid_s) = vk_world(rt_s, "vrr-lock-window-sse", st_s, host_s)
+  let pre_lock_s = match core_s.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_s, 56, "vault.lock", args + ",\"vault\":\"" + vid_s + "\"}"))
+  let gate_s = vrr_gate(st_s, core_s, "S1")
+  let under_s = gate_s.transport()
+  let puts_s = [0]
+  let snap_s = [0, 0]
+  let locked_s = [false]
+  let t_s = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        puts_s[0] = puts_s[0] + 1
+        if puts_s[0] == 1 {
+          let body = vrr_parse(b)
+          (under_s.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(247)
+            let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)])
+            vt_must(vault::vault_ok(pre_lock_s, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival S valid under pre-removal lock")
+            vault_core::zero_bytes(k_e)
+            st_s.vaults.set(vid_s, rival)
+            core_s.station_memory_told(vt_addr(), "vault", rival)
+            k(reply)
+            if !locked_s[0] {
+              locked_s[0] = true
+              let _ = core_s.handle_wire("{\"id\":58,\"call\":\"vault.lock\",\"params\":{" + vt_ws() + "}}")
+              snap_s[0] = host_s.asked.length()
+              snap_s[1] = puts_s[0]
+            }
+          })
+          return
+        }
+      }
+      (under_s.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_s.stream_k,
+  }
+  core_s.attach_station_transport(vt_addr(), t_s, workspace=LW_WS)
+  let _ = vk_remove_phone(core_s, cloud_s, 57)
+  rt_s.advance(5000)
+  let _ = rt_s.run_ready()
+  vt_must(locked_s[0] && snap_s[1] == 1, "window lock fired right after SSE-before-200 queued retry")
+  vt_must(host_s.asked.length() == snap_s[0] && puts_s[0] == snap_s[1], "vault.lock after SSE-before-200 loss yielded 0 new prompts and 0 new PUTs")
+
+  // Part F(ii) (Astra R5 P2-1): Locking while `VAULT_BOX_PUB` `storage_get` is held inside `vault_rekey_retry_run`
+  // prevents calling `secure_get` (0 new prompts).
+  let rt_g = effect::Runtime::new()
+  let st_g = VtStation::new()
+  let host_g = VtHost::new()
+  let (core_g, cloud_g, vid_g) = vk_world(rt_g, "vrr-box-get-lock", st_g, host_g)
+  let pre_lock_g = match core_g.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_g, 59, "vault.lock", args + ",\"vault\":\"" + vid_g + "\"}"))
+  let gate_g = vrr_gate(st_g, core_g, "S1")
+  let under_g = gate_g.transport()
+  let puts_g = [0]
+  let t_g = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        puts_g[0] = puts_g[0] + 1
+        if puts_g[0] == 1 {
+          let body = vrr_parse(b)
+          (under_g.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(248)
+            let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)])
+            vt_must(vault::vault_ok(pre_lock_g, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival G valid under pre-removal lock")
+            vault_core::zero_bytes(k_e)
+            st_g.vaults.set(vid_g, rival)
+            core_g.station_memory_told(vt_addr(), "vault", rival)
+            host_g.hold_get = true
+            host_g.hold_only = Some(VAULT_BOX_PUB)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under_g.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_g.stream_k,
+  }
+  core_g.attach_station_transport(vt_addr(), t_g, workspace=LW_WS)
+  let _ = vk_remove_phone(core_g, cloud_g, 60)
+  rt_g.advance(5000)
+  let _ = rt_g.run_ready()
+  vt_must(host_g.hold_get && host_g.held.length() == 1, "retry paused at VAULT_BOX_PUB storage_get: " + host_g.held.length().to_string())
+  let asked_g = host_g.asked.length()
+  let _ = vt_ok(vt_call(core_g, 61, "vault.lock", args + "}"))
+  host_g.hold_get = false
+  host_g.hold_only = None
+  vr_release(rt_g, host_g.held)
+  let _ = rt_g.run_ready()
+  vt_must(host_g.asked.length() == asked_g, "still_ok stopped secure_get after vault.lock during storage_get")
+
+  // Part F(iii) (Astra R6 P2-1): First-round `vault_rekey_gone` holding `VAULT_BOX_PUB` `storage_get` during `vault.lock`
+  // yields 0 `secure_get` prompts when released.
+  let rt_g0 = effect::Runtime::new()
+  let st_g0 = VtStation::new()
+  let host_g0 = VtHost::new()
+  let (core_g0, cloud_g0, vid_g0) = vk_world(rt_g0, "vrr-first-box-get-lock", st_g0, host_g0)
+  let _ = vt_ok(vt_call(core_g0, 67, "vault.lock", args + ",\"vault\":\"" + vid_g0 + "\"}"))
+  host_g0.hold_get = true
+  host_g0.hold_only = Some(VAULT_BOX_PUB)
+  let asked_g0 = host_g0.asked.length()
+  let _ = vk_remove_phone(core_g0, cloud_g0, 68)
+  vt_must(host_g0.held.length() == 1 && host_g0.asked.length() == asked_g0, "first-round rekey paused at VAULT_BOX_PUB storage_get")
+  let _ = vt_ok(vt_call(core_g0, 69, "vault.lock", args + "}"))
+  host_g0.hold_get = false
+  host_g0.hold_only = None
+  vr_release(rt_g0, host_g0.held)
+  let _ = rt_g0.run_ready()
+  vt_must(host_g0.asked.length() == asked_g0, "first-round still_ok stopped secure_get after vault.lock")
+
+  // Part F(iv) (Astra R7 P1-2): When the only prompted vault Y is deleted while first-round `VAULT_BOX_PUB` `storage_get`
+  // is held, releasing yields 0 `secure_get` prompts and still finishes rekeying unlocked sibling vault X.
+  let rt_iv = effect::Runtime::new()
+  let st_iv = VtStation::new()
+  let host_iv = VtHost::new()
+  let core_iv = vt_core(rt_iv, "vrr-first-box-get-del-y", st_iv, host_iv)
+  let cloud_iv = LwCloud::new(rt_iv)
+  cloud_iv.wire(core_iv)
+  st_iv.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core_iv, 1, "vaults", "")
+  let _ = rt_iv.run_ready()
+  let vid_x_iv = vj_text(vt_ok(vt_call(core_iv, 160, "vault.create", args + ",\"name\":\"SibX\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let vid_y_iv = vj_text(vt_ok(vt_call(core_iv, 161, "vault.create", args + ",\"name\":\"DelY\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_iv, 162, "vault.addDevice", args + ",\"vault\":\"" + vid_x_iv + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_iv, 163, "vault.addDevice", args + ",\"vault\":\"" + vid_y_iv + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let vx_iv = vk_station_vault(st_iv, vid_x_iv)
+  let vy_iv = vk_station_vault(st_iv, vid_y_iv)
+  let kx_iv = match core_iv.vault_kept_key(LW_WS, vx_iv) { Some(k) => vault_bytes_copy(k); None => panic("missing kx_iv") }
+  let pre_lock_iv = match core_iv.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_iv, 164, "vault.lock", args + "}"))
+  let g_iv = lw_genesis(keys, LW_WS)
+  let rm_iv = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_iv)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_iv.apply_lock_chain([g_iv, rm_iv], lw_hash(g_iv), workspace=LW_WS)
+  let _ = rt_iv.run_ready()
+  vt_must(core_iv.vault_keep_key(LW_WS, vx_iv, kx_iv, core_iv.vault_cap(LW_WS, vid_x_iv)), "re-bound SibX key alone")
+  vt_must(core_iv.vault_kept_key(LW_WS, vx_iv).is_some() && core_iv.vault_kept_key(LW_WS, vy_iv).is_none(), "SibX unlocked while DelY locked")
+  let gate_iv = vrr_gate(st_iv, core_iv, "S1")
+  vrr_attach_gated(core_iv, vt_addr(), gate_iv)
+  host_iv.hold_get = true
+  host_iv.hold_only = Some(VAULT_BOX_PUB)
+  let asked_iv = host_iv.asked.length()
+  core_iv.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_iv.vault_rekey_gone(LW_WS)
+  vt_must(host_iv.held.length() == 1 && host_iv.asked.length() == asked_iv, "mixed scan paused at VAULT_BOX_PUB storage_get")
+  let del_y_iv = vrr_sign_vault_over(keys.a1_sign, vy_iv, [
+    ("seq", form::Json::Num((vj_num(vy_iv, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num((vj_num(vy_iv, "epoch") + 1L).to_double())),
+    ("keys", form::Json::Arr([])),
+    ("deleted", form::Json::Bool(true)),
+  ])
+  vt_must(vault::vault_ok(pre_lock_iv, Some(codec_to_form(vy_iv)), codec_to_form(del_y_iv), false, native_vault_crypto()).is_none(), "del_y_iv valid")
+  st_iv.vaults.set(vid_y_iv, del_y_iv)
+  core_iv.station_memory_told(vt_addr(), "vault", del_y_iv)
+  host_iv.hold_get = false
+  host_iv.hold_only = None
+  vr_release(rt_iv, host_iv.held)
+  let _ = rt_iv.run_ready()
+  let vx_iv_after = vk_station_vault(st_iv, vid_x_iv)
+  vt_must(host_iv.asked.length() == asked_iv, "0 secure_get prompts after DelY deleted while paused")
+  vt_must(core_iv.vault_deleted_here(LW_WS, vid_y_iv), "DelY deleted")
+  vt_must(gate_iv.refused.length() == 0, "7F(iv) gate refused nothing: " + gate_iv.refused.join(";"))
+  vt_must(!core_iv.vault_deleted_here(LW_WS, vid_x_iv) && vj_num(vx_iv_after, "epoch") == vj_num(vx_iv, "epoch") + 1L, "SibX not deleted and epoch advanced")
+  vt_must(!vk_devices(vx_iv_after).contains(vs_phone_device()), "unlocked SibX finished rekeying and removed phone")
+
+  // Part F(v) (Astra R8 P2-4): Refusing prompt for locked RefY still lets unlocked sibling SibX finish rekeying.
+  let rt_fv = effect::Runtime::new()
+  let st_fv = VtStation::new()
+  let host_fv = VtHost::new()
+  let core_fv = vt_core(rt_fv, "vrr-refuse-y-runs-x", st_fv, host_fv)
+  let cloud_fv = LwCloud::new(rt_fv)
+  cloud_fv.wire(core_fv)
+  st_fv.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core_fv, 1, "vaults", "")
+  let _ = rt_fv.run_ready()
+  let vid_x_fv = vj_text(vt_ok(vt_call(core_fv, 170, "vault.create", args + ",\"name\":\"SibXv\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let vid_y_fv = vj_text(vt_ok(vt_call(core_fv, 171, "vault.create", args + ",\"name\":\"RefYv\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_fv, 172, "vault.addDevice", args + ",\"vault\":\"" + vid_x_fv + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_fv, 173, "vault.addDevice", args + ",\"vault\":\"" + vid_y_fv + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let vx_fv = vk_station_vault(st_fv, vid_x_fv)
+  let vy_fv = vk_station_vault(st_fv, vid_y_fv)
+  let kx_fv = match core_fv.vault_kept_key(LW_WS, vx_fv) { Some(k) => vault_bytes_copy(k); None => panic("missing kx_fv") }
+  let _ = vt_ok(vt_call(core_fv, 174, "vault.lock", args + "}"))
+  let g_fv = lw_genesis(keys, LW_WS)
+  let rm_fv = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_fv)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_fv.apply_lock_chain([g_fv, rm_fv], lw_hash(g_fv), workspace=LW_WS)
+  let _ = rt_fv.run_ready()
+  vt_must(core_fv.vault_keep_key(LW_WS, vx_fv, kx_fv, core_fv.vault_cap(LW_WS, vid_x_fv)), "re-bound SibXv key alone")
+  vt_must(core_fv.vault_kept_key(LW_WS, vx_fv).is_some() && core_fv.vault_kept_key(LW_WS, vy_fv).is_none(), "SibXv unlocked while RefYv locked")
+  let gate_fv = vrr_gate(st_fv, core_fv, "S1")
+  vrr_attach_gated(core_fv, vt_addr(), gate_fv)
+  let asked_fv = host_fv.asked.length()
+  host_fv.refuse = Some("user_cancelled")
+  core_fv.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_fv.vault_rekey_gone(LW_WS)
+  let _ = rt_fv.run_ready()
+  vt_must(host_fv.asked.length() == asked_fv + 1, "RefYv prompted once and refused")
+  vt_must(gate_fv.refused.length() == 0, "7F(v) gate refused nothing: " + gate_fv.refused.join(";"))
+  vt_must(!vk_devices(vk_station_vault(st_fv, vid_x_fv)).contains(vs_phone_device()), "unlocked SibXv still rekeyed when RefYv refused")
+  vt_must(vk_devices(vk_station_vault(st_fv, vid_y_fv)).contains(vs_phone_device()), "refused RefYv kept phone")
+  host_fv.refuse = None
+  core_fv.vault_rekey_gone(LW_WS)
+  let _ = rt_fv.run_ready()
+  vt_must(host_fv.asked.length() == asked_fv + 1, "RefYv not re-prompted after refusal")
+
+  // Part F(v-b) (Astra R9 P1): A late refusal on Y after `vault.lock` must not run an old SibX entry in `ids` against
+  // a newer `VaultRemovalKey` placed for SibX; the new removal key stays alive and completes SibX's rekey.
+  let rt_fvb = effect::Runtime::new()
+  let st_fvb = VtStation::new()
+  let host_fvb = VtHost::new()
+  let core_fvb = vt_core(rt_fvb, "vrr-late-refuse-keeps-rk", st_fvb, host_fvb)
+  let cloud_fvb = LwCloud::new(rt_fvb)
+  cloud_fvb.wire(core_fvb)
+  st_fvb.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core_fvb, 1, "vaults", "")
+  let _ = rt_fvb.run_ready()
+  let vid_x_fvb = vj_text(vt_ok(vt_call(core_fvb, 186, "vault.create", args + ",\"name\":\"SibXvb\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let vid_y_fvb = vj_text(vt_ok(vt_call(core_fvb, 187, "vault.create", args + ",\"name\":\"RefYvb\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_fvb, 188, "vault.addDevice", args + ",\"vault\":\"" + vid_x_fvb + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_fvb, 189, "vault.addDevice", args + ",\"vault\":\"" + vid_y_fvb + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let vx_fvb = vk_station_vault(st_fvb, vid_x_fvb)
+  let kx_fvb = match core_fvb.vault_kept_key(LW_WS, vx_fvb) { Some(k) => vault_bytes_copy(k); None => panic("missing kx_fvb") }
+  let kx_fvb_rk = vault_bytes_copy(kx_fvb)
+  let pre_lock_fvb = match core_fvb.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_fvb, 190, "vault.lock", args + "}"))
+  let g_fvb = lw_genesis(keys, LW_WS)
+  let rm_fvb = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_fvb)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_fvb.apply_lock_chain([g_fvb, rm_fvb], lw_hash(g_fvb), workspace=LW_WS)
+  let _ = rt_fvb.run_ready()
+  vt_must(core_fvb.vault_keep_key(LW_WS, vx_fvb, kx_fvb, core_fvb.vault_cap(LW_WS, vid_x_fvb)), "re-bound SibXvb key")
+  let gate_fvb = vrr_gate(st_fvb, core_fvb, "S1")
+  vrr_attach_gated(core_fvb, vt_addr(), gate_fvb)
+  host_fvb.hold = true
+  core_fvb.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_fvb.vault_rekey_gone(LW_WS)
+  vt_must(host_fvb.held.length() == 1, "RefYvb paused at secure_get")
+  let old_y_prompt = host_fvb.held[0]
+  host_fvb.held.clear()
+  host_fvb.hold = false
+  let _ = vt_ok(vt_call(core_fvb, 191, "vault.lock", args + "}"))
+  let ep_fvb = vj_num(vx_fvb, "epoch")
+  let certs_fvb = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+  let vx_fvb_new = vrr_sign_vault_over(keys.a1_sign, vx_fvb, [
+    ("seq", form::Json::Num((vj_num(vx_fvb, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num(ep_fvb.to_double())),
+    ("keys", form::Json::Arr(vrr_seal_entries(certs_fvb, kx_fvb_rk, LW_WS, vid_x_fvb, ep_fvb, 271))),
+  ])
+  vt_must(vault::vault_ok(pre_lock_fvb, Some(codec_to_form(vx_fvb)), codec_to_form(vx_fvb_new), false, native_vault_crypto()).is_none(), "vx_fvb_new valid")
+  st_fvb.vaults.set(vid_x_fvb, vx_fvb_new)
+  core_fvb.station_memory_told(vt_addr(), "vault", vx_fvb_new)
+  let rk_new = VaultRemovalKey::{
+    slot: LW_WS + "/" + vid_x_fvb,
+    signature: vj_sig(vx_fvb_new),
+    device: core_fvb.device_id,
+    key: kx_fvb_rk,
+    until: rt_fvb.now() + 300000L,
+    removed: Some((vs_phone_device(), "u-alice")),
+    removed_devices: [vs_phone_device()],
+    cap: core_fvb.vault_cap(LW_WS, vid_x_fvb),
+    epoch: core_fvb.account_epoch,
+    active: true,
+  }
+  core_fvb.vault.removal_keys.set(rk_new.slot, rk_new)
+  host_fvb.refuse = Some("user_cancelled")
+  old_y_prompt()
+  let _ = rt_fvb.run_ready()
+  host_fvb.refuse = None
+  vt_must(rk_new.active && core_fvb.vault_removal_key_live(rk_new) && !vault_core_same(rk_new.key, Bytes::new(32)), "late Y refusal preserved new SibXvb VaultRemovalKey")
+  vt_must(core_fvb.vault.removal_keys.get(rk_new.slot).is_some(), "new SibXvb VaultRemovalKey remained registered")
+  core_fvb.vault_rekey_gone(LW_WS)
+  let _ = rt_fvb.run_ready()
+  vt_must(gate_fvb.refused.length() == 0, "7F(v-b) gate refused nothing: " + gate_fvb.refused.join(";"))
+  vt_must(!vk_devices(vk_station_vault(st_fvb, vid_x_fvb)).contains(vs_phone_device()), "preserved VaultRemovalKey completed SibXvb rekey")
+
+  // Part G (Astra R5 P1-2): Same-epoch same-key rewrap SSE (new device wrap, no shared recovery) arriving before real 409
+  // evicts `old` while `cap` stays valid -> auto-rekey still requeues and removes phone; active `vault.lock` stops it.
+  let rt_rw = effect::Runtime::new()
+  let st_rw = VtStation::new()
+  let host_rw = VtHost::new()
+  let (core_rw, cloud_rw, vid_rw) = vk_world(rt_rw, "vrr-rewrap-before-409", st_rw, host_rw)
+  let v_rw0 = vk_station_vault(st_rw, vid_rw)
+  let k_rw_same = match core_rw.vault_kept_key(LW_WS, v_rw0) { Some(k) => vault_bytes_copy(k); None => panic("missing k_rw_same") }
+  let pre_lock_rw = match core_rw.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_rw, 62, "vault.lock", args + ",\"vault\":\"" + vid_rw + "\"}"))
+  let gate_rw = vrr_gate(st_rw, core_rw, "S1")
+  let under_rw = gate_rw.transport()
+  let rw_done = [false]
+  let t_rw = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !rw_done[0] {
+        rw_done[0] = true
+        let cur = vk_station_vault(st_rw, vid_rw)
+        let ep = vj_num(cur, "epoch")
+        let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+        let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+          ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+          ("epoch", form::Json::Num(ep.to_double())),
+          ("keys", form::Json::Arr(vrr_seal_entries(certs, k_rw_same, LW_WS, vid_rw, ep, 251))),
+        ])
+        vt_must(vault::vault_ok(pre_lock_rw, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap valid under pre-removal lock")
+        vault_core::zero_bytes(k_rw_same)
+        st_rw.vaults.set(vid_rw, rewrap)
+        core_rw.station_memory_told(vt_addr(), "vault", rewrap)
+      }
+      (under_rw.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_rw.stream_k,
+  }
+  core_rw.attach_station_transport(vt_addr(), t_rw, workspace=LW_WS)
+  let asked_rw = host_rw.asked.length()
+  let _ = vk_remove_phone(core_rw, cloud_rw, 63)
+  rt_rw.advance(5000)
+  let _ = rt_rw.run_ready()
+  vt_must(rw_done[0] && host_rw.asked.length() >= asked_rw + 2 && !vk_devices(vk_station_vault(st_rw, vid_rw)).contains(vs_phone_device()), "same-epoch rewrap before 409 requeued and removed phone")
+
+  let rt_rw2 = effect::Runtime::new()
+  let st_rw2 = VtStation::new()
+  let host_rw2 = VtHost::new()
+  let (core_rw2, cloud_rw2, vid_rw2) = vk_world(rt_rw2, "vrr-rewrap-before-409-lock", st_rw2, host_rw2)
+  let v_rw2 = vk_station_vault(st_rw2, vid_rw2)
+  let k_rw2 = match core_rw2.vault_kept_key(LW_WS, v_rw2) { Some(k) => vault_bytes_copy(k); None => panic("missing k_rw2") }
+  let pre_lock_rw2 = match core_rw2.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_rw2, 64, "vault.lock", args + ",\"vault\":\"" + vid_rw2 + "\"}"))
+  let gate_rw2 = vrr_gate(st_rw2, core_rw2, "S1")
+  let under_rw2 = gate_rw2.transport()
+  let rw2_done = [false]
+  let rw2_snap = [0]
+  let t_rw2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !rw2_done[0] {
+        rw2_done[0] = true
+        let cur = vk_station_vault(st_rw2, vid_rw2)
+        let ep = vj_num(cur, "epoch")
+        let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+        let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+          ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+          ("epoch", form::Json::Num(ep.to_double())),
+          ("keys", form::Json::Arr(vrr_seal_entries(certs, k_rw2, LW_WS, vid_rw2, ep, 253))),
+        ])
+        vt_must(vault::vault_ok(pre_lock_rw2, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap2 valid under pre-removal lock")
+        vault_core::zero_bytes(k_rw2)
+        st_rw2.vaults.set(vid_rw2, rewrap)
+        core_rw2.station_memory_told(vt_addr(), "vault", rewrap)
+        let _ = core_rw2.handle_wire("{\"id\":66,\"call\":\"vault.lock\",\"params\":{" + vt_ws() + "}}")
+        rw2_snap[0] = host_rw2.asked.length()
+      }
+      (under_rw2.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_rw2.stream_k,
+  }
+  core_rw2.attach_station_transport(vt_addr(), t_rw2, workspace=LW_WS)
+  let _ = vk_remove_phone(core_rw2, cloud_rw2, 65)
+  rt_rw2.advance(5000)
+  let _ = rt_rw2.run_ready()
+  vt_must(rw2_done[0] && host_rw2.asked.length() == rw2_snap[0] && vk_devices(vk_station_vault(st_rw2, vid_rw2)).contains(vs_phone_device()), "active vault.lock stopped rewrap-before-409 requeue")
+
+  // Part G(iii) (Astra R7 P2-3): User refusing a reconnect prompt (`vault_refused`) bumps only the prompted vault's
+  // capability, stopping a held 409 from re-prompting while leaving sibling vault B's capability valid.
+  let rt_ref = effect::Runtime::new()
+  let st_ref = VtStation::new()
+  let host_ref = VtHost::new()
+  let core_ref = vt_core(rt_ref, "vrr-refuse-single-bump", st_ref, host_ref)
+  let cloud_ref = LwCloud::new(rt_ref)
+  cloud_ref.wire(core_ref)
+  let _ = vt_topic(core_ref, 1, "vaults", "")
+  let _ = rt_ref.run_ready()
+  let vid_rb = vj_text(vt_ok(vt_call(core_ref, 166, "vault.create", args + ",\"name\":\"RefB\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_ref, 169, "vault.lock", args + ",\"vault\":\"" + vid_rb + "\"}"))
+  let phone_box_ref = vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)
+  st_ref.boxes.push(phone_box_ref)
+  core_ref.station_memory_told(vt_addr(), "vault-box", phone_box_ref)
+  let _ = rt_ref.run_ready()
+  let vid_rx = vj_text(vt_ok(vt_call(core_ref, 165, "vault.create", args + ",\"name\":\"RefX\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let _ = vt_ok(vt_call(core_ref, 167, "vault.addDevice", args + ",\"vault\":\"" + vid_rx + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let v_rx0 = vk_station_vault(st_ref, vid_rx)
+  vt_must(vk_devices(v_rx0).contains(vs_phone_device()) && !vk_devices(vk_station_vault(st_ref, vid_rb)).contains(vs_phone_device()), "RefX has phone and RefB does not")
+  let k_rx_same = match core_ref.vault_kept_key(LW_WS, v_rx0) { Some(k) => vault_bytes_copy(k); None => panic("missing k_rx_same") }
+  let pre_lock_ref = match core_ref.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_ref, 168, "vault.lock", args + "}"))
+  let g_ref = lw_genesis(keys, LW_WS)
+  let rm_ref = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_ref)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_ref.apply_lock_chain([g_ref, rm_ref], lw_hash(g_ref), workspace=LW_WS)
+  let _ = rt_ref.run_ready()
+  vt_must(core_ref.vault_keep_key(LW_WS, v_rx0, vault_bytes_copy(k_rx_same), core_ref.vault_cap(LW_WS, vid_rx)), "re-bound RefX key")
+  let ref_cap_x = core_ref.vault_cap(LW_WS, vid_rx)
+  let ref_cap_b = core_ref.vault_cap(LW_WS, vid_rb)
+  let ref_epoch = core_ref.account_epoch
+  let gate_ref = vrr_gate(st_ref, core_ref, "S1")
+  let under_ref = gate_ref.transport()
+  let held_ref_409 : Array[() -> Unit] = []
+  let t_ref = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && held_ref_409.length() == 0 {
+        let body = vrr_parse(b)
+        if vj_text(body, "id") == vid_rx {
+          let cur = vk_station_vault(st_ref, vid_rx)
+          let ep = vj_num(cur, "epoch")
+          let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+          let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+            ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+            ("epoch", form::Json::Num(ep.to_double())),
+            ("keys", form::Json::Arr(vrr_seal_entries(certs, k_rx_same, LW_WS, vid_rx, ep, 261))),
+          ])
+          vt_must(vault::vault_ok(pre_lock_ref, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap ref valid")
+          vault_core::zero_bytes(k_rx_same)
+          st_ref.vaults.set(vid_rx, rewrap)
+          core_ref.station_memory_told(vt_addr(), "vault", rewrap)
+          vt_must(core_ref.vault_kept_key(LW_WS, rewrap).is_none(), "rewrap evicted RefX key")
+          held_ref_409.push(fn() -> Unit { (under_ref.request_k)(m, p, h, b, k) })
+          return
+        }
+      }
+      (under_ref.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_ref.stream_k,
+  }
+  core_ref.attach_station_transport(vt_addr(), t_ref, workspace=LW_WS)
+  let asked_ref = host_ref.asked.length()
+  core_ref.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_ref.vault_rekey_gone(LW_WS)
+  let _ = rt_ref.run_ready()
+  vt_must(held_ref_409.length() == 1 && host_ref.asked.length() == asked_ref, "unlocked RefX held at 409 with 0 prompts: held=" + held_ref_409.length().to_string() + " asked=" + (host_ref.asked.length() - asked_ref).to_string() + " list=" + host_ref.asked.join(","))
+  host_ref.refuse = Some("user_cancelled")
+  core_ref.vault_rekey_gone(LW_WS)
+  let _ = rt_ref.run_ready()
+  vt_must(host_ref.asked.length() == asked_ref + 1, "reconnect prompt asked once before refusal: " + (host_ref.asked.length() - asked_ref).to_string())
+  vt_must(!core_ref.vault_cap_ok(ref_cap_x, ref_epoch), "vault_refused bumped RefX capability")
+  vt_must(core_ref.vault_cap_ok(ref_cap_b, ref_epoch), "vault_refused left sibling RefB capability valid")
+  host_ref.refuse = None
+  (held_ref_409[0])()
+  rt_ref.advance(5000)
+  let _ = rt_ref.run_ready()
+  vt_must(host_ref.asked.length() == asked_ref + 1 && vk_devices(vk_station_vault(st_ref, vid_rx)).contains(vs_phone_device()), "released 409 did not re-prompt after vault_refused")
+  vt_must(core_ref.vault_cap_ok(ref_cap_b, ref_epoch), "sibling RefB capability stayed valid")
+
+  // Part G(iii-b) (Astra R8 P2-3): While reconnect prompt is still open (unanswered), releasing the held 409 merges
+  // instead of opening a second prompt, and answering the single prompt finishes rekeying.
+  let rt_dd = effect::Runtime::new()
+  let st_dd = VtStation::new()
+  let host_dd = VtHost::new()
+  let core_dd = vt_core(rt_dd, "vrr-dedup-prompt", st_dd, host_dd)
+  let cloud_dd = LwCloud::new(rt_dd)
+  cloud_dd.wire(core_dd)
+  let _ = vt_topic(core_dd, 1, "vaults", "")
+  let _ = rt_dd.run_ready()
+  let phone_box_dd = vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)
+  st_dd.boxes.push(phone_box_dd)
+  core_dd.station_memory_told(vt_addr(), "vault-box", phone_box_dd)
+  let _ = rt_dd.run_ready()
+  let vid_dd = vj_text(vt_ok(vt_call(core_dd, 175, "vault.create", args + ",\"name\":\"DedupX\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let _ = vt_ok(vt_call(core_dd, 176, "vault.addDevice", args + ",\"vault\":\"" + vid_dd + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let v_dd0 = vk_station_vault(st_dd, vid_dd)
+  let k_dd_same = match core_dd.vault_kept_key(LW_WS, v_dd0) { Some(k) => vault_bytes_copy(k); None => panic("missing k_dd_same") }
+  let pre_lock_dd = match core_dd.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_dd, 177, "vault.lock", args + "}"))
+  let g_dd = lw_genesis(keys, LW_WS)
+  let rm_dd = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_dd)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_dd.apply_lock_chain([g_dd, rm_dd], lw_hash(g_dd), workspace=LW_WS)
+  let _ = rt_dd.run_ready()
+  vt_must(core_dd.vault_keep_key(LW_WS, v_dd0, vault_bytes_copy(k_dd_same), core_dd.vault_cap(LW_WS, vid_dd)), "re-bound DedupX key")
+  let gate_dd = vrr_gate(st_dd, core_dd, "S1")
+  let under_dd = gate_dd.transport()
+  let held_dd_409 : Array[() -> Unit] = []
+  let t_dd = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && held_dd_409.length() == 0 {
+        let cur = vk_station_vault(st_dd, vid_dd)
+        let ep = vj_num(cur, "epoch")
+        let certs = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+        let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+          ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+          ("epoch", form::Json::Num(ep.to_double())),
+          ("keys", form::Json::Arr(vrr_seal_entries(certs, k_dd_same, LW_WS, vid_dd, ep, 263))),
+        ])
+        vt_must(vault::vault_ok(pre_lock_dd, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap dd valid")
+        vault_core::zero_bytes(k_dd_same)
+        st_dd.vaults.set(vid_dd, rewrap)
+        core_dd.station_memory_told(vt_addr(), "vault", rewrap)
+        held_dd_409.push(fn() -> Unit { (under_dd.request_k)(m, p, h, b, k) })
+        return
+      }
+      (under_dd.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_dd.stream_k,
+  }
+  core_dd.attach_station_transport(vt_addr(), t_dd, workspace=LW_WS)
+  let asked_dd = host_dd.asked.length()
+  core_dd.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_dd.vault_rekey_gone(LW_WS)
+  let _ = rt_dd.run_ready()
+  vt_must(held_dd_409.length() == 1 && host_dd.asked.length() == asked_dd, "DedupX held at 409")
+  host_dd.hold = true
+  core_dd.vault_rekey_gone(LW_WS)
+  let _ = rt_dd.run_ready()
+  vt_must(host_dd.asked.length() == asked_dd + 1 && host_dd.held.length() == 1, "reconnect prompt opened and held")
+  (held_dd_409[0])()
+  rt_dd.advance(5000)
+  let _ = rt_dd.run_ready()
+  vt_must(host_dd.asked.length() == asked_dd + 1, "releasing 409 while prompt active did not open a second prompt")
+  host_dd.hold = false
+  vr_release(rt_dd, host_dd.held)
+  let _ = rt_dd.run_ready()
+  vt_must(host_dd.asked.length() == asked_dd + 1 && !vk_devices(vk_station_vault(st_dd, vid_dd)).contains(vs_phone_device()), "answering single prompt removed phone without re-prompting")
+
+  // Part G(iv) (Astra R8 P1-2): Late `user_cancelled` from a paused first-round `vault_rekey_gone` prompt does not
+  // bump the vault capability or break an unlocked putItem after lock + re-unlock.
+  let rt_lr1 = effect::Runtime::new()
+  let st_lr1 = VtStation::new()
+  let host_lr1 = VtHost::new()
+  let (core_lr1, cloud_lr1, vid_lr1) = vk_world(rt_lr1, "vrr-late-refuse-first", st_lr1, host_lr1)
+  let v_lr1 = vk_station_vault(st_lr1, vid_lr1)
+  let k_lr1 = match core_lr1.vault_kept_key(LW_WS, v_lr1) { Some(k) => vault_bytes_copy(k); None => panic("missing k_lr1") }
+  let _ = vt_ok(vt_call(core_lr1, 178, "vault.lock", args + ",\"vault\":\"" + vid_lr1 + "\"}"))
+  host_lr1.hold = true
+  let _ = vk_remove_phone(core_lr1, cloud_lr1, 179)
+  vt_must(host_lr1.held.length() == 1, "first-round refusal test paused at secure_get")
+  let old_prompt1 = host_lr1.held[0]
+  host_lr1.held.clear()
+  host_lr1.hold = false
+  let _ = vt_ok(vt_call(core_lr1, 180, "vault.lock", args + "}"))
+  let cap_lr1_new = core_lr1.vault_cap(LW_WS, vid_lr1)
+  let ep_lr1 = core_lr1.account_epoch
+  vt_must(core_lr1.vault_keep_key(LW_WS, v_lr1, k_lr1, cap_lr1_new), "re-bound lr1 key under new cap")
+  let held_put1 : Array[() -> Unit] = []
+  let under_lr1 = vrr_gate(st_lr1, core_lr1, "S1").transport()
+  core_lr1.attach_station_transport(vt_addr(), StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/items" && held_put1.length() == 0 {
+        held_put1.push(fn() -> Unit { (under_lr1.request_k)(m, p, h, b, k) })
+        return
+      }
+      (under_lr1.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_lr1.stream_k,
+  }, workspace=LW_WS)
+  let _ = core_lr1.handle_wire("{\"id\":181,\"call\":\"vault.putItem\",\"params\":{" + vt_ws() + ",\"vault\":\"" + vid_lr1 + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Lr1\",\"fields\":{\"value\":\"ok-1\"}}}}")
+  let _ = rt_lr1.run_ready()
+  vt_must(held_put1.length() == 1, "lr1 putItem paused at PUT /vault/items")
+  host_lr1.refuse = Some("user_cancelled")
+  old_prompt1()
+  let _ = rt_lr1.run_ready()
+  host_lr1.refuse = None
+  vt_must(core_lr1.vault_cap_ok(cap_lr1_new, ep_lr1), "late first-round user_cancelled did not bump new cap")
+  vt_must(core_lr1.vault_kept_key(LW_WS, vk_station_vault(st_lr1, vid_lr1)).is_some(), "late first-round user_cancelled kept new key")
+  (held_put1[0])()
+  let _ = rt_lr1.run_ready()
+  let _ = vt_ok(r3_answer(core_lr1, 181))
+
+  // Part G(v) (Astra R8 P1-2): Late `user_cancelled` from a paused `vault_rekey_retry_run` prompt does not bump the
+  // vault capability or break an unlocked putItem after lock + re-unlock.
+  let rt_lr2 = effect::Runtime::new()
+  let st_lr2 = VtStation::new()
+  let host_lr2 = VtHost::new()
+  let (core_lr2, cloud_lr2, vid_lr2) = vk_world(rt_lr2, "vrr-late-refuse-retry", st_lr2, host_lr2)
+  let pre_lock_lr2 = match core_lr2.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core_lr2, 182, "vault.lock", args + ",\"vault\":\"" + vid_lr2 + "\"}"))
+  let under_lr2 = vrr_gate(st_lr2, core_lr2, "S1").transport()
+  let puts_lr2 = [0]
+  let rival_lr2_key : Array[Bytes] = []
+  let held_put2 : Array[() -> Unit] = []
+  let hold_put2 = [false]
+  let t_lr2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        puts_lr2[0] = puts_lr2[0] + 1
+        if puts_lr2[0] == 1 {
+          let body = vrr_parse(b)
+          (under_lr2.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(249)
+            let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)])
+            vt_must(vault::vault_ok(pre_lock_lr2, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival lr2 valid")
+            rival_lr2_key.push(k_e)
+            st_lr2.vaults.set(vid_lr2, rival)
+            core_lr2.station_memory_told(vt_addr(), "vault", rival)
+            host_lr2.hold = true
+            k(reply)
+          })
+          return
+        }
+      }
+      if hold_put2[0] && m == "PUT" && p == "/vault/items" && held_put2.length() == 0 {
+        held_put2.push(fn() -> Unit { (under_lr2.request_k)(m, p, h, b, k) })
+        return
+      }
+      (under_lr2.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_lr2.stream_k,
+  }
+  core_lr2.attach_station_transport(vt_addr(), t_lr2, workspace=LW_WS)
+  let _ = vk_remove_phone(core_lr2, cloud_lr2, 183)
+  rt_lr2.advance(5000)
+  let _ = rt_lr2.run_ready()
+  vt_must(host_lr2.hold && host_lr2.held.length() == 1, "retry refusal test paused at secure_get")
+  let old_prompt2 = host_lr2.held[0]
+  host_lr2.held.clear()
+  host_lr2.hold = false
+  let _ = vt_ok(vt_call(core_lr2, 184, "vault.lock", args + "}"))
+  let cap_lr2_new = core_lr2.vault_cap(LW_WS, vid_lr2)
+  let ep_lr2 = core_lr2.account_epoch
+  let cur_lr2 = vk_station_vault(st_lr2, vid_lr2)
+  vt_must(core_lr2.vault_keep_key(LW_WS, cur_lr2, rival_lr2_key[0], cap_lr2_new), "re-bound lr2 rival key under new cap")
+  hold_put2[0] = true
+  let _ = core_lr2.handle_wire("{\"id\":185,\"call\":\"vault.putItem\",\"params\":{" + vt_ws() + ",\"vault\":\"" + vid_lr2 + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Lr2\",\"fields\":{\"value\":\"ok-2\"}}}}")
+  let _ = rt_lr2.run_ready()
+  vt_must(held_put2.length() == 1, "lr2 putItem paused at PUT /vault/items")
+  host_lr2.refuse = Some("user_cancelled")
+  old_prompt2()
+  let _ = rt_lr2.run_ready()
+  host_lr2.refuse = None
+  vt_must(core_lr2.vault_cap_ok(cap_lr2_new, ep_lr2), "late retry user_cancelled did not bump new cap")
+  vt_must(core_lr2.vault_kept_key(LW_WS, vk_station_vault(st_lr2, vid_lr2)).is_some(), "late retry user_cancelled kept new key")
+  (held_put2[0])()
+  let _ = rt_lr2.run_ready()
+  let _ = vt_ok(r3_answer(core_lr2, 185))
+
+  // Part G(vi) (Astra R9 P3): Same-vault token handoff — releasing an older prompt (tok1) after `vault.lock` and a
+  // newer prompt (tok2) keeps `vault_rekey_prompt_active` true until tok2 finishes.
+  let rt_tk = effect::Runtime::new()
+  let st_tk = VtStation::new()
+  let host_tk = VtHost::new()
+  let (core_tk, cloud_tk, vid_tk) = vk_world(rt_tk, "vrr-prompt-token-handoff", st_tk, host_tk)
+  let _ = vt_ok(vt_call(core_tk, 192, "vault.lock", args + ",\"vault\":\"" + vid_tk + "\"}"))
+  host_tk.hold = true
+  let _ = vk_remove_phone(core_tk, cloud_tk, 193)
+  vt_must(host_tk.held.length() == 1, "tok1 paused at secure_get")
+  let tok1_cb = host_tk.held[0]
+  host_tk.held.clear()
+  vt_must(core_tk.vault_rekey_prompt_active(LW_WS, vid_tk), "tok1 marked prompt active")
+  let _ = vt_ok(vt_call(core_tk, 194, "vault.lock", args + "}"))
+  vt_must(!core_tk.vault_rekey_prompt_active(LW_WS, vid_tk), "vault.lock cleared tok1 activity")
+  core_tk.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_tk.vault_rekey_gone(LW_WS)
+  vt_must(host_tk.held.length() == 1, "tok2 paused at secure_get")
+  let tok2_cb = host_tk.held[0]
+  host_tk.held.clear()
+  vt_must(core_tk.vault_rekey_prompt_active(LW_WS, vid_tk), "tok2 marked prompt active")
+  host_tk.refuse = Some("user_cancelled")
+  tok1_cb()
+  let _ = rt_tk.run_ready()
+  host_tk.refuse = None
+  vt_must(core_tk.vault_rekey_prompt_active(LW_WS, vid_tk), "stale tok1 leave did not clear tok2")
+  tok2_cb()
+  let _ = rt_tk.run_ready()
+  vt_must(!core_tk.vault_rekey_prompt_active(LW_WS, vid_tk), "tok2 leave cleared active flag")
+}
+
+test "vault_rekey_race 8: delete, multi-station self-removal, letGo, delete races, and MAX_SAFE_INT" {
+  // Part A: Remote higher-epoch delete wipes all epoch slots, roster_keys, and removal_keys.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vrr-delete-wipe", st, host)
+  let v0 = vk_station_vault(st, vid)
+  let k0 = match core.vault_kept_key(LW_WS, v0) { Some(k) => k; None => panic("missing k0") }
+  let _ = vk_remove_phone(core, cloud, 50)
+  let v1 = vk_station_vault(st, vid)
+  let e1 = vj_num(v1, "epoch")
+  let k1 = match core.vault_kept_key(LW_WS, v1) { Some(k) => k; None => panic("missing k1") }
+  let cap = core.vault_cap(LW_WS, vid)
+  let r_key = lw_seed(188)
+  let rem_key = lw_seed(189)
+  let _ = core.vault_hold_roster_key(cap, core.account_epoch, None, core.device_id, v1, r_key, core.rt.now() + 60000L, true)
+  core.vault.removal_keys.set(LW_WS + "/" + vid, VaultRemovalKey::{
+    slot: LW_WS + "/" + vid, signature: vj_sig(v1), device: core.device_id, key: rem_key,
+    until: core.rt.now() + 60000L, epoch: core.account_epoch, cap, active: true, removed: None, removed_devices: [],
+  })
+  let keys = lw_keys()
+  let del = vrr_sign_vault_over(keys.a1_sign, v1, [
+    ("seq", form::Json::Num((vj_num(v1, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num((e1 + 1L).to_double())),
+    ("keys", form::Json::Arr([])),
+    ("deleted", form::Json::Bool(true)),
+  ])
+  st.vaults.set(vid, del)
+  core.station_memory_told(vt_addr(), "vault", del)
+  let _ = rt.run_ready()
+  vt_must(vault_core_same(k0, Bytes::new(32)) && vault_core_same(k1, Bytes::new(32)), "remote delete zeroed all epoch slots")
+  vt_must(vault_core_same(r_key, Bytes::new(32)) && vault_core_same(rem_key, Bytes::new(32)), "remote delete zeroed roster and removal keys")
+  vt_must(core.vault.keys.get(vault_key_slot(LW_WS, vid, 0L)).is_none() && core.vault.keys.get(vault_key_slot(LW_WS, vid, e1)).is_none(), "all epoch slots removed")
+  vt_must(core.vault.roster_keys.get(LW_WS + "/" + vid).is_none() && core.vault.removal_keys.get(LW_WS + "/" + vid).is_none(), "roster and removal entries cleared")
+
+  // Part B (Astra R1 P1-1 / R2 P1 #7): Multi-station `vault-gone` removal of self clears all epoch slots and bumps
+  // vault capability even while another station remains in `on`; late `allow_history` and held `putItem` callbacks fail `auth_stale`.
+  let rt_m = effect::Runtime::new()
+  let st_m = VtStation::new()
+  let host_m = VtHost::new()
+  let alice_seed_m = lw_seed(211)
+  let bob_seed_m = lw_seed(201)
+  let core_m = vt_core_personal(rt_m, "vrr-self-removed-a", st_m, host_m, PlHost::new(alice_seed_m))
+  wvt_roster(core_m, [LW_ST])
+  let gate_m = vrr_gate(st_m, core_m, "S1")
+  vrr_attach_gated(core_m, vt_addr(), gate_m)
+  let bob_id_m = vs_bob_device()
+  let bob_chain_m = wvt_chain("u-bob", bob_id_m, bob_seed_m, keys.b_sign, "Bob Mac")
+  st_m.boxes_more.push(("chains", base_codec::json_obj([
+    ("u-alice", lw_codec([pl_genesis(alice_seed_m, Some(ed25519_key_id(keys.a1_sign)))])),
+    ("u-bob", bob_chain_m),
+  ])))
+  st_m.boxes.push(vs_cert(keys.b_sign, bob_id_m, 61, 200))
+  core_m.note_station_link(vt_addr(), ConnectionState::Connected)
+  core_m.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+  let _ = rt_m.run_ready()
+  let vid_m = vj_text(vt_ok(vt_call(core_m, 52, "vault.create", "{" + vt_ws() + ",\"name\":\"TeamSelf\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  let vm0 = vk_station_vault(st_m, vid_m)
+  let km0 = match core_m.vault_kept_key(LW_WS, vm0) { Some(k) => k; None => panic("missing km0") }
+  let km0_probe = vault_bytes_copy(km0)
+  let em1 = 1L
+  let km1 = lw_seed(193)
+  let vm1 = vrr_sign_vault_over(keys.a1_sign, vm0, [
+    ("seq", form::Json::Num(1.0)),
+    ("epoch", form::Json::Num(em1.to_double())),
+    ("keys", form::Json::Arr(vrr_seal_entries([vt_cert(keys, 100), vs_cert(keys.b_sign, bob_id_m, 61, 200)], km1, LW_WS, vid_m, em1, 244))),
+  ])
+  vt_must(gate_m.before_vault(false, vm1).is_none(), "vm1 passes real station rules: " + gate_m.refused.join("; "))
+  st_m.vaults.set(vid_m, vm1)
+  core_m.station_memory_told(vt_addr(), "vault", vm1)
+  let _ = rt_m.run_ready()
+  let cap_m = core_m.vault_cap(LW_WS, vid_m)
+  let epoch_m = core_m.account_epoch
+  vt_must(core_m.vault_keep_key(LW_WS, vm0, km0, cap_m, allow_history=true), "kept historical epoch 0 key")
+  vt_must(core_m.vault_keep_key(LW_WS, vm1, km1, cap_m), "kept current epoch 1 key")
+  // Record both stations holding `vid_m` via real `vault_holds` and verify readback.
+  let fit_m = core_m.vault_fits(LW_WS)
+  let _ = core_m.vault_change(LW_WS, fn(hh : VaultHeldEdit) -> Unit {
+    vault_holds(hh, vm1, LW_ST, None, fit_m)
+    vault_holds(hh, vm1, LW_ST2, None, fit_m)
+  })
+  match core_m.vault_held(LW_WS) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("on", vid_m) {
+      Some(on_m) => vt_must(vj_is_obj(base_codec::json_get(on_m, LW_ST)) && vj_is_obj(base_codec::json_get(on_m, LW_ST2)), "both stations recorded in on[vid_m] via vault_holds")
+      None => panic("missing on[vid_m]")
+    }
+    Err(e) => panic(e.message)
+  }
+  let mslot = LW_WS + "/" + vid_m
+  let rm_key = lw_seed(190)
+  let remm_key = lw_seed(191)
+  let psk_key = lw_seed(192)
+  let _ = core_m.vault_hold_roster_key(cap_m, core_m.account_epoch, None, core_m.device_id, vm1, rm_key, core_m.rt.now() + 60000L, true)
+  core_m.vault.removal_keys.set(mslot, VaultRemovalKey::{
+    slot: mslot, signature: vj_sig(vm1), device: core_m.device_id, key: remm_key,
+    until: core_m.rt.now() + 60000L, epoch: core_m.account_epoch, cap: cap_m, active: true, removed: None, removed_devices: [],
+  })
+  core_m.vault.pending_same_key.set(vault_key_slot(LW_WS, vid_m, em1), VaultPendingSameKey::{
+    vault_id: vid_m, sig: vj_sig(vm1), key: psk_key, cap: cap_m,
+  })
+  // Pause one `vault.putItem` HTTP 200 receipt on `vid_m`, then clear `hold_request` so Bob's `removeMember` is not blocked.
+  st_m.hold_request = Some("PUT /vault/items")
+  let pending_m_put = vt_call(core_m, 55, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid_m + "\",\"plain\":{\"kind\":\"token\",\"name\":\"Race\",\"fields\":{\"value\":\"never-kept\"}}}")
+  let _ = rt_m.run_ready()
+  vt_must(pending_m_put is base_codec::Json::Null && st_m.held.length() == 1, "putItem paused at HTTP 200 receipt before vault-gone")
+  st_m.hold_request = None
+  // Bob (admin) removes Alice cleanly through the real station rule gate.
+  let sim_m = SimAccountDb::new(rt_m)
+  let db_m = match sql::Sql::open(sim_m.sh, "vrr-self-removed-b") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let bob_m = ClientCore::new(LW_WS, vt_addr(), rt_m, db_m, gate_m.transport(), fn() -> Unit {})
+  let _ = bob_m.set_db_account_sub("u-bob")
+  bob_m.set_viewer("bob@example.com", sub="u-bob", role="admin")
+  bob_m.membership.set_role(LW_WS, "admin")
+  wvt_roster(bob_m, [LW_ST])
+  let _ = bob_m.set_device_identity(bob_id_m, Some(ed25519_key_id(keys.b_sign)))
+  bob_m.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(keys.b_sign, bytes)
+    Some(sig)
+  }))
+  let bob_pl = PlHost::new(bob_seed_m)
+  bob_pl.id = Some(ed25519_key_id(bob_seed_m))
+  bob_m.set_personal_host(bob_pl.host())
+  vt_must(bob_m.load_person_lock_json(bob_chain_m, "u-bob"), "bob chain loaded")
+  let bob_host = VtHost::new()
+  bob_host.secure.set("vault-box", lw_seed(61))
+  bob_host.storage.set("vault-box-pub", vs_box_of(61).to_bytes())
+  bob_m.set_vault_host(bob_host.host())
+  bob_m.note_station_link(vt_addr(), ConnectionState::Connected)
+  bob_m.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"" + vid_m + "\"}"))
+  let _ = rt_m.run_ready()
+  let bob_removed = vt_ok(vt_call(bob_m, 57, "vault.removeMember", "{" + vt_ws() + ",\"vault\":\"" + vid_m + "\",\"sub\":\"u-alice\"}"))
+  vt_must(vj_true(bob_removed, "removed"), "bob removed alice")
+  let bob_only = vk_station_vault(st_m, vid_m)
+  // Deliver real `"vault-gone"` event (not `"vault"`).
+  core_m.station_memory_told(vt_addr(), "vault-gone", base_codec::json_obj([("id", base_codec::json_str(vid_m)), ("vault", bob_only)]))
+  let _ = rt_m.run_ready()
+  match core_m.vault_held(LW_WS) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("on", vid_m) {
+      Some(on_m) => vt_must(base_codec::json_get(on_m, LW_ST).is_none() && vj_is_obj(base_codec::json_get(on_m, LW_ST2)), "vault-gone removed S1 from on[vid_m] while S2 remained")
+      None => panic("expected S2 still present in on[vid_m]")
+    }
+    Err(e) => panic(e.message)
+  }
+  vt_must(!core_m.vault_cap_ok(cap_m, epoch_m), "self-removal bumped vault capability")
+  vt_must(vault_core_same(km0, Bytes::new(32)) && vault_core_same(km1, Bytes::new(32)), "self-removal zeroed all epoch slots despite second station in on")
+  vt_must(vault_core_same(rm_key, Bytes::new(32)) && vault_core_same(remm_key, Bytes::new(32)), "self-removal zeroed roster and removal keys")
+  vt_must(core_m.vault.keys.get(vault_key_slot(LW_WS, vid_m, 0L)).is_none() && core_m.vault.keys.get(vault_key_slot(LW_WS, vid_m, em1)).is_none(), "all epoch slots removed on self-removal")
+  vt_must(core_m.vault.pending_same_key.get(vault_key_slot(LW_WS, vid_m, em1)).is_none(), "pending_same_key cleared on self-removal")
+  vt_must(!core_m.vault_keep_key(LW_WS, vm0, km0_probe, cap_m, allow_history=true), "late allow_history=true keep rejected after self-removal")
+  vt_must(core_m.vault.keys.get(vault_key_slot(LW_WS, vid_m, 0L)).is_none(), "historical slot remained empty")
+  vault_core::zero_bytes(km0_probe)
+  vault_core::zero_bytes(psk_key)
+  // Release paused `putItem` HTTP 200 receipt.
+  st_m.hold_request = None
+  vr_release(rt_m, st_m.held)
+  let _ = rt_m.run_ready()
+  vt_must(vt_code(r3_answer(core_m, 55)) == "auth_stale", "held putItem 200 receipt failed auth_stale after vault-gone")
+  vt_must(core_m.vault.keys.get(vault_key_slot(LW_WS, vid_m, 0L)).is_none(), "slots remained empty after putItem receipt released")
+  match store::get_workspace_pref(core_m.db, LW_WS, "vaultItems:" + vid_m) {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => vt_must(raw == "{}" || raw == "[]", "local items empty for vid_m: " + raw)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  bob_m.stop()
+  core_m.stop()
+
+  // Also test paused `vault_key_k` unlock prompt released after `vault-gone` in a separate workspace instance.
+  let rt_u = effect::Runtime::new()
+  let st_u = VtStation::new()
+  let host_u = VtHost::new()
+  let core_u = vt_core_personal(rt_u, "vrr-self-removed-unlock-a", st_u, host_u, PlHost::new(alice_seed_m))
+  wvt_roster(core_u, [LW_ST])
+  let gate_u = vrr_gate(st_u, core_u, "S1")
+  vrr_attach_gated(core_u, vt_addr(), gate_u)
+  st_u.boxes_more.push(("chains", base_codec::json_obj([
+    ("u-alice", lw_codec([pl_genesis(alice_seed_m, Some(ed25519_key_id(keys.a1_sign)))])),
+    ("u-bob", bob_chain_m),
+  ])))
+  st_u.boxes.push(vs_cert(keys.b_sign, bob_id_m, 61, 200))
+  core_u.note_station_link(vt_addr(), ConnectionState::Connected)
+  core_u.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+  let _ = rt_u.run_ready()
+  let vid_u = vj_text(vt_ok(vt_call(core_u, 60, "vault.create", "{" + vt_ws() + ",\"name\":\"TeamUnlock\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  let _ = vt_ok(vt_call(core_u, 61, "vault.lock", "{" + vt_ws() + ",\"vault\":\"" + vid_u + "\"}"))
+  host_u.hold = true
+  let pending_u = vt_call(core_u, 62, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + vid_u + "\",\"plain\":{\"kind\":\"token\",\"name\":\"RaceU\",\"fields\":{\"value\":\"never-kept-u\"}}}")
+  vt_must(pending_u is base_codec::Json::Null && host_u.held.length() == 1, "putItem paused at vault_key_k prompt before vault-gone")
+  let sim_u = SimAccountDb::new(rt_u)
+  let db_u = match sql::Sql::open(sim_u.sh, "vrr-self-removed-unlock-b") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let bob_u = ClientCore::new(LW_WS, vt_addr(), rt_u, db_u, gate_u.transport(), fn() -> Unit {})
+  let _ = bob_u.set_db_account_sub("u-bob")
+  bob_u.set_viewer("bob@example.com", sub="u-bob", role="admin")
+  bob_u.membership.set_role(LW_WS, "admin")
+  wvt_roster(bob_u, [LW_ST])
+  let _ = bob_u.set_device_identity(bob_id_m, Some(ed25519_key_id(keys.b_sign)))
+  bob_u.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(keys.b_sign, bytes)
+    Some(sig)
+  }))
+  let bob_pl_u = PlHost::new(bob_seed_m)
+  bob_pl_u.id = Some(ed25519_key_id(bob_seed_m))
+  bob_u.set_personal_host(bob_pl_u.host())
+  vt_must(bob_u.load_person_lock_json(bob_chain_m, "u-bob"), "bob_u chain loaded")
+  let bob_host_u = VtHost::new()
+  bob_host_u.secure.set("vault-box", lw_seed(61))
+  bob_host_u.storage.set("vault-box-pub", vs_box_of(61).to_bytes())
+  bob_u.set_vault_host(bob_host_u.host())
+  bob_u.note_station_link(vt_addr(), ConnectionState::Connected)
+  bob_u.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"" + vid_u + "\"}"))
+  let _ = rt_u.run_ready()
+  let bob_removed_u = vt_ok(vt_call(bob_u, 63, "vault.removeMember", "{" + vt_ws() + ",\"vault\":\"" + vid_u + "\",\"sub\":\"u-alice\"}"))
+  vt_must(vj_true(bob_removed_u, "removed"), "bob_u removed alice")
+  core_u.station_memory_told(vt_addr(), "vault-gone", base_codec::json_obj([("id", base_codec::json_str(vid_u)), ("vault", vk_station_vault(st_u, vid_u))]))
+  let _ = rt_u.run_ready()
+  host_u.hold = false
+  vr_release(rt_u, host_u.held)
+  let _ = rt_u.run_ready()
+  vt_must(vt_code(r3_answer(core_u, 62)) == "auth_stale", "held vault_key_k unlock failed auth_stale after vault-gone")
+  vt_must(core_u.vault.keys.get(vault_key_slot(LW_WS, vid_u, 0L)).is_none(), "vid_u slot remained empty after unlock released")
+  match store::get_workspace_pref(core_u.db, LW_WS, "vaultItems:" + vid_u) {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => vt_must(raw == "{}" || raw == "[]", "local items empty for vid_u: " + raw)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  bob_u.stop()
+  core_u.stop()
+
+  // Part C: `vault_let_go_account` zeroes all epoch slots and clears aux maps.
+  let rt2 = effect::Runtime::new()
+  let st2 = VtStation::new()
+  let host2 = VtHost::new()
+  let (core2, cloud2, vid2) = vk_world(rt2, "vrr-letgo-wipe", st2, host2)
+  let v2_0 = vk_station_vault(st2, vid2)
+  let k2_0 = match core2.vault_kept_key(LW_WS, v2_0) { Some(k) => k; None => panic("missing k2_0") }
+  let _ = vk_remove_phone(core2, cloud2, 51)
+  let v2_1 = vk_station_vault(st2, vid2)
+  let k2_1 = match core2.vault_kept_key(LW_WS, v2_1) { Some(k) => k; None => panic("missing k2_1") }
+  core2.vault_let_go_account()
+  vt_must(vault_core_same(k2_0, Bytes::new(32)) && vault_core_same(k2_1, Bytes::new(32)), "letGo zeroed all epoch key buffers")
+  vt_must(core2.vault.keys.keys().length() == 0 && core2.vault.roster_keys.keys().length() == 0 && core2.vault.removal_keys.keys().length() == 0, "letGo cleared all key maps")
+
+  // Part D (Astra R2 P1 #4): Racing `vault.delete` returns `vault_conflict` and preserves live items.
+  let rt_d = effect::Runtime::new()
+  let st_d = VtStation::new()
+  let host_d = VtHost::new()
+  let core_d = vt_core(rt_d, "vrr-delete-race", st_d, host_d)
+  let gate_d = vrr_gate(st_d, core_d, "S1")
+  let under_d = gate_d.transport()
+  core_d.attach_station_transport(vt_addr(), under_d, workspace=LW_WS)
+  let _ = vt_topic(core_d, 1, "vaults", "")
+  let _ = rt_d.run_ready()
+  let args = "{" + vt_ws()
+  let vid_d = vt_made(core_d, st_d)
+  let item_d = vs_item(core_d, vid_d, "keep-me-alive")
+  let held_ask : Array[(Result[Unit, String]) -> Unit] = []
+  core_d.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { held_ask.push(k) })
+  let pending_del = vt_call(core_d, 80, "vault.delete", args + ",\"vault\":\"" + vid_d + "\"}")
+  vt_must(pending_del is base_codec::Json::Null && held_ask.length() == 1, "vault.delete paused in ask_person_k")
+  let cur_d = vk_station_vault(st_d, vid_d)
+  let renamed_d = vrr_sign_vault_over(keys.a1_sign, cur_d, [
+    ("seq", form::Json::Num((vj_num(cur_d, "seq") + 1L).to_double())),
+    ("name", lw_s("Changed During Confirm")),
+  ])
+  st_d.vaults.set(vid_d, renamed_d)
+  core_d.station_memory_told(vt_addr(), "vault", renamed_d)
+  let _ = rt_d.run_ready()
+  (held_ask[0])(Ok(()))
+  let _ = rt_d.run_ready()
+  vt_must(vt_code(r3_answer(core_d, 80)) == "vault_conflict", "delete whose vault changed during confirmation returns vault_conflict")
+  vt_must(!vj_true(vk_station_vault(st_d, vid_d), "deleted"), "live vault not deleted")
+  let opened_d1 = vt_ok(vt_call(core_d, 81, "vault.open", args + ",\"item\":\"" + item_d + "\"}"))
+  vt_must(base_codec::json_stringify(opened_d1).contains("keep-me-alive"), "live item untouched after confirm race")
+  // Subcase (ii): station returns 200 with competing non-deleted vault -> `vault_deleted_here` is false -> `vault_conflict`.
+  core_d.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let injected_del = [false]
+  let t_del = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected_del[0] {
+        let body = vrr_parse(b)
+        if vj_true(body, "deleted") {
+          injected_del[0] = true
+          let cur = vk_station_vault(st_d, vid_d)
+          let live_win = vrr_sign_vault_over(keys.a1_sign, cur, [
+            ("seq", form::Json::Num((vj_num(body, "seq") + 1L).to_double())),
+            ("name", lw_s("Kept Alive")),
+          ])
+          st_d.vaults.set(vid_d, live_win)
+          core_d.station_memory_told(vt_addr(), "vault", live_win)
+          k(vt_reply(200, base_codec::json_obj([("vault", body)])))
+          return
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_del, workspace=LW_WS)
+  let del_loss = vt_call(core_d, 82, "vault.delete", args + ",\"vault\":\"" + vid_d + "\"}")
+  vt_must(injected_del[0] && vt_code(del_loss) == "vault_conflict", "delete losing at station returns vault_conflict")
+  let opened_d2 = vt_ok(vt_call(core_d, 83, "vault.open", args + ",\"item\":\"" + item_d + "\"}"))
+  vt_must(base_codec::json_stringify(opened_d2).contains("keep-me-alive"), "live item untouched after losing delete receipt")
+  // Subcase (iii) (Opus P2-1 + Astra P2-2): 5 self-delete branches — 200-first, same-sig SSE-first, diff-sig SSE-first, lock, account switch.
+  core_d.attach_station_transport(vt_addr(), under_d, workspace=LW_WS)
+  let del_ok1 = vt_ok(vt_call(core_d, 84, "vault.delete", args + ",\"vault\":\"" + vid_d + "\"}"))
+  vt_must(vj_text(del_ok1, "deleted") == vid_d, "self-delete 200-before-SSE succeeds")
+  match store::get_workspace_pref(core_d.db, LW_WS, "vaultItems:" + vid_d) {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => vt_must(raw == "{}" || raw == "[]", "local items cleared after 200-first self-delete: " + raw)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let vid_sd2 = vt_made(core_d, st_d)
+  let _ = vs_item(core_d, vid_sd2, "sd-same-sig")
+  let sd2_sse = [false]
+  let t_sd2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !sd2_sse[0] {
+        let body = vrr_parse(b)
+        if vj_true(body, "deleted") && vj_text(body, "id") == vid_sd2 {
+          sd2_sse[0] = true
+          (under_d.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            core_d.station_memory_told(vt_addr(), "vault", body)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_sd2, workspace=LW_WS)
+  let del_ok2 = vt_ok(vt_call(core_d, 85, "vault.delete", args + ",\"vault\":\"" + vid_sd2 + "\"}"))
+  vt_must(sd2_sse[0] && vj_text(del_ok2, "deleted") == vid_sd2, "self-delete same-sig SSE-before-200 succeeds idempotently")
+  match store::get_workspace_pref(core_d.db, LW_WS, "vaultItems:" + vid_sd2) {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => vt_must(raw == "{}" || raw == "[]", "local items cleared after same-sig SSE-first self-delete: " + raw)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let vid_sd3 = vt_made(core_d, st_d)
+  let sd3_sse = [false]
+  let t_sd3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !sd3_sse[0] {
+        let body = vrr_parse(b)
+        if vj_true(body, "deleted") && vj_text(body, "id") == vid_sd3 {
+          sd3_sse[0] = true
+          (under_d.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let mut other_del = body
+            for attempt in 1..<15 {
+              let cand = vrr_sign_vault_over(keys.a1_sign, body, [("at", form::Json::Num((vj_num(body, "at") + attempt.to_int64()).to_double()))])
+              if vault_supersedes(cand, body) {
+                other_del = cand
+                break
+              }
+            }
+            vt_must(vj_sig(other_del) != vj_sig(body) && gate_d.before_vault(true, other_del).is_none(), "diff-sig tombstone valid under copy rules")
+            st_d.vaults.set(vid_sd3, other_del)
+            core_d.station_memory_told(vt_addr(), "vault", other_del)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_sd3, workspace=LW_WS)
+  let del_err3 = vt_call(core_d, 86, "vault.delete", args + ",\"vault\":\"" + vid_sd3 + "\"}")
+  vt_must(sd3_sse[0] && vt_code(del_err3) == "auth_stale", "self-delete diff-sig SSE-before-200 returns auth_stale: " + base_codec::json_stringify(del_err3))
+  core_d.attach_station_transport(vt_addr(), under_d, workspace=LW_WS)
+  let vid_sd4 = vt_made(core_d, st_d)
+  let sd4_body : Array[base_codec::Json] = []
+  let t_sd4 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        if vj_true(body, "deleted") && vj_text(body, "id") == vid_sd4 {
+          sd4_body.push(body)
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_sd4, workspace=LW_WS)
+  st_d.hold_request = Some("PUT /vault/vaults")
+  let pending_sd4 = vt_call(core_d, 87, "vault.delete", args + ",\"vault\":\"" + vid_sd4 + "\"}")
+  let _ = rt_d.run_ready()
+  vt_must(pending_sd4 is base_codec::Json::Null && st_d.held.length() == 1 && sd4_body.length() == 1, "self-delete sd4 held before 200")
+  // Deliver same-sig tombstone SSE first so rejection specifically exercises `vault_global_gen`.
+  core_d.station_memory_told(vt_addr(), "vault", sd4_body[0])
+  vt_must(core_d.vault_held_is_sig(LW_WS, vid_sd4, vj_sig(sd4_body[0])) && core_d.vault_deleted_here(LW_WS, vid_sd4), "sd4 tombstone SSE held before lock")
+  let _ = vt_ok(vt_call(core_d, 88, "vault.lock", args + "}"))
+  st_d.hold_request = None
+  vr_release(rt_d, st_d.held)
+  let _ = rt_d.run_ready()
+  vt_must(vt_code(r3_answer(core_d, 87)) == "auth_stale", "self-delete with same-sig SSE then active vault.lock before 200 returns auth_stale")
+  let vid_sd5 = vt_made(core_d, st_d)
+  let sd5_body : Array[base_codec::Json] = []
+  let t_sd5 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        if vj_true(body, "deleted") && vj_text(body, "id") == vid_sd5 {
+          sd5_body.push(body)
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_sd5, workspace=LW_WS)
+  st_d.hold_request = Some("PUT /vault/vaults")
+  let pending_sd5 = vt_call(core_d, 89, "vault.delete", args + ",\"vault\":\"" + vid_sd5 + "\"}")
+  let _ = rt_d.run_ready()
+  vt_must(pending_sd5 is base_codec::Json::Null && st_d.held.length() == 1 && sd5_body.length() == 1, "self-delete sd5 held before 200")
+  // Deliver same-sig tombstone SSE first so rejection specifically exercises `owner_id`/`sub`.
+  core_d.station_memory_told(vt_addr(), "vault", sd5_body[0])
+  vt_must(core_d.vault_held_is_sig(LW_WS, vid_sd5, vj_sig(sd5_body[0])) && core_d.vault_deleted_here(LW_WS, vid_sd5), "sd5 tombstone SSE held before account switch")
+  core_d.membership.account_sub = "u-bob"
+  st_d.hold_request = None
+  vr_release(rt_d, st_d.held)
+  let _ = rt_d.run_ready()
+  vt_must(vt_code(r3_answer(core_d, 89)) == "auth_stale", "self-delete with same-sig SSE then account switch before 200 returns auth_stale")
+  core_d.membership.account_sub = "u-alice"
+
+  // Part E: `prev_epoch == VAULT_MAX_SAFE_INT` errors explicitly with `vault_invalid` across delete, reanchor, and member rekey.
+  let rt3 = effect::Runtime::new()
+  let st3 = VtStation::new()
+  let host3 = VtHost::new()
+  let core3 = vt_core(rt3, "vrr-max-epoch", st3, host3)
+  st3.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core3, 1, "vaults", "")
+  let _ = rt3.run_ready()
+  let made3 = vt_ok(vt_call(core3, 90, "vault.create", args + ",\"name\":\"Max\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}"))
+  let vid3 = vj_text(made3, "id")
+  let base3 = vk_station_vault(st3, vid3)
+  let k3 = match core3.vault_kept_key(LW_WS, base3) { Some(k) => vault_bytes_copy(k); None => panic("missing k3") }
+  let max_certs = [vt_cert(keys, 100), vs_cert(keys.b_sign, vs_bob_device(), 61, 200)]
+  let at_max_safe = vrr_sign_vault_over(keys.a1_sign, base3, [
+    ("seq", form::Json::Num(1.0)),
+    ("epoch", form::Json::Num(VAULT_MAX_SAFE_INT.to_double())),
+    ("keys", form::Json::Arr(vrr_seal_entries(max_certs, k3, LW_WS, vid3, VAULT_MAX_SAFE_INT, 260))),
+  ])
+  vault_core::zero_bytes(k3)
+  st3.vaults.set(vid3, at_max_safe)
+  core3.station_memory_told(vt_addr(), "vault", at_max_safe)
+  let _ = rt3.run_ready()
+  let rekey_err = vt_call(core3, 91, "vault.removeMember", args + ",\"vault\":\"" + vid3 + "\",\"sub\":\"u-bob\"}")
+  vt_must(vt_code(rekey_err) == "vault_invalid", "member rekey at MAX_SAFE_INT errors explicitly: " + base_codec::json_stringify(rekey_err))
+  let lock3 = match core3.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let ent = lw_seed(201)
+  let (rpub, rpriv) = match vault_core::recovery_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let r_ctx = vrr_empty_recovering(core3, lock3, vt_cert(keys, 100), ent, rpub, rpriv, spub, sseed)
+  match core3.vault_reanchored_next(r_ctx, at_max_safe, lw_seed(202), vt_cert(keys, 100)) {
+    Err(e) => vt_must(e.code == "vault_invalid", "reanchor at MAX_SAFE_INT errors explicitly: " + e.message)
+    Ok(_) => panic("reanchor at MAX_SAFE_INT must fail")
+  }
+  vault_core::zero_bytes(ent)
+  vault_core::zero_bytes(rpriv)
+  vault_core::zero_bytes(sseed)
+  st3.down = true
+  let del_err = vt_call(core3, 92, "vault.delete", args + ",\"vault\":\"" + vid3 + "\"}")
+  vt_must(vt_code(del_err) == "vault_invalid", "delete at MAX_SAFE_INT fails explicitly even offline: " + base_codec::json_stringify(del_err))
+}
+
+test "vault_rekey_race 9: auto-rekey requeues after seq advance at prompt and after 409 vault_take_before" {
+  let keys = lw_keys()
+  let args = "{" + vt_ws()
+  // Part A (Astra P1-2): Locked vault paused at unlock prompt receives seq+1 still wrapping phone -> requeues and rotates out phone.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vrr-prompt-advance", st, host)
+  let pre_lock = match core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let gate = vrr_gate(st, core, "S1")
+  vrr_attach_gated(core, vt_addr(), gate)
+  let _ = vt_ok(vt_call(core, 10, "vault.lock", args + ",\"vault\":\"" + vid + "\"}"))
+  host.hold = true
+  let _ = vt_call(core, 11, "lock.removeDevice", "{" + vt_ws() + ",\"device\":\"" + vs_phone_device() + "\"}")
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  let _ = rt.run_ready()
+  vt_must(host.held.length() == 1, "auto-rekey paused at unlock prompt")
+  let asked_9a = host.asked.length()
+  // Bypass reconnect scan while prompt is pending must leave the paused task untouched.
+  core.vault_come(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(host.held.length() == 1 && host.asked.length() == asked_9a, "bypass reconnect scan did not touch pending prompt")
+  let cur = vk_station_vault(st, vid)
+  let next_ep = vj_num(cur, "epoch") + 1L
+  let k_m = lw_seed(271)
+  let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+    ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num(next_ep.to_double())),
+    ("keys", form::Json::Arr(vrr_seal_entries([vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)], k_m, LW_WS, vid, next_ep, 272))),
+  ])
+  vault_core::zero_bytes(k_m)
+  // Written before the station saw phone's removal: valid under `pre_lock`.
+  vt_must(vault::vault_ok(pre_lock, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved valid under pre-removal lock")
+  st.vaults.set(vid, moved)
+  core.station_memory_told(vt_addr(), "vault", moved)
+  let _ = rt.run_ready()
+  host.hold = false
+  vr_release(rt, host.held)
+  let _ = rt.run_ready()
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  vt_must(host.asked.length() >= asked_9a + 1, "auto-rekey re-prompted after seq advance during unlock prompt")
+  vt_must(!vk_devices(vk_station_vault(st, vid)).contains(vs_phone_device()), "auto-rekey requeued after prompt-window advance and removed phone")
+
+  // Part B (Astra R4 P1-2 / R5 P2-5): Moved workspace chain (`b6b3c_moved_vault_world`) where `vault_level_k` populates `before_out`;
+  // real 409 whose reread lands on `later` (header untouched) is genuinely adopted by `vault_take_before`, requeued, and removes phone.
+  let phone = vs_phone_device()
+  let carried = Some(form::Json::Obj([
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")),
+    ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+  ]))
+  let (w2, st2, host2, _log2) = b6b3c_moved_vault_world("vrr-409-take-before", carried~)
+  let core2 = w2.core
+  let rt2 = w2.rt
+  let addr2 = LW_WS + "/" + mv_st()
+  let vid2 = vt_made(core2, st2)
+  let tb_item = vs_item(core2, vid2, "tb-item")
+  let phone_cert = vs_cert(keys.a2_sign, phone, 63, 2000)
+  st2.boxes.push(phone_cert)
+  core2.station_memory_told(addr2, "vault-box", phone_cert)
+  let _ = rt2.run_ready()
+  let old2 = vk_station_vault(st2, vid2)
+  vt_must(vk_devices(old2).contains(phone), "phone has a valid wrap before removal")
+  let pre_lock = match core2.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = vt_ok(vt_call(core2, 20, "vault.lock", args + ",\"vault\":\"" + vid2 + "\"}"))
+  let gate2 = vrr_gate(st2, core2, mv_st())
+  let under2 = gate2.transport()
+  let injected = [false]
+  let cur2_sig = [vj_sig(old2)]
+  let v2_t = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected[0] {
+        let body = vrr_parse(b)
+        injected[0] = true
+        vt_must(core2.vault.before_out.get(LW_WS).is_some(), "vault_level_k genuinely populated before_out on moved chain")
+        let cur2 = vk_station_vault(st2, vid2)
+        cur2_sig[0] = vj_sig(cur2)
+        let ep2 = vj_num(cur2, "epoch") + 1L
+        let k_p = lw_seed(275)
+        // Written by the removed phone before the station learned of the removal: valid under `pre_lock`.
+        let by_phone = vrr_sign_vault_over(keys.a2_sign, cur2, [
+          ("seq", form::Json::Num(vj_num(body, "seq").to_double())),
+          ("epoch", form::Json::Num(ep2.to_double())),
+          ("keys", form::Json::Arr(vrr_seal_entries([vs_cert(keys.a1_sign, core2.device_id, 97, 100), phone_cert], k_p, LW_WS, vid2, ep2, 276))),
+        ])
+        vault_core::zero_bytes(k_p)
+        vt_must(vault::vault_ok(pre_lock, Some(codec_to_form(cur2)), codec_to_form(by_phone), false, native_vault_crypto()).is_none(), "by_phone valid under pre-removal lock")
+        st2.vaults.set(vid2, by_phone)
+        st2.routes.remove("GET /vault/vaults")
+        core2.station_memory_told(addr2, "vault", by_phone)
+        match core2.vault_held(LW_WS) {
+          Ok(hh) => {
+            let edit = VaultHeldEdit::of(hh)
+            let held_now = match edit.get_in("vaults", vid2) { Some(v) => v; None => panic("missing held vault") }
+            vt_must(vj_sig(held_now) == cur2_sig[0], "original vault header remained untouched before vault_take_before")
+            match edit.get_in("later", vid2) {
+              Some(lat) => vt_must(vj_sig(lat) == vj_sig(by_phone), "by_phone landed in later[vid2] before vault_take_before")
+              None => panic("expected by_phone in later[vid2]")
+            }
+          }
+          Err(e) => panic(e.message)
+        }
+      }
+      (under2.request_k)(m, p, h, b, k)
+    },
+    stream_k: under2.stream_k,
+  }
+  let lock_t2 = w2.st1.transport()
+  let mux2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let handler = if p.starts_with("/vault/") { v2_t } else { lock_t2 }
+      (handler.request_k)(m, p, h, b, k)
+    },
+    stream_k: lock_t2.stream_k,
+  }
+  core2.attach_station_transport(addr2, mux2, workspace=LW_WS)
+  let asked_b = host2.asked.length()
+  st2.routes.set("GET /vault/vaults", (503, "{\"error\":\"offline\"}"))
+  let _ = w2.call(81, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  vt_must(w2.cloud.waiting() > 0, "removal signed and awaiting cloud commit")
+  mw_answer_cloud(w2)
+  let _ = rt2.run_ready()
+  b6b3c_confirm_vault_view(core2)
+  let _ = rt2.run_ready()
+  rt2.advance(5000)
+  let _ = rt2.run_ready()
+  let final2 = vk_station_vault(st2, vid2)
+  vt_must(injected[0] && !vk_devices(final2).contains(phone), "409 vault_take_before adopted later, requeued, and removed phone: " + base_codec::json_stringify(final2))
+  match core2.vault_held(LW_WS) {
+    Ok(hh) => vt_must(VaultHeldEdit::of(hh).get_in("later", vid2).is_none(), "vault_take_before cleared later[vid2]")
+    Err(e) => panic(e.message)
+  }
+  vt_must(host2.asked.length() >= asked_b + 2, "vault_take_before re-prompted after requeue: " + (host2.asked.length() - asked_b).to_string())
+  // Astra R5 P1-1: `vault_take_before` reused `vault_take`, so the pre-adopt epoch stayed in `before[vid2]`
+  // and `tb-item` still opens and migrates cleanly after locking.
+  let _ = vt_ok(vt_call(core2, 22, "vault.lock", args + ",\"vault\":\"" + vid2 + "\"}"))
+  let opened2 = vt_ok(vt_call(core2, 23, "vault.open", args + ",\"vault\":\"" + vid2 + "\",\"item\":\"" + tb_item + "\"}"))
+  let _ = rt2.run_ready()
+  vt_must(base_codec::json_stringify(opened2).contains("tb-item"), "tb-item opens after vault_take_before and lock")
+  match st2.items.get(vid2 + "/" + tb_item) {
+    Some(it2) => vt_must(vj_num(it2, "epoch") == vj_num(final2, "epoch"), "tb-item migrated to final vault epoch: " + vj_num(it2, "epoch").to_string())
+    None => panic("missing tb-item on station")
+  }
+
+  // Part B2 (Astra R6 P1-2 + Opus R6 P2-1): `vault_take_before` also adopts a delete tombstone signed by the removed phone
+  // before removal, clearing `later`, zeroing cached keys, clearing local items, and invalidating the old capability.
+  let (w3, st3, _host3, _log3) = b6b3c_moved_vault_world("vrr-409-take-before-del", carried~)
+  let core3 = w3.core
+  let rt3 = w3.rt
+  let addr3 = LW_WS + "/" + mv_st()
+  let vid3 = vt_made(core3, st3)
+  let _ = vs_item(core3, vid3, "tb-del-item")
+  let v0_only_me = vk_station_vault(st3, vid3)
+  st3.boxes.push(phone_cert)
+  core3.station_memory_told(addr3, "vault-box", phone_cert)
+  let _ = rt3.run_ready()
+  let old3 = vk_station_vault(st3, vid3)
+  let k_orig3 = match core3.vault_kept_key(LW_WS, old3) { Some(k) => vault_bytes_copy(k); None => panic("missing k_orig3") }
+  let pre_lock3 = match core3.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let gate3 = vrr_gate(st3, core3, mv_st())
+  let under3 = gate3.transport()
+  let injected3 = [false]
+  let cur3_sig = [vj_sig(old3)]
+  let held3 : Array[() -> Unit] = []
+  let v3_t = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !injected3[0] {
+        let body = vrr_parse(b)
+        injected3[0] = true
+        let cur3 = vk_station_vault(st3, vid3)
+        cur3_sig[0] = vj_sig(cur3)
+        let ep3 = vj_num(cur3, "epoch") + 1L
+        let by_phone_del = vrr_sign_vault_over(keys.a2_sign, cur3, [
+          ("seq", form::Json::Num(vj_num(body, "seq").to_double())),
+          ("epoch", form::Json::Num(ep3.to_double())),
+          ("keys", form::Json::Arr([])),
+          ("deleted", form::Json::Bool(true)),
+        ])
+        vt_must(vault::vault_ok(pre_lock3, Some(codec_to_form(cur3)), codec_to_form(by_phone_del), false, native_vault_crypto()).is_none(), "by_phone_del valid under pre-removal lock")
+        st3.vaults.set(vid3, by_phone_del)
+        st3.routes.remove("GET /vault/vaults")
+        core3.station_memory_told(addr3, "vault", by_phone_del)
+        match core3.vault_held(LW_WS) {
+          Ok(hh) => {
+            let edit = VaultHeldEdit::of(hh)
+            let held_now = match edit.get_in("vaults", vid3) { Some(v) => v; None => panic("missing held vault3") }
+            vt_must(vj_sig(held_now) == cur3_sig[0], "vault3 header untouched before vault_take_before")
+            match edit.get_in("later", vid3) {
+              Some(lat) => vt_must(vj_sig(lat) == vj_sig(by_phone_del), "by_phone_del landed in later[vid3]")
+              None => panic("expected by_phone_del in later[vid3]")
+            }
+          }
+          Err(e) => panic(e.message)
+        }
+        held3.push(fn() -> Unit { (under3.request_k)(m, p, h, b, k) })
+        return
+      }
+      (under3.request_k)(m, p, h, b, k)
+    },
+    stream_k: under3.stream_k,
+  }
+  let lock_t3 = w3.st1.transport()
+  let mux3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let handler = if p.starts_with("/vault/") { v3_t } else { lock_t3 }
+      (handler.request_k)(m, p, h, b, k)
+    },
+    stream_k: lock_t3.stream_k,
+  }
+  core3.attach_station_transport(addr3, mux3, workspace=LW_WS)
+  st3.routes.set("GET /vault/vaults", (503, "{\"error\":\"offline\"}"))
+  let _ = w3.call(82, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  mw_answer_cloud(w3)
+  let _ = rt3.run_ready()
+  vt_must(injected3[0] && held3.length() == 1, "by_phone_del landed in later while 409 held")
+  // Rebind a live non-zero key and capture its reference/cap right before adopting the tombstone.
+  let held_live3 = match core3.vault_held(LW_WS) {
+    Ok(hh) => match VaultHeldEdit::of(hh).get_in("vaults", vid3) { Some(v) => v; None => panic("missing live vault3") }
+    Err(e) => panic(e.message)
+  }
+  let cap_del0 = core3.vault_cap(LW_WS, vid3)
+  let epoch_del0 = core3.account_epoch
+  // Capture the existing live key reference (without replacing the physical Bytes buffer checked by `old_live()`).
+  let k_del0 = match core3.vault_kept_key(LW_WS, held_live3) {
+    Some(k) => k
+    None => match core3.vault.removal_keys.get(LW_WS + "/" + vid3) {
+      Some(rk) if core3.vault_removal_key_live(rk) => rk.key
+      _ => panic("missing live k_del0 before tombstone")
+    }
+  }
+  vt_must(!vault_core_same(k_del0, Bytes::new(32)) && core3.vault_cap_ok(cap_del0, epoch_del0), "k_del0 non-zero and cap_del0 valid before tombstone")
+  vault_core::zero_bytes(k_orig3)
+  (held3[0])()
+  let _ = rt3.run_ready()
+  b6b3c_confirm_vault_view(core3)
+  let _ = rt3.run_ready()
+  vt_must(core3.vault_deleted_here(LW_WS, vid3), "vault_take_before adopted delete tombstone")
+  match core3.vault_held(LW_WS) {
+    Ok(hh) => vt_must(VaultHeldEdit::of(hh).get_in("later", vid3).is_none(), "vault_take_before cleared later[vid3] for tombstone")
+    Err(e) => panic(e.message)
+  }
+  vt_must(vault_core_same(k_del0, Bytes::new(32)) && core3.vault.keys.get(vault_key_slot(LW_WS, vid3, 0L)).is_none(), "tombstone zeroed and removed old key")
+  vt_must(!core3.vault_cap_ok(cap_del0, epoch_del0), "tombstone invalidated old capability")
+  match store::get_workspace_pref(core3.db, LW_WS, "vaultItems:" + vid3) {
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Ok(Some(raw)) => vt_must(raw == "{}" || raw == "[]", "local items cleared after tombstone adopt: " + raw)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  // Astra R7 P1-1: `vault_keep_took` preserves the tombstone's `vaultTook` proof across reload, so a lagging station
+  // replaying older live `v0_only_me` cannot resurrect the deleted vault.
+  core3.vault_keep_took(LW_WS)
+  core3.vault.held_kept.clear()
+  core3.station_memory_told(addr3, "vault", v0_only_me)
+  core3.vault.held_kept.clear()
+  vt_must(core3.vault_deleted_here(LW_WS, vid3), "lagging station replay of v0_only_me did not resurrect deleted vault")
+
+  // Part B3 (Astra R8 P1-1): Reverse order — valid delete tombstone adopted via ordinary SSE before removing phone
+  // also records its `vaultTook` proof so replaying `v0_only_me` after reload cannot resurrect the deleted vault.
+  let (w4, st4, _host4, _log4) = b6b3c_moved_vault_world("vrr-reverse-tombstone-replay", carried~)
+  let core4 = w4.core
+  let rt4 = w4.rt
+  let addr4 = LW_WS + "/" + mv_st()
+  let vid4 = vt_made(core4, st4)
+  let v0_only_me4 = vk_station_vault(st4, vid4)
+  st4.boxes.push(phone_cert)
+  core4.station_memory_told(addr4, "vault-box", phone_cert)
+  let _ = rt4.run_ready()
+  let old4 = vk_station_vault(st4, vid4)
+  let pre_lock4 = match core4.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let by_phone_del4 = vrr_sign_vault_over(keys.a2_sign, old4, [
+    ("seq", form::Json::Num((vj_num(old4, "seq") + 1L).to_double())),
+    ("epoch", form::Json::Num((vj_num(old4, "epoch") + 1L).to_double())),
+    ("keys", form::Json::Arr([])),
+    ("deleted", form::Json::Bool(true)),
+  ])
+  vt_must(vault::vault_ok(pre_lock4, Some(codec_to_form(old4)), codec_to_form(by_phone_del4), false, native_vault_crypto()).is_none(), "by_phone_del4 valid under pre-removal lock")
+  st4.vaults.set(vid4, by_phone_del4)
+  core4.station_memory_told(addr4, "vault", by_phone_del4)
+  vt_must(core4.vault_deleted_here(LW_WS, vid4), "ordinary SSE adopted delete tombstone before phone removal")
+  vt_must(core4.vault_kept_for(LW_WS, by_phone_del4).is_some(), "vault_kept_for holds adopted tombstone proof")
+  let _ = w4.call(84, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  mw_answer_cloud(w4)
+  let _ = rt4.run_ready()
+  let cur_lock4 = match core4.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  vt_must(!core4.vault_trusted(cur_lock4, by_phone_del4), "current lock no longer trusts by_phone_del4 after phone removal")
+  core4.vault_keep_took(LW_WS)
+  core4.vault.held_kept.clear()
+  core4.station_memory_told(addr4, "vault", v0_only_me4)
+  core4.vault.held_kept.clear()
+  vt_must(core4.vault_deleted_here(LW_WS, vid4), "reverse-order replay of v0_only_me4 did not resurrect deleted vault")
+}
+
+test "vault_rekey_race 10: unlocked vault carries exact task-local intersection without leaking unrelated removals" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-exact-intersection", st, host)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let keys = lw_keys()
+  st.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  st.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let args = "{" + vt_ws()
+  let vid_x = vj_text(vt_ok(vt_call(core, 30, "vault.create", args + ",\"name\":\"UnlockedX\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  let vid_y = vj_text(vt_ok(vt_call(core, 31, "vault.create", args + ",\"name\":\"LockedY\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core, 32, "vault.addDevice", args + ",\"vault\":\"" + vid_x + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core, 33, "vault.addMember", args + ",\"vault\":\"" + vid_x + "\",\"sub\":\"u-bob\"}"))
+  let _ = vt_ok(vt_call(core, 37, "vault.addDevice", args + ",\"vault\":\"" + vid_y + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let vx_cur = vk_station_vault(st, vid_x)
+  let vy_cur = vk_station_vault(st, vid_y)
+  let kx_copy = match core.vault_kept_key(LW_WS, vx_cur) { Some(k) => vault_bytes_copy(k); None => panic("missing X key") }
+  // Lock before applying chain removals so `vault_prepare_lock_boundary` does not capture a `VaultRemovalKey` and auto-rekey X early.
+  let _ = vt_ok(vt_call(core, 34, "vault.lock", args + "}"))
+  // Remove Bob's device in the lock chain directly (not by this device, so it is never in `self.vault.out`).
+  let g = lw_genesis(keys, LW_WS)
+  let rm_bob = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_bob_device()))]))
+  let rm_phone = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(rm_bob)), 2.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core.apply_lock_chain([g, rm_bob], lw_hash(g), workspace=LW_WS)
+  let pre_lock_x = match core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  // Apply phone removal chain first (draining bypass scan with no keys and empty `out`),
+  // then bind ONLY X's key right before the targeted removal scan so X is truly unlocked while Y is locked.
+  let _ = core.apply_lock_chain([g, rm_bob, rm_phone], lw_hash(g), workspace=LW_WS)
+  let _ = rt.run_ready()
+  vt_must(core.vault_keep_key(LW_WS, vx_cur, kx_copy, core.vault_cap(LW_WS, vid_x)), "re-bound X key alone")
+  vt_must(core.vault_kept_key(LW_WS, vx_cur).is_some() && core.vault_kept_key(LW_WS, vy_cur).is_none(), "X unlocked while Y locked right before scan")
+  let gate = vrr_gate(st, core, "S1")
+  let under = gate.transport()
+  let lost_x = [false]
+  let t = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" && !lost_x[0] {
+        let body = vrr_parse(b)
+        if vj_text(body, "id") == vid_x {
+          lost_x[0] = true
+          (under.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            let k_e = lw_seed(281)
+            let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)])
+            // Written before phone's removal reached the station: valid copy under `pre_lock_x`.
+            vt_must(vault::vault_ok(pre_lock_x, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival X valid under pre-removal lock")
+            vault_core::zero_bytes(k_e)
+            st.vaults.set(vid_x, rival)
+            core.station_memory_told(vt_addr(), "vault", rival)
+            k(reply)
+          })
+          return
+        }
+      }
+      (under.request_k)(m, p, h, b, k)
+    },
+    stream_k: under.stream_k,
+  }
+  core.attach_station_transport(vt_addr(), t, workspace=LW_WS)
+  let asked_10 = host.asked.length()
+  core.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core.vault_rekey_gone(LW_WS)
+  let _ = rt.run_ready()
+  // Initial prompt must name LockedY (not UnlockedX), and self.vault.out must never contain bob.
+  vt_must(host.asked.length() >= asked_10 + 1 && host.asked[asked_10].contains("LockedY"), "initial prompt targeted LockedY alone: " + host.asked.join(" | "))
+  let outs_now = match core.vault.out.get(LW_WS) { Some(xs) => xs; None => [] }
+  for pair in outs_now {
+    vt_must(pair.0 != vs_bob_device(), "unrelated removal (bob) never leaked into self.vault.out")
+  }
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  let outs_after = match core.vault.out.get(LW_WS) { Some(xs) => xs; None => [] }
+  for pair in outs_after {
+    vt_must(pair.0 != vs_bob_device(), "unrelated removal (bob) never leaked into self.vault.out after requeue")
+  }
+  vt_must(lost_x[0], "X hit losing receipt branch")
+  vt_must(!vk_devices(vk_station_vault(st, vid_x)).contains(vs_phone_device()), "X carried task-local exact intersection and removed phone")
+  vt_must(!vk_devices(vk_station_vault(st, vid_y)).contains(vs_phone_device()), "Y removed phone")
+
+  // Part B (Astra R5 P3-1): When rival already removed phone and only holds unrelated removed bob,
+  // evicting X's cached key triggers 0 new prompts and 0 new PUTs (proving bob was never carried).
+  let rt_b = effect::Runtime::new()
+  let st_b = VtStation::new()
+  let host_b = VtHost::new()
+  let core_b = vt_core(rt_b, "vrr-exact-no-bob", st_b, host_b)
+  let cloud_b = LwCloud::new(rt_b)
+  cloud_b.wire(core_b)
+  st_b.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  st_b.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let _ = vt_topic(core_b, 1, "vaults", "")
+  let _ = rt_b.run_ready()
+  let vbx = vj_text(vt_ok(vt_call(core_b, 40, "vault.create", args + ",\"name\":\"NoBobX\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  let vby = vj_text(vt_ok(vt_call(core_b, 41, "vault.create", args + ",\"name\":\"NoBobY\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_b, 42, "vault.addDevice", args + ",\"vault\":\"" + vbx + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_b, 43, "vault.addMember", args + ",\"vault\":\"" + vbx + "\",\"sub\":\"u-bob\"}"))
+  let _ = vt_ok(vt_call(core_b, 44, "vault.addDevice", args + ",\"vault\":\"" + vby + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let vbx_cur = vk_station_vault(st_b, vbx)
+  let kbx_copy = match core_b.vault_kept_key(LW_WS, vbx_cur) { Some(k) => vault_bytes_copy(k); None => panic("missing Xb key") }
+  let _ = vt_ok(vt_call(core_b, 45, "vault.lock", args + "}"))
+  let pre_lock_bx = match core_b.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let _ = core_b.apply_lock_chain([g, rm_bob], lw_hash(g), workspace=LW_WS)
+  let _ = core_b.apply_lock_chain([g, rm_bob, rm_phone], lw_hash(g), workspace=LW_WS)
+  let _ = rt_b.run_ready()
+  vt_must(core_b.vault_keep_key(LW_WS, vbx_cur, kbx_copy, core_b.vault_cap(LW_WS, vbx)), "re-bound Xb key alone")
+  let gate_b = vrr_gate(st_b, core_b, "S1")
+  let under_b = gate_b.transport()
+  let lost_bx = [false]
+  let puts_bx = [0]
+  let rival_bx : Array[base_codec::Json] = []
+  let t_b = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        if vj_text(body, "id") == vbx {
+          puts_bx[0] = puts_bx[0] + 1
+          if !lost_bx[0] {
+            lost_bx[0] = true
+            (under_b.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+              let k_e = lw_seed(285)
+              let rival = vrr_competing_vault(body, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100), vs_cert(keys.b_sign, vs_bob_device(), 61, 200)])
+              vt_must(vault::vault_ok(pre_lock_bx, None, codec_to_form(rival), true, native_vault_crypto()).is_none(), "rival Xb valid under pre-removal lock")
+              vault_core::zero_bytes(k_e)
+              rival_bx.push(rival)
+              st_b.vaults.set(vbx, rival)
+              core_b.station_memory_told(vt_addr(), "vault", rival)
+              k(reply)
+            })
+            return
+          }
+        }
+      }
+      (under_b.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_b.stream_k,
+  }
+  core_b.attach_station_transport(vt_addr(), t_b, workspace=LW_WS)
+  let asked_bx = host_b.asked.length()
+  core_b.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_b.vault_rekey_gone(LW_WS)
+  let _ = rt_b.run_ready()
+  rt_b.advance(5000)
+  let _ = rt_b.run_ready()
+  vt_must(lost_bx[0] && rival_bx.length() == 1, "Xb hit losing receipt branch")
+  match core_b.vault_held(LW_WS) {
+    Ok(hh) => match VaultHeldEdit::of(hh).get_in("vaults", vbx) {
+      Some(hv) => vt_must(vj_sig(hv) == vj_sig(rival_bx[0]), "local held Xb matches rival winner signature")
+      None => panic("missing held Xb")
+    }
+    Err(e) => panic(e.message)
+  }
+  let lock_bx = match core_b.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let was_bx = match core_b.vault_waiting_as(LW_WS, lock_bx, rival_bx[0]) { Some(w) => w; None => panic("missing was_bx") }
+  let gone_bx = vault_core::gone_of(lock_bx, Some(was_bx), codec_to_form(rival_bx[0]), checks=core_b.vault_verify_crypto())
+  vt_must(gone_bx.length() == 1 && gone_bx[0] == (vs_bob_device(), "u-bob"), "rival Xb gone_of contains only bob")
+  vt_must(core_b.vault_kept_key(LW_WS, rival_bx[0]).is_none(), "Xb cached key evicted on rival")
+  vt_must(host_b.asked.length() == asked_bx + 1 && puts_bx[0] == 1, "Xb had 0 new prompts and 0 new PUTs when only bob remained: asked=" + (host_b.asked.length() - asked_bx).to_string() + " puts=" + puts_bx[0].to_string())
+  vt_must(vk_devices(vk_station_vault(st_b, vbx)).contains(vs_bob_device()) && !vk_devices(vk_station_vault(st_b, vbx)).contains(vs_phone_device()), "Xb left bob untouched")
+}
+
+test "vault_rekey_race 11: empty recovery string is treated as absent" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vrr-empty-recovery", st, host)
+  let gate = vrr_gate(st, core, "S1")
+  vrr_attach_gated(core, vt_addr(), gate)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let base = vk_station_vault(st, vid)
+  let keys = lw_keys()
+  let k1 = lw_seed(291)
+  let k2 = lw_seed(292)
+  let cert = [vt_cert(keys, 100)]
+  let v1 = vrr_sign_vault_over(keys.a1_sign, base, [
+    ("seq", form::Json::Num(1.0)),
+    ("recovery", lw_s("")),
+    ("keys", form::Json::Arr(vrr_seal_entries(cert, k1, LW_WS, vid, 0L, 293))),
+  ])
+  let v2 = vrr_sign_vault_over(keys.a1_sign, base, [
+    ("seq", form::Json::Num(1.0)),
+    ("recovery", lw_s("")),
+    ("keys", form::Json::Arr(vrr_seal_entries(cert, k2, LW_WS, vid, 0L, 294))),
+  ])
+  vt_must(vault_recovery_wrapped(v1).is_none() && vault_recovery_wrapped(v2).is_none(), "empty recovery string maps to None")
+  vt_must(!vault_same_key_records(v1, v2, core.device_id), "two different-key records with empty recovery do not match")
+  let held = VaultKeyHeld::{
+    key: k1,
+    until: core.rt.now() + 60000L,
+    cap: core.vault_cap(LW_WS, vid),
+    vault_id: vid,
+    epoch: 0L,
+    device_wrap: vault_device_wrapped(v1, core.device_id),
+    recovery_wrap: vault_recovery_wrapped(v1),
+    sig: vj_sig(v1),
+  }
+  vt_must(!vault_key_matches_vault(held, v2, core.device_id), "held key does not match different-key record via empty recovery")
+  vault_core::zero_bytes(k1)
+  vault_core::zero_bytes(k2)
+}
+
+test "vault_rekey_race 12: two-station same-epoch race and consecutive removeMember orderings" {
+  let keys = lw_keys()
+  let addr1 = LW_WS + "/" + LW_ST
+  let addr2 = LW_WS + "/" + LW_ST2
+  let args = "{" + vt_ws()
+  // Part A: Two stations concurrent same-epoch rekey (`V_E` wins on S1 while S2 holds `V_B` 200 receipt).
+  let rt = effect::Runtime::new()
+  let st1 = VtStation::new()
+  let st2 = VtStation::new()
+  let host = VtHost::new()
+  let (core, cloud, vid) = vk_world(rt, "vrr-two-st-race", st1, host)
+  let item = vj_text(vk_station_item(st1, vid), "id")
+  let gate1 = vrr_gate(st1, core, "S1")
+  let gate2 = vrr_gate(st2, core, "S2")
+  wvt_roster(core, [LW_ST, LW_ST2])
+  vrr_attach_gated(core, addr1, gate1)
+  st2.vaults.set(vid, vk_station_vault(st1, vid))
+  st2.items.set(vid + "/" + item, vk_station_item(st1, vid))
+  vrr_attach_gated(core, addr2, gate2)
+  let _ = rt.run_ready()
+  let k_e = lw_seed(301)
+  st1.hold_request = Some("PUT /vault/vaults")
+  let _ = vt_call(core, 70, "lock.removeDevice", "{" + vt_ws() + ",\"device\":\"" + vs_phone_device() + "\"}")
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS)
+  let _ = rt.run_ready()
+  vt_must(st1.held.length() == 1, "S1 held V_B 200 receipt")
+  let v_b = vs_body(st1, "PUT /vault/vaults")
+  let ep = vj_num(v_b, "epoch")
+  let v_e = vrr_competing_vault(v_b, keys.a1_sign, LW_WS, k_e, [vt_cert(keys, 100)])
+  let i_e = vrr_signed_item(keys.a1_sign, LW_WS, vid, item, 1L, ep, k_e, "two-station-winner-e")
+  vt_must(gate2.before_vault(true, v_e).is_none(), "V_E passes S2 copy rules: " + gate2.refused.join("; "))
+  st2.vaults.set(vid, v_e)
+  st2.items.set(vid + "/" + item, i_e)
+  core.station_memory_told(addr2, "vault", v_e)
+  core.station_memory_told(addr2, "vault-item", i_e)
+  let _ = rt.run_ready()
+  let items_before = st1.count("PUT /vault/items") + st2.count("PUT /vault/items")
+  st1.hold_request = None
+  vr_release(rt, st1.held)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, v_b).is_none() && core.vault.keys.get(vault_key_slot(LW_WS, vid, ep)).is_none(), "two-station race kept losing slot empty")
+  vt_must(st1.count("PUT /vault/items") + st2.count("PUT /vault/items") == items_before, "no item written under losing key")
+  let opened = vt_ok(vt_call(core, 71, "vault.open", args + ",\"item\":\"" + item + "\"}"))
+  vault_core::zero_bytes(k_e)
+  vt_must(base_codec::json_stringify(opened).contains("two-station-winner-e"), "vault.open decrypts S2 winner I_E cleanly")
+
+  // Part B: Two stations consecutive `removeMember` twice (first event-before-reply, second reply-before-event).
+  let rt_b = effect::Runtime::new()
+  let sb1 = VtStation::new()
+  let sb2 = VtStation::new()
+  let host_b = VtHost::new()
+  let core_b = vt_core(rt_b, "vrr-two-st-remove", sb1, host_b)
+  wvt_roster(core_b, [LW_ST, LW_ST2])
+  sb1.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  sb2.boxes.push(vs_cert(keys.b_sign, vs_bob_device(), 61, 200))
+  let gb1 = vrr_gate(sb1, core_b, "S1")
+  let gb2 = vrr_gate(sb2, core_b, "S2")
+  let ub1 = gb1.transport()
+  let order_mode = [0]
+  let seen_mode1 = [false]
+  let seen_mode2 = [false]
+  let tb1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        if !vault_members(body).contains("u-bob") {
+          let mode = order_mode[0]
+          (ub1.request_k)(m, p, h, b, fn(reply : effect::Exit[HttpReply]) -> Unit {
+            if mode == 1 {
+              seen_mode1[0] = true
+              core_b.station_memory_told(addr1, "vault", body)
+              k(reply)
+            } else {
+              seen_mode2[0] = true
+              k(reply)
+              core_b.station_memory_told(addr1, "vault", body)
+            }
+          })
+          return
+        }
+      }
+      (ub1.request_k)(m, p, h, b, k)
+    },
+    stream_k: ub1.stream_k,
+  }
+  core_b.attach_station_transport(addr1, tb1, workspace=LW_WS)
+  core_b.note_station_link(addr1, ConnectionState::Connected)
+  vrr_attach_gated(core_b, addr2, gb2)
+  let _ = vt_topic(core_b, 1, "vaults", "")
+  let _ = rt_b.run_ready()
+  let vid_b = vj_text(vt_ok(vt_call(core_b, 72, "vault.create", args + ",\"name\":\"TeamTwo\",\"scope\":\"workspace\",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  let item_b = vs_item(core_b, vid_b, "two-st-consec")
+  let _ = rt_b.run_ready()
+  // First remove: event before reply.
+  order_mode[0] = 1
+  let r1 = vt_ok(vt_call(core_b, 73, "vault.removeMember", args + ",\"vault\":\"" + vid_b + "\",\"sub\":\"u-bob\"}"))
+  let _ = rt_b.run_ready()
+  vt_must(seen_mode1[0] && vj_true(r1, "removed") && !vault_members(vk_station_vault(sb1, vid_b)).contains("u-bob") && !vault_members(vk_station_vault(sb2, vid_b)).contains("u-bob"), "both stations converged after event-before-reply removeMember")
+  let _ = vt_ok(vt_call(core_b, 74, "vault.addMember", args + ",\"vault\":\"" + vid_b + "\",\"sub\":\"u-bob\"}"))
+  let _ = rt_b.run_ready()
+  // Second remove: reply before event.
+  order_mode[0] = 2
+  let asked_b = host_b.asked.length()
+  let r2 = vt_ok(vt_call(core_b, 75, "vault.removeMember", args + ",\"vault\":\"" + vid_b + "\",\"sub\":\"u-bob\"}"))
+  let _ = rt_b.run_ready()
+  vt_must(seen_mode2[0] && vj_true(r2, "removed") && !vault_members(vk_station_vault(sb1, vid_b)).contains("u-bob") && !vault_members(vk_station_vault(sb2, vid_b)).contains("u-bob"), "both stations converged after reply-before-event removeMember")
+  let v_final = vk_station_vault(sb1, vid_b)
+  let i1 = match sb1.items.get(vid_b + "/" + item_b) { Some(x) => x; None => panic("missing item on sb1") }
+  let i2 = match sb2.items.get(vid_b + "/" + item_b) { Some(x) => x; None => panic("missing item on sb2") }
+  vt_must(vj_sig(i1) == vj_sig(i2) && vj_num(i1, "epoch") == vj_num(i2, "epoch") && vj_num(i1, "epoch") == vj_num(v_final, "epoch"), "sb1 and sb2 hold identical item signature and epoch")
+  let key_b = match core_b.vault_kept_key(LW_WS, v_final) { Some(x) => x; None => panic("missing cached key_b") }
+  let ctx_b = vault_core::item_context(LW_WS, vid_b, item_b, vj_num(i1, "version"), vj_num(i1, "epoch"))
+  let p1 = match vault_core::decrypt(key_b, vj_text(i1, "ct"), ctx_b) { Ok(bs) => bytes_to_str(bs); Err(e) => panic("decrypt sb1: " + e) }
+  let p2 = match vault_core::decrypt(key_b, vj_text(i2, "ct"), ctx_b) { Ok(bs) => bytes_to_str(bs); Err(e) => panic("decrypt sb2: " + e) }
+  vt_must(p1 == p2 && p1.contains("two-st-consec"), "both stations decrypt identical item content")
+  let opened_b = vt_ok(vt_call(core_b, 76, "vault.open", args + ",\"item\":\"" + item_b + "\"}"))
+  vt_must(host_b.asked.length() == asked_b && base_codec::json_stringify(opened_b).contains("two-st-consec"), "item opens on both stations with zero extra prompts")
+}
+
+test "vault_rekey_race 13: unlocked vault offline during removal prompts once after key expiry and reconnect" {
+  // Part A (Opus R5 P2-1 + Astra R6 P3-2): Gated reconnect after natural expiry prompts once with 0 rule refusals.
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let ph = PlHost::new(lw_seed(211))
+  let (core, cloud, vid, _chain, phone_key) = vk_personal(rt, "vrr-offline-expiry", st, host, ph)
+  let gate = vrr_gate(st, core, "S1")
+  vrr_attach_gated(core, vt_addr(), gate)
+  let v0 = vk_station_vault(st, vid)
+  vt_must(core.vault_kept_key(LW_WS, v0).is_some() && vk_devices(v0).contains(vs_phone_device()), "X unlocked with phone before removal")
+  let asked_0 = host.asked.length()
+  st.down = true
+  let _ = vt_call(core, 80, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = rt.run_ready()
+  cloud.reply(200, base_codec::json_obj([]))
+  rt.advance(LOCK_ASKED_MS * 4)
+  let _ = rt.run_ready()
+  vt_must(host.asked.length() == asked_0, "unlocked vault did not prompt while offline: " + host.asked.join(" | "))
+  vt_must(vk_devices(vk_station_vault(st, vid)).contains(vs_phone_device()), "phone still keyed while station offline")
+  let outs = match core.vault.out.get(LW_WS) { Some(xs) => xs; None => [] }
+  vt_must(outs.contains((vs_phone_device(), "u-alice")), "removal stayed in self.vault.out when no prompt was issued")
+  rt.advance(VAULT_UNLOCK_MS.to_int() + 1000)
+  let _ = rt.run_ready()
+  vt_must(core.vault_kept_key(LW_WS, v0).is_none(), "cached key expired past VAULT_UNLOCK_MS")
+  st.down = false
+  core.note_station_link(vt_addr(), ConnectionState::Connected)
+  core.vault_come(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(host.asked.length() == asked_0 + 1, "asked once after key expiry and reconnect: " + (host.asked.length() - asked_0).to_string())
+  vt_must(!vk_devices(vk_station_vault(st, vid)).contains(vs_phone_device()), "phone removed after expiry and reconnect")
+  vt_must(gate.refused.length() == 0, "gated reconnect rekey and item migration had 0 rule refusals: " + gate.refused.join("; "))
+
+  // Part B (Astra R6 P2-2): Explicit `vault.lock` before natural expiry cancels the pending offline removal prompt.
+  let rt_c = effect::Runtime::new()
+  let st_c = VtStation::new()
+  let host_c = VtHost::new()
+  let ph_c = PlHost::new(lw_seed(211))
+  let (core_c, cloud_c, vid_c, _chain_c, phone_key_c) = vk_personal(rt_c, "vrr-offline-lock-cancel", st_c, host_c, ph_c)
+  st_c.down = true
+  let asked_c = host_c.asked.length()
+  let _ = vt_call(core_c, 81, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key_c) + "\"}")
+  let _ = rt_c.run_ready()
+  cloud_c.reply(200, base_codec::json_obj([]))
+  rt_c.advance(LOCK_ASKED_MS * 4)
+  let _ = rt_c.run_ready()
+  let _ = vt_ok(vt_call(core_c, 82, "vault.lock", "{" + vt_ws() + "}"))
+  let puts_after_lock_c = st_c.count("PUT /vault/vaults")
+  rt_c.advance(VAULT_UNLOCK_MS.to_int() + 1000)
+  st_c.down = false
+  core_c.note_station_link(vt_addr(), ConnectionState::Connected)
+  core_c.vault_come(LW_WS)
+  let _ = rt_c.run_ready()
+  vt_must(host_c.asked.length() == asked_c && st_c.count("PUT /vault/vaults") == puts_after_lock_c, "explicit vault.lock cancelled offline removal prompt: asked=" + (host_c.asked.length() - asked_c).to_string() + " puts=" + (st_c.count("PUT /vault/vaults") - puts_after_lock_c).to_string())
+  vt_must(vk_devices(vk_station_vault(st_c, vid_c)).contains(vs_phone_device()), "phone remained keyed after cancelled prompt")
+
+  // Part C (Astra R6 P1-1): Two unlocked vaults A and B both losing to same-epoch rewrap SSE + real 409 carry their own
+  // exact `[phone]` closures; even after A consumes `self.vault.out` and caps at 5 PUTs, B still removes phone on PUT 2.
+  let rt_d = effect::Runtime::new()
+  let st_d = VtStation::new()
+  let host_d = VtHost::new()
+  let keys = lw_keys()
+  let args_d = vt_ws()
+  let core_d = vt_core(rt_d, "vrr-dual-unlocked-loss", st_d, host_d)
+  let cloud_d = LwCloud::new(rt_d)
+  cloud_d.wire(core_d)
+  st_d.boxes.push(vs_cert(keys.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core_d, 1, "vaults", "")
+  let _ = rt_d.run_ready()
+  let vid_a = vj_text(vt_ok(vt_call(core_d, 83, "vault.create", "{" + args_d + ",\"name\":\"TwoA\",\"scope\":\"workspace\",\"members\":[\"u-alice\"]}")), "id")
+  let vid_b = vj_text(vt_ok(vt_call(core_d, 84, "vault.create", "{" + args_d + ",\"name\":\"TwoB\",\"scope\":\"personal\"}")), "id")
+  let _ = vt_ok(vt_call(core_d, 85, "vault.addDevice", "{" + args_d + ",\"vault\":\"" + vid_a + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let _ = vt_ok(vt_call(core_d, 86, "vault.addDevice", "{" + args_d + ",\"vault\":\"" + vid_b + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  let va0 = vk_station_vault(st_d, vid_a)
+  let vb0 = vk_station_vault(st_d, vid_b)
+  let ka_same = match core_d.vault_kept_key(LW_WS, va0) { Some(k) => vault_bytes_copy(k); None => panic("missing ka_same") }
+  let kb_same = match core_d.vault_kept_key(LW_WS, vb0) { Some(k) => vault_bytes_copy(k); None => panic("missing kb_same") }
+  let pre_lock_d = match core_d.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  // Astra R7 P2-4: follow Test 10A — lock and apply phone removal chain first, drain bypass scan,
+  // then rebind both A and B keys with fresh caps before calling `vault_took_out` + `vault_rekey_gone`.
+  let _ = vt_ok(vt_call(core_d, 87, "vault.lock", "{" + args_d + "}"))
+  let g_d = lw_genesis(keys, LW_WS)
+  let rm_d = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g_d)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = core_d.apply_lock_chain([g_d, rm_d], lw_hash(g_d), workspace=LW_WS)
+  let _ = rt_d.run_ready()
+  vt_must(core_d.vault_keep_key(LW_WS, va0, vault_bytes_copy(ka_same), core_d.vault_cap(LW_WS, vid_a)), "re-bound A key")
+  vt_must(core_d.vault_keep_key(LW_WS, vb0, vault_bytes_copy(kb_same), core_d.vault_cap(LW_WS, vid_b)), "re-bound B key")
+  let certs_d = [vt_cert(keys, 100), vs_cert(keys.a2_sign, vs_phone_device(), 63, 300)]
+  let gate_d = vrr_gate(st_d, core_d, "S1")
+  let under_d = gate_d.transport()
+  let puts_a = [0]
+  let puts_b = [0]
+  let asked_d = host_d.asked.length()
+  let held_b_d : Array[() -> Unit] = []
+  let t_d = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p == "/vault/vaults" {
+        let body = vrr_parse(b)
+        let id = vj_text(body, "id")
+        if id == vid_a {
+          puts_a[0] = puts_a[0] + 1
+          let cur = vk_station_vault(st_d, vid_a)
+          if puts_a[0] == 1 {
+            let outs_pre = match core_d.vault.out.get(LW_WS) { Some(xs) => xs; None => [] }
+            vt_must(core_d.vault_kept_key(LW_WS, va0).is_some() && core_d.vault_kept_key(LW_WS, vb0).is_some(), "A and B both unlocked before first PUT SSE")
+            vt_must(host_d.asked.length() == asked_d && outs_pre.contains((vs_phone_device(), "u-alice")), "0 prompts and phone still in self.vault.out before first PUT SSE")
+            let ep = vj_num(cur, "epoch")
+            let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+              ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+              ("epoch", form::Json::Num(ep.to_double())),
+              ("keys", form::Json::Arr(vrr_seal_entries(certs_d, ka_same, LW_WS, vid_a, ep, 311))),
+            ])
+            vt_must(vault::vault_ok(pre_lock_d, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap A valid")
+            vault_core::zero_bytes(ka_same)
+            st_d.vaults.set(vid_a, rewrap)
+            core_d.station_memory_told(vt_addr(), "vault", rewrap)
+            vt_must(core_d.vault_kept_key(LW_WS, rewrap).is_none(), "rewrap A evicted cached key")
+          } else {
+            let ep = vj_num(cur, "epoch") + 1L
+            let k_e = lw_seed(320 + puts_a[0])
+            let moved = vrr_sign_vault_over(keys.a1_sign, cur, [
+              ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+              ("epoch", form::Json::Num(ep.to_double())),
+              ("keys", form::Json::Arr(vrr_seal_entries(certs_d, k_e, LW_WS, vid_a, ep, 330 + puts_a[0]))),
+            ])
+            vault_core::zero_bytes(k_e)
+            vt_must(vault::vault_ok(pre_lock_d, Some(codec_to_form(cur)), codec_to_form(moved), false, native_vault_crypto()).is_none(), "moved A valid")
+            st_d.vaults.set(vid_a, moved)
+          }
+          (under_d.request_k)(m, p, h, b, k)
+          return
+        }
+        if id == vid_b {
+          puts_b[0] = puts_b[0] + 1
+          if puts_b[0] == 1 {
+            held_b_d.push(fn() -> Unit {
+              let cur = vk_station_vault(st_d, vid_b)
+              let ep = vj_num(cur, "epoch")
+              let rewrap = vrr_sign_vault_over(keys.a1_sign, cur, [
+                ("seq", form::Json::Num((vj_num(cur, "seq") + 1L).to_double())),
+                ("epoch", form::Json::Num(ep.to_double())),
+                ("keys", form::Json::Arr(vrr_seal_entries(certs_d, kb_same, LW_WS, vid_b, ep, 315))),
+              ])
+              vt_must(vault::vault_ok(pre_lock_d, Some(codec_to_form(cur)), codec_to_form(rewrap), false, native_vault_crypto()).is_none(), "rewrap B valid")
+              vault_core::zero_bytes(kb_same)
+              st_d.vaults.set(vid_b, rewrap)
+              core_d.station_memory_told(vt_addr(), "vault", rewrap)
+              vt_must(core_d.vault_kept_key(LW_WS, rewrap).is_none(), "rewrap B evicted cached key")
+              (under_d.request_k)(m, p, h, b, k)
+            })
+            return
+          }
+          (under_d.request_k)(m, p, h, b, k)
+          return
+        }
+      }
+      (under_d.request_k)(m, p, h, b, k)
+    },
+    stream_k: under_d.stream_k,
+  }
+  core_d.attach_station_transport(vt_addr(), t_d, workspace=LW_WS)
+  core_d.vault_took_out(LW_WS, (vs_phone_device(), "u-alice"))
+  core_d.vault_rekey_gone(LW_WS)
+  for _ in 0..<8 {
+    let _ = rt_d.run_ready()
+    rt_d.advance(5000)
+  }
+  let outs_after_a = match core_d.vault.out.get(LW_WS) { Some(xs) => xs.length(); None => 0 }
+  vt_must(puts_a[0] == 5 && held_b_d.length() == 1 && outs_after_a == 0 && vk_devices(vk_station_vault(st_d, vid_a)).contains(vs_phone_device()), "unlocked vault A consumed out and capped at 5 PUTs: puts_a=" + puts_a[0].to_string() + " outs=" + outs_after_a.to_string())
+  (held_b_d[0])()
+  for _ in 0..<4 {
+    let _ = rt_d.run_ready()
+    rt_d.advance(5000)
+  }
+  vt_must(puts_b[0] == 2 && !vk_devices(vk_station_vault(st_d, vid_b)).contains(vs_phone_device()), "unlocked vault B retried using its own closure and removed phone: puts_b=" + puts_b[0].to_string())
+  vt_must(puts_a[0] == 5 && vk_devices(vk_station_vault(st_d, vid_a)).contains(vs_phone_device()), "unlocked vault A stayed strictly capped at 5 PUTs")
+}

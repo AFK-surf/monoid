@@ -114,6 +114,23 @@ fn put_page_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[
   put_entries_in_burst(b, pending)
 }
 
+fn StationEvents::with_entry_write(
+  self : StationEvents,
+  write_db : sql::Sql,
+  pre_losses : Int64,
+  writes : Int,
+  removed_count : Int,
+  f : () -> Unit,
+) -> Unit {
+  let prev_stmts = self.last_entry_write_stmts
+  let prev_ctx = self.entry_write_ctx
+  self.last_entry_write_stmts = writes
+  self.entry_write_ctx = Some((write_db, pre_losses, if writes >= 0 { writes + removed_count } else { -1 }))
+  f()
+  self.last_entry_write_stmts = prev_stmts
+  self.entry_write_ctx = prev_ctx
+}
+
 fn StationEvents::notify_entry_numbers(self : StationEvents, before : Int64, after : Int64, pairs : Array[(Int, Int)], removed : Array[Int], writes : Int) -> Unit {
   self.last_entry_write_stmts = writes
   (self.on_entry_numbers)(before, after, pairs, removed)

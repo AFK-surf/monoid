@@ -40,8 +40,7 @@ pub fn json_obj(fields : Array[(String, Json)]) -> Json { Json::Obj(fields) }
 /// Update or append a field in an object's key-value list, preserving first-seen key order.
 pub fn json_obj_set(fields : Array[(String, Json)], key : String, value : Json) -> Unit {
   for i in 0..<fields.length() {
-    let (k, _) = fields[i]
-    if k == key {
+    if fields[i].0 == key {
       fields[i] = (key, value)
       return
     }
@@ -73,9 +72,8 @@ fn obj_places(fields : Array[(String, Json)]) -> Map[String, Int] {
 
 pub fn json_obj_get(fields : Array[(String, Json)], key : String) -> Option[Json] {
   for i in 0..<fields.length() {
-    let (k, v) = fields[i]
-    if k == key {
-      return Some(v)
+    if fields[i].0 == key {
+      return Some(fields[i].1)
     }
   }
   None
@@ -228,10 +226,9 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
         if i > 0 {
           sb.write_byte(44 as Byte)
         }
-        let (k, v) = fields[i]
-        json_write_string_to(sb, k)
+        json_write_string_to(sb, fields[i].0)
         sb.write_byte(58 as Byte) // ':'
-        write_json(sb, v)
+        write_json(sb, fields[i].1)
       }
       sb.write_byte(125 as Byte) // '}'
     }
@@ -241,7 +238,9 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
 /// The most `json_stringify` takes ahead for what it writes; past it the builder grows as it must.
 let JSON_CAP_MOST : Int = 1048576
 /// How many of a container's first items `json_size_guess` looks at, taking the rest to write as much as they do.
-let JSON_GUESS_ITEMS : Int = 8
+let JSON_GUESS_ITEMS : Int = 16
+/// How many of a root object's first fields `json_size_guess_root` looks at before scaling to the full field count.
+let JSON_GUESS_ROOT_OBJ : Int = 64
 /// How deep `json_size_guess` looks; below it a container is taken at `JSON_GUESS_ITEM` bytes an item.
 let JSON_GUESS_DEPTH : Int = 4
 let JSON_GUESS_ITEM : Int = 24
@@ -280,11 +279,33 @@ fn json_size_guess(j : Json, depth : Int) -> Int {
       let k = if n < JSON_GUESS_ITEMS { n } else { JSON_GUESS_ITEMS }
       let mut sum = 0
       for i in 0..<k {
-        let (key, v) = fs[i]
-        sum += key.length() + 4 + json_size_guess(v, depth - 1)
+        sum += fs[i].0.length() + 4 + json_size_guess(fs[i].1, depth - 1)
       }
       json_cap_scaled(sum, n, k)
     }
+  }
+}
+
+/// Root-level size guess: samples up to `JSON_GUESS_ROOT_OBJ` top-level fields on an object before scaling, so wide
+/// envelopes see late fields without scanning arbitrarily large objects linearly.
+fn json_size_guess_root(j : Json, depth : Int) -> Int {
+  match j {
+    Json::Obj(fs) => {
+      let n = fs.length()
+      if n == 0 {
+        return 2
+      }
+      if depth == 0 {
+        return json_cap_min(2 + n * (JSON_GUESS_ITEM + 12))
+      }
+      let k = if n < JSON_GUESS_ROOT_OBJ { n } else { JSON_GUESS_ROOT_OBJ }
+      let mut sum = 0
+      for i in 0..<k {
+        sum += fs[i].0.length() + 4 + json_size_guess(fs[i].1, depth - 1)
+      }
+      json_cap_scaled(sum, n, k)
+    }
+    _ => json_size_guess(j, depth)
   }
 }
 
@@ -300,24 +321,20 @@ fn json_cap_scaled(sum : Int, n : Int, k : Int) -> Int {
   json_cap_min(2 + sum * n / k)
 }
 
+/// Serialize `j` into a JSON string. Every non-empty top-level object or array uses `json_builder_guessed` so small
+/// envelopes carrying large nested arrays or strings avoid repeated builder growth.
 pub fn json_stringify(j : Json) -> String {
   let sb = match j {
-    Json::Obj(fs) if fs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
-    Json::Arr(xs) if xs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
-    Json::Obj(fs) if fs.length() > 4 => StringBuilder::with_capacity(256)
-    Json::Arr(xs) if xs.length() > 4 => StringBuilder::with_capacity(256)
+    Json::Obj(fs) if fs.length() > 0 => json_builder_guessed(j)
+    Json::Arr(xs) if xs.length() > 0 => json_builder_guessed(j)
     _ => StringBuilder::new()
   }
   write_json(sb, j)
   sb.to_string()
 }
 
-/// A container of more items than this has its size guessed before it is written; one of fewer writes little, and
-/// guessing would cost more than its builder grows (past 4 items it takes 256 bytes at once).
-let JSON_GUESS_FROM : Int = 8
-
 fn json_builder_guessed(j : Json) -> StringBuilder {
-  let guess = json_size_guess(j, JSON_GUESS_DEPTH)
+  let guess = json_size_guess_root(j, JSON_GUESS_DEPTH)
   StringBuilder::with_capacity(json_cap_min(guess + guess / 8 + 16))
 }
 
@@ -428,6 +445,7 @@ struct JsonParser {
   n : Int
   mut pos : Int
   mut depth : Int
+  mut err : String
   /// The hash (`key_hash_step`) of the key `parse_key` read last.
   mut key_hash : Int
   /// Objects begun so far: keys are kept in `keys` from the second on, so a parse of one object makes no table.
@@ -445,7 +463,12 @@ struct JsonParser {
 }
 
 fn JsonParser::of(text : String) -> JsonParser {
-  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, err: "", key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+}
+
+fn JsonParser::fail(self : JsonParser, msg : String) -> Json {
+  self.err = msg
+  Json::Null
 }
 
 let JSON_KEYS_N : Int = 128
@@ -738,7 +761,7 @@ fn JsonParser::empty_v(self : JsonParser) -> Json {
   }
 }
 
-fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_number(self : JsonParser) -> Json {
   let start = self.pos
   let mut neg = false
   if self.peek() == 45 {
@@ -768,23 +791,23 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
       sig_digits += 1
     }
   } else {
-    return JsonParseResult::Err("invalid number")
+    return self.fail("invalid number")
   }
   let next = self.peek()
   if next != 46 && next != 101 && next != 69 {
     // Fast path 1: safe integer (|n| <= 2^53 - 1, excluding -0) without slice or strtod.
     if int_is_zero {
       if !neg {
-        return JsonParseResult::Ok(self.zero_v())
+        return self.zero_v()
       }
     } else if sig_digits <= 15 || (sig_digits == 16 && acc <= JSON_SAFE_INT_MAX_I64) {
       let d = if neg { (-acc).to_double() } else { acc.to_double() }
-      return JsonParseResult::Ok(Json::Num(d, ""))
+      return Json::Num(d, "")
     }
     let raw = self.s.slice(start, self.pos)
     return match raw.to_double() {
-      Some(d) => JsonParseResult::Ok(Json::Num(d, raw))
-      None => JsonParseResult::Err("number out of range")
+      Some(d) => Json::Num(d, raw)
+      None => self.fail("number out of range")
     }
   }
   // A fraction or an exponent keeps its source text (`repr`): writing a double back out takes a shortest
@@ -793,7 +816,7 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
     self.pos += 1
     let f0 = self.peek()
     if f0 < 48 || f0 > 57 {
-      return JsonParseResult::Err("invalid fraction")
+      return self.fail("invalid fraction")
     }
     while self.pos < self.n {
       let c = self.s.code_unit_at(self.pos)
@@ -811,7 +834,7 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
       self.pos += 1
     }
     if self.peek() < 48 || self.peek() > 57 {
-      return JsonParseResult::Err("invalid exponent")
+      return self.fail("invalid exponent")
     }
     while self.pos < self.n {
       let c = self.s.code_unit_at(self.pos)
@@ -823,44 +846,45 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
   }
   let raw = self.s.slice(start, self.pos)
   match raw.to_double() {
-    Some(d) => JsonParseResult::Ok(Json::Num(d, raw))
-    None => JsonParseResult::Err("number out of range")
+    Some(d) => Json::Num(d, raw)
+    None => self.fail("number out of range")
   }
 }
 
-fn JsonParser::parse_array(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_array(self : JsonParser) -> Json {
   self.pos += 1
   self.skip_ws()
   if self.peek() == 93 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Arr([]))
+    return Json::Arr([])
   }
   let items : Array[Json] = Array::with_capacity(4)
   while true {
-    match self.parse_value() {
-      JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-      JsonParseResult::Ok(v) => items.push(v)
+    let v = self.parse_value()
+    if self.err != "" {
+      return Json::Null
     }
+    items.push(v)
     self.skip_ws()
     let sep = self.peek()
     if sep == 44 {
       self.pos += 1
     } else if sep == 93 {
       self.pos += 1
-      return JsonParseResult::Ok(Json::Arr(items))
+      return Json::Arr(items)
     } else {
-      return JsonParseResult::Err("expected ',' or ']'")
+      return self.fail("expected ',' or ']'")
     }
   }
-  JsonParseResult::Err("expected ',' or ']'")
+  self.fail("expected ',' or ']'")
 }
 
-fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_object(self : JsonParser) -> Json {
   self.pos += 1
   self.skip_ws()
   if self.peek() == 125 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Obj([]))
+    return Json::Obj([])
   }
   self.objs += 1
   let fields : Array[(String, Json)] = Array::with_capacity(4)
@@ -873,30 +897,30 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
     self.skip_ws()
     let key = match self.parse_key() {
       Some(k) => k
-      None => return JsonParseResult::Err("expected object key")
+      None => return self.fail("expected object key")
     }
     let bit = key_bit(self.key_hash)
     self.skip_ws()
     if self.peek() != 58 {
-      return JsonParseResult::Err("expected ':'")
+      return self.fail("expected ':'")
     }
     self.pos += 1
-    match self.parse_value() {
-      JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-      JsonParseResult::Ok(v) =>
-      match seen {
-        Some(m) => obj_map_put(fields, m, key, v)
-        None =>
-        if (mask & bit) == 0L {
-          mask = mask | bit
-          fields.push((key, v))
-        } else if fields.length() < OBJ_SCAN_MOST {
-          json_obj_set(fields, key, v)
-        } else {
-          let m = obj_places(fields)
-          obj_map_put(fields, m, key, v)
-          seen = Some(m)
-        }
+    let v = self.parse_value()
+    if self.err != "" {
+      return Json::Null
+    }
+    match seen {
+      Some(m) => obj_map_put(fields, m, key, v)
+      None =>
+      if (mask & bit) == 0L {
+        mask = mask | bit
+        fields.push((key, v))
+      } else if fields.length() < OBJ_SCAN_MOST {
+        json_obj_set(fields, key, v)
+      } else {
+        let m = obj_places(fields)
+        obj_map_put(fields, m, key, v)
+        seen = Some(m)
       }
     }
     self.skip_ws()
@@ -905,50 +929,50 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
       self.pos += 1
     } else if sep == 125 {
       self.pos += 1
-      return JsonParseResult::Ok(Json::Obj(fields))
+      return Json::Obj(fields)
     } else {
-      return JsonParseResult::Err("expected ',' or '}'")
+      return self.fail("expected ',' or '}'")
     }
   }
-  JsonParseResult::Err("expected ',' or '}'")
+  self.fail("expected ',' or '}'")
 }
 
-fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_value(self : JsonParser) -> Json {
   self.skip_ws()
   let c = self.peek()
   if c < 0 {
-    return JsonParseResult::Err("unexpected end of JSON")
+    return self.fail("unexpected end of JSON")
   }
   if c == 110 {
     if self.word_at("null") {
       self.pos += 4
-      return JsonParseResult::Ok(Json::Null)
+      return Json::Null
     }
-    return JsonParseResult::Err("expected null")
+    return self.fail("expected null")
   }
   if c == 116 {
     if self.word_at("true") {
       self.pos += 4
-      return JsonParseResult::Ok(Json::Bool(true))
+      return Json::Bool(true)
     }
-    return JsonParseResult::Err("expected true")
+    return self.fail("expected true")
   }
   if c == 102 {
     if self.word_at("false") {
       self.pos += 5
-      return JsonParseResult::Ok(Json::Bool(false))
+      return Json::Bool(false)
     }
-    return JsonParseResult::Err("expected false")
+    return self.fail("expected false")
   }
   if c == 34 {
     match self.parse_string() {
-      Some(str_v) => return JsonParseResult::Ok(if str_v.length() == 0 { self.empty_v() } else { Json::Str(str_v) })
-      None => return JsonParseResult::Err("invalid string")
+      Some(str_v) => return if str_v.length() == 0 { self.empty_v() } else { Json::Str(str_v) }
+      None => return self.fail("invalid string")
     }
   }
   if c == 91 || c == 123 {
     if self.depth >= JSON_PARSE_MAX_DEPTH {
-      return JsonParseResult::Err("JSON nesting depth limit exceeded")
+      return self.fail("JSON nesting depth limit exceeded")
     }
     self.depth += 1
     let r = if c == 91 { self.parse_array() } else { self.parse_object() }
@@ -960,16 +984,15 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
 
 pub fn json_parse(text : String) -> JsonParseResult {
   let p = JsonParser::of(text)
-  match p.parse_value() {
-    JsonParseResult::Err(e) => JsonParseResult::Err(e)
-    JsonParseResult::Ok(v) => {
-      p.skip_ws()
-      if p.pos != p.n {
-        JsonParseResult::Err("trailing characters after JSON")
-      } else {
-        JsonParseResult::Ok(v)
-      }
-    }
+  let v = p.parse_value()
+  if p.err != "" {
+    return JsonParseResult::Err(p.err)
+  }
+  p.skip_ws()
+  if p.pos != p.n {
+    JsonParseResult::Err("trailing characters after JSON")
+  } else {
+    JsonParseResult::Ok(v)
   }
 }
 

@@ -7,15 +7,24 @@ import "station_rules_bridge"
 import "station_sys"
 import "station_vault"
 
-// Peer vault move staging (`move.vault.put` / `move.vault.back`, 1:1 with station/src/move/vault.ts):
-// - Single source of truth for rollback tracking: `<data>/move/vaults.json` under key `ws + "\u0000" + owner`
-//   with pure Node `{ plain, vaults, items }` schema (no parallel SQLite undo tables).
+// Peer vault move staging (`move.vault.put` / `move.vault.back`):
+// - Single rollback ledger: `<data>/move/vaults.json` under key `ws + "\u0000" + owner` with zero plaintext and
+//   zero raw record bodies:
+//   - `plain`:  `[[id, version], ...]` (newly inserted plain rows only; overwritten rows keep the newer version)
+//   - `vaults`: `[[vid, body_sha256], ...]` (newly inserted encrypted vaults only)
+//   - `items`:  `[[vid, iid, body_sha256], ...]` (newly inserted encrypted items only)
+//   - `priors`: `[[vid, sig], ...]` (priors explicitly inserted by `move.vault.put`, never trigger-archived `had`)
+//   Legacy bare-string `plain`/`vaults` and 2-tuple `items` records are preserved across re-staging and rolled back
+//   with the previous `main` semantics (`DELETE` by id for plain/items, `forget_vault` when empty for vaults).
 // - Process-wide `MOVE_VAULT_LOCK` serializes concurrent local `/parts/peer/move.vault.*` and mesh RPC callers.
-// - `put` writes `move/vaults.json` atomically BEFORE SQLite COMMIT (JSON write failure rolls back `db.tx`).
+// - `put` keeps CRDT monotonicity via `vault_supersedes` and `item_supersedes`, skips items when the winning vault
+//   is a tombstone, never rewrites an already-recorded insert digest on overwrite, and writes `move/vaults.json`
+//   atomically BEFORE SQLite COMMIT (JSON write failure rolls back `db.tx`).
 // - `back` strictly parses `move/vaults.json` (corrupt/unreadable fails closed with original file untouched);
-//   missing `key` is a strict no-op; deletes plain/item rows by ID, clears whole vaults via
-//   `station_vault::VaultStore::forget_vault`, commits `db.tx`, and then rewrites `move/vaults.json`
-//   without `key` (propagating any write error).
+//   missing `key` is a no-op; deletes plain rows by `(ws, id, version)` (or `(ws, id)` for legacy entries),
+//   encrypted items by exact `sha256(body)` (or `(ws, vault, id)` for legacy 2-tuples), moved priors only when no
+//   live item shares that epoch, and newly inserted vaults only when `sha256(body)` still matches (or legacy id)
+//   and both `vault_items` and `vault_priors` are empty; then rewrites `move/vaults.json` without `key`.
 
 let MOVE_VAULT_PAGE : Int = 200
 let MOVE_VAULT_LOCK : Mutex[Int] = Mutex::new(0)
@@ -30,8 +39,12 @@ pub fn move_vault_key(ws : String, owner : String) -> String {
   ws + nul.to_string() + owner
 }
 
+fn body_digest(body : String) -> String {
+  station_rules_bridge::sha256_hex_str(body)
+}
+
 // Wraps an already-open transaction `t` as a `station_vault::VaultDbPort` so `VaultStore::forget_vault`
-// executes all four table deletes inside the caller's atomic SQLite transaction.
+// executes all table deletes inside the caller's atomic SQLite transaction.
 fn in_tx_vault_port(t : sql_db::Db) -> station_vault::VaultDbPort {
   station_vault::VaultDbPort::{
     exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
@@ -74,12 +87,18 @@ fn save_move_vaults(data : String, entries : Array[(String, base_codec::Json)]) 
   }
 }
 
-fn json_str_list(j : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
+fn json_plain_tuples(j : base_codec::Json, key : String) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
   match base_codec::json_get(j, key) {
     Some(Arr(xs)) => {
       for x in xs {
-        match x { Str(s) if s != "" => out.push(s); _ => () }
+        match x {
+          Arr(p) if p.length() >= 2 => match (p[0], p[1]) {
+            (Str(id), Num(v, _)) if id != "" => out.push((id, v.to_int64()))
+            _ => ()
+          }
+          _ => ()
+        }
       }
     }
     _ => ()
@@ -94,7 +113,7 @@ fn json_pair_list(j : base_codec::Json, key : String) -> Array[(String, String)]
       for x in xs {
         match x {
           Arr(p) if p.length() >= 2 => match (p[0], p[1]) {
-            (Str(a), Str(b)) => out.push((a, b))
+            (Str(a), Str(b)) if a != "" && b != "" => out.push((a, b))
             _ => ()
           }
           _ => ()
@@ -106,25 +125,159 @@ fn json_pair_list(j : base_codec::Json, key : String) -> Array[(String, String)]
   out
 }
 
+fn json_triple_list(j : base_codec::Json, key : String) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  match base_codec::json_get(j, key) {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x {
+          Arr(p) if p.length() >= 3 => match (p[0], p[1], p[2]) {
+            (Str(a), Str(b), Str(c)) if a != "" && b != "" && c != "" => out.push((a, b, c))
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn json_legacy_strings(j : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(j, key) {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) if s != "" => if !out.contains(s) { out.push(s) }; _ => () } } }
+    _ => ()
+  }
+  out
+}
+
+fn json_legacy_pairs(j : base_codec::Json, key : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match base_codec::json_get(j, key) {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x {
+          Arr(p) if p.length() == 2 => match (p[0], p[1]) {
+            (Str(a), Str(b)) if a != "" && b != "" => if !has_pair(out, a, b) { out.push((a, b)) }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn has_pair(xs : Array[(String, String)], a : String, b : String) -> Bool {
+  for p in xs { if p.0 == a && p.1 == b { return true } }
+  false
+}
+
+fn has_plain_id(xs : Array[(String, Int64)], id : String) -> Bool {
+  for p in xs { if p.0 == id { return true } }
+  false
+}
+
+fn has_pair_first(xs : Array[(String, String)], a : String) -> Bool {
+  for p in xs { if p.0 == a { return true } }
+  false
+}
+
+fn has_triple_key(xs : Array[(String, String, String)], a : String, b : String) -> Bool {
+  for p in xs { if p.0 == a && p.1 == b { return true } }
+  false
+}
+
+fn base_vault_sig(v : base_codec::Json) -> String {
+  match base_codec::json_get(v, "sig") {
+    Some(sig_obj) => field(sig_obj, "sig")
+    None => ""
+  }
+}
+
+fn base_is_deleted(v : base_codec::Json) -> Bool {
+  match base_codec::json_get(v, "deleted") { Some(Bool(true)) => true; _ => false }
+}
+
+fn base_has_keys_or_recovery(v : base_codec::Json) -> Bool {
+  if field(v, "recovery") != "" { return true }
+  match base_codec::json_get(v, "keys") { Some(Arr(ks)) => ks.length() > 0; _ => false }
+}
+
+fn base_has_members(v : base_codec::Json) -> Bool {
+  match base_codec::json_get(v, "members") { Some(Arr(ms)) => ms.length() > 0; _ => false }
+}
+
+fn base_vaults_share_key(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let ra = field(a, "recovery")
+  let rb = field(b, "recovery")
+  if ra != "" && ra == rb { return true }
+  let ka = match base_codec::json_get(a, "keys") { Some(Arr(xs)) => xs; _ => return false }
+  let kb = match base_codec::json_get(b, "keys") { Some(Arr(xs)) => xs; _ => return false }
+  let seen : Map[String, Bool] = Map::new()
+  for ek in kb {
+    match base_codec::json_get(ek, "cert") {
+      Some(cert) => {
+        let bx = field(cert, "box")
+        let wr = field(ek, "wrapped")
+        if bx != "" && wr != "" { seen.set(bx + "\x00" + wr, true) }
+      }
+      None => ()
+    }
+  }
+  for ek in ka {
+    match base_codec::json_get(ek, "cert") {
+      Some(cert) => {
+        let bx = field(cert, "box")
+        let wr = field(ek, "wrapped")
+        if bx != "" && wr != "" && seen.contains(bx + "\x00" + wr) { return true }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+fn base_vaults_diff_key_or_epoch(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  integer(a, "epoch").unwrap_or(0L) != integer(b, "epoch").unwrap_or(0L) || !base_vaults_share_key(a, b)
+}
+
 fn encode_put_record(
-  plain : Array[String],
-  vaults : Array[String],
-  items : Array[(String, String)],
+  plain : Array[(String, Int64)],
+  vaults : Array[(String, String)],
+  items : Array[(String, String, String)],
+  priors : Array[(String, String)],
+  legacy_plain : Array[String],
+  legacy_vaults : Array[String],
+  legacy_items : Array[(String, String)],
 ) -> base_codec::Json {
   let pa : Array[base_codec::Json] = []
-  for s in plain { pa.push(text(s)) }
+  for s in legacy_plain { pa.push(text(s)) }
+  for p in plain { pa.push(base_codec::json_arr([text(p.0), base_codec::json_int64(p.1)])) }
   let va : Array[base_codec::Json] = []
-  for s in vaults { va.push(text(s)) }
+  for s in legacy_vaults { va.push(text(s)) }
+  for p in vaults { va.push(base_codec::json_arr([text(p.0), text(p.1)])) }
   let ia : Array[base_codec::Json] = []
-  for p in items { ia.push(base_codec::json_arr([text(p.0), text(p.1)])) }
-  base_codec::json_obj([
+  for p in legacy_items { ia.push(base_codec::json_arr([text(p.0), text(p.1)])) }
+  for p in items { ia.push(base_codec::json_arr([text(p.0), text(p.1), text(p.2)])) }
+  let fs : Array[(String, base_codec::Json)] = [
     ("plain", base_codec::json_arr(pa)),
     ("vaults", base_codec::json_arr(va)),
     ("items", base_codec::json_arr(ia)),
-  ])
+  ]
+  if priors.length() > 0 {
+    let pra : Array[base_codec::Json] = []
+    for p in priors { pra.push(base_codec::json_arr([text(p.0), text(p.1)])) }
+    fs.push(("priors", base_codec::json_arr(pra)))
+  }
+  base_codec::json_obj(fs)
 }
 
-// 1:1 with station/src/vault/plain.ts `PlainStore.put`: a deleted item keeps nothing of what it held.
+// A deleted plain item keeps nothing of what it held (`PlainStore.put`).
 fn plain_item_for_put(item : base_codec::Json, ws : String, id : String, owner : String, ver : Int64) -> base_codec::Json {
   let is_del = match base_codec::json_get(item, "deleted") { Some(Bool(true)) => true; _ => false }
   if !is_del { return item }
@@ -216,9 +369,13 @@ fn move_vault_put_locked(
       Ok(None) => []
     }
     let existing = base_codec::json_get(base_codec::json_obj(entries), key).unwrap_or(base_codec::json_obj([]))
-    let put_plain = json_str_list(existing, "plain")
-    let put_vaults = json_str_list(existing, "vaults")
-    let put_items = json_pair_list(existing, "items")
+    let put_plain = json_plain_tuples(existing, "plain")
+    let put_vaults = json_pair_list(existing, "vaults")
+    let put_items = json_triple_list(existing, "items")
+    let put_priors = json_pair_list(existing, "priors")
+    let legacy_plain = json_legacy_strings(existing, "plain")
+    let legacy_vaults = json_legacy_strings(existing, "vaults")
+    let legacy_items = json_legacy_pairs(existing, "items")
 
     match base_codec::json_get(body, "plain") {
       Some(Arr(ps)) if ps.length() > 0 => {
@@ -233,11 +390,10 @@ fn move_vault_put_locked(
           if id == "" { continue }
           let ver = integer(item, "version").unwrap_or(1L)
           let had = t.first("SELECT version,owner FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
+          let kept = plain_item_for_put(owned_by(item, name), eff_ws, id, name, ver)
+          let kept_body = base_codec::json_stringify(kept)
           let should_write = match had {
-            None => {
-              if !put_plain.contains(id) { put_plain.push(id) }
-              true
-            }
+            None => true
             // (one of another library here is never written over)
             Some(r) if jscase::lower(row_text(r, "owner")) != name => false
             Some(r) => match r.get("version") {
@@ -246,15 +402,47 @@ fn move_vault_put_locked(
             }
           }
           if should_write {
-            let kept = plain_item_for_put(owned_by(item, name), eff_ws, id, name, ver)
+            match had {
+              None => if !has_plain_id(put_plain, id) && !legacy_plain.contains(id) { put_plain.push((id, ver)) }
+              Some(_) => if has_plain_id(put_plain, id) { put_plain.push((id, ver)) }
+            }
             let _ = t.run(
               "INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,id) DO UPDATE SET version=excluded.version, body=excluded.body",
-              [text(eff_ws), text(id), text(name), base_codec::json_int64(ver), text(base_codec::json_stringify(kept))],
+              [text(eff_ws), text(id), text(name), base_codec::json_int64(ver), text(kept_body)],
             )?
           }
         }
       }
       _ => ()
+    }
+    let insert_prior_if_new = fn(vid : String, pj : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+      let psig = base_vault_sig(pj)
+      if psig == "" || base_is_deleted(pj) || !base_has_members(pj) || !base_has_keys_or_recovery(pj) {
+        return Ok(())
+      }
+      if field(pj, "ws") != eff_ws || field(pj, "id") != vid {
+        return Ok(())
+      }
+      let cur_r = t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+      match cur_r {
+        None => return Ok(())
+        Some(cr) => {
+          match base_codec::json_parse(row_text(cr, "body")) {
+            Ok(cj) => if base_is_deleted(cj) || base_vault_sig(cj) == psig { return Ok(()) }
+            Err(_) => return Ok(())
+          }
+        }
+      }
+      let pseq = integer(pj, "seq").unwrap_or(0L)
+      let pepoch = integer(pj, "epoch").unwrap_or(0L)
+      let n = t.run(
+        "INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(ws,vault,sig) DO NOTHING",
+        [text(eff_ws), text(vid), text(psig), base_codec::json_int64(pseq), base_codec::json_int64(pepoch), text(base_codec::json_stringify(pj))],
+      )?
+      if n > 0 && !has_pair(put_priors, vid, psig) {
+        put_priors.push((vid, psig))
+      }
+      Ok(())
     }
     match base_codec::json_get(body, "vault") {
       Some(Obj(vfs)) => {
@@ -263,63 +451,108 @@ fn move_vault_put_locked(
           let vid = field(v, "id").trim()
           if vid != "" {
             let seq = integer(v, "seq").unwrap_or(1L)
-            let had = t.first("SELECT seq FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
-            let should_write = match had {
+            let v_body = base_codec::json_stringify(v)
+            let v_dig = body_digest(v_body)
+            let mut final_deleted = base_is_deleted(v)
+            let had = t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+            match had {
               None => {
-                if !put_vaults.contains(vid) { put_vaults.push(vid) }
-                true
+                if !has_pair_first(put_vaults, vid) && !legacy_vaults.contains(vid) { put_vaults.push((vid, v_dig)) }
+                let _ = t.run(
+                  "INSERT INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4) ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq, body=excluded.body",
+                  [text(eff_ws), text(vid), base_codec::json_int64(seq), text(v_body)],
+                )?
               }
-              Some(r) => match r.get("seq") {
-                Some(Num(d, _)) => d.to_int64() < seq
-                _ => true
-              }
-            }
-            if should_write {
-              let _ = t.run(
-                "INSERT INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4) ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq, body=excluded.body",
-                [text(eff_ws), text(vid), base_codec::json_int64(seq), text(base_codec::json_stringify(v))],
-              )?
-            }
-            match base_codec::json_get(body, "items") {
-              Some(Arr(its)) => {
-                let mut icount = 0
-                for it in its {
-                  if icount >= MOVE_VAULT_PAGE { break }
-                  icount = icount + 1
-                  if field(it, "ws") != eff_ws || field(it, "vault") != vid { continue }
-                  let iid = field(it, "id").trim()
-                  if iid == "" { continue }
-                  let iver = integer(it, "version").unwrap_or(1L)
-                  let had_i = t.first("SELECT version FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(vid), text(iid)])?
-                  let write_i = match had_i {
-                    None => {
-                      let mut has_pair = false
-                      for p in put_items { if p.0 == vid && p.1 == iid { has_pair = true; break } }
-                      if !has_pair { put_items.push((vid, iid)) }
-                      true
-                    }
-                    Some(r) => match r.get("version") {
-                      Some(Num(d, _)) => d.to_int64() < iver
-                      _ => true
-                    }
+              Some(r) => {
+                let had_body = row_text(r, "body")
+                if had_body != v_body {
+                  let had_j = match base_codec::json_parse(had_body) {
+                    Ok(j) => j
+                    Err(_) => base_codec::json_obj([])
                   }
-                  if write_i {
+                  let source_wins = station_vault::vault_supersedes(
+                    station_rules_bridge::base_to_form(v),
+                    station_rules_bridge::base_to_form(had_j),
+                  )
+                  final_deleted = if source_wins { base_is_deleted(v) } else { base_is_deleted(had_j) }
+                  if source_wins {
+                    // Trigger atomically archives `had_body` into `vault_priors`; never track it or rewrite prior insert digests.
                     let _ = t.run(
-                      "INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,vault,id) DO UPDATE SET version=excluded.version, body=excluded.body",
-                      [text(eff_ws), text(vid), text(iid), base_codec::json_int64(iver), text(base_codec::json_stringify(it))],
+                      "INSERT INTO vaults(ws,id,seq,body) VALUES(?1,?2,?3,?4) ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq, body=excluded.body",
+                      [text(eff_ws), text(vid), base_codec::json_int64(seq), text(v_body)],
                     )?
+                  } else if !base_is_deleted(had_j) && !base_is_deleted(v) && base_vault_sig(v) != base_vault_sig(had_j) && base_vaults_diff_key_or_epoch(v, had_j) {
+                    insert_prior_if_new(vid, v)?
                   }
                 }
               }
-              _ => ()
+            }
+            if !final_deleted {
+              match base_codec::json_get(body, "items") {
+                Some(Arr(its)) => {
+                  let mut icount = 0
+                  for it in its {
+                    if icount >= MOVE_VAULT_PAGE { break }
+                    icount = icount + 1
+                    if field(it, "ws") != eff_ws || field(it, "vault") != vid { continue }
+                    let iid = field(it, "id").trim()
+                    if iid == "" { continue }
+                    let iver = integer(it, "version").unwrap_or(1L)
+                    let it_body = base_codec::json_stringify(it)
+                    let it_dig = body_digest(it_body)
+                    let had_i = t.first("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(vid), text(iid)])?
+                    let write_i = match had_i {
+                      None => true
+                      Some(r) => {
+                        let hb = row_text(r, "body")
+                        if hb == it_body {
+                          false
+                        } else {
+                          match base_codec::json_parse(hb) {
+                            Ok(had_i_j) => station_vault::item_supersedes(
+                              station_rules_bridge::base_to_form(it),
+                              station_rules_bridge::base_to_form(had_i_j),
+                            )
+                            Err(_) => true
+                          }
+                        }
+                      }
+                    }
+                    if write_i {
+                      match had_i {
+                        None => if !has_triple_key(put_items, vid, iid) && !has_pair(legacy_items, vid, iid) { put_items.push((vid, iid, it_dig)) }
+                        Some(_) => ()
+                      }
+                      let _ = t.run(
+                        "INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(ws,vault,id) DO UPDATE SET version=excluded.version, body=excluded.body",
+                        [text(eff_ws), text(vid), text(iid), base_codec::json_int64(iver), text(it_body)],
+                      )?
+                    }
+                  }
+                }
+                _ => ()
+              }
             }
           }
         }
       }
       _ => ()
     }
-    // Write `move/vaults.json` write-ahead BEFORE SQLite COMMIT (1:1 Node `{plain, vaults, items}` contract).
-    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items))
+    match base_codec::json_get(body, "priors") {
+      Some(Arr(prs)) => {
+        let mut pcount = 0
+        for pj in prs {
+          if pcount >= MOVE_VAULT_PAGE { break }
+          pcount = pcount + 1
+          let pvid = field(pj, "id").trim()
+          if pvid == "" { continue }
+          insert_prior_if_new(pvid, pj)?
+        }
+      }
+      _ => ()
+    }
+    // Write `move/vaults.json` write-ahead BEFORE SQLite COMMIT.
+    base_codec::json_obj_set(entries, key, encode_put_record(put_plain, put_vaults, put_items, put_priors, legacy_plain, legacy_vaults, legacy_items))
     match save_move_vaults(data, entries) {
       Ok(_) => Ok(())
       Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
@@ -329,8 +562,7 @@ fn move_vault_put_locked(
     Err(e) => { db.close(); return Err(e.message) }
     Ok(_) => ()
   }
-  // P0-4: Process carried `vault_resets` AFTER the staging tx commits, reusing the exact same
-  // validation, chain-merge, anti-rollback, and zero-leak cleanup path as `PUT /vault/reset`.
+  // Process carried `vault_resets` AFTER the staging tx commits, reusing `PUT /vault/reset` validation.
   let mut resets_accepted = 0
   match base_codec::json_get(body, "resets") {
     Some(Arr(rs)) if rs.length() > 0 => {
@@ -389,7 +621,7 @@ fn move_vault_put_locked(
   db.close()
   Ok(base_codec::json_stringify(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
-    ("serves", strings(["vault-reset"])),
+    ("serves", strings(["vault-reset", "vault-priors"])),
     ("resetsAccepted", base_codec::json_int(resets_accepted)),
   ])))
 }
@@ -411,7 +643,7 @@ pub fn move_vault_back_local(data : String, auth_ws : String, body : base_codec:
 }
 
 fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Result[String, String] {
-  // Single source of truth: strictly read `move/vaults.json`. Missing file or missing key is a no-op.
+  // Single rollback ledger: strictly read `move/vaults.json`. Missing file or missing key is a no-op.
   let entries = match load_move_vaults_strict(data)? {
     Some(es) => es
     None => return Ok("{\"ok\":true}")
@@ -420,9 +652,13 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
     Some(v) => v
     None => return Ok("{\"ok\":true}")
   }
-  let put_plain = json_str_list(rec, "plain")
-  let put_vaults = json_str_list(rec, "vaults")
-  let put_items = json_pair_list(rec, "items")
+  let put_plain = json_plain_tuples(rec, "plain")
+  let put_vaults = json_pair_list(rec, "vaults")
+  let put_items = json_triple_list(rec, "items")
+  let put_priors = json_pair_list(rec, "priors")
+  let legacy_plain = json_legacy_strings(rec, "plain")
+  let legacy_vaults = json_legacy_strings(rec, "vaults")
+  let legacy_items = json_legacy_pairs(rec, "items")
 
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -433,21 +669,73 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
     Err(e) => { db.close(); return Err(e) }
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for id in put_plain {
+    for p in put_plain {
+      let _ = t.run(
+        "DELETE FROM vault_plain WHERE ws=?1 AND id=?2 AND version=?3",
+        [text(eff_ws), text(p.0), base_codec::json_int64(p.1)],
+      )?
+    }
+    for id in legacy_plain {
       let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
     }
-    for p in put_items {
-      let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(p.0), text(p.1)])?
+    for it in put_items {
+      let cur = t.first("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(it.0), text(it.1)])?
+      match cur {
+        Some(r) => {
+          let hb = row_text(r, "body")
+          if body_digest(hb) == it.2 {
+            let _ = t.run(
+              "DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3 AND body=?4",
+              [text(eff_ws), text(it.0), text(it.1), text(hb)],
+            )?
+          }
+        }
+        None => ()
+      }
     }
-    if put_vaults.length() > 0 {
+    for it in legacy_items {
+      let _ = t.run(
+        "DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3",
+        [text(eff_ws), text(it.0), text(it.1)],
+      )?
+    }
+    for p in put_priors {
+      let _ = t.run(
+        "DELETE FROM vault_priors WHERE ws=?1 AND vault=?2 AND sig=?3 AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws=vault_priors.ws AND i.vault=vault_priors.vault AND json_valid(i.body) AND json_type(i.body,'$.deleted') IS NOT 'true' AND CAST(json_extract(i.body,'$.epoch') AS INTEGER)=vault_priors.epoch)",
+        [text(eff_ws), text(p.0), text(p.1)],
+      )?
+    }
+    if put_vaults.length() > 0 || legacy_vaults.length() > 0 {
       let vstore = match station_vault::VaultStore::new_with_port(in_tx_vault_port(t)) {
         Ok(s) => s
         Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
       }
-      for vid in put_vaults {
-        match vstore.forget_vault(eff_ws, vid) {
-          Ok(_) => ()
-          Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+      for pv in put_vaults {
+        let vid = pv.0
+        let dig = pv.1
+        let cur = t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+        match cur {
+          Some(r) if body_digest(row_text(r, "body")) == dig => {
+            let has_items = t.first("SELECT 1 FROM vault_items WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])?
+            let has_priors = t.first("SELECT 1 FROM vault_priors WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])?
+            if has_items is None && has_priors is None {
+              match vstore.forget_vault(eff_ws, vid) {
+                Ok(_) => ()
+                Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      for vid in legacy_vaults {
+        let has_items = t.first("SELECT 1 FROM vault_items WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])?
+        let has_priors = t.first("SELECT 1 FROM vault_priors WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])?
+        if has_items is None && has_priors is None {
+          match vstore.forget_vault(eff_ws, vid) {
+            Ok(_) => ()
+            Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+          }
         }
       }
     }
@@ -460,7 +748,6 @@ fn move_vault_back_locked(data : String, eff_ws : String, key : String) -> Resul
   }
   let next_entries : Array[(String, base_codec::Json)] = []
   for kv in entries { if kv.0 != key { next_entries.push(kv) } }
-  // Rewrite `move/vaults.json` without `key` and propagate any error (never swallow failure!).
   save_move_vaults(data, next_entries)?
   Ok("{\"ok\":true}")
 }

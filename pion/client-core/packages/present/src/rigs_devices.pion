@@ -35,37 +35,15 @@ pub struct RigsViewer {
   personal : String
 }
 
-fn rd_arr(v : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  match v {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
+fn rd_str(j : base_codec::Json, k : String) -> String {
+  cj_string(j, k).unwrap_or("")
 }
 
-fn rd_str(v : Option[base_codec::Json]) -> String {
-  match v {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn rd_get(j : base_codec::Json, k : String) -> Option[base_codec::Json] {
-  base_codec::json_get(j, k)
-}
-
-/// `v === true`.
-fn rd_true(v : Option[base_codec::Json]) -> Bool {
-  match v {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-/// `v === s` of a string `s`.
-fn rd_is(v : Option[base_codec::Json], s : String) -> Bool {
-  match v {
-    Some(base_codec::Json::Str(x)) => x == s
-    _ => false
+/// Append `baud` when present as a JSON number, keeping its original source repr.
+fn rd_push_baud(fields : Array[(String, base_codec::Json)], d : base_codec::Json) -> Unit {
+  match cj_get(d, "baud") {
+    Some(base_codec::Json::Num(n, r)) => fields.push(("baud", base_codec::Json::Num(n, r)))
+    _ => ()
   }
 }
 
@@ -85,22 +63,6 @@ fn rd_number(v : Option[base_codec::Json]) -> base_codec::Json {
   }
 }
 
-/// `(r.at ?? 0)`: when a station heard a rig last, a number (anything else reads as none).
-fn rd_at(r : base_codec::Json) -> Double {
-  match rd_get(r, "at") {
-    Some(base_codec::Json::Num(n, _)) => n
-    _ => 0.0
-  }
-}
-
-/// Whether `j` has field `k` at all (`j?.k === undefined` the other way round: a `null` there is a value).
-fn rd_has(j : base_codec::Json, k : String) -> Bool {
-  match j {
-    base_codec::Json::Obj(_) => rd_get(j, k).is_some()
-    _ => false
-  }
-}
-
 /// `a === b` of two fields read as they are: both absent, or the same value.
 fn rd_same(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
   match (a, b) {
@@ -112,18 +74,18 @@ fn rd_same(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
 
 /// The workspace's view's stations, mapped by id to name (`new Map(entries)`: a later one of the same id takes its place).
 fn rd_station_names(view : base_codec::Json) -> Map[String, String] {
-  let xs = rd_arr(rd_get(view, "stations"))
+  let xs = cj_arr(view, "stations")
   let out : Map[String, String] = Map::new()
   for i in 0..<xs.length() {
-    out.set(rd_str(rd_get(xs[i], "id")), rd_str(rd_get(xs[i], "name")))
+    out.set(rd_str(xs[i], "id"), rd_str(xs[i], "name"))
   }
   out
 }
 
 /// A chat's grant in force as a rig says it (`grantRow`).
 fn rd_grant_row(g : base_codec::Json, names : Map[String, String]) -> Array[(String, base_codec::Json)] {
-  let station = rd_str(rd_get(g, "station"))
-  let said_name = rd_str(rd_get(g, "stationName"))
+  let station = rd_str(g, "station")
+  let said_name = rd_str(g, "stationName")
   let station_name = if said_name.length() > 0 {
     said_name
   } else {
@@ -132,45 +94,39 @@ fn rd_grant_row(g : base_codec::Json, names : Map[String, String]) -> Array[(Str
       None => js_head(station, 12)
     }
   }
-  let timeout = match rd_get(g, "timeout") {
-    Some(t) => t
-    None => base_codec::json_null()
-  }
+  let timeout = cj_at(g, "timeout")
   [
-    ("request", base_codec::json_str(rd_str(rd_get(g, "request")))),
+    ("request", base_codec::json_str(rd_str(g, "request"))),
     ("station", base_codec::json_str(station)),
     ("stationName", base_codec::json_str(station_name)),
-    ("session", base_codec::json_str(rd_str(rd_get(g, "session")))),
-    ("chat", base_codec::json_str(rd_str(rd_get(g, "chat")))),
-    ("title", base_codec::json_str(rd_str(rd_get(g, "title")))),
-    ("by", base_codec::json_str(rd_str(rd_get(g, "by")))),
-    ("timeoutKind", base_codec::json_str(rd_str(rd_get(timeout, "kind")))),
-    ("timeoutSeconds", rd_number(rd_get(timeout, "seconds"))),
-    ("exp", rd_number(rd_get(g, "exp"))),
-    ("until", rd_number(rd_get(g, "until"))),
+    ("session", base_codec::json_str(rd_str(g, "session"))),
+    ("chat", base_codec::json_str(rd_str(g, "chat"))),
+    ("title", base_codec::json_str(rd_str(g, "title"))),
+    ("by", base_codec::json_str(rd_str(g, "by"))),
+    ("timeoutKind", base_codec::json_str(rd_str(timeout, "kind"))),
+    ("timeoutSeconds", rd_number(cj_get(timeout, "seconds"))),
+    ("exp", rd_number(cj_get(g, "exp"))),
+    ("until", rd_number(cj_get(g, "until"))),
   ]
 }
 
 /// A chat's request for a rig, or one of its devices, still open on station `address` (`RigRequestRow`).
 fn rd_request_row(q : base_codec::Json, address : String) -> base_codec::Json {
-  let timeout = match rd_get(q, "timeout") {
-    Some(t) => t
-    None => base_codec::json_null()
-  }
+  let timeout = cj_at(q, "timeout")
   let out : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(rd_str(rd_get(q, "id")))),
+    ("id", base_codec::json_str(rd_str(q, "id"))),
     ("station", base_codec::json_str(address)),
-    ("session", base_codec::json_str(rd_str(rd_get(q, "session")))),
-    ("chat", base_codec::json_str(rd_str(rd_get(q, "chat")))),
-    ("title", base_codec::json_str(rd_str(rd_get(q, "title")))),
-    ("by", base_codec::json_str(rd_str(rd_get(q, "by")))),
-    ("reason", base_codec::json_str(rd_str(rd_get(q, "reason")))),
-    ("timeoutKind", base_codec::json_str(rd_str(rd_get(timeout, "kind")))),
-    ("timeoutSeconds", rd_number(rd_get(timeout, "seconds"))),
-    ("at", rd_number(rd_get(q, "at"))),
-    ("status", base_codec::json_str(rd_str(rd_get(q, "status")))),
+    ("session", base_codec::json_str(rd_str(q, "session"))),
+    ("chat", base_codec::json_str(rd_str(q, "chat"))),
+    ("title", base_codec::json_str(rd_str(q, "title"))),
+    ("by", base_codec::json_str(rd_str(q, "by"))),
+    ("reason", base_codec::json_str(rd_str(q, "reason"))),
+    ("timeoutKind", base_codec::json_str(rd_str(timeout, "kind"))),
+    ("timeoutSeconds", rd_number(cj_get(timeout, "seconds"))),
+    ("at", rd_number(cj_get(q, "at"))),
+    ("status", base_codec::json_str(rd_str(q, "status"))),
   ]
-  let target_station = rd_str(rd_get(q, "targetStation"))
+  let target_station = rd_str(q, "targetStation")
   if target_station.length() > 0 {
     out.push(("targetStation", base_codec::json_str(target_station)))
   }
@@ -194,18 +150,18 @@ fn rd_index_said(said : Array[RigsSaid]) -> RdSaidIndex {
     let rs = said[s].rigs
     for j in 0..<rs.length() {
       let r = rs[j]
-      match rd_get(r, "id") {
-        Some(base_codec::Json::Str(sid)) => {
+      match cj_string(r, "id") {
+        Some(sid) => {
           match by_str_id.get(sid) {
             Some(xs) => xs.push((addr, r))
             None => by_str_id.set(sid, [(addr, r)])
           }
           match latest_by_str_id.get(sid) {
             None => latest_by_str_id.set(sid, r)
-            Some(best) => if rd_at(r) > rd_at(best) { latest_by_str_id.set(sid, r) }
+            Some(best) => if cj_num(r, "at").unwrap_or(0.0) > cj_num(best, "at").unwrap_or(0.0) { latest_by_str_id.set(sid, r) }
           }
         }
-        _ => non_str.push((addr, r))
+        None => non_str.push((addr, r))
       }
     }
   }
@@ -220,12 +176,12 @@ fn rd_index_latest(idx : RdSaidIndex, id : base_codec::Json) -> Option[base_code
       let mut best : Option[base_codec::Json] = None
       for i in 0..<idx.non_str.length() {
         let r = idx.non_str[i].1
-        if !rd_same(rd_get(r, "id"), Some(id)) {
+        if !rd_same(cj_get(r, "id"), Some(id)) {
           continue
         }
         match best {
           None => best = Some(r)
-          Some(b) => if rd_at(r) > rd_at(b) { best = Some(r) }
+          Some(b) => if cj_num(r, "at").unwrap_or(0.0) > cj_num(b, "at").unwrap_or(0.0) { best = Some(r) }
         }
       }
       best
@@ -240,7 +196,7 @@ fn rd_index_entries(idx : RdSaidIndex, id : base_codec::Json) -> Array[(String, 
       let out : Array[(String, base_codec::Json)] = []
       for i in 0..<idx.non_str.length() {
         let entry = idx.non_str[i]
-        if rd_same(rd_get(entry.1, "id"), Some(id)) {
+        if rd_same(cj_get(entry.1, "id"), Some(id)) {
           out.push(entry)
         }
       }
@@ -271,11 +227,11 @@ fn rd_rig_rows_with(
       rd_index_said(said)
     }
   }
-  let listed = rd_arr(rd_get(view, "rigs"))
+  let listed = cj_arr(view, "rigs")
   let rows : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
     let l = listed[i]
-    let id = rd_str(rd_get(l, "id"))
+    let id = rd_str(l, "id")
     // The station that heard the rig last says how it is; each says the requests of its own chats.
     let latest = idx.latest_by_str_id.get(id)
     let mut vouched = !viewer.locked
@@ -284,13 +240,13 @@ fn rd_rig_rows_with(
       Some(entries) => {
         for e in 0..<entries.length() {
           let (addr, r) = entries[e]
-          if rd_true(rd_get(r, "vouched")) {
+          if cj_true(r, "vouched") {
             vouched = true
           }
           // (a request for one of its devices is the `devices` topic's: devices.ts)
-          let qs = rd_arr(rd_get(r, "requests"))
+          let qs = cj_arr(r, "requests")
           for k in 0..<qs.length() {
-            if !rd_has(qs[k], "device") {
+            if !cj_in(qs[k], "device") {
               requests.push(rd_request_row(qs[k], addr))
             }
           }
@@ -299,37 +255,31 @@ fn rd_rig_rows_with(
       None => ()
     }
     let mine = match viewer.sub {
-      Some(sub) => rd_str(rd_get(l, "managed")) != "org" && rd_is(rd_get(l, "owner"), sub)
+      Some(sub) => rd_str(l, "managed") != "org" && cj_string(l, "owner") == Some(sub)
       None => false
     }
     let reached = match latest {
+      Some(r) => if cj_none(cj_at(r, "reached")) { base_codec::json_null() } else { base_codec::json_bool(cj_true(r, "reached")) }
       None => base_codec::json_null()
-      Some(r) => match rd_get(r, "reached") {
-        None | Some(base_codec::Json::Null) => base_codec::json_null()
-        Some(v) => base_codec::json_bool(rd_true(Some(v)))
-      }
     }
     let (open, known) = match latest {
-      None => (false, false)
-      Some(r) => match rd_get(r, "open") {
-        Some(base_codec::Json::Bool(b)) => (b, true)
-        _ => (false, false)
+      Some(r) => match cj_bool(r, "open") {
+        Some(b) => (b, true)
+        None => (false, false)
       }
+      None => (false, false)
     }
     let offline_opt = match latest {
+      Some(r) => cj_bool(r, "offline")
       None => None
-      Some(r) => match rd_get(r, "offline") {
-        Some(base_codec::Json::Bool(b)) => Some(b)
-        _ => None
-      }
     }
     // (a grant of one of its devices is the `devices` topic's: devices.ts)
     let grants : Array[base_codec::Json] = []
     match latest {
       Some(r) => {
-        let gs = rd_arr(rd_get(r, "grants"))
+        let gs = cj_arr(r, "grants")
         for k in 0..<gs.length() {
-          if !rd_has(gs[k], "device") {
+          if !cj_in(gs[k], "device") {
             grants.push(base_codec::json_obj(rd_grant_row(gs[k], names)))
           }
         }
@@ -339,15 +289,15 @@ fn rd_rig_rows_with(
     // Its machine as it last said it to the station that heard it last (none where that one did not reach it since).
     // (the devices' page reads none of it: `words` none)
     let host = match (latest, words) {
-      (Some(r), Some((lang, name))) => rig_host_row(rd_at_or_null(r, "load"), lang, name)
-      _ => base_codec::Json::Null
+      (Some(r), Some((lang, name))) => rig_host_row(cj_at(r, "load"), lang, name)
+      _ => base_codec::json_null()
     }
     let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(rd_str(rd_get(l, "name")))),
-      ("owner", base_codec::json_str(rd_str(rd_get(l, "owner")))),
-      ("ownerEmail", base_codec::json_str(rd_str(rd_get(l, "owner_email")))),
-      ("ownerName", base_codec::json_str(rd_str(rd_get(l, "owner_name")))),
+      ("name", base_codec::json_str(rd_str(l, "name"))),
+      ("owner", base_codec::json_str(rd_str(l, "owner"))),
+      ("ownerEmail", base_codec::json_str(rd_str(l, "owner_email"))),
+      ("ownerName", base_codec::json_str(rd_str(l, "owner_name"))),
       ("mine", base_codec::json_bool(mine)),
       ("code", base_codec::json_str((viewer.code_of)(id))),
       // Taken into the workspace: always outside security mode; there, once a station this device reaches says so.
@@ -358,66 +308,49 @@ fn rd_rig_rows_with(
       ("grants", base_codec::json_arr(grants)),
       ("requests", base_codec::json_arr(requests)),
     ]
-    if rd_str(rd_get(l, "managed")) == "org" {
+    if rd_str(l, "managed") == "org" {
       row.push(("managed", base_codec::json_str("org")))
-      match rd_get(l, "pool_id") { Some(base_codec::Json::Str(v)) => row.push(("poolId", base_codec::json_str(v))); _ => () }
-      match rd_get(l, "pool_name") { Some(base_codec::Json::Str(v)) => row.push(("poolName", base_codec::json_str(v))); _ => () }
-      match rd_get(l, "isolation_mode") { Some(base_codec::Json::Str(v)) => row.push(("isolationMode", base_codec::json_str(v))); _ => () }
-      row.push(("vaultAllow", base_codec::json_bool(rd_get(l, "vault_allow") is Some(base_codec::Json::Bool(true)))))
+      match cj_string(l, "pool_id") { Some(v) => row.push(("poolId", base_codec::json_str(v))); None => () }
+      match cj_string(l, "pool_name") { Some(v) => row.push(("poolName", base_codec::json_str(v))); None => () }
+      match cj_string(l, "isolation_mode") { Some(v) => row.push(("isolationMode", base_codec::json_str(v))); None => () }
+      row.push(("vaultAllow", base_codec::json_bool(cj_true(l, "vault_allow"))))
     }
     match offline_opt {
       Some(b) => row.push(("offline", base_codec::json_bool(b)))
       None => ()
     }
-    if !(host is base_codec::Json::Null) {
+    if !cj_none(host) {
       row.push(("host", host))
     }
     match (latest, words) {
-      (Some(r), Some((lang, _))) => match rd_get(r, "software") {
-        Some(base_codec::Json::Obj(sw_fs)) => {
-          let copy : Array[(String, base_codec::Json)] = []
-          for si in 0..<sw_fs.length() {
-            copy.push(sw_fs[si])
-          }
+      (Some(r), Some((lang, _))) => match cj_get(r, "software") {
+        Some(sw) => if cj_is_obj(sw) {
+          let copy = cj_fields(sw).copy()
           base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
           row.push(("software", present_software(base_codec::json_obj(copy), lang)))
         }
-        _ => ()
+        None => ()
       }
       _ => ()
     }
     match latest {
-      Some(r) => match rd_get(r, "network") {
-        Some(base_codec::Json::Obj(net_fs)) => match base_codec::json_obj_get(net_fs, "dht") {
-          Some(base_codec::Json::Bool(dht)) => {
+      Some(r) => {
+        let net = cj_at(r, "network")
+        match cj_bool(net, "dht") {
+          Some(dht) => {
             let nout : Array[(String, base_codec::Json)] = [("dht", base_codec::json_bool(dht))]
-            match base_codec::json_obj_get(net_fs, "dhtDefault") {
-              Some(base_codec::Json::Bool(d)) => nout.push(("dhtDefault", base_codec::json_bool(d)))
-              _ => ()
-            }
-            match base_codec::json_obj_get(net_fs, "dhtEnvOff") {
-              Some(base_codec::Json::Bool(e)) => nout.push(("dhtEnvOff", base_codec::json_bool(e)))
-              _ => ()
-            }
+            match cj_bool(net, "dhtDefault") { Some(d) => nout.push(("dhtDefault", base_codec::json_bool(d))); None => () }
+            match cj_bool(net, "dhtEnvOff") { Some(e) => nout.push(("dhtEnvOff", base_codec::json_bool(e))); None => () }
             row.push(("network", base_codec::json_obj(nout)))
           }
-          _ => ()
+          None => ()
         }
-        _ => ()
       }
       None => ()
     }
     rows.push(base_codec::json_obj(row))
   }
   rows
-}
-
-/// `r.load`, JSON null where it is not there.
-fn rd_at_or_null(r : base_codec::Json, k : String) -> base_codec::Json {
-  match rd_get(r, k) {
-    Some(v) => v
-    None => base_codec::Json::Null
-  }
 }
 
 /// The `rigs` topic of a workspace (`value`), shaped as `RigsView`.
@@ -431,9 +364,11 @@ pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
     ("personal", base_codec::json_str(match viewer.sub { Some(_) => viewer.personal; None => "none" })),
     ("rigs", base_codec::json_arr(rd_rig_rows_with(viewer, view, said, names, Some((lang, name))))),
   ]
-  match own_device_count {
-    Some(n) if viewer.sub.is_some() && viewer.personal == "member" => fields.push(("ownDeviceCount", base_codec::json_int(n)))
-    _ => ()
+  if viewer.sub.is_some() && viewer.personal == "member" {
+    match own_device_count {
+      Some(n) => fields.push(("ownDeviceCount", base_codec::json_int(n)))
+      None => ()
+    }
   }
   as_shaped("RigsView", base_codec::json_obj(fields))
 }
@@ -455,20 +390,17 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
   let out : Array[base_codec::Json] = []
   for i in 0..<rigs.length() {
     let rig = rigs[i]
-    let rig_id = match rd_get(rig, "id") {
-      Some(v) => v
-      None => base_codec::json_null()
-    }
+    let rig_id = cj_at(rig, "id")
     let latest = rd_index_latest(idx, rig_id)
     let ds = match latest {
-      Some(r) => rd_arr(rd_get(r, "devices"))
+      Some(r) => cj_arr(r, "devices")
       None => []
     }
     if ds.length() == 0 {
       continue
     }
     let gs = match latest {
-      Some(r) => rd_arr(rd_get(r, "grants"))
+      Some(r) => cj_arr(r, "grants")
       None => []
     }
     let req_by_dev : Map[String, Array[(String, base_codec::Json)]] = Map::new()
@@ -476,36 +408,35 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
     let entries = rd_index_entries(idx, rig_id)
     for e in 0..<entries.length() {
       let (addr, r) = entries[e]
-      let qs = rd_arr(rd_get(r, "requests"))
+      let qs = cj_arr(r, "requests")
       for q in 0..<qs.length() {
-        let q_dev = rd_get(qs[q], "device")
-        match q_dev {
-          Some(base_codec::Json::Str(did)) =>
+        match cj_string(qs[q], "device") {
+          Some(did) =>
           match req_by_dev.get(did) {
             Some(xs) => xs.push((addr, qs[q]))
             None => req_by_dev.set(did, [(addr, qs[q])])
           }
-          _ => req_non_str.push((q_dev, addr, qs[q]))
+          None => req_non_str.push((cj_get(qs[q], "device"), addr, qs[q]))
         }
       }
     }
-    let get_bool = fn(k : String) -> Bool { rd_true(rd_get(rig, k)) }
     for k in 0..<ds.length() {
       let d = ds[k]
-      let d_id = rd_get(d, "id")
-      let own_open = rd_true(rd_get(d, "open"))
+      let d_id = cj_get(d, "id")
+      let d_id_str = cj_string(d, "id")
+      let own_open = cj_true(d, "open")
       let grants : Array[base_codec::Json] = []
       for g in 0..<gs.length() {
-        let whole = !rd_has(gs[g], "device")
-        if whole || rd_same(rd_get(gs[g], "device"), d_id) {
+        let whole = !cj_in(gs[g], "device")
+        if whole || rd_same(cj_get(gs[g], "device"), d_id) {
           let row = rd_grant_row(gs[g], names)
           row.push(("whole", base_codec::json_bool(whole)))
           grants.push(base_codec::json_obj(row))
         }
       }
       let requests : Array[base_codec::Json] = []
-      match d_id {
-        Some(base_codec::Json::Str(did)) =>
+      match d_id_str {
+        Some(did) =>
         match req_by_dev.get(did) {
           Some(xs) => {
             for q in 0..<xs.length() {
@@ -514,7 +445,7 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
           }
           None => ()
         }
-        _ => {
+        None => {
           for q in 0..<req_non_str.length() {
             if rd_same(req_non_str[q].0, d_id) {
               requests.push(rd_request_row(req_non_str[q].2, req_non_str[q].1))
@@ -523,24 +454,21 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
         }
       }
       let fields : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(rd_str(d_id))),
-        ("name", base_codec::json_str(rd_str(rd_get(d, "name")))),
-        ("kind", base_codec::json_str(rd_str(rd_get(d, "kind")))),
-        ("target", base_codec::json_str(rd_str(rd_get(d, "target")))),
+        ("id", base_codec::json_str(d_id_str.unwrap_or(""))),
+        ("name", base_codec::json_str(rd_str(d, "name"))),
+        ("kind", base_codec::json_str(rd_str(d, "kind"))),
+        ("target", base_codec::json_str(rd_str(d, "target"))),
       ]
-      match rd_get(d, "baud") {
-        Some(base_codec::Json::Num(n, r)) => fields.push(("baud", base_codec::Json::Num(n, r)))
-        _ => ()
-      }
+      rd_push_baud(fields, d)
       fields.push(("via", base_codec::json_str("rig")))
       fields.push(("station", rig_id))
-      fields.push(("stationName", rd_get(rig, "name").unwrap_or(base_codec::json_str(""))))
-      fields.push(("owner", rd_get(rig, "owner").unwrap_or(base_codec::json_str(""))))
-      fields.push(("ownerEmail", rd_get(rig, "ownerEmail").unwrap_or(base_codec::json_str(""))))
-      fields.push(("ownerName", rd_get(rig, "ownerName").unwrap_or(base_codec::json_str(""))))
-      fields.push(("mine", base_codec::json_bool(get_bool("mine"))))
-      fields.push(("online", rd_get(rig, "reached").unwrap_or(base_codec::json_null())))
-      fields.push(("open", base_codec::json_bool(get_bool("open") || own_open)))
+      fields.push(("stationName", cj_get(rig, "name").unwrap_or(base_codec::json_str(""))))
+      fields.push(("owner", cj_get(rig, "owner").unwrap_or(base_codec::json_str(""))))
+      fields.push(("ownerEmail", cj_get(rig, "ownerEmail").unwrap_or(base_codec::json_str(""))))
+      fields.push(("ownerName", cj_get(rig, "ownerName").unwrap_or(base_codec::json_str(""))))
+      fields.push(("mine", base_codec::json_bool(cj_true(rig, "mine"))))
+      fields.push(("online", cj_at(rig, "reached")))
+      fields.push(("open", base_codec::json_bool(cj_true(rig, "open") || own_open)))
       fields.push(("ownOpen", base_codec::json_bool(own_open)))
       fields.push(("grants", base_codec::json_arr(grants)))
       fields.push(("requests", base_codec::json_arr(requests)))
@@ -553,20 +481,17 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
 /// A device attached to a whole station `id` (`devices.ts` `value`'s `whole`).
 fn rd_whole_device(d : base_codec::Json, id : String, station_name : String, sub : Option[String]) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(rd_str(rd_get(d, "id")))),
-    ("name", base_codec::json_str(rd_str(rd_get(d, "name")))),
-    ("kind", base_codec::json_str(rd_str(rd_get(d, "kind")))),
-    ("target", base_codec::json_str(rd_str(rd_get(d, "target")))),
+    ("id", base_codec::json_str(rd_str(d, "id"))),
+    ("name", base_codec::json_str(rd_str(d, "name"))),
+    ("kind", base_codec::json_str(rd_str(d, "kind"))),
+    ("target", base_codec::json_str(rd_str(d, "target"))),
   ]
-  match rd_get(d, "baud") {
-    Some(base_codec::Json::Num(n, r)) => fields.push(("baud", base_codec::Json::Num(n, r)))
-    _ => ()
+  rd_push_baud(fields, d)
+  match cj_text(d, "model") {
+    Some(m) => fields.push(("model", base_codec::json_str(m)))
+    None => ()
   }
-  match rd_get(d, "model") {
-    Some(base_codec::Json::Str(m)) => if m.length() > 0 { fields.push(("model", base_codec::json_str(m))) }
-    _ => ()
-  }
-  match rd_get(d, "protocols") {
+  match cj_get(d, "protocols") {
     Some(base_codec::Json::Arr(ps)) => {
       let kept : Array[base_codec::Json] = []
       for i in 0..<ps.length() {
@@ -579,20 +504,20 @@ fn rd_whole_device(d : base_codec::Json, id : String, station_name : String, sub
     }
     _ => ()
   }
-  match rd_get(d, "paired") {
-    Some(base_codec::Json::Bool(b)) => fields.push(("paired", base_codec::json_bool(b)))
-    _ => ()
+  match cj_bool(d, "paired") {
+    Some(b) => fields.push(("paired", base_codec::json_bool(b)))
+    None => ()
   }
   let mine = match sub {
-    Some(s) => rd_is(rd_get(d, "owner"), s)
+    Some(s) => cj_string(d, "owner") == Some(s)
     None => false
   }
   fields.push(("via", base_codec::json_str("station")))
   fields.push(("station", base_codec::json_str(id)))
   fields.push(("stationName", base_codec::json_str(station_name)))
-  fields.push(("owner", base_codec::json_str(rd_str(rd_get(d, "owner")))))
-  fields.push(("ownerEmail", base_codec::json_str(rd_str(rd_get(d, "owner_email")))))
-  fields.push(("ownerName", base_codec::json_str(rd_str(rd_get(d, "owner_name")))))
+  fields.push(("owner", base_codec::json_str(rd_str(d, "owner"))))
+  fields.push(("ownerEmail", base_codec::json_str(rd_str(d, "owner_email"))))
+  fields.push(("ownerName", base_codec::json_str(rd_str(d, "owner_name"))))
   fields.push(("mine", base_codec::json_bool(mine)))
   fields.push(("online", base_codec::json_bool(true)))
   fields.push(("open", base_codec::json_bool(true)))
@@ -615,16 +540,7 @@ struct RdPhone {
 
 /// `{...g, station, stationName, whole: false}`: a phone's grant as its station says it, put on it where it is.
 fn rd_phone_grant(g : base_codec::Json, at : String, station_name : String) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = match g {
-    base_codec::Json::Obj(fs) => {
-      let copy : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        copy.push(fs[i])
-      }
-      copy
-    }
-    _ => []
-  }
+  let fields = cj_fields(g).copy()
   base_codec::json_obj_set(fields, "station", base_codec::json_str(at))
   base_codec::json_obj_set(fields, "stationName", base_codec::json_str(station_name))
   base_codec::json_obj_set(fields, "whole", base_codec::json_bool(false))
@@ -668,13 +584,13 @@ pub fn devices_value(
     let ps = said[i].phones
     for j in 0..<ps.length() {
       let p = ps[j]
-      let id = rd_str(rd_get(p, "id"))
+      let id = rd_str(p, "id")
       let grants : Array[base_codec::Json] = []
-      let gs = rd_arr(rd_get(p, "grants"))
+      let gs = cj_arr(p, "grants")
       for k in 0..<gs.length() {
         grants.push(rd_phone_grant(gs[k], at, station_name))
       }
-      let online = rd_true(rd_get(p, "online"))
+      let online = cj_true(p, "online")
       match phone_idx.get(id) {
         Some(idx) => {
           for g in 0..<grants.length() {
@@ -693,19 +609,19 @@ pub fn devices_value(
   for i in 0..<phones.length() {
     let ph = phones[i]
     let p = ph.first
-    let owner_email = rd_str(rd_get(p, "ownerEmail"))
-    let open = rd_true(rd_get(p, "open"))
+    let owner_email = rd_str(p, "ownerEmail")
+    let open = cj_true(p, "open")
     devices.push(base_codec::json_obj([
       ("id", base_codec::json_str(ph.id)),
-      ("name", base_codec::json_str(rd_str(rd_get(p, "name")))),
+      ("name", base_codec::json_str(rd_str(p, "name"))),
       ("kind", base_codec::json_str("adb")),
-      ("target", base_codec::json_str(rd_str(rd_get(p, "target")))),
+      ("target", base_codec::json_str(rd_str(p, "target"))),
       ("via", base_codec::json_str("phone")),
       ("station", base_codec::json_str(ph.at)),
       ("stationName", base_codec::json_str(ph.station_name)),
       ("owner", base_codec::json_str(owner_email)),
       ("ownerEmail", base_codec::json_str(owner_email)),
-      ("ownerName", base_codec::json_str(rd_str(rd_get(p, "ownerName")))),
+      ("ownerName", base_codec::json_str(rd_str(p, "ownerName"))),
       ("mine", base_codec::json_bool(email.length() > 0 && owner_email == email)),
       ("online", base_codec::json_bool(ph.online)),
       ("open", base_codec::json_bool(open)),

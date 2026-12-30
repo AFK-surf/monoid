@@ -214,8 +214,8 @@ fn step_follow_opener(
 fn opener_came_from(db : sql_db::Db, data : String, here : String, child : String) -> Array[String] {
   let out : Array[String] = []
   let add = fn(st : String) -> Unit { if st != "" && st != here && !out.contains(st) { out.push(st) } }
-  match handoff_read_json(handoff_in_path(data, child)) {
-    Some(m) if field(m, "session") == child => { for hop in values(prop(m, "chain")) { add(field(hop, "station")) } }
+  match handoff_came_by(db, data, child) {
+    Ok(Some(m)) if field(m, "session") == child => { for hop in values(prop(m, "chain")) { add(field(hop, "station")) } }
     _ => ()
   }
   match db.first("SELECT began_on, came_from FROM sessions WHERE key=?1", [base_codec::json_str(child)]) {
@@ -410,8 +410,7 @@ fn keep_letter_out(db : sql_db::Db, heads : LetterHeads, sent : base_codec::Json
     match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)])? {
       Some(own) => {
         let (title, link) = (field(sent, "title"), field(sent, "link"))
-        let n = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link)?
-        letter_change_in_tx(t, sql_db::row_val(own, "id"), n, told)?
+        let _ = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link, told~)?
       }
       None => ()
     }

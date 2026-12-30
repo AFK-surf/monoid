@@ -7,7 +7,7 @@ import { join } from "node:path";
 type Check = readonly [name: string, script: string];
 export const checks: Check[] = [
   ["Admin wrappers", String.raw`node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts`],
-  ["Installer diagnostics", String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node' cloud/test/install-windows.test.ts`],
+  ["Installer diagnostics", String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" STILLFAIL_TEST_PION_ARCH=x64 node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node' cloud/test/install-windows.test.ts`],
   ["Two installers at once", String.raw`node --test cloud/test/install-windows-waiting.test.ts`],
   ["Agent tree", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # (with std/proc's own spawn, of the revision the workspace links)
@@ -24,6 +24,7 @@ test "$failed" = 0
 "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
 "$RUNNER_TEMP/tree_win_test.exe"`],
   ["Station lifecycle", String.raw`node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"`],
+  ["Background jobs", String.raw`node pion/station-host/tests/windows_jobs.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
   ["Turns as the station goes", String.raw`node pion/station-host/tests/windows_turns.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
   ["Terminals", String.raw`node pion/station-host/tests/windows_terminal.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file mesh win32-x64)")"`],
   ["Model server", String.raw`node pion/station-host/tests/windows_model_server.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],

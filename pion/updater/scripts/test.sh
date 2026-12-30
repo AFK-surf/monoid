@@ -44,7 +44,21 @@ echo "=== [1/3] pionc fmt / check / test ==="
 "$PIONC" test --json --package updater_cli "$UPDATER_DIR"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
+LANE_PIDS=()
+LANE_NAMES=()
+LANE_LOGS=()
 cleanup() {
+  local pid
+  for pid in "${LANE_PIDS[@]-}"; do
+    if [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+  for pid in "${LANE_PIDS[@]-}"; do
+    if [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   chflags -R nouchg "$work" 2>/dev/null || true
   chmod -R u+rwx "$work" 2>/dev/null || true
   rm -rf "$work"
@@ -58,10 +72,11 @@ VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 echo "$VER" | grep -q "commands:.*station-apply"
-echo "$VER" | grep -q "station-apply-abi=3"
-echo "$VER" | grep -q "station-apply-abi=3 rev=1"
+echo "$VER" | grep -q "station-apply-abi=4"
+echo "$VER" | grep -q "station-apply-abi=4 rev=3"
 ABI_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$BIN" | sort -u)"
-[ "$ABI_HITS" = "stillfail-station-apply-abi=3;rev=1;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
+[ "$ABI_HITS" = "stillfail-station-apply-abi=4;rev=3;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
+
 
 echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
@@ -96,6 +111,258 @@ wait_file_grep() {
   return 1
 }
 
+wait_file_pid() {
+  local path="$1" tries="${2:-20}" step="${3:-0.05}"
+  local _i
+  for _i in $(seq 1 "$tries"); do
+    if [ -s "$path" ] && grep -Eq '^[0-9]+$' "$path" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$step"
+  done
+  echo "FAIL: $path did not contain a PID (contents: $(cat "$path" 2>/dev/null || echo '<missing>'))" >&2
+  return 1
+}
+
+
+FAKE_LAUNCHER_BIN=""
+case "$(uname -s)" in
+  Linux|Darwin)
+    FAKE_LAUNCHER_BIN="$work/fake-launcher-bin"
+    cat > "$work/fake-launcher.c" <<'EOF'
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_usr2 = 0;
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_usr2(int sig) { (void)sig; g_usr2 = 1; }
+static void on_stop(int sig) { (void)sig; g_stop = 1; }
+
+static void write_file_atomic(const char *path, const char *body) {
+  char tmp[4096];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp) return;
+  fputs(body, fp);
+  fclose(fp);
+  rename(tmp, path);
+}
+
+static void write_receipt(const char *run_dir, long long started) {
+  char path[4096];
+  char body[256];
+  snprintf(path, sizeof(path), "%s/station.json", run_dir);
+  snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
+           (long)getpid(), started);
+  write_file_atomic(path, body);
+}
+
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  const char *run_dir = argv[1];
+  long long init_started = atoll(argv[2]);
+  const char *mode = argv[3];
+  const char *sig_mark = (argc >= 5 && argv[4][0] != '\0') ? argv[4] : NULL;
+  struct sigaction sa_u, sa_s;
+  memset(&sa_u, 0, sizeof(sa_u));
+  sa_u.sa_handler = on_usr2;
+  sigaction(SIGUSR2, &sa_u, NULL);
+  memset(&sa_s, 0, sizeof(sa_s));
+  sa_s.sa_handler = on_stop;
+  sigaction(SIGTERM, &sa_s, NULL);
+  sigaction(SIGINT, &sa_s, NULL);
+  write_receipt(run_dir, init_started);
+  while (!g_stop) {
+    if (g_usr2) {
+      g_usr2 = 0;
+      if (sig_mark && strcmp(mode, "die_fake_pid") != 0) write_file_atomic(sig_mark, "usr2\n");
+      if (strcmp(mode, "ok") == 0) {
+        write_receipt(run_dir, init_started + 1);
+      } else if (strcmp(mode, "fail") == 0) {
+        char p_err[4096], p_fail[4096];
+        snprintf(p_err, sizeof(p_err), "%s/handoff-error", run_dir);
+        snprintf(p_fail, sizeof(p_fail), "%s/handoff-failed", run_dir);
+        write_file_atomic(p_err, "port busy\n");
+        write_file_atomic(p_fail, "new station failed to start\n");
+      } else if (strcmp(mode, "die") == 0) {
+        return 0;
+      } else if (strcmp(mode, "die_supersede") == 0) {
+        char p_started[4096];
+        snprintf(p_started, sizeof(p_started), "%s/update.started", run_dir);
+        write_file_atomic(p_started, "{\"run\":\"9999\",\"at\":9999}\n");
+        return 0;
+      } else if (strcmp(mode, "die_change_app") == 0) {
+        char p_started[4096], p_ver[4096];
+        snprintf(p_started, sizeof(p_started), "%s/update.started", run_dir);
+        if (unlink(p_started) != 0) _exit(9);
+        snprintf(p_ver, sizeof(p_ver), "%s/../app/VERSION", run_dir);
+        write_file_atomic(p_ver, "0.9.999\n");
+        return 0;
+      } else if (strcmp(mode, "die_zero") == 0) {
+        char path[4096];
+        char body[256];
+        snprintf(path, sizeof(path), "%s/station.json", run_dir);
+        snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":0,\"handoff\":1,\"renew\":1}\n",
+                 (long)getpid());
+        write_file_atomic(path, body);
+        if (sig_mark) {
+          char pbuf[64];
+          snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
+          write_file_atomic(sig_mark, pbuf);
+        }
+        for (int k = 0; k < 200 && !g_stop; k++) usleep(50000);
+        return 0;
+      } else if (strcmp(mode, "die_fake_pid") == 0) {
+        long long fake_pid = 0;
+        if (sig_mark) {
+          FILE *fp = fopen(sig_mark, "rb");
+          if (fp) {
+            char pbuf[64];
+            if (fgets(pbuf, sizeof(pbuf), fp)) fake_pid = atoll(pbuf);
+            fclose(fp);
+          }
+        }
+        if (fake_pid > 0) {
+          char path[4096];
+          char body[256];
+          snprintf(path, sizeof(path), "%s/station.json", run_dir);
+          snprintf(body, sizeof(body), "{\"pid\":%lld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
+                   fake_pid, init_started + 99);
+          write_file_atomic(path, body);
+        }
+        return 0;
+      }
+    }
+    usleep(20000);
+  }
+  return 0;
+}
+EOF
+    "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$FAKE_LAUNCHER_BIN" "$work/fake-launcher.c"
+    cat > "$work/launcher-reaper.c" <<'EOF'
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_stop = 0;
+static void on_stop(int sig) { (void)sig; g_stop = 1; }
+
+static void write_file_atomic(const char *path, const char *body) {
+  char tmp[4096];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp) return;
+  fputs(body, fp);
+  fclose(fp);
+  rename(tmp, path);
+}
+
+int main(int argc, char **argv) {
+  if (argc < 7) return 2;
+  const char *launcher = argv[1];
+  const char *run_dir = argv[2];
+  const char *started = argv[3];
+  const char *trigger = argv[4];
+  const char *reaped = argv[5];
+  const char *pid_file = argv[6];
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = on_stop;
+  sigaction(SIGTERM, &sa, NULL);
+  sigaction(SIGINT, &sa, NULL);
+  pid_t child = fork();
+  if (child < 0) return 3;
+  if (child == 0) {
+    execl(launcher, launcher, run_dir, started, "ignore", (char *)NULL);
+    _exit(127);
+  }
+  char pbuf[64];
+  snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)child);
+  write_file_atomic(pid_file, pbuf);
+  int status = 0;
+  for (int i = 0; i < 6000 && !g_stop; i++) {
+    if (access(trigger, F_OK) == 0) break;
+    pid_t r = waitpid(child, &status, WNOHANG);
+    if (r == child) {
+      write_file_atomic(reaped, "reaped\n");
+      return 0;
+    }
+    usleep(5000);
+  }
+  kill(child, SIGTERM);
+  pid_t r;
+  do {
+    r = waitpid(child, &status, 0);
+  } while (r < 0 && errno == EINTR);
+  if (r == child) {
+    write_file_atomic(reaped, "reaped\n");
+    return 0;
+  }
+  return 4;
+}
+EOF
+    LAUNCHER_REAPER_BIN="$work/launcher-reaper-bin"
+    "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$LAUNCHER_REAPER_BIN" "$work/launcher-reaper.c"
+    FAIL_SIGUSR2_SO=""
+    if [ "$(uname -s)" = "Linux" ]; then
+      cat > "$work/fail-sigusr2.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+int kill(pid_t pid, int sig) {
+  static int (*real_kill)(pid_t, int) = NULL;
+  if (!real_kill) real_kill = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
+  if (sig == SIGUSR2 && real_kill) {
+    const char *kill_pid = getenv("STILLFAIL_TEST_KILL_BEFORE_SIGUSR2_PID");
+    if (kill_pid && kill_pid[0] != '\0' && (long long)pid == atoll(kill_pid)) {
+      const char *trigger = getenv("STILLFAIL_TEST_KILL_TRIGGER_FILE");
+      const char *reaped = getenv("STILLFAIL_TEST_KILL_REAPED_FILE");
+      if (trigger && trigger[0] != '\0' && reaped && reaped[0] != '\0') {
+        FILE *fp = fopen(trigger, "wb");
+        if (fp) {
+          fputs("kill\n", fp);
+          fclose(fp);
+        }
+        for (int i = 0; i < 250 && access(reaped, F_OK) != 0; i++) {
+          poll(NULL, 0, 20);
+        }
+      }
+    }
+    const char *target = getenv("STILLFAIL_TEST_FAIL_SIGUSR2_PID");
+    if (target && target[0] != '\0' && (long long)pid == atoll(target)) {
+      errno = EPERM;
+      return -1;
+    }
+  }
+  return real_kill ? real_kill(pid, sig) : -1;
+}
+EOF
+      FAIL_SIGUSR2_SO="$work/fail-sigusr2.so"
+      "${CC:-cc}" -O2 -Wall -Wextra -Werror -shared -fPIC -o "$FAIL_SIGUSR2_SO" "$work/fail-sigusr2.c" -ldl
+    fi
+    ;;
+esac
+
+lane_nongui() {
+  set -euo pipefail
 # 4a. Atomic swap happy path: env STILLFAIL_UPDATER_NONCE + default ppid (no --pid / --nonce flags!)
 T1="$work/e2e-swap-ok"
 mkdir -p "$T1/target" "$T1/staged" "$T1/state"
@@ -618,8 +885,9 @@ echo "E2E 4h PASS: interrupted RollingBack after swap did not double-swap BAD ba
 # 4i. (R4 + Astra #5) commit-health rejects missing nonce during watched trial (trialPid > 0)
 T9="$work/e2e-commit-guard"
 mkdir -p "$T9/state"
+read -r T9_PID < <(exec sh -c 'echo $PPID')
 printf '{"schemaVersion":1,"phase":"trial","currentBuild":800,"previousBuild":800,"pendingBuild":0,"trialBuild":801,"trialNonce":"secret-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
-  "$$" > "$T9/state/state.json"
+  "$T9_PID" > "$T9/state/state.json"
 if STILLFAIL_UPDATER_NONCE="" "$BIN" commit-health --state-dir "$T9/state" --build 801 2>/dev/null; then
   echo "FAIL: commit-health should reject missing nonce during watched trial" >&2
   exit 1
@@ -693,42 +961,6 @@ PLIST
   echo "E2E 4i' PASS: commit-health adopts the trial only for the trial's process inside the target bundle"
 fi
 
-# 4i''. (macOS) A trial whose receipt is on disk but was never committed: `recover` commits it and lets the replaced
-# build go. An older updater kept that build as `backup.app`, an app of its own to LaunchServices, whose record must go
-# with it (`lsregister -u` once the bundle is removed finds nothing to drop).
-if [ "$(uname -s)" = Darwin ]; then
-  T9B="$work/e2e-recover-commit"
-  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister
-  RC_ID="dev.example.recover-commit.p$$"
-  RC_BACKUP="$T9B/state/backup/910/backup.app"
-  mkdir -p "$T9B/Apps/App.app/Contents/MacOS" "$RC_BACKUP/Contents/MacOS"
-  rc_plist() {
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$RC_ID" "$1"
-  }
-  rc_plist 911 > "$T9B/Apps/App.app/Contents/Info.plist"
-  rc_plist 910 > "$RC_BACKUP/Contents/Info.plist"
-  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9B/sample.c"
-  cc -o "$T9B/Apps/App.app/Contents/MacOS/App" "$T9B/sample.c"
-  cp "$T9B/Apps/App.app/Contents/MacOS/App" "$RC_BACKUP/Contents/MacOS/App"
-  # This run's alone: a run that failed here left its record behind.
-  rc_records() { "$LSREGISTER" -dump | grep -E '^path:' | grep -cF "/$(basename "$work")/e2e-recover-commit/state/backup/910/backup.app" || true; }
-  "$LSREGISTER" -f "$RC_BACKUP"
-  [ "$(rc_records)" -ge 1 ] || { echo "FAIL: backup.app was not registered to begin with" >&2; exit 1; }
-  "$T9B/Apps/App.app/Contents/MacOS/App" &
-  RC_PID=$!
-  printf '{"schemaVersion":1,"phase":"trial","currentBuild":910,"previousBuild":910,"pendingBuild":0,"trialBuild":911,"trialNonce":"rc-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
-    "$RC_PID" "$RC_BACKUP" "$T9B/Apps/App.app" > "$T9B/state/state.json"
-  printf '{"build":911,"pid":%s,"nonce":"rc-nonce","recordedAt":1}\n' "$RC_PID" > "$T9B/state/health.json"
-  "$BIN" recover --state-dir "$T9B/state"
-  grep -q '"phase":"committed"' "$T9B/state/state.json"
-  [ ! -e "$RC_BACKUP" ]
-  kill "$RC_PID" 2>/dev/null || true
-  wait "$RC_PID" 2>/dev/null || true
-  RC_LEFT="$(rc_records)"
-  "$LSREGISTER" -u "$T9B/Apps/App.app" 2>/dev/null || true
-  [ "$RC_LEFT" = 0 ] || { echo "FAIL: $RC_LEFT LaunchServices record(s) of the removed backup.app left" >&2; exit 1; }
-  echo "E2E 4i'' PASS: recover committed the trial and left no LaunchServices record of backup.app"
-fi
 
 # 4i'''. (macOS) A process of the replaced build that LaunchServices started from the target: after the swap its files lie
 # in the backup, but `NSRunningApplication.bundleURL` still names the target. Neither `adopts_trial` nor a receipt with the
@@ -974,6 +1206,317 @@ wait "$CALLER_PID" || true
 wait_file_eq "$T16R/reopened.txt" "GOOD-1400" 20 0.05
 echo "E2E 4n PASS: accept-file preflight handshake, bundle-path binding, and recover caller handoff + reopen verified"
 
+
+echo "=== [4o] E2E: post-swap Trial WAL write failure rolls back immediately and relaunches old build ==="
+T16="$work/e2e-post-swap-wal-fail"
+mkdir -p "$T16/Target.app" "$T16/Staged.app" "$T16/state"
+echo "1400" > "$T16/Target.app/.updater-build"
+echo "1401" > "$T16/Staged.app/.updater-build"
+cat > "$T16/launch1400.sh" <<EOF
+#!/bin/sh
+echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt.tmp" && mv "$T16/relaunched.txt.tmp" "$T16/relaunched.txt"
+EOF
+chmod +x "$T16/launch1400.sh"
+if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
+  --target "$T16/Target.app" --staged "$T16/Staged.app" --state-dir "$T16/state" \
+  --build 1401 --prev-build 1400 --reopen 1 --skip-mac-bundle-check 1 --require-signed 0 \
+  --launch-cmd "$T16/launch1400.sh"; then
+  echo "FAIL: apply-mac should return non-zero on post-swap Trial WAL write failure" >&2
+  exit 1
+fi
+[ "$(cat "$T16/Target.app/.updater-build")" = "1400" ]
+wait_file_grep "$T16/relaunched.txt" 'relaunched-1400' 20 0.05
+grep -q '"currentBuild":1400' "$T16/state/state.json"
+echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
+
+echo "=== [4q] E2E: stage-slot + launch-slot --wait-pid (happy commit + GC, crash rollback, quarantine rejection) ==="
+T18="$work/e2e-stage-slot"
+mkdir -p "$T18/root/releases/1499" "$T18/root/releases/1500" "$T18/root/releases/1501" "$T18/state"
+cat > "$T18/root/releases/1500/app" <<EOF
+#!/bin/sh
+echo "ran-1500" >> "$T18/ran.log"
+EOF
+cat > "$T18/root/releases/1501/app" <<EOF
+#!/bin/sh
+echo "ran-1501" >> "$T18/ran.log"
+"$BIN" commit-health --state-dir "$T18/state" --build 1501
+sleep 1
+EOF
+chmod +x "$T18/root/releases/1500/app" "$T18/root/releases/1501/app"
+
+# Fresh install 1500 -> Idle + LKG
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1500 --exe app
+grep -q '"currentBuild":1500' "$T18/state/state.json"
+grep -q '"build":1500' "$T18/state/lkg.json"
+[ -f "$T18/root/releases/1500/.updater-slot-verified" ]
+
+# Stage 1501 over 1500, wait for old pid to exit, commit health, GC older 1499 while keeping previous 1500
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1501 --exe app
+grep -q '"phase":"staged"' "$T18/state/state.json"
+OLD_APP_PID=$(sh -c 'sleep 0.2 >/dev/null 2>&1 & echo $!')
+"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --wait-pid "$OLD_APP_PID" --health-timeout-ms 4000
+grep -q '"phase":"committed"' "$T18/state/state.json"
+grep -q '"currentBuild":1501' "$T18/state/state.json"
+grep -q '"build":1501' "$T18/state/lkg.json"
+[ -d "$T18/root/releases/1500" ]
+[ ! -d "$T18/root/releases/1499" ]
+
+# Stage crashing 1502 over 1501 -> launch-slot rolls back to 1501, quarantines 1502, and subsequent stage-slot rejects 1502
+mkdir -p "$T18/root/releases/1502"
+cat > "$T18/root/releases/1502/app" <<EOF
+#!/bin/sh
+echo "crash-1502" >> "$T18/ran.log"
+exit 1
+EOF
+chmod +x "$T18/root/releases/1502/app"
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app
+"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --health-timeout-ms 2000
+grep -q '"currentBuild":1501' "$T18/state/state.json"
+grep -q '"badBuilds":\[1502\]' "$T18/state/state.json"
+if "$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app 2>/dev/null; then
+  echo "FAIL: stage-slot must reject quarantined build 1502" >&2
+  exit 1
+fi
+echo "E2E 4q PASS: stage-slot + launch-slot --wait-pid happy commit, GC, rollback, and quarantine verified"
+
+
+echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="
+T20="$work/e2e-run-dir"
+mkdir -p "$T20/root/releases/1600" "$T20/state"
+T20_ROOT_REAL="$(cd "$T20/root" && pwd -P)"
+make_slot_app() {
+  dir="$1"; ver="$2"; mode="$3"
+  mkdir -p "$dir"
+  cat > "$dir/app" <<EOF
+#!/bin/sh
+echo "ver=$ver path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
+if [ "$mode" = "crash" ]; then
+  exit 1
+fi
+if [ "$mode" = "commit" ] && [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
+  "$BIN" commit-health --state-dir "$T20/state" --build $ver
+  sleep 0.3
+fi
+EOF
+  chmod +x "$dir/app"
+  printf 'hbc-%s\n' "$ver" > "$dir/core.hbc"
+}
+make_slot_app "$T20/root/releases/1600" 1600 ok
+
+# Invalid --run-dir names rejected with exit 2
+for bad_rd in "../escape" "12345" "a/b" "a\\b" ".hidden"; do
+  set +e
+  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir "$bad_rd" 2>/dev/null
+  bad_rc=$?
+  set -e
+  if [ "$bad_rc" != 2 ]; then
+    echo "FAIL: invalid --run-dir '$bad_rd' expected rc=2, got $bad_rc" >&2
+    exit 1
+  fi
+done
+
+# 1. Fresh 1600 -> materializes releases/current once, runs from releases/current/app with cwd=root; second steady launch is an idempotent no-op
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1600 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1600 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=" 30 0.05
+cmp -s "$T20/root/releases/1600/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+mat_count="$(grep -Fc 'materialized build=1600 into current' "$T20/state/updater.log")"
+[ "$mat_count" = "1" ]
+
+# 2. Upgrade 1600 -> 1601 -> 1602 with stale temp dirs: fixed path preserved, GC keeps current + 1601, deletes 1600 + stale temps
+make_slot_app "$T20/root/releases/1601" 1601 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1601 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"currentBuild":1601' "$T20/state/state.json"
+grep -Fq "ver=1601 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+mkdir -p "$T20/root/releases/current.staging-999999" "$T20/root/releases/current.replaced-999998"
+make_slot_app "$T20/root/releases/1602" 1602 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1602 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1602' "$T20/state/state.json"
+grep -Fq "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+[ -d "$T20/root/releases/current" ]
+[ -d "$T20/root/releases/1601" ]
+[ ! -d "$T20/root/releases/1600" ]
+[ ! -d "$T20/root/releases/current.staging-999999" ]
+[ ! -d "$T20/root/releases/current.replaced-999998" ]
+
+# 3. Crashing build 1603 -> rolls back to 1602, quarantines 1603, re-materializes current to 1602, relaunches from current
+: > "$T20/ran.log"
+make_slot_app "$T20/root/releases/1603" 1603 crash
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1603 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
+wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce=" 30 0.05
+grep -Fq '"currentBuild":1602' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
+cmp -s "$T20/root/releases/1602/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
+
+# 4. Live-instance Staged deferral: while current/app is busy, launching with args forwards to 1602 without quarantining 1604
+: > "$T20/ran.log"
+make_slot_app "$T20/root/releases/1604" 1604 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1604 --exe app
+STILLFAIL_UPDATER_TEST_IN_USE_PATH="$T20/root/releases/current/app" \
+  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000 -- "monoid://deep-link"
+wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://deep-link" 30 0.05
+grep -Fq '"phase":"staged"' "$T20/state/state.json"
+grep -Fq '"pendingBuild":1604' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
+# Once no longer busy, next launch activates and commits 1604 from releases/current/app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1604' "$T20/state/state.json"
+grep -Fq "ver=1604 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+# 4b. Active Trial with --run-dir current: concurrent second launch forwards via releases/current without disturbing trial nonce
+mkdir -p "$T20/root/releases/1605"
+cat > "$T20/root/releases/1605/app" <<EOF
+#!/bin/sh
+echo "ver=1605 path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
+if [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
+  sleep 0.6
+  "$BIN" commit-health --state-dir "$T20/state" --build 1605
+  sleep 0.2
+fi
+EOF
+chmod +x "$T20/root/releases/1605/app"
+printf 'hbc-1605\n' > "$T20/root/releases/1605/core.hbc"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 5000 &
+TRIAL_BG=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  grep -Fq '"phase":"trial"' "$T20/state/state.json" 2>/dev/null && break
+  sleep 0.05
+done
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current -- "monoid://during-trial"
+wait "$TRIAL_BG"
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1605' "$T20/state/state.json"
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://during-trial" 30 0.05
+
+# 5. Integrity recovery & same-build EQUAL-LENGTH repair invalidation
+rm -f "$T20/root/releases/current/core.hbc"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
+[ -f "$T20/root/releases/current/core.hbc" ]
+
+mkdir -p "$T20/repair-1605"
+cp "$T20/root/releases/1605/app" "$T20/repair-1605/app"
+# Exact same byte length (9 bytes) as 'hbc-1605\n' with unchanged exe SHA-256!
+printf 'FIX-1605\n' > "$T20/repair-1605/core.hbc"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app --promote-from "$T20/repair-1605"
+[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
+grep -Fq 'FIX-1605' "$T20/root/releases/current/core.hbc"
+
+# 6. Corrupt state.json with FRESH releases/current boots from releases/current read-only
+cp "$T20/state/state.json" "$T20/state/state.json.bak"
+printf '{corrupt\n' > "$T20/state/state.json"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" 30 0.05
+mv "$T20/state/state.json.bak" "$T20/state/state.json"
+
+# 7. Fallbacks: legacy-flat rollback invalidates quarantined build's current marker + subdirectory slot runs in place
+printf 'source=legacy-flat\n' >> "$T20/root/releases/1605/.updater-slot-verified"
+make_slot_app "$T20/root/releases/1606" 1606 crash
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1606 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/1605/app cwd=$T20_ROOT_REAL" 30 0.05
+grep -Fq '"currentBuild":1605' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603,1606]' "$T20/state/state.json"
+[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
+
+mkdir -p "$T20/root/releases/1607/resources"
+make_slot_app "$T20/root/releases/1607" 1607 commit
+printf 'asar\n' > "$T20/root/releases/1607/resources/app.asar"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1607 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"currentBuild":1607' "$T20/state/state.json"
+grep -Fq "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+# Corrupt state.json with stale/missing current -> read-only boot from LKG slot (1607)
+printf '{corrupt\n' > "$T20/state/state.json"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" 30 0.05
+echo "E2E 4s PASS: launch-slot --run-dir current fixed path, cwd=root, idempotency, active-trial forward, rollback marker invalidation, live-instance deferral, equal-length repair, and fallbacks verified"
+
+# 4t. Manual installer `--clear-quarantine` unblocks a previously quarantined build while keeping other badBuilds and downgrade guard
+T21="$work/e2e-clear-quarantine"
+mkdir -p "$T21/root/releases/1700" "$T21/root/releases/1702" "$T21/root/releases/1699" "$T21/state"
+for b in 1699 1700 1702; do
+  printf '#!/bin/sh\nexit 0\n' > "$T21/root/releases/$b/app"
+  chmod +x "$T21/root/releases/$b/app"
+done
+printf '{"schemaVersion":1,"phase":"idle","currentBuild":1700,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[1701,1702],"lastError":"trial failed","updatedAt":1}\n' \
+  > "$T21/state/state.json"
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app 2>/dev/null; then
+  echo "FAIL: stage-slot without --clear-quarantine must refuse quarantined build 1702" >&2
+  exit 1
+fi
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1699 --exe app --clear-quarantine 2>/dev/null; then
+  echo "FAIL: stage-slot --clear-quarantine must still refuse downgrade 1699 < 1700" >&2
+  exit 1
+fi
+"$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app --clear-quarantine
+grep -Fq '"phase":"staged"' "$T21/state/state.json"
+grep -Fq '"pendingBuild":1702' "$T21/state/state.json"
+grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
+grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
+echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
+}
+
+lane_ls_recover() {
+  set -euo pipefail
+# 4i''. (macOS) A trial whose receipt is on disk but was never committed: `recover` commits it and lets the replaced
+# build go. An older updater kept that build as `backup.app`, an app of its own to LaunchServices, whose record must go
+# with it (`lsregister -u` once the bundle is removed finds nothing to drop).
+if [ "$(uname -s)" = Darwin ]; then
+  T9B="$work/e2e-recover-commit"
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister
+  RC_ID="dev.example.recover-commit.p$$"
+  RC_BACKUP="$T9B/state/backup/910/backup.app"
+  mkdir -p "$T9B/Apps/App.app/Contents/MacOS" "$RC_BACKUP/Contents/MacOS"
+  rc_plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$RC_ID" "$1"
+  }
+  rc_plist 911 > "$T9B/Apps/App.app/Contents/Info.plist"
+  rc_plist 910 > "$RC_BACKUP/Contents/Info.plist"
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9B/sample.c"
+  cc -o "$T9B/Apps/App.app/Contents/MacOS/App" "$T9B/sample.c"
+  cp "$T9B/Apps/App.app/Contents/MacOS/App" "$RC_BACKUP/Contents/MacOS/App"
+  # This run's alone: a run that failed here left its record behind.
+  rc_records() { "$LSREGISTER" -dump Bundle | grep -E '^path:' | grep -cF "/$(basename "$work")/e2e-recover-commit/state/backup/910/backup.app" || true; }
+  "$LSREGISTER" -f "$RC_BACKUP"
+  [ "$(rc_records)" -ge 1 ] || { echo "FAIL: backup.app was not registered to begin with" >&2; exit 1; }
+  "$T9B/Apps/App.app/Contents/MacOS/App" &
+  RC_PID=$!
+  printf '{"schemaVersion":1,"phase":"trial","currentBuild":910,"previousBuild":910,"pendingBuild":0,"trialBuild":911,"trialNonce":"rc-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+    "$RC_PID" "$RC_BACKUP" "$T9B/Apps/App.app" > "$T9B/state/state.json"
+  printf '{"build":911,"pid":%s,"nonce":"rc-nonce","recordedAt":1}\n' "$RC_PID" > "$T9B/state/health.json"
+  "$BIN" recover --state-dir "$T9B/state"
+  grep -q '"phase":"committed"' "$T9B/state/state.json"
+  [ ! -e "$RC_BACKUP" ]
+  kill "$RC_PID" 2>/dev/null || true
+  wait "$RC_PID" 2>/dev/null || true
+  RC_LEFT="$(rc_records)"
+  "$LSREGISTER" -u "$T9B/Apps/App.app" 2>/dev/null || true
+  [ "$RC_LEFT" = 0 ] || { echo "FAIL: $RC_LEFT LaunchServices record(s) of the removed backup.app left" >&2; exit 1; }
+  echo "E2E 4i'' PASS: recover committed the trial and left no LaunchServices record of backup.app"
+fi
+}
+
+lane_mac_gui() {
+  set -euo pipefail
 # 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
 if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then
   T15="$work/e2e-mac-nsworkspace"
@@ -1149,79 +1692,10 @@ EOF
   grep -q '1200' "$T17/TargetGraceBusy.app/Contents/Info.plist"
   echo "E2E 4p PASS: post-accept 3s grace window waits for transient child windows and aborts safely on persistent bundle processes"
 fi
+}
 
-echo "=== [4o] E2E: post-swap Trial WAL write failure rolls back immediately and relaunches old build ==="
-T16="$work/e2e-post-swap-wal-fail"
-mkdir -p "$T16/Target.app" "$T16/Staged.app" "$T16/state"
-echo "1400" > "$T16/Target.app/.updater-build"
-echo "1401" > "$T16/Staged.app/.updater-build"
-cat > "$T16/launch1400.sh" <<EOF
-#!/bin/sh
-echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt.tmp" && mv "$T16/relaunched.txt.tmp" "$T16/relaunched.txt"
-EOF
-chmod +x "$T16/launch1400.sh"
-if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
-  --target "$T16/Target.app" --staged "$T16/Staged.app" --state-dir "$T16/state" \
-  --build 1401 --prev-build 1400 --reopen 1 --skip-mac-bundle-check 1 --require-signed 0 \
-  --launch-cmd "$T16/launch1400.sh"; then
-  echo "FAIL: apply-mac should return non-zero on post-swap Trial WAL write failure" >&2
-  exit 1
-fi
-[ "$(cat "$T16/Target.app/.updater-build")" = "1400" ]
-wait_file_grep "$T16/relaunched.txt" 'relaunched-1400' 20 0.05
-grep -q '"currentBuild":1400' "$T16/state/state.json"
-echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
-
-echo "=== [4q] E2E: stage-slot + launch-slot --wait-pid (happy commit + GC, crash rollback, quarantine rejection) ==="
-T18="$work/e2e-stage-slot"
-mkdir -p "$T18/root/releases/1499" "$T18/root/releases/1500" "$T18/root/releases/1501" "$T18/state"
-cat > "$T18/root/releases/1500/app" <<EOF
-#!/bin/sh
-echo "ran-1500" >> "$T18/ran.log"
-EOF
-cat > "$T18/root/releases/1501/app" <<EOF
-#!/bin/sh
-echo "ran-1501" >> "$T18/ran.log"
-"$BIN" commit-health --state-dir "$T18/state" --build 1501
-sleep 1
-EOF
-chmod +x "$T18/root/releases/1500/app" "$T18/root/releases/1501/app"
-
-# Fresh install 1500 -> Idle + LKG
-"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1500 --exe app
-grep -q '"currentBuild":1500' "$T18/state/state.json"
-grep -q '"build":1500' "$T18/state/lkg.json"
-[ -f "$T18/root/releases/1500/.updater-slot-verified" ]
-
-# Stage 1501 over 1500, wait for old pid to exit, commit health, GC older 1499 while keeping previous 1500
-"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1501 --exe app
-grep -q '"phase":"staged"' "$T18/state/state.json"
-OLD_APP_PID=$(sh -c 'sleep 0.2 >/dev/null 2>&1 & echo $!')
-"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --wait-pid "$OLD_APP_PID" --health-timeout-ms 4000
-grep -q '"phase":"committed"' "$T18/state/state.json"
-grep -q '"currentBuild":1501' "$T18/state/state.json"
-grep -q '"build":1501' "$T18/state/lkg.json"
-[ -d "$T18/root/releases/1500" ]
-[ ! -d "$T18/root/releases/1499" ]
-
-# Stage crashing 1502 over 1501 -> launch-slot rolls back to 1501, quarantines 1502, and subsequent stage-slot rejects 1502
-mkdir -p "$T18/root/releases/1502"
-cat > "$T18/root/releases/1502/app" <<EOF
-#!/bin/sh
-echo "crash-1502" >> "$T18/ran.log"
-exit 1
-EOF
-chmod +x "$T18/root/releases/1502/app"
-"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app
-"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --health-timeout-ms 2000
-grep -q '"currentBuild":1501' "$T18/state/state.json"
-grep -q '"badBuilds":\[1502\]' "$T18/state/state.json"
-if "$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app 2>/dev/null; then
-  echo "FAIL: stage-slot must reject quarantined build 1502" >&2
-  exit 1
-fi
-echo "E2E 4q PASS: stage-slot + launch-slot --wait-pid happy commit, GC, rollback, and quarantine verified"
-
+lane_linux_install() {
+  set -euo pipefail
 if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   echo "=== [4r] Linux E2E: pion/app/linux/install.sh rollbackable legacy migration -> immutable slots -> rollback + quarantine + reinstall ==="
   T19="$work/e2e-linux-install"
@@ -1466,218 +1940,9 @@ EOF
 
   echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, quarantine, and a migration killed at every step verified"
 fi
-
-echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="
-T20="$work/e2e-run-dir"
-mkdir -p "$T20/root/releases/1600" "$T20/state"
-T20_ROOT_REAL="$(cd "$T20/root" && pwd -P)"
-make_slot_app() {
-  dir="$1"; ver="$2"; mode="$3"
-  mkdir -p "$dir"
-  cat > "$dir/app" <<EOF
-#!/bin/sh
-echo "ver=$ver path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
-if [ "$mode" = "crash" ]; then
-  exit 1
-fi
-if [ "$mode" = "commit" ] && [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
-  "$BIN" commit-health --state-dir "$T20/state" --build $ver
-  sleep 0.3
-fi
-EOF
-  chmod +x "$dir/app"
-  printf 'hbc-%s\n' "$ver" > "$dir/core.hbc"
 }
-make_slot_app "$T20/root/releases/1600" 1600 ok
 
-# Invalid --run-dir names rejected with exit 2
-for bad_rd in "../escape" "12345" "a/b" "a\\b" ".hidden"; do
-  set +e
-  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir "$bad_rd" 2>/dev/null
-  bad_rc=$?
-  set -e
-  if [ "$bad_rc" != 2 ]; then
-    echo "FAIL: invalid --run-dir '$bad_rd' expected rc=2, got $bad_rc" >&2
-    exit 1
-  fi
-done
-
-# 1. Fresh 1600 -> materializes releases/current once, runs from releases/current/app with cwd=root; second steady launch is an idempotent no-op
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1600 --exe app
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-wait_file_grep "$T20/ran.log" "ver=1600 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=" 30 0.05
-cmp -s "$T20/root/releases/1600/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-mat_count="$(grep -Fc 'materialized build=1600 into current' "$T20/state/updater.log")"
-[ "$mat_count" = "1" ]
-
-# 2. Upgrade 1600 -> 1601 -> 1602 with stale temp dirs: fixed path preserved, GC keeps current + 1601, deletes 1600 + stale temps
-make_slot_app "$T20/root/releases/1601" 1601 commit
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1601 --exe app
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
-grep -Fq '"currentBuild":1601' "$T20/state/state.json"
-grep -Fq "ver=1601 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
-
-mkdir -p "$T20/root/releases/current.staging-999999" "$T20/root/releases/current.replaced-999998"
-make_slot_app "$T20/root/releases/1602" 1602 commit
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1602 --exe app
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
-grep -Fq '"phase":"committed"' "$T20/state/state.json"
-grep -Fq '"currentBuild":1602' "$T20/state/state.json"
-grep -Fq "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
-[ -d "$T20/root/releases/current" ]
-[ -d "$T20/root/releases/1601" ]
-[ ! -d "$T20/root/releases/1600" ]
-[ ! -d "$T20/root/releases/current.staging-999999" ]
-[ ! -d "$T20/root/releases/current.replaced-999998" ]
-
-# 3. Crashing build 1603 -> rolls back to 1602, quarantines 1603, re-materializes current to 1602, relaunches from current
-: > "$T20/ran.log"
-make_slot_app "$T20/root/releases/1603" 1603 crash
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1603 --exe app
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
-wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce=" 30 0.05
-grep -Fq '"currentBuild":1602' "$T20/state/state.json"
-grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
-cmp -s "$T20/root/releases/1602/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
-
-# 4. Live-instance Staged deferral: while current/app is busy, launching with args forwards to 1602 without quarantining 1604
-: > "$T20/ran.log"
-make_slot_app "$T20/root/releases/1604" 1604 commit
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1604 --exe app
-STILLFAIL_UPDATER_TEST_IN_USE_PATH="$T20/root/releases/current/app" \
-  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000 -- "monoid://deep-link"
-wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://deep-link" 30 0.05
-grep -Fq '"phase":"staged"' "$T20/state/state.json"
-grep -Fq '"pendingBuild":1604' "$T20/state/state.json"
-grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
-# Once no longer busy, next launch activates and commits 1604 from releases/current/app
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
-grep -Fq '"phase":"committed"' "$T20/state/state.json"
-grep -Fq '"currentBuild":1604' "$T20/state/state.json"
-grep -Fq "ver=1604 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
-
-# 4b. Active Trial with --run-dir current: concurrent second launch forwards via releases/current without disturbing trial nonce
-mkdir -p "$T20/root/releases/1605"
-cat > "$T20/root/releases/1605/app" <<EOF
-#!/bin/sh
-echo "ver=1605 path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
-if [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
-  sleep 0.6
-  "$BIN" commit-health --state-dir "$T20/state" --build 1605
-  sleep 0.2
-fi
-EOF
-chmod +x "$T20/root/releases/1605/app"
-printf 'hbc-1605\n' > "$T20/root/releases/1605/core.hbc"
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 5000 &
-TRIAL_BG=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  grep -Fq '"phase":"trial"' "$T20/state/state.json" 2>/dev/null && break
-  sleep 0.05
-done
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current -- "monoid://during-trial"
-wait "$TRIAL_BG"
-grep -Fq '"phase":"committed"' "$T20/state/state.json"
-grep -Fq '"currentBuild":1605' "$T20/state/state.json"
-wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://during-trial" 30 0.05
-
-# 5. Integrity recovery & same-build EQUAL-LENGTH repair invalidation
-rm -f "$T20/root/releases/current/core.hbc"
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
-[ -f "$T20/root/releases/current/core.hbc" ]
-
-mkdir -p "$T20/repair-1605"
-cp "$T20/root/releases/1605/app" "$T20/repair-1605/app"
-# Exact same byte length (9 bytes) as 'hbc-1605\n' with unchanged exe SHA-256!
-printf 'FIX-1605\n' > "$T20/repair-1605/core.hbc"
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app --promote-from "$T20/repair-1605"
-[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
-grep -Fq 'FIX-1605' "$T20/root/releases/current/core.hbc"
-
-# 6. Corrupt state.json with FRESH releases/current boots from releases/current read-only
-cp "$T20/state/state.json" "$T20/state/state.json.bak"
-printf '{corrupt\n' > "$T20/state/state.json"
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" 30 0.05
-mv "$T20/state/state.json.bak" "$T20/state/state.json"
-
-# 7. Fallbacks: legacy-flat rollback invalidates quarantined build's current marker + subdirectory slot runs in place
-printf 'source=legacy-flat\n' >> "$T20/root/releases/1605/.updater-slot-verified"
-make_slot_app "$T20/root/releases/1606" 1606 crash
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1606 --exe app
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
-wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/1605/app cwd=$T20_ROOT_REAL" 30 0.05
-grep -Fq '"currentBuild":1605' "$T20/state/state.json"
-grep -Fq '"badBuilds":[1603,1606]' "$T20/state/state.json"
-[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
-
-mkdir -p "$T20/root/releases/1607/resources"
-make_slot_app "$T20/root/releases/1607" 1607 commit
-printf 'asar\n' > "$T20/root/releases/1607/resources/app.asar"
-"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1607 --exe app
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
-grep -Fq '"currentBuild":1607' "$T20/state/state.json"
-grep -Fq "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
-
-# Corrupt state.json with stale/missing current -> read-only boot from LKG slot (1607)
-printf '{corrupt\n' > "$T20/state/state.json"
-: > "$T20/ran.log"
-"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
-wait_file_grep "$T20/ran.log" "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" 30 0.05
-echo "E2E 4s PASS: launch-slot --run-dir current fixed path, cwd=root, idempotency, active-trial forward, rollback marker invalidation, live-instance deferral, equal-length repair, and fallbacks verified"
-
-# 4t. Manual installer `--clear-quarantine` unblocks a previously quarantined build while keeping other badBuilds and downgrade guard
-T21="$work/e2e-clear-quarantine"
-mkdir -p "$T21/root/releases/1700" "$T21/root/releases/1702" "$T21/root/releases/1699" "$T21/state"
-for b in 1699 1700 1702; do
-  printf '#!/bin/sh\nexit 0\n' > "$T21/root/releases/$b/app"
-  chmod +x "$T21/root/releases/$b/app"
-done
-printf '{"schemaVersion":1,"phase":"idle","currentBuild":1700,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[1701,1702],"lastError":"trial failed","updatedAt":1}\n' \
-  > "$T21/state/state.json"
-if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app 2>/dev/null; then
-  echo "FAIL: stage-slot without --clear-quarantine must refuse quarantined build 1702" >&2
-  exit 1
-fi
-if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1699 --exe app --clear-quarantine 2>/dev/null; then
-  echo "FAIL: stage-slot --clear-quarantine must still refuse downgrade 1699 < 1700" >&2
-  exit 1
-fi
-"$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app --clear-quarantine
-grep -Fq '"phase":"staged"' "$T21/state/state.json"
-grep -Fq '"pendingBuild":1702' "$T21/state/state.json"
-grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
-grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
-echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
-
-# 4u. Native `station-apply` E2E (Unix): hot handoff (4n-1), failure auto-rollback (4n-2),
-# SHA-256 fail-closed (4n-3), clean exit-75 fallback (4n-4), same-version fast exit (4n-5).
-case "$(uname -s)" in
-  Linux|Darwin)
-    echo "=== [4u] E2E: station-apply (4n-1..4n-5) ==="
-    (
-      set -euo pipefail
-      SA_PID=""
-      sa_cleanup() {
-        if [ -n "${SA_PID:-}" ] && [ "$SA_PID" -gt 0 ] 2>/dev/null; then
-          kill "$SA_PID" 2>/dev/null || true
-          wait "$SA_PID" 2>/dev/null || true
-        fi
-        SA_PID=""
-      }
-      trap sa_cleanup EXIT
-
+# Shared station-apply helpers (each sa_* lane registers its own private SA_PID + EXIT trap).
       sa_sha256() {
         if command -v sha256sum >/dev/null 2>&1; then
           sha256sum "$1" | awk '{print $1}'
@@ -1701,79 +1966,26 @@ case "$(uname -s)" in
         chmod +x "$d/rescue/bin/current/stillfail-rescue"
       }
 
+      make_host_update_meta() {
+        local d="$1"
+        local run_id="$2"
+        local script="${3:-$d/run/host-fallback.sh}"
+        mkdir -p "$d/run"
+        if [ ! -e "$script" ]; then
+          printf '#!/bin/sh\nexit 0\n' > "$script"
+          chmod +x "$script"
+        fi
+        printf '{"run":"%s","at":%s}\n' "$run_id" "$run_id" > "$d/run/update.started"
+        printf '{"script":"%s","given":[],"version":"0.1.101","at":%s,"run":"%s"}\n' "$script" "$run_id" "$run_id" > "$d/run/update.fallback.$run_id.json"
+      }
+
       start_fake_launcher() {
         local src_c="$1" data_dir="$2" run_dir="$3" started="$4" mode="$5" sig_mark="${6:-}"
         local fake_bin="$data_dir/app/stillfail-station-fake"
+        : "$src_c"
         mkdir -p "$data_dir/app"
-        cat > "$src_c" <<'EOF'
-#include <errno.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-static volatile sig_atomic_t g_usr2 = 0;
-static volatile sig_atomic_t g_stop = 0;
-
-static void on_usr2(int sig) { (void)sig; g_usr2 = 1; }
-static void on_stop(int sig) { (void)sig; g_stop = 1; }
-
-static void write_file_atomic(const char *path, const char *body) {
-  char tmp[4096];
-  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
-  FILE *fp = fopen(tmp, "wb");
-  if (!fp) return;
-  fputs(body, fp);
-  fclose(fp);
-  rename(tmp, path);
-}
-
-static void write_receipt(const char *run_dir, long long started) {
-  char path[4096];
-  char body[256];
-  snprintf(path, sizeof(path), "%s/station.json", run_dir);
-  snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
-           (long)getpid(), started);
-  write_file_atomic(path, body);
-}
-
-int main(int argc, char **argv) {
-  if (argc < 4) return 2;
-  const char *run_dir = argv[1];
-  long long init_started = atoll(argv[2]);
-  const char *mode = argv[3];
-  const char *sig_mark = (argc >= 5 && argv[4][0] != '\0') ? argv[4] : NULL;
-  struct sigaction sa_u, sa_s;
-  memset(&sa_u, 0, sizeof(sa_u));
-  sa_u.sa_handler = on_usr2;
-  sigaction(SIGUSR2, &sa_u, NULL);
-  memset(&sa_s, 0, sizeof(sa_s));
-  sa_s.sa_handler = on_stop;
-  sigaction(SIGTERM, &sa_s, NULL);
-  sigaction(SIGINT, &sa_s, NULL);
-  write_receipt(run_dir, init_started);
-  while (!g_stop) {
-    if (g_usr2) {
-      g_usr2 = 0;
-      if (sig_mark) write_file_atomic(sig_mark, "usr2\n");
-      if (strcmp(mode, "ok") == 0) {
-        write_receipt(run_dir, init_started + 1);
-      } else if (strcmp(mode, "fail") == 0) {
-        char p_err[4096], p_fail[4096];
-        snprintf(p_err, sizeof(p_err), "%s/handoff-error", run_dir);
-        snprintf(p_fail, sizeof(p_fail), "%s/handoff-failed", run_dir);
-        write_file_atomic(p_err, "port busy\n");
-        write_file_atomic(p_fail, "new station failed to start\n");
-      }
-    }
-    usleep(20000);
-  }
-  return 0;
-}
-EOF
-        "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$fake_bin" "$src_c"
+        cp "$FAKE_LAUNCHER_BIN" "$fake_bin"
+        chmod +x "$fake_bin"
         "$fake_bin" "$run_dir" "$started" "$mode" "$sig_mark" &
         SA_PID=$!
         wait_file_grep "$run_dir/station.json" "\"startedAt\":$started" 40 0.05
@@ -1794,6 +2006,320 @@ EOF
         tar -cf "$out" -C "$src" stillfail
       }
 
+
+lane_sa_2e() {
+  set -euo pipefail
+      SA_PID=""
+      sa_cleanup() {
+        if [ -n "${SA_PID:-}" ] && [ "$SA_PID" -gt 0 ] 2>/dev/null; then
+          kill "$SA_PID" 2>/dev/null || true
+          wait "$SA_PID" 2>/dev/null || true
+        fi
+        SA_PID=""
+      }
+      trap sa_cleanup EXIT
+
+      # 4n-2e: Real abi=2;rev=1 (0.1.19411) pass-1 -> abi=4 pass-2 relay:
+      # (1) detached fallback outlives short pass-1 outer timeout and uniquely writes update.exit=0;
+      # (2) update.started without fallback record is refused before swap with exit 75.
+      T23E="$sa_work/e2e-sa-abi2-to-abi4"
+      OLD2_ROOT="$T23E/old-root"
+      mkdir -p "$OLD2_ROOT/pion/updater"
+      ln -s "$ROOT/pion/base" "$OLD2_ROOT/pion/base"
+      ln -s "$ROOT/pion/station" "$OLD2_ROOT/pion/station"
+      cp -R "$UPDATER_DIR/pion.toml" "$UPDATER_DIR/packages" "$UPDATER_DIR/scripts" "$OLD2_ROOT/pion/updater/"
+      if [ -f "$UPDATER_DIR/pion.lock" ]; then cp "$UPDATER_DIR/pion.lock" "$OLD2_ROOT/pion/updater/"; fi
+      python3 - "$OLD2_ROOT/pion/updater/packages/updater_cli/src/station_apply.pion" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text()
+old_abi = (
+    'pub let STATION_APPLY_ABI : Int = 4\n'
+    'pub let STATION_APPLY_REV : Int = 3\n'
+    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=3;"'
+)
+new_abi = (
+    'pub let STATION_APPLY_ABI : Int = 2\n'
+    'pub let STATION_APPLY_REV : Int = 1\n'
+    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=1;"'
+)
+assert src.count(old_abi) == 1, "expected single ABI=4 declaration"
+src = src.replace(old_abi, new_abi, 1)
+old_to = "timeout_ms=opts.handoff_wait_ms + 180000L,"
+new_to = "timeout_ms=opts.handoff_wait_ms + 500L,"
+assert src.count(old_to) == 1, "expected single pass-1 outer timeout"
+src = src.replace(old_to, new_to, 1)
+p.write_text(src)
+PY
+      OLD2_BIN="$T23E/stillfail-updater-abi2"
+      UPDATER_HOST_CC=1 bash "$OLD2_ROOT/pion/updater/scripts/build.sh" "" "$OLD2_BIN" >/dev/null
+      OLD2_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$OLD2_BIN" | sort -u)"
+      [ "$OLD2_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL 4n-2e: unexpected old2 ABI marker: $OLD2_HITS" >&2; exit 1; }
+
+      # 4n-2e (1): legacy shared update.fallback.json + sleep 2 fallback outlives pass-1 outer timeout (handoff+500ms),
+      # and STILLFAIL_UPDATE_BASE matches post-swap app_now() (also triggers stand_down when B finishes and clears update.started).
+      mkdir -p "$T23E/case1/data/app/station" "$T23E/case1/data/run"
+      make_fake_rescue "$T23E/case1/data"
+      printf '0.1.100\n' > "$T23E/case1/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case1/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case1/data/run/stillfail-apply"
+      mkdir -p "$T23E/case1/src/stillfail/station"
+      printf '0.1.101\n' > "$T23E/case1/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case1/src/stillfail/station/stillfail-station-pion"
+      cp "$BIN" "$T23E/case1/src/stillfail/station/stillfail-updater"
+      chmod +x "$T23E/case1/src/stillfail/station/stillfail-station-pion" "$T23E/case1/src/stillfail/station/stillfail-updater"
+      tar -cf "$T23E/case1/release.tar" -C "$T23E/case1/src" stillfail
+      SHA2E1="$(sa_sha256 "$T23E/case1/release.tar")"
+      printf '{"run":"1025","at":1025}\n' > "$T23E/case1/data/run/update.started"
+      cat > "$T23E/case1/fallback.sh" <<'EOF'
+#!/bin/sh
+set -eu
+app="$STILLFAIL_DATA/app"
+cur="$STILLFAIL_DATA"
+run_id="${STILLFAIL_UPDATE_RUN:-}"
+run_base="${STILLFAIL_UPDATE_BASE:-}"
+app_now() {
+  printf '%s:%s' "$(ls -di "$app" 2>/dev/null | awk '{print $1}')" "$(cat "$app/VERSION" "$app/BUILD" "$app/OVERRIDE" 2>/dev/null | cksum)"
+}
+another_update() {
+  [ -n "$run_id" ] || return 1
+  case "$(cat "$cur/run/update.started" 2>/dev/null || true)" in ''|*"\"run\":\"$run_id\""*) return 1 ;; esac
+}
+sleep 2
+now_base="$(app_now)"
+if [ -n "$run_id" ] && { another_update || [ "$now_base" != "$run_base" ]; }; then
+  echo "stand-down-ok"
+  printf 'superseded\n' > "$cur/run/update.step"
+  exit 0
+fi
+echo "abi2-detached-ok"
+printf 'force=%s\nrun=%s\nbase=%s\nnow=%s\n' \
+  "${STILLFAIL_FORCE_RESTART:-}" \
+  "${STILLFAIL_UPDATE_RUN:-}" \
+  "${STILLFAIL_UPDATE_BASE:-}" \
+  "$now_base" > "$STILLFAIL_DATA/e2e-2e.txt"
+EOF
+      chmod +x "$T23E/case1/fallback.sh"
+      cat > "$T23E/case1/data/run/update.fallback.json" <<EOF
+{"script":"$T23E/case1/fallback.sh","given":[["STILLFAIL_UPDATE_BASE","stale"]],"version":"0.1.101","at":1025,"run":"1025"}
+EOF
+      start_fake_launcher "$T23E/case1/launcher.c" "$T23E/case1/data" "$T23E/case1/data/run" 2400 "die"
+      t23e_t0="$(date +%s)"
+      set +e
+      "$T23E/case1/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case1/data" --app "$T23E/case1/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 1025 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23E/case1/data/run/update.log" --write-exit
+      rc2e1=$?
+      set -e
+      t23e_dt=$(( $(date +%s) - t23e_t0 ))
+      sa_cleanup
+      [ "$rc2e1" = "0" ] || { echo "FAIL 4n-2e(1): expected rc=0, got $rc2e1" >&2; cat "$T23E/case1/data/run/update.log" >&2 || true; exit 1; }
+      [ "$t23e_dt" -lt 2 ] || { echo "FAIL 4n-2e(1): abi=2->4 waited for fallback (${t23e_dt}s)" >&2; exit 1; }
+      [ ! -e "$T23E/case1/data/run/update.exit" ] || { echo "FAIL 4n-2e(1): update.exit written prematurely" >&2; exit 1; }
+      grep -q 'relaying to staged updater' "$T23E/case1/data/run/update.log"
+      wait_file_eq "$T23E/case1/data/run/update.exit" "0" 120 0.05
+      wait_file_eq "$T23E/case1/data/run/update.exit.1025" "0" 40 0.05
+      grep -q '^abi2-detached-ok$' "$T23E/case1/data/run/update.log"
+      grep -q '^force=1$' "$T23E/case1/data/e2e-2e.txt"
+      grep -q '^run=1025$' "$T23E/case1/data/e2e-2e.txt"
+      base2e="$(sed -n 's/^base=//p' "$T23E/case1/data/e2e-2e.txt")"
+      now2e="$(sed -n 's/^now=//p' "$T23E/case1/data/e2e-2e.txt")"
+      [ -n "$base2e" ] && [ "$base2e" = "$now2e" ] || { echo "FAIL 4n-2e(1): base=$base2e now=$now2e" >&2; exit 1; }
+      [ ! -e "$T23E/case1/data/run/update.fallback.json" ]
+      sa_assert_clean "$T23E/case1/data"
+
+      # 4n-2e (1b): when B completes (deletes update.started and updates app/VERSION) before A's detached
+      # fallback runs, A's post-swap STILLFAIL_UPDATE_BASE triggers stand_down instead of overwriting B.
+      mkdir -p "$T23E/case1b/data/app/station" "$T23E/case1b/data/run"
+      make_fake_rescue "$T23E/case1b/data"
+      printf '0.1.100\n' > "$T23E/case1b/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case1b/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case1b/data/run/stillfail-apply"
+      printf '{"run":"10255","at":10255}\n' > "$T23E/case1b/data/run/update.started"
+      cat > "$T23E/case1b/data/run/update.fallback.json" <<EOF
+{"script":"$T23E/case1/fallback.sh","given":[["STILLFAIL_UPDATE_BASE","stale"]],"version":"0.1.101","at":10255,"run":"10255"}
+EOF
+      start_fake_launcher "$T23E/case1b/launcher.c" "$T23E/case1b/data" "$T23E/case1b/data/run" 2405 "die"
+      set +e
+      "$T23E/case1b/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case1b/data" --app "$T23E/case1b/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 10255 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23E/case1b/data/run/update.log" --write-exit
+      rc2e1b=$?
+      set -e
+      # Simulate B finishing immediately after A unlocked and clearing update.started + changing app/VERSION.
+      rm -f "$T23E/case1b/data/run/update.started"
+      printf '0.9.999\n' > "$T23E/case1b/data/app/VERSION"
+      sa_cleanup
+      [ "$rc2e1b" = "0" ] || { echo "FAIL 4n-2e(1b): expected rc=0, got $rc2e1b" >&2; exit 1; }
+      wait_file_eq "$T23E/case1b/data/run/update.exit.10255" "0" 120 0.05
+      grep -q '^stand-down-ok$' "$T23E/case1b/data/run/update.log" || { echo "FAIL 4n-2e(1b): expected stand-down-ok" >&2; cat "$T23E/case1b/data/run/update.log" >&2; exit 1; }
+      [ "$(cat "$T23E/case1b/data/run/update.step")" = "superseded" ]
+      [ "$(cat "$T23E/case1b/data/app/VERSION")" = "0.9.999" ]
+      sa_assert_clean "$T23E/case1b/data"
+
+      # 4n-2e (2): update.started and fallback record both missing with --write-exit --run -> abi=2->4 refuses BEFORE swap with exit 75.
+      # Use handoff-wait-ms=3000 so synthetic pass-1 timeout (3500ms; real abi=2 is +180000ms) exceeds the 2000ms Step 8.5 wait.
+      mkdir -p "$T23E/case2/data/app/station" "$T23E/case2/data/run"
+      make_fake_rescue "$T23E/case2/data"
+      printf '0.1.100\n' > "$T23E/case2/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case2/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case2/data/run/stillfail-apply"
+      start_fake_launcher "$T23E/case2/launcher.c" "$T23E/case2/data" "$T23E/case2/data/run" 2410 "ok" "$T23E/case2/sig"
+      set +e
+      "$T23E/case2/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case2/data" --app "$T23E/case2/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 1026 --handoff-wait-ms 3000 --poll-ms 25 \
+        --log "$T23E/case2/data/run/update.log" --write-exit
+      rc2e2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2e2" = "75" ] || { echo "FAIL 4n-2e(2): expected rc=75, got $rc2e2" >&2; cat "$T23E/case2/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23E/case2/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23E/case2/data/run/update.exit.1026")" = "75" ]
+      [ "$(cat "$T23E/case2/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(2): app was swapped without fallback record" >&2; exit 1; }
+      [ ! -e "$T23E/case2/sig" ] || { echo "FAIL 4n-2e(2): SIGUSR2 sent without fallback record" >&2; exit 1; }
+      grep -q 'relaying to staged updater' "$T23E/case2/data/run/update.log"
+      grep -q 'pending fallback record or update.started missing before swap' "$T23E/case2/data/run/update.log"
+      sa_assert_clean "$T23E/case2/data"
+
+      # 4n-2e (3): update.started overwritten by B while Step 8.5 polls -> yield before swap (rc=0, app untouched,
+      # no SIGUSR2, main update.exit preserved, update.exit.1027=0).
+      mkdir -p "$T23E/case3/data/app/station" "$T23E/case3/data/run"
+      make_fake_rescue "$T23E/case3/data"
+      printf '0.1.100\n' > "$T23E/case3/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case3/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case3/data/run/stillfail-apply"
+      printf '{"run":"1027","at":1027}\n' > "$T23E/case3/data/run/update.started"
+      printf '77\n' > "$T23E/case3/data/run/update.exit"
+      start_fake_launcher "$T23E/case3/launcher.c" "$T23E/case3/data" "$T23E/case3/data/run" 2420 "ok" "$T23E/case3/sig"
+      ( sleep 0.2; printf '{"run":"9999","at":9999}\n' > "$T23E/case3/data/run/update.started" ) &
+      SUP_PID=$!
+      set +e
+      "$T23E/case3/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case3/data" --app "$T23E/case3/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 1027 --handoff-wait-ms 3000 --poll-ms 25 \
+        --log "$T23E/case3/data/run/update.log" --write-exit
+      rc2e3=$?
+      set -e
+      wait "$SUP_PID" 2>/dev/null || true
+      sa_cleanup
+      [ "$rc2e3" = "0" ] || { echo "FAIL 4n-2e(3): expected rc=0, got $rc2e3" >&2; cat "$T23E/case3/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23E/case3/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(3): app was swapped after supersede" >&2; exit 1; }
+      [ ! -e "$T23E/case3/sig" ] || { echo "FAIL 4n-2e(3): SIGUSR2 sent after supersede" >&2; exit 1; }
+      [ "$(cat "$T23E/case3/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2e(3): main update.exit was overwritten" >&2; exit 1; }
+      [ "$(cat "$T23E/case3/data/run/update.exit.1027")" = "0" ] || { echo "FAIL 4n-2e(3): update.exit.1027 != 0" >&2; exit 1; }
+      grep -q 'superseded while waiting for pending fallback' "$T23E/case3/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case3/data/run/update.log"
+      sa_assert_clean "$T23E/case3/data"
+
+      # 4n-2e (4): staged STILLFAIL_UPDATE_BASE failure under restricted PATH (mkdir only) aborts BEFORE swap with exit 75.
+      mkdir -p "$T23E/case4/data/app/station" "$T23E/case4/data/run/.stage-r5/stillfail/station" "$T23E/case4/bin"
+      ln -s "$(command -v mkdir)" "$T23E/case4/bin/mkdir"
+      make_fake_rescue "$T23E/case4/data"
+      printf '0.1.100\n' > "$T23E/case4/data/app/VERSION"
+      printf '0.1.101\n' > "$T23E/case4/data/run/.stage-r5/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case4/data/run/.stage-r5/stillfail/station/stillfail-station-pion"
+      chmod +x "$T23E/case4/data/run/.stage-r5/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case4/fallback.sh"
+      chmod +x "$T23E/case4/fallback.sh"
+      printf '{"run":"1028","at":1028}\n' > "$T23E/case4/data/run/update.started"
+      cat > "$T23E/case4/data/run/update.fallback.1028.json" <<EOF
+{"script":"$T23E/case4/fallback.sh","given":[],"version":"0.1.101","at":1028,"run":"1028"}
+EOF
+      start_fake_launcher "$T23E/case4/launcher.c" "$T23E/case4/data" "$T23E/case4/data/run" 2430 "ok" "$T23E/case4/sig"
+      set +e
+      env PATH="$T23E/case4/bin" "$BIN" station-apply \
+        --data "$T23E/case4/data" --app "$T23E/case4/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" --staged "$T23E/case4/data/run/.stage-r5/stillfail" \
+        --channel stable --run 1028 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23E/case4/data/run/update.log" --write-exit
+      rc2e4=$?
+      set -e
+      sa_cleanup
+      [ "$rc2e4" = "75" ] || { echo "FAIL 4n-2e(4): expected rc=75, got $rc2e4" >&2; cat "$T23E/case4/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23E/case4/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23E/case4/data/run/update.exit.1028")" = "75" ]
+      [ "$(cat "$T23E/case4/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(4): app was swapped after staged base failure" >&2; exit 1; }
+      [ ! -e "$T23E/case4/sig" ] || { echo "FAIL 4n-2e(4): SIGUSR2 sent after staged base failure" >&2; exit 1; }
+      grep -q 'failed computing staged STILLFAIL_UPDATE_BASE before swap' "$T23E/case4/data/run/update.log"
+      sa_assert_clean "$T23E/case4/data"
+
+      # 4n-2e (5): supersede written while compute_post_swap_base(staged) is running is caught by the
+      # subsequent ready/supersede check before swap (rc=0, app untouched, no SIGUSR2, main update.exit preserved).
+      mkdir -p "$T23E/case5/data/app/station" "$T23E/case5/data/run/.stage-r6/stillfail/station" "$T23E/case5/bin"
+      REAL_CKSUM="$(command -v cksum)"
+      cat > "$T23E/case5/bin/cksum" <<EOF
+#!/bin/sh
+printf 'ran\n' > "$T23E/case5/cksum-ran"
+printf '{"run":"9999","at":9999}\n' > "$T23E/case5/data/run/update.started"
+sleep 0.3
+exec "$REAL_CKSUM" "\$@"
+EOF
+      chmod +x "$T23E/case5/bin/cksum"
+      make_fake_rescue "$T23E/case5/data"
+      printf '0.1.100\n' > "$T23E/case5/data/app/VERSION"
+      printf '0.1.101\n' > "$T23E/case5/data/run/.stage-r6/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case5/data/run/.stage-r6/stillfail/station/stillfail-station-pion"
+      chmod +x "$T23E/case5/data/run/.stage-r6/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case5/fallback.sh"
+      chmod +x "$T23E/case5/fallback.sh"
+      printf '{"run":"1029","at":1029}\n' > "$T23E/case5/data/run/update.started"
+      printf '77\n' > "$T23E/case5/data/run/update.exit"
+      cat > "$T23E/case5/data/run/update.fallback.1029.json" <<EOF
+{"script":"$T23E/case5/fallback.sh","given":[],"version":"0.1.101","at":1029,"run":"1029"}
+EOF
+      start_fake_launcher "$T23E/case5/launcher.c" "$T23E/case5/data" "$T23E/case5/data/run" 2440 "ok" "$T23E/case5/sig"
+      set +e
+      PATH="$T23E/case5/bin:$PATH" "$BIN" station-apply \
+        --data "$T23E/case5/data" --app "$T23E/case5/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" --staged "$T23E/case5/data/run/.stage-r6/stillfail" \
+        --channel stable --run 1029 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23E/case5/data/run/update.log" --write-exit
+      rc2e5=$?
+      set -e
+      sa_cleanup
+      [ "$rc2e5" = "0" ] || { echo "FAIL 4n-2e(5): expected rc=0, got $rc2e5" >&2; cat "$T23E/case5/data/run/update.log" >&2 || true; exit 1; }
+      [ -f "$T23E/case5/cksum-ran" ] || { echo "FAIL 4n-2e(5): wrapped cksum did not run" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(5): app was swapped after supersede during staged base" >&2; exit 1; }
+      [ ! -e "$T23E/case5/sig" ] || { echo "FAIL 4n-2e(5): SIGUSR2 sent after supersede during staged base" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2e(5): main update.exit was overwritten" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/run/update.exit.1029")" = "0" ] || { echo "FAIL 4n-2e(5): update.exit.1029 != 0" >&2; exit 1; }
+      grep -q 'superseded while waiting for pending fallback' "$T23E/case5/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case5/data/run/update.log"
+      sa_assert_clean "$T23E/case5/data"
+      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, Step 8.5 supersede yield, staged base failure exit 75, and supersede during staged base verified"
+}
+
+lane_sa_main() {
+  set -euo pipefail
+  echo "=== [4u] E2E: station-apply (4n-1..4n-5) ==="
+      SA_PID=""
+      H1_WATCHER_PID=""
+      H1_REAPER_PID=""
+      H2_REAPER_PID=""
+      kill_and_wait_pid() {
+        local _p="$1"
+        if [ -n "$_p" ] && [ "$_p" -gt 1 ] 2>/dev/null; then
+          kill "$_p" 2>/dev/null || true
+          wait "$_p" 2>/dev/null || true
+        fi
+      }
+      sa_cleanup() {
+        kill_and_wait_pid "${SA_PID:-}"
+        kill_and_wait_pid "${H1_WATCHER_PID:-}"
+        kill_and_wait_pid "${H1_REAPER_PID:-}"
+        kill_and_wait_pid "${H2_REAPER_PID:-}"
+        SA_PID=""
+        H1_WATCHER_PID=""
+        H1_REAPER_PID=""
+        H2_REAPER_PID=""
+      }
+      trap sa_cleanup EXIT
+
       # 4n-1: Happy hot handoff + NODE_VERSION symlink + handed archive cleanup + prune_node + sweep .stage-* + update.exit=0
       T22="$sa_work/e2e-sa-ok"
       mkdir -p "$T22/data/app" "$T22/data/run/.stage-stale123" "$T22/data/node/v22.14.0/bin" \
@@ -1806,6 +2332,7 @@ EOF
       chmod +x "$T22/data/node/v22.14.0/bin/node"
       make_station_tar "$T22/src" "$T22/stillfail-handed.e2e/stillfail.tar" "0.1.101" "22.14.0"
       SHA1="$(sa_sha256 "$T22/stillfail-handed.e2e/stillfail.tar")"
+      make_host_update_meta "$T22/data" 1001
       start_fake_launcher "$T22/launcher.c" "$T22/data" "$T22/data/run" 1000 "ok" "$T22/sig1"
       "$BIN" station-apply \
         --data "$T22/data" --app "$T22/data/app" \
@@ -1837,6 +2364,7 @@ EOF
       printf '0.1.100\n' > "$T23/data/app/VERSION"
       make_station_tar "$T23/src" "$T23/release.tar" "0.1.101"
       SHA2="$(sa_sha256 "$T23/release.tar")"
+      make_host_update_meta "$T23/data" 1002
       start_fake_launcher "$T23/launcher.c" "$T23/data" "$T23/data/run" 2000 "fail"
       set +e
       "$BIN" station-apply \
@@ -1864,6 +2392,7 @@ EOF
       printf '0.1.100\n' > "$T23B/data/app/VERSION"
       make_station_tar "$T23B/src" "$T23B/release.tar" "0.1.101"
       SHA2B="$(sa_sha256 "$T23B/release.tar")"
+      make_host_update_meta "$T23B/data" 1022
       start_fake_launcher "$T23B/launcher.c" "$T23B/data" "$T23B/data/run" 2100 "ignore"
       set +e
       "$BIN" station-apply \
@@ -1880,6 +2409,274 @@ EOF
       grep -q 'skipping rollback (exit 76)' "$T23B/data/run/update.log"
       sa_assert_clean "$T23B/data"
       echo "E2E 4n-2b PASS: station-apply noAnswer skips rollback (exit 76) and preserves new app"
+
+      # 4n-2c: Dead station after handover with per-run update.fallback.1023.json -> detached self-heal & sole update.exit writer
+      T23C="$sa_work/e2e-sa-dead-heal"
+      mkdir -p "$T23C/data/app" "$T23C/data/run" "$T23C/stillfail-handed.heal"
+      make_fake_rescue "$T23C/data"
+      printf '0.1.100\n' > "$T23C/data/app/VERSION"
+      make_station_tar "$T23C/src" "$T23C/stillfail-handed.heal/release.tar" "0.1.101"
+      SHA2C="$(sa_sha256 "$T23C/stillfail-handed.heal/release.tar")"
+      printf '{"run":"1023","at":1023}\n' > "$T23C/data/run/update.started"
+      cat > "$T23C/fallback.sh" <<'EOF'
+#!/bin/sh
+set -eu
+if [ -e "$STILLFAIL_DATA/run/update.fallback.1023.json" ]; then
+  echo "per-run fallback json still present" >&2
+  exit 2
+fi
+if [ -e "$STILLFAIL_DATA/run/install.lock" ]; then
+  echo "install.lock still held" >&2
+  exit 3
+fi
+mkdir "$STILLFAIL_DATA/run/install.lock"
+rmdir "$STILLFAIL_DATA/run/install.lock"
+if [ ! -d "$STILLFAIL_DATA/app.old" ]; then
+  echo "app.old missing" >&2
+  exit 4
+fi
+if [ ! -f "$STILLFAIL_ARCHIVE" ]; then
+  echo "archive missing" >&2
+  exit 5
+fi
+sleep 1.2
+printf '{"pid":%s,"startedAt":2299,"handoff":1,"renew":1}\n' "$$" > "$STILLFAIL_DATA/run/station.json"
+echo "fallback-ran-ok"
+printf 'force=%s\nrun=%s\nbase=%s\narchive=%s\ncustom=%s\nhanded=%s\nuhanded=%s\n' \
+  "${STILLFAIL_FORCE_RESTART:-}" \
+  "${STILLFAIL_UPDATE_RUN:-}" \
+  "${STILLFAIL_UPDATE_BASE:-}" \
+  "${STILLFAIL_ARCHIVE:-}" \
+  "${STILLFAIL_TEST_GIVEN:-}" \
+  "${STILLFAIL_INSTALLER_HANDED:-}" \
+  "${STILLFAIL_UPDATER_HANDED:-}" > "$STILLFAIL_DATA/heal-evidence.txt"
+EOF
+      chmod +x "$T23C/fallback.sh"
+      cat > "$T23C/data/run/update.fallback.1023.json" <<EOF
+{"script":"$T23C/fallback.sh","given":[["STILLFAIL_ARCHIVE","$T23C/stillfail-handed.heal/release.tar"],["STILLFAIL_TEST_GIVEN","from-fallback"],["STILLFAIL_INSTALLER_HANDED","1"],["STILLFAIL_UPDATER_HANDED","1"],["STILLFAIL_UPDATE_BASE","stale-base"],["STILLFAIL_FORCE_RESTART","0"]],"version":"0.1.101","at":1023,"run":"1023"}
+EOF
+      start_fake_launcher "$T23C/launcher.c" "$T23C/data" "$T23C/data/run" 2200 "die"
+      t23c_t0="$(date +%s)"
+      set +e
+      STILLFAIL_UPDATE_BASE="outer-stale" "$BIN" station-apply \
+        --data "$T23C/data" --app "$T23C/data/app" \
+        --archive "$T23C/stillfail-handed.heal/release.tar" --sha256 "$SHA2C" \
+        --channel stable --run 1023 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23C/data/run/update.log" --write-exit
+      rc2c=$?
+      set -e
+      t23c_dt=$(( $(date +%s) - t23c_t0 ))
+      sa_cleanup
+      [ "$rc2c" = "0" ] || { echo "FAIL 4n-2c: expected rc=0, got $rc2c" >&2; cat "$T23C/data/run/update.log" >&2 || true; exit 1; }
+      [ "$t23c_dt" -lt 2 ] || { echo "FAIL 4n-2c: station-apply waited for fallback (${t23c_dt}s)" >&2; exit 1; }
+      [ ! -e "$T23C/data/run/update.exit" ] || { echo "FAIL 4n-2c: station-apply must not write update.exit when detached" >&2; exit 1; }
+      [ ! -e "$T23C/data/run/update.fallback.1023.json" ] || { echo "FAIL 4n-2c: update.fallback.1023.json not consumed" >&2; exit 1; }
+      wait_file_eq "$T23C/data/run/update.exit" "0" 100 0.05
+      wait_file_eq "$T23C/data/run/update.exit.1023" "0" 40 0.05
+      claim_left="$(find "$T23C/data/run" -maxdepth 1 -name 'update.fallback*.claim-*' 2>/dev/null || true)"
+      [ -z "$claim_left" ] || { echo "FAIL 4n-2c: claim file leaked: $claim_left" >&2; exit 1; }
+      [ -d "$T23C/data/app.old" ] || { echo "FAIL 4n-2c: app.old removed prematurely" >&2; exit 1; }
+      [ -f "$T23C/stillfail-handed.heal/release.tar" ] || { echo "FAIL 4n-2c: archive removed prematurely" >&2; exit 1; }
+      [ "$(cat "$T23C/data/app/VERSION")" = "0.1.101" ]
+      expected_base2c="$(printf '%s:%s' "$(ls -di "$T23C/data/app" 2>/dev/null | awk '{print $1}')" "$(cat "$T23C/data/app/VERSION" "$T23C/data/app/BUILD" "$T23C/data/app/OVERRIDE" 2>/dev/null | cksum)")"
+      [ -n "$expected_base2c" ]
+      grep -q '^force=1$' "$T23C/data/heal-evidence.txt"
+      grep -q '^run=1023$' "$T23C/data/heal-evidence.txt"
+      grep -qF "base=$expected_base2c" "$T23C/data/heal-evidence.txt" || { echo "FAIL 4n-2c: expected base=$expected_base2c" >&2; cat "$T23C/data/heal-evidence.txt" >&2; exit 1; }
+      grep -q "^archive=$T23C/stillfail-handed.heal/release.tar$" "$T23C/data/heal-evidence.txt"
+      grep -q '^custom=from-fallback$' "$T23C/data/heal-evidence.txt"
+      grep -q '^handed=$' "$T23C/data/heal-evidence.txt"
+      grep -q '^uhanded=$' "$T23C/data/heal-evidence.txt"
+      grep -q '"startedAt":2299' "$T23C/data/run/station.json"
+      grep -q 'spawned detached fallback installer pid=' "$T23C/data/run/update.log"
+      grep -q '^fallback-ran-ok$' "$T23C/data/run/update.log"
+      sa_assert_clean "$T23C/data"
+
+      # 4n-2c (opts): honors omitted --write-exit and custom --log path.
+      T23C2="$sa_work/e2e-sa-dead-opts"
+      mkdir -p "$T23C2/data/app" "$T23C2/data/run"
+      make_fake_rescue "$T23C2/data"
+      printf '0.1.100\n' > "$T23C2/data/app/VERSION"
+      make_station_tar "$T23C2/src" "$T23C2/release.tar" "0.1.101"
+      SHA2C2="$(sa_sha256 "$T23C2/release.tar")"
+      printf '{"run":"10231","at":10231}\n' > "$T23C2/data/run/update.started"
+      printf '#!/bin/sh\necho custom-log-ok\necho done > "%s/done"\n' "$T23C2" > "$T23C2/fallback.sh"
+      chmod +x "$T23C2/fallback.sh"
+      cat > "$T23C2/data/run/update.fallback.10231.json" <<EOF
+{"script":"$T23C2/fallback.sh","given":[],"version":"0.1.101","at":10231,"run":"10231"}
+EOF
+      start_fake_launcher "$T23C2/launcher.c" "$T23C2/data" "$T23C2/data/run" 2210 "die"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23C2/data" --app "$T23C2/data/app" \
+        --archive "$T23C2/release.tar" --sha256 "$SHA2C2" \
+        --channel stable --run 10231 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23C2/custom.log"
+      rc2c2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2c2" = "0" ] || { echo "FAIL 4n-2c(opts): expected rc=0, got $rc2c2" >&2; exit 1; }
+      wait_file_eq "$T23C2/done" "done" 60 0.05
+      grep -q '^custom-log-ok$' "$T23C2/custom.log"
+      [ ! -e "$T23C2/data/run/update.exit" ] || { echo "FAIL 4n-2c(opts): must not write update.exit without --write-exit" >&2; exit 1; }
+      [ ! -e "$T23C2/data/run/update.exit.10231" ] || { echo "FAIL 4n-2c(opts): must not write update.exit.10231 without --write-exit" >&2; exit 1; }
+      sa_assert_clean "$T23C2/data"
+
+      # 4n-2c (badlog): unwritable --log must not prevent fallback execution or update.exit=0.
+      T23C3="$sa_work/e2e-sa-dead-badlog"
+      mkdir -p "$T23C3/data/app" "$T23C3/data/run"
+      make_fake_rescue "$T23C3/data"
+      printf '0.1.100\n' > "$T23C3/data/app/VERSION"
+      make_station_tar "$T23C3/src" "$T23C3/release.tar" "0.1.101"
+      SHA2C3="$(sa_sha256 "$T23C3/release.tar")"
+      printf '{"run":"10232","at":10232}\n' > "$T23C3/data/run/update.started"
+      printf '#!/bin/sh\necho badlog-ok > "%s/done"\n' "$T23C3" > "$T23C3/fallback.sh"
+      chmod +x "$T23C3/fallback.sh"
+      cat > "$T23C3/data/run/update.fallback.10232.json" <<EOF
+{"script":"$T23C3/fallback.sh","given":[],"version":"0.1.101","at":10232,"run":"10232"}
+EOF
+      start_fake_launcher "$T23C3/launcher.c" "$T23C3/data" "$T23C3/data/run" 2220 "die"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23C3/data" --app "$T23C3/data/app" \
+        --archive "$T23C3/release.tar" --sha256 "$SHA2C3" \
+        --channel stable --run 10232 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23C3/no-such-dir/unwritable.log" --write-exit
+      rc2c3=$?
+      set -e
+      sa_cleanup
+      [ "$rc2c3" = "0" ] || { echo "FAIL 4n-2c(badlog): expected rc=0, got $rc2c3" >&2; exit 1; }
+      wait_file_eq "$T23C3/data/run/update.exit" "0" 60 0.05
+      wait_file_eq "$T23C3/done" "badlog-ok" 40 0.05
+      sa_assert_clean "$T23C3/data"
+      echo "E2E 4n-2c PASS: dead-station exit 76 sets post-swap base, honors --write-exit/--log, survives unwritable log, preserves app.old/archive"
+
+      # 4n-2d: Shared mismatch blocked before swap (B preserved), startedAt=0 fake-alive heals,
+      # late healthy station skips fallback, and live non-station PID still heals.
+      T23D="$sa_work/e2e-sa-dead-mismatch"
+      mkdir -p "$T23D/data/app" "$T23D/data/run"
+      make_fake_rescue "$T23D/data"
+      printf '0.1.100\n' > "$T23D/data/app/VERSION"
+      make_station_tar "$T23D/src" "$T23D/release.tar" "0.1.101"
+      SHA2D="$(sa_sha256 "$T23D/release.tar")"
+      printf '{"run":"1024","at":1024}\n' > "$T23D/data/run/update.started"
+      printf '#!/bin/sh\necho bad > "%s/ran"\n' "$T23D" > "$T23D/fallback.sh"
+      chmod +x "$T23D/fallback.sh"
+      cat > "$T23D/data/run/update.fallback.json" <<EOF
+{"script":"$T23D/fallback.sh","given":[],"version":"0.1.101","at":9999,"run":"9999"}
+EOF
+      start_fake_launcher "$T23D/launcher.c" "$T23D/data" "$T23D/data/run" 2300 "die"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23D/data" --app "$T23D/data/app" \
+        --archive "$T23D/release.tar" --sha256 "$SHA2D" \
+        --channel stable --run 1024 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23D/data/run/update.log" --write-exit
+      rc2d=$?
+      set -e
+      sa_cleanup
+      [ "$rc2d" = "75" ] || { echo "FAIL 4n-2d: expected rc=75, got $rc2d" >&2; cat "$T23D/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23D/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23D/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2d: app was swapped with mismatched shared fallback" >&2; exit 1; }
+      [ -e "$T23D/data/run/update.fallback.json" ] || { echo "FAIL 4n-2d: mismatched shared fallback B must stay" >&2; exit 1; }
+      grep -q '"run":"9999"' "$T23D/data/run/update.fallback.json"
+      [ ! -e "$T23D/ran" ] || { echo "FAIL 4n-2d: mismatched fallback ran" >&2; exit 1; }
+      sa_assert_clean "$T23D/data"
+
+      # 4n-2d (2): startedAt=0 fake-alive launcher receipt still triggers dead-station self-heal.
+      T23D2="$sa_work/e2e-sa-dead-zero"
+      mkdir -p "$T23D2/data/app" "$T23D2/data/run"
+      make_fake_rescue "$T23D2/data"
+      printf '0.1.100\n' > "$T23D2/data/app/VERSION"
+      make_station_tar "$T23D2/src" "$T23D2/release.tar" "0.1.101"
+      SHA2D2="$(sa_sha256 "$T23D2/release.tar")"
+      printf '{"run":"10242","at":10242}\n' > "$T23D2/data/run/update.started"
+      printf '#!/bin/sh\necho healed-zero > "%s/healed"\n' "$T23D2" > "$T23D2/fallback.sh"
+      chmod +x "$T23D2/fallback.sh"
+      cat > "$T23D2/data/run/update.fallback.10242.json" <<EOF
+{"script":"$T23D2/fallback.sh","given":[],"version":"0.1.101","at":10242,"run":"10242"}
+EOF
+      start_fake_launcher "$T23D2/launcher.c" "$T23D2/data" "$T23D2/data/run" 2310 "die_zero" "$T23D2/zero-pid"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23D2/data" --app "$T23D2/data/app" \
+        --archive "$T23D2/release.tar" --sha256 "$SHA2D2" \
+        --channel stable --run 10242 --handoff-wait-ms 300 --poll-ms 25 \
+        --log "$T23D2/data/run/update.log" --write-exit
+      rc2d2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2d2" = "0" ] || { echo "FAIL 4n-2d(zero): expected rc=0, got $rc2d2" >&2; cat "$T23D2/data/run/update.log" >&2 || true; exit 1; }
+      wait_file_eq "$T23D2/data/run/update.exit" "0" 60 0.05
+      wait_file_eq "$T23D2/healed" "healed-zero" 40 0.05
+      sa_assert_clean "$T23D2/data"
+
+      # 4n-2d (3): Late-arriving healthy station receipt succeeds without triggering fallback.
+      T23D3="$sa_work/e2e-sa-late-ok"
+      mkdir -p "$T23D3/data/app" "$T23D3/data/run"
+      make_fake_rescue "$T23D3/data"
+      printf '0.1.100\n' > "$T23D3/data/app/VERSION"
+      make_station_tar "$T23D3/src" "$T23D3/release.tar" "0.1.101"
+      SHA2D3="$(sa_sha256 "$T23D3/release.tar")"
+      printf '{"run":"10243","at":10243}\n' > "$T23D3/data/run/update.started"
+      printf '#!/bin/sh\necho bad > "%s/ran"\n' "$T23D3" > "$T23D3/fallback.sh"
+      chmod +x "$T23D3/fallback.sh"
+      cat > "$T23D3/data/run/update.fallback.10243.json" <<EOF
+{"script":"$T23D3/fallback.sh","given":[],"version":"0.1.101","at":10243,"run":"10243"}
+EOF
+      start_fake_launcher "$T23D3/launcher.c" "$T23D3/data" "$T23D3/data/run" 2320 "die"
+      # Copy outside app/ (still under data/ so is_station_exe_path matches) so swap doesn't move it away.
+      cp -p "$T23D3/data/app/stillfail-station-fake" "$T23D3/data/stillfail-station-late"
+      # Launch a healthy replacement station shortly after swap while handoff wait is still open.
+      ( sleep 0.2; exec "$T23D3/data/stillfail-station-late" "$T23D3/data/run" 2321 "ignore" ) &
+      LATE_PID=$!
+      set +e
+      "$BIN" station-apply \
+        --data "$T23D3/data" --app "$T23D3/data/app" \
+        --archive "$T23D3/release.tar" --sha256 "$SHA2D3" \
+        --channel stable --run 10243 --handoff-wait-ms 1500 --poll-ms 25 \
+        --log "$T23D3/data/run/update.log" --write-exit
+      rc2d3=$?
+      set -e
+      kill "$LATE_PID" 2>/dev/null || true
+      wait "$LATE_PID" 2>/dev/null || true
+      sa_cleanup
+      [ "$rc2d3" = "0" ] || { echo "FAIL 4n-2d(late): expected rc=0, got $rc2d3" >&2; cat "$T23D3/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23D3/data/run/update.exit")" = "0" ]
+      [ ! -e "$T23D3/ran" ] || { echo "FAIL 4n-2d(late): healthy late station must not trigger fallback" >&2; exit 1; }
+      sa_assert_clean "$T23D3/data"
+
+      # 4n-2d (4): Reused live non-station PID with changed positive startedAt must not skip fallback.
+      T23D4="$sa_work/e2e-sa-fake-pid"
+      mkdir -p "$T23D4/data/app" "$T23D4/data/run"
+      make_fake_rescue "$T23D4/data"
+      printf '0.1.100\n' > "$T23D4/data/app/VERSION"
+      make_station_tar "$T23D4/src" "$T23D4/release.tar" "0.1.101"
+      SHA2D4="$(sa_sha256 "$T23D4/release.tar")"
+      printf '{"run":"10244","at":10244}\n' > "$T23D4/data/run/update.started"
+      printf '#!/bin/sh\necho healed-fake-pid > "%s/healed"\n' "$T23D4" > "$T23D4/fallback.sh"
+      chmod +x "$T23D4/fallback.sh"
+      cat > "$T23D4/data/run/update.fallback.10244.json" <<EOF
+{"script":"$T23D4/fallback.sh","given":[],"version":"0.1.101","at":10244,"run":"10244"}
+EOF
+      printf '%s\n' "$$" > "$T23D4/fake-pid"
+      start_fake_launcher "$T23D4/launcher.c" "$T23D4/data" "$T23D4/data/run" 2300 "die_fake_pid" "$T23D4/fake-pid"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23D4/data" --app "$T23D4/data/app" \
+        --archive "$T23D4/release.tar" --sha256 "$SHA2D4" \
+        --channel stable --run 10244 --handoff-wait-ms 300 --poll-ms 25 \
+        --log "$T23D4/data/run/update.log" --write-exit
+      rc2d4=$?
+      set -e
+      sa_cleanup
+      [ "$rc2d4" = "0" ] || { echo "FAIL 4n-2d(fake-pid): expected rc=0, got $rc2d4" >&2; cat "$T23D4/data/run/update.log" >&2 || true; exit 1; }
+      wait_file_eq "$T23D4/data/run/update.exit" "0" 60 0.05
+      wait_file_eq "$T23D4/healed" "healed-fake-pid" 40 0.05
+      grep -q '"startedAt":2399' "$T23D4/data/run/station.json"
+      sa_assert_clean "$T23D4/data"
+      echo "E2E 4n-2d PASS: shared mismatch blocked with B preserved, startedAt=0 heals, late healthy station skips fallback, and live non-station PID heals"
+
 
       # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched, handed archive cleaned)
       T24="$sa_work/e2e-sa-sha"
@@ -2045,7 +2842,7 @@ EOF
       sa_assert_clean "$T27/data"
       echo "E2E 4n-6 PASS: station-apply service template rev mismatch exits 75 and preserves app/archive"
 
-      # 4n-7: Different-content staged updater with same abi=3 does NOT trigger pass-2 relay
+      # 4n-7: Different-content staged updater with same abi=4 does NOT trigger pass-2 relay
       T28="$sa_work/e2e-sa-same-abi"
       mkdir -p "$T28/data/app" "$T28/data/run"
       make_fake_rescue "$T28/data"
@@ -2055,10 +2852,11 @@ EOF
       printf '0.1.101\n' > "$T28/src/stillfail/VERSION"
       printf '#!/bin/sh\nexit 0\n' > "$T28/src/stillfail/station/stillfail-station-pion"
       chmod +x "$T28/src/stillfail/station/stillfail-station-pion"
-      printf '#!/bin/sh\n# stillfail-station-apply-abi=3;rev=1;\nexit 99\n' > "$T28/src/stillfail/station/stillfail-updater"
+      printf '#!/bin/sh\n# stillfail-station-apply-abi=4;rev=3;\nexit 99\n' > "$T28/src/stillfail/station/stillfail-updater"
       chmod +x "$T28/src/stillfail/station/stillfail-updater"
       tar -cf "$T28/release.tar" -C "$T28/src" stillfail
       SHA7="$(sa_sha256 "$T28/release.tar")"
+      make_host_update_meta "$T28/data" 1007
       start_fake_launcher "$T28/launcher.c" "$T28/data" "$T28/data/run" 7000 "ok" "$T28/sig7"
       "$BIN" station-apply \
         --data "$T28/data" --app "$T28/data/app" \
@@ -2068,9 +2866,9 @@ EOF
       sa_cleanup
       [ "$(cat "$T28/data/run/update.exit")" = "0" ]
       [ "$(cat "$T28/data/app/VERSION")" = "0.1.101" ]
-      ! grep -q 'relaying to staged updater' "$T28/data/run/update.log" || { echo "FAIL 4n-7: same abi=3 must not relay" >&2; exit 1; }
+      ! grep -q 'relaying to staged updater' "$T28/data/run/update.log" || { echo "FAIL 4n-7: same abi=4 must not relay" >&2; exit 1; }
       sa_assert_clean "$T28/data"
-      echo "E2E 4n-7 PASS: different-content staged updater with same abi=3 skips pass-2 relay"
+      echo "E2E 4n-7 PASS: different-content staged updater with same abi=4 skips pass-2 relay"
 
       # 4n-8: Staged updater with higher abi=99 triggers pass-2 relay with --staged and STILLFAIL_UPDATER_HANDED=1
       T29="$sa_work/e2e-sa-relay-abi"
@@ -2091,6 +2889,7 @@ EOF
       chmod +x "$T29/src/stillfail/station/stillfail-updater"
       tar -cf "$T29/release.tar" -C "$T29/src" stillfail
       SHA8="$(sa_sha256 "$T29/release.tar")"
+      make_host_update_meta "$T29/data" 1008
       start_fake_launcher "$T29/launcher.c" "$T29/data" "$T29/data/run" 8000 "ok"
       set +e
       "$BIN" station-apply \
@@ -2119,6 +2918,7 @@ EOF
       chmod +x "$T30/data/node/v20.11.0/bin/node"
       make_station_tar "$T30/src" "$T30/release.tar" "0.1.101"
       SHA9="$(sa_sha256 "$T30/release.tar")"
+      make_host_update_meta "$T30/data" 1009
       start_fake_launcher "$T30/launcher.c" "$T30/data" "$T30/data/run" 9000 "ok"
       "$BIN" station-apply \
         --data "$T30/data" --app "$T30/data/app" --archive "$T30/release.tar" --sha256 "$SHA9" \
@@ -2143,6 +2943,7 @@ EOF
       ln -s "$T31/data/node/v22.14.0" "$T31/data/app/node"
       make_station_tar "$T31/src" "$T31/release.tar" "0.1.101"
       SHA10="$(sa_sha256 "$T31/release.tar")"
+      make_host_update_meta "$T31/data" 1010
       start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9100 "ok"
       "$BIN" station-apply \
         --data "$T31/data" --app "$T31/data/app" --archive "$T31/release.tar" --sha256 "$SHA10" \
@@ -2165,6 +2966,7 @@ EOF
       printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
       chmod +x "$T31/data/node/v20.11.0/bin/node"
       SHA11="$(sa_sha256 "$T31/release2.tar")"
+      make_host_update_meta "$T31/data" 1011
       start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9200 "ok"
       "$BIN" station-apply \
         --data "$T31/data" --app "$T31/data/app" --archive "$T31/release2.tar" --sha256 "$SHA11" \
@@ -2178,9 +2980,487 @@ EOF
       sa_assert_clean "$T31/data"
       echo "E2E 4n-11 PASS: no NODE_VERSION upgrade #2 matches v22.14.0 and preserves symlink"
 
-      # 4n-12: Real abi=2;rev=1 -> abi=3;rev=1 first upgrade relays to new updater and preserves <app>/node + <data>/node/v*;
-      # a second upgrade run directly by the new abi=3 updater keeps them and prunes stale v20.11.0.
-      T32="$sa_work/e2e-sa-abi2-to-abi3"
+      # 4n-2f: Regression tests for notify_err dead-station self-heal, notify_err live-launcher rollback,
+      # post-swap supersede (run change & missing update.started + app change), and pass-1 self-upgrade copy failure.
+      ran_2f1=0
+      if [ -n "${FAIL_SIGUSR2_SO:-}" ]; then
+        T23F1="$sa_work/e2e-sa-notify-dead"
+        mkdir -p "$T23F1/data/app" "$T23F1/data/run"
+        make_fake_rescue "$T23F1/data"
+        printf '0.1.100\n' > "$T23F1/data/app/VERSION"
+        make_station_tar "$T23F1/src" "$T23F1/release.tar" "0.1.101"
+        SHA2F1="$(sa_sha256 "$T23F1/release.tar")"
+        printf '{"run":"1030","at":1030}\n' > "$T23F1/data/run/update.started"
+        printf '#!/bin/sh\necho healed-notify-err > "%s/healed"\n' "$T23F1" > "$T23F1/fallback.sh"
+        chmod +x "$T23F1/fallback.sh"
+        cat > "$T23F1/data/run/update.fallback.1030.json" <<EOF
+{"script":"$T23F1/fallback.sh","given":[],"version":"0.1.101","at":1030,"run":"1030"}
+EOF
+        cp "$FAKE_LAUNCHER_BIN" "$T23F1/data/app/stillfail-station-fake"
+        chmod +x "$T23F1/data/app/stillfail-station-fake"
+        "$LAUNCHER_REAPER_BIN" "$T23F1/data/app/stillfail-station-fake" "$T23F1/data/run" 2500 \
+          "$T23F1/kill-trigger" "$T23F1/reaped" "$T23F1/launcher.pid" &
+        REAPER_PID=$!
+        wait_file_grep "$T23F1/data/run/station.json" '"startedAt":2500' 40 0.05
+        wait_file_pid "$T23F1/launcher.pid" 40 0.05
+        DEAD_PID="$(cat "$T23F1/launcher.pid")"
+        JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23F1/data/run/station.json")"
+        [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2f(1): launcher.pid ($DEAD_PID) != station.json pid ($JSON_PID)" >&2; exit 1; }
+        set +e
+        LD_PRELOAD="$FAIL_SIGUSR2_SO" \
+          STILLFAIL_TEST_KILL_BEFORE_SIGUSR2_PID="$DEAD_PID" \
+          STILLFAIL_TEST_KILL_TRIGGER_FILE="$T23F1/kill-trigger" \
+          STILLFAIL_TEST_KILL_REAPED_FILE="$T23F1/reaped" \
+          "$BIN" station-apply \
+          --data "$T23F1/data" --app "$T23F1/data/app" \
+          --archive "$T23F1/release.tar" --sha256 "$SHA2F1" \
+          --channel stable --run 1030 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23F1/data/run/update.log" --write-exit
+        rc2f1=$?
+        set -e
+        wait "$REAPER_PID" 2>/dev/null || true
+        [ "$rc2f1" = "0" ] || { echo "FAIL 4n-2f(1): expected rc=0, got $rc2f1" >&2; cat "$T23F1/data/run/update.log" >&2 || true; exit 1; }
+        [ -f "$T23F1/reaped" ] || { echo "FAIL 4n-2f(1): launcher reaper did not confirm reap" >&2; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23F1/data/run/update.log" || { echo "FAIL 4n-2f(1): expected notify_err in log" >&2; cat "$T23F1/data/run/update.log" >&2; exit 1; }
+        grep -q 'spawned detached fallback installer pid=' "$T23F1/data/run/update.log"
+        [ "$(cat "$T23F1/data/app/VERSION")" = "0.1.101" ] || { echo "FAIL 4n-2f(1): app was rolled back on dead-station notify_err" >&2; exit 1; }
+        wait_file_eq "$T23F1/data/run/update.exit" "0" 60 0.05
+        wait_file_eq "$T23F1/data/run/update.exit.1030" "0" 40 0.05
+        wait_file_eq "$T23F1/healed" "healed-notify-err" 40 0.05
+        sa_assert_clean "$T23F1/data"
+        ran_2f1=1
+      fi
+
+      ran_2f2=0
+      if [ -n "${FAIL_SIGUSR2_SO:-}" ]; then
+        T23F2="$sa_work/e2e-sa-notify-live"
+        mkdir -p "$T23F2/data/app" "$T23F2/data/run"
+        make_fake_rescue "$T23F2/data"
+        printf '0.1.100\n' > "$T23F2/data/app/VERSION"
+        make_station_tar "$T23F2/src" "$T23F2/release.tar" "0.1.101"
+        SHA2F2="$(sa_sha256 "$T23F2/release.tar")"
+        printf '{"run":"1031","at":1031}\n' > "$T23F2/data/run/update.started"
+        printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23F2" > "$T23F2/fallback.sh"
+        chmod +x "$T23F2/fallback.sh"
+        cat > "$T23F2/data/run/update.fallback.1031.json" <<EOF
+{"script":"$T23F2/fallback.sh","given":[],"version":"0.1.101","at":1031,"run":"1031"}
+EOF
+        start_fake_launcher "$T23F2/launcher.c" "$T23F2/data" "$T23F2/data/run" 2510 "ignore"
+        LIVE_PID="$SA_PID"
+        set +e
+        LD_PRELOAD="$FAIL_SIGUSR2_SO" STILLFAIL_TEST_FAIL_SIGUSR2_PID="$LIVE_PID" "$BIN" station-apply \
+          --data "$T23F2/data" --app "$T23F2/data/app" \
+          --archive "$T23F2/release.tar" --sha256 "$SHA2F2" \
+          --channel stable --run 1031 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23F2/data/run/update.log" --write-exit
+        rc2f2=$?
+        set -e
+        sa_cleanup
+        [ "$rc2f2" = "1" ] || { echo "FAIL 4n-2f(2): expected rc=1, got $rc2f2" >&2; cat "$T23F2/data/run/update.log" >&2 || true; exit 1; }
+        [ "$(cat "$T23F2/data/run/update.exit")" = "1" ]
+        [ "$(cat "$T23F2/data/run/update.exit.1031")" = "1" ]
+        [ "$(cat "$T23F2/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2f(2): app was not rolled back on live-launcher notify_err" >&2; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $LIVE_PID" "$T23F2/data/run/update.log"
+        grep -q 'rolled back' "$T23F2/data/run/update.log"
+        [ ! -e "$T23F2/healed" ] || { echo "FAIL 4n-2f(2): fallback must not run when old launcher is alive" >&2; exit 1; }
+        [ -e "$T23F2/data/run/update.fallback.1031.json" ] || { echo "FAIL 4n-2f(2): fallback record must not be consumed on rollback" >&2; exit 1; }
+        sa_assert_clean "$T23F2/data"
+        ran_2f2=1
+      fi
+
+      T23F3="$sa_work/e2e-sa-dead-superseded"
+      mkdir -p "$T23F3/data/app" "$T23F3/data/run"
+      make_fake_rescue "$T23F3/data"
+      printf '0.1.100\n' > "$T23F3/data/app/VERSION"
+      make_station_tar "$T23F3/src" "$T23F3/release.tar" "0.1.101"
+      SHA2F3="$(sa_sha256 "$T23F3/release.tar")"
+      printf '{"run":"1032","at":1032}\n' > "$T23F3/data/run/update.started"
+      printf '77\n' > "$T23F3/data/run/update.exit"
+      printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23F3" > "$T23F3/fallback.sh"
+      chmod +x "$T23F3/fallback.sh"
+      cat > "$T23F3/data/run/update.fallback.1032.json" <<EOF
+{"script":"$T23F3/fallback.sh","given":[],"version":"0.1.101","at":1032,"run":"1032"}
+EOF
+      start_fake_launcher "$T23F3/launcher.c" "$T23F3/data" "$T23F3/data/run" 2520 "die_supersede"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23F3/data" --app "$T23F3/data/app" \
+        --archive "$T23F3/release.tar" --sha256 "$SHA2F3" \
+        --channel stable --run 1032 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23F3/data/run/update.log" --write-exit
+      rc2f3=$?
+      set -e
+      sa_cleanup
+      [ "$rc2f3" = "0" ] || { echo "FAIL 4n-2f(3): expected rc=0, got $rc2f3" >&2; cat "$T23F3/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23F3/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2f(3): main update.exit overwritten" >&2; exit 1; }
+      [ "$(cat "$T23F3/data/run/update.exit.1032")" = "0" ]
+      [ ! -e "$T23F3/healed" ] || { echo "FAIL 4n-2f(3): superseded dead station spawned fallback" >&2; exit 1; }
+      [ -d "$T23F3/data/app.old" ] || { echo "FAIL 4n-2f(3): expected app.old preserved on post-swap supersede" >&2; exit 1; }
+      [ -e "$T23F3/data/run/update.fallback.1032.json" ] || { echo "FAIL 4n-2f(3): superseded dead station consumed fallback" >&2; exit 1; }
+      grep -q 'superseded after swap before dead-station self-heal; exiting 0' "$T23F3/data/run/update.log"
+      sa_assert_clean "$T23F3/data"
+
+      T23F3B="$sa_work/e2e-sa-dead-app-changed"
+      mkdir -p "$T23F3B/data/app" "$T23F3B/data/run"
+      make_fake_rescue "$T23F3B/data"
+      printf '0.1.100\n' > "$T23F3B/data/app/VERSION"
+      make_station_tar "$T23F3B/src" "$T23F3B/release.tar" "0.1.101"
+      SHA2F3B="$(sa_sha256 "$T23F3B/release.tar")"
+      printf '{"run":"1033","at":1033}\n' > "$T23F3B/data/run/update.started"
+      printf '77\n' > "$T23F3B/data/run/update.exit"
+      printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23F3B" > "$T23F3B/fallback.sh"
+      chmod +x "$T23F3B/fallback.sh"
+      cat > "$T23F3B/data/run/update.fallback.1033.json" <<EOF
+{"script":"$T23F3B/fallback.sh","given":[],"version":"0.1.101","at":1033,"run":"1033"}
+EOF
+      start_fake_launcher "$T23F3B/launcher.c" "$T23F3B/data" "$T23F3B/data/run" 2530 "die_change_app"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23F3B/data" --app "$T23F3B/data/app" \
+        --archive "$T23F3B/release.tar" --sha256 "$SHA2F3B" \
+        --channel stable --run 1033 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23F3B/data/run/update.log" --write-exit
+      rc2f3b=$?
+      set -e
+      sa_cleanup
+      [ "$rc2f3b" = "0" ] || { echo "FAIL 4n-2f(3b): expected rc=0, got $rc2f3b" >&2; cat "$T23F3B/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23F3B/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2f(3b): main update.exit overwritten" >&2; exit 1; }
+      [ "$(cat "$T23F3B/data/run/update.exit.1033")" = "0" ]
+      [ "$(cat "$T23F3B/data/app/VERSION")" = "0.9.999" ]
+      [ ! -e "$T23F3B/data/run/update.started" ] || { echo "FAIL 4n-2f(3b): expected update.started unlinked" >&2; exit 1; }
+      [ -d "$T23F3B/data/app.old" ] || { echo "FAIL 4n-2f(3b): expected app.old preserved on post-swap app change" >&2; exit 1; }
+      [ ! -e "$T23F3B/healed" ] || { echo "FAIL 4n-2f(3b): app-changed dead station spawned fallback" >&2; exit 1; }
+      [ -e "$T23F3B/data/run/update.fallback.1033.json" ]
+      grep -q 'superseded after swap before dead-station self-heal; exiting 0' "$T23F3B/data/run/update.log"
+      sa_assert_clean "$T23F3B/data"
+
+      T23F4="$sa_work/e2e-sa-relay-copy-fail"
+      mkdir -p "$T23F4/data/app" "$T23F4/data/run/stillfail-apply-next/blocker" "$T23F4/stillfail-handed.1034"
+      make_fake_rescue "$T23F4/data"
+      printf '0.1.100\n' > "$T23F4/data/app/VERSION"
+      mkdir -p "$T23F4/src/stillfail/station"
+      printf '0.1.101\n' > "$T23F4/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23F4/src/stillfail/station/stillfail-station-pion"
+      chmod +x "$T23F4/src/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\n# stillfail-station-apply-abi=99;rev=1;\nexit 99\n' > "$T23F4/src/stillfail/station/stillfail-updater"
+      chmod +x "$T23F4/src/stillfail/station/stillfail-updater"
+      tar -cf "$T23F4/stillfail-handed.1034/release.tar" -C "$T23F4/src" stillfail
+      SHA2F4="$(sa_sha256 "$T23F4/stillfail-handed.1034/release.tar")"
+      make_host_update_meta "$T23F4/data" 1034
+      start_fake_launcher "$T23F4/launcher.c" "$T23F4/data" "$T23F4/data/run" 2540 "ok" "$T23F4/sig"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23F4/data" --app "$T23F4/data/app" \
+        --archive "$T23F4/stillfail-handed.1034/release.tar" --sha256 "$SHA2F4" \
+        --channel stable --run 1034 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23F4/data/run/update.log" --write-exit
+      rc2f4=$?
+      set -e
+      sa_cleanup
+      [ "$rc2f4" = "75" ] || { echo "FAIL 4n-2f(4): expected rc=75, got $rc2f4" >&2; cat "$T23F4/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23F4/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23F4/data/run/update.exit.1034")" = "75" ]
+      [ "$(cat "$T23F4/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2f(4): app was modified on pass-1 copy failure" >&2; exit 1; }
+      [ -f "$T23F4/stillfail-handed.1034/release.tar" ] || { echo "FAIL 4n-2f(4): handed archive missing on pass-1 copy failure" >&2; exit 1; }
+      [ -f "$T23F4/data/run/update.fallback.1034.json" ] || { echo "FAIL 4n-2f(4): fallback record missing on pass-1 copy failure" >&2; exit 1; }
+      [ ! -e "$T23F4/sig" ] || { echo "FAIL 4n-2f(4): SIGUSR2 sent on pass-1 copy failure" >&2; exit 1; }
+      grep -q 'fallback(75): self-upgrade copy failed:' "$T23F4/data/run/update.log"
+      sa_assert_clean "$T23F4/data"
+      if [ "$ran_2f1" = "1" ] && [ "$ran_2f2" = "1" ]; then
+        echo "E2E 4n-2f PASS: notify_err dead-station=ran (heals), live-launcher notify_err=ran (rolled back), post-swap supersede skips fallback, and pass-1 copy failure exits 75"
+      else
+        echo "E2E 4n-2f PASS: notify_err dead-station=$ran_2f1, live-launcher notify_err=$ran_2f2 (no FAIL_SIGUSR2_SO), post-swap supersede skips fallback, and pass-1 copy failure exits 75"
+      fi
+
+      # 4n-2g: P1 regressions for <data>/stopped sentinel before dead-station self-heal.
+      if [ "$(uname -s)" = "Linux" ]; then
+        T23GA="$sa_work/e2e-sa-no-stopped-dead"
+        mkdir -p "$T23GA/data/app" "$T23GA/data/run" "$T23GA/bin"
+        make_fake_rescue "$T23GA/data"
+        printf '0.1.100\n' > "$T23GA/data/app/VERSION"
+        make_station_tar "$T23GA/src" "$T23GA/release.tar" "0.1.101"
+        SHA2GA="$(sa_sha256 "$T23GA/release.tar")"
+        printf '{"run":"1040","at":1040}\n' > "$T23GA/data/run/update.started"
+        printf '#!/bin/sh\necho healed-enabled >> "%s/healed.count"\n' "$T23GA" > "$T23GA/fallback.sh"
+        chmod +x "$T23GA/fallback.sh"
+        cat > "$T23GA/data/run/update.fallback.1040.json" <<EOF
+{"script":"$T23GA/fallback.sh","given":[],"version":"0.1.101","at":1040,"run":"1040"}
+EOF
+        cp "$FAKE_LAUNCHER_BIN" "$T23GA/data/app/stillfail-station-fake"
+        chmod +x "$T23GA/data/app/stillfail-station-fake"
+        "$LAUNCHER_REAPER_BIN" "$T23GA/data/app/stillfail-station-fake" "$T23GA/data/run" 2600 \
+          "$T23GA/kill-trigger" "$T23GA/reaped" "$T23GA/launcher.pid" &
+        REAPER_PID=$!
+        wait_file_grep "$T23GA/data/run/station.json" '"startedAt":2600' 40 0.05
+        wait_file_pid "$T23GA/launcher.pid" 40 0.05
+        DEAD_PID="$(cat "$T23GA/launcher.pid")"
+        JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23GA/data/run/station.json")"
+        [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2g(A): pid mismatch" >&2; exit 1; }
+        set +e
+        LD_PRELOAD="$FAIL_SIGUSR2_SO" \
+          STILLFAIL_TEST_KILL_BEFORE_SIGUSR2_PID="$DEAD_PID" \
+          STILLFAIL_TEST_KILL_TRIGGER_FILE="$T23GA/kill-trigger" \
+          STILLFAIL_TEST_KILL_REAPED_FILE="$T23GA/reaped" \
+          "$BIN" station-apply \
+          --data "$T23GA/data" --app "$T23GA/data/app" \
+          --archive "$T23GA/release.tar" --sha256 "$SHA2GA" \
+          --channel stable --run 1040 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GA/data/run/update.log" --write-exit
+        rc2ga=$?
+        set -e
+        wait "$REAPER_PID" 2>/dev/null || true
+        [ "$rc2ga" = "0" ] || { echo "FAIL 4n-2g(A): expected rc=0, got $rc2ga" >&2; cat "$T23GA/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GA/data/run/update.log"
+        wait_file_eq "$T23GA/healed.count" "healed-enabled" 40 0.05
+        wait_file_eq "$T23GA/data/run/update.exit" "0" 60 0.05
+        wait_file_eq "$T23GA/data/run/update.exit.1040" "0" 40 0.05
+        [ "$(wc -l < "$T23GA/healed.count" | tr -d ' ')" = "1" ] || { echo "FAIL 4n-2g(A): expected exactly 1 self-heal, got $(cat "$T23GA/healed.count")" >&2; exit 1; }
+        [ "$(cat "$T23GA/data/app/VERSION")" = "0.1.101" ]
+        sa_assert_clean "$T23GA/data"
+
+        T23GB1="$sa_work/e2e-sa-stopped-notify"
+        mkdir -p "$T23GB1/data/app" "$T23GB1/data/run" "$T23GB1/bin" "$T23GB1/stillfail-handed.1041"
+        make_fake_rescue "$T23GB1/data"
+        printf '0.1.100\n' > "$T23GB1/data/app/VERSION"
+        : > "$T23GB1/data/stopped"
+        make_station_tar "$T23GB1/src" "$T23GB1/stillfail-handed.1041/release.tar" "0.1.101"
+        SHA2GB1="$(sa_sha256 "$T23GB1/stillfail-handed.1041/release.tar")"
+        printf '{"run":"1041","at":1041}\n' > "$T23GB1/data/run/update.started"
+        printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23GB1" > "$T23GB1/fallback.sh"
+        chmod +x "$T23GB1/fallback.sh"
+        cat > "$T23GB1/data/run/update.fallback.1041.json" <<EOF
+{"script":"$T23GB1/fallback.sh","given":[],"version":"0.1.101","at":1041,"run":"1041"}
+EOF
+        cat > "$T23GB1/data/run/update.fallback.json" <<EOF
+{"script":"$T23GB1/fallback.sh","given":[],"version":"0.1.101","at":9999,"run":"9999"}
+EOF
+        cp "$FAKE_LAUNCHER_BIN" "$T23GB1/data/app/stillfail-station-fake"
+        chmod +x "$T23GB1/data/app/stillfail-station-fake"
+        "$LAUNCHER_REAPER_BIN" "$T23GB1/data/app/stillfail-station-fake" "$T23GB1/data/run" 2610 \
+          "$T23GB1/kill-trigger" "$T23GB1/reaped" "$T23GB1/launcher.pid" &
+        REAPER_PID=$!
+        wait_file_grep "$T23GB1/data/run/station.json" '"startedAt":2610' 40 0.05
+        wait_file_pid "$T23GB1/launcher.pid" 40 0.05
+        DEAD_PID="$(cat "$T23GB1/launcher.pid")"
+        JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23GB1/data/run/station.json")"
+        [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2g(B1): pid mismatch" >&2; exit 1; }
+        set +e
+        LD_PRELOAD="$FAIL_SIGUSR2_SO" \
+          STILLFAIL_TEST_KILL_BEFORE_SIGUSR2_PID="$DEAD_PID" \
+          STILLFAIL_TEST_KILL_TRIGGER_FILE="$T23GB1/kill-trigger" \
+          STILLFAIL_TEST_KILL_REAPED_FILE="$T23GB1/reaped" \
+          "$BIN" station-apply \
+          --data "$T23GB1/data" --app "$T23GB1/data/app" \
+          --archive "$T23GB1/stillfail-handed.1041/release.tar" --sha256 "$SHA2GB1" \
+          --channel stable --run 1041 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GB1/data/run/update.log" --write-exit
+        rc2gb1=$?
+        set -e
+        wait "$REAPER_PID" 2>/dev/null || true
+        [ "$rc2gb1" = "0" ] || { echo "FAIL 4n-2g(B1): expected rc=0, got $rc2gb1" >&2; cat "$T23GB1/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GB1/data/run/update.log"
+        grep -qF "user stop sentinel present (" "$T23GB1/data/run/update.log"
+        grep -qF "skipping dead-station self-heal" "$T23GB1/data/run/update.log"
+        [ ! -e "$T23GB1/healed" ] || { echo "FAIL 4n-2g(B1): stopped station spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB1/data/run/update.fallback.1041.json" ] || { echo "FAIL 4n-2g(B1): run fallback record not removed" >&2; exit 1; }
+        [ -f "$T23GB1/data/run/update.fallback.json" ] || { echo "FAIL 4n-2g(B1): foreign shared fallback record lost" >&2; exit 1; }
+        [ ! -e "$T23GB1/stillfail-handed.1041" ] || { echo "FAIL 4n-2g(B1): handed archive dir not cleaned" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit=0" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/run/update.exit.1041")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit.1041=0" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/app/VERSION")" = "0.1.101" ]
+        [ -f "$T23GB1/data/stopped" ] || { echo "FAIL 4n-2g(B1): stopped sentinel was removed" >&2; exit 1; }
+        [ ! -e "$T23GB1/data/app.old" ] || { echo "FAIL 4n-2g(B1): app.old was not cleaned" >&2; exit 1; }
+        sa_assert_clean "$T23GB1/data"
+
+        T23GB2="$sa_work/e2e-sa-stopped-timeout"
+        mkdir -p "$T23GB2/data/app" "$T23GB2/data/run" "$T23GB2/bin"
+        make_fake_rescue "$T23GB2/data"
+        printf '0.1.100\n' > "$T23GB2/data/app/VERSION"
+        : > "$T23GB2/data/stopped"
+        make_station_tar "$T23GB2/src" "$T23GB2/release.tar" "0.1.101"
+        SHA2GB2="$(sa_sha256 "$T23GB2/release.tar")"
+        printf '{"run":"1042","at":1042}\n' > "$T23GB2/data/run/update.started"
+        printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23GB2" > "$T23GB2/fallback.sh"
+        chmod +x "$T23GB2/fallback.sh"
+        cat > "$T23GB2/data/run/update.fallback.1042.json" <<EOF
+{"script":"$T23GB2/fallback.sh","given":[],"version":"0.1.101","at":1042,"run":"1042"}
+EOF
+        start_fake_launcher "$T23GB2/launcher.c" "$T23GB2/data" "$T23GB2/data/run" 2620 "die"
+        set +e
+        PATH="$T23GB2/bin:$PATH" "$BIN" station-apply \
+          --data "$T23GB2/data" --app "$T23GB2/data/app" \
+          --archive "$T23GB2/release.tar" --sha256 "$SHA2GB2" \
+          --channel stable --run 1042 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GB2/data/run/update.log" --write-exit
+        rc2gb2=$?
+        set -e
+        sa_cleanup
+        [ "$rc2gb2" = "0" ] || { echo "FAIL 4n-2g(B2): expected rc=0, got $rc2gb2" >&2; cat "$T23GB2/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "handoff timed out" "$T23GB2/data/run/update.log"
+        grep -qF "user stop sentinel present (" "$T23GB2/data/run/update.log"
+        grep -qF "skipping dead-station self-heal" "$T23GB2/data/run/update.log"
+        [ ! -e "$T23GB2/healed" ] || { echo "FAIL 4n-2g(B2): stopped station spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB2/data/run/update.fallback.1042.json" ] || { echo "FAIL 4n-2g(B2): run fallback record not removed" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit=0" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/run/update.exit.1042")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit.1042=0" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/app/VERSION")" = "0.1.101" ]
+        [ -f "$T23GB2/data/stopped" ] || { echo "FAIL 4n-2g(B2): stopped sentinel was removed" >&2; exit 1; }
+        [ ! -e "$T23GB2/data/app.old" ] || { echo "FAIL 4n-2g(B2): app.old was not cleaned" >&2; exit 1; }
+        sa_assert_clean "$T23GB2/data"
+        echo "E2E 4n-2g PASS: absent stopped heals once; present stopped skips self-heal on notify_err and timeout, deletes run fallback and app.old, and exits 0"
+      else
+        echo "E2E 4n-2g SKIP: Linux stopped sentinel test"
+      fi
+
+      # 4n-2h: Pre-swap station.json re-read catches launcher restart or death before directory swap (Linux and macOS).
+      T23H1="$sa_work/e2e-sa-preswap-restart"
+      mkdir -p "$T23H1/data/app" "$T23H1/data/run" "$T23H1/bin"
+      make_fake_rescue "$T23H1/data"
+      printf '0.1.100\n' > "$T23H1/data/app/VERSION"
+      make_station_tar "$T23H1/src" "$T23H1/release.tar" "0.1.101"
+      SHA2H1="$(sa_sha256 "$T23H1/release.tar")"
+      printf '{"run":"1043","at":1043}\n' > "$T23H1/data/run/update.started"
+      printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23H1" > "$T23H1/fallback.sh"
+      chmod +x "$T23H1/fallback.sh"
+      cat > "$T23H1/data/run/update.fallback.1043.json" <<EOF
+{"script":"$T23H1/fallback.sh","given":[],"version":"0.1.101","at":1043,"run":"1043"}
+EOF
+      cp "$FAKE_LAUNCHER_BIN" "$T23H1/data/app/stillfail-station-fake"
+      chmod +x "$T23H1/data/app/stillfail-station-fake"
+      "$LAUNCHER_REAPER_BIN" "$T23H1/data/app/stillfail-station-fake" "$T23H1/data/run" 2710 \
+        "$T23H1/kill-trigger" "$T23H1/reaped" "$T23H1/old.pid" &
+      H1_REAPER_PID=$!
+      wait_file_grep "$T23H1/data/run/station.json" '"startedAt":2710' 40 0.05
+      wait_file_pid "$T23H1/old.pid" 40 0.05
+      OLD_PID="$(cat "$T23H1/old.pid")"
+      # Supervise the restarted launcher in a watcher outside `cksum` so `run_capture`'s
+      # process-group teardown cannot kill it, and its direct parent always kills and waits it.
+      (
+        new_pid=""
+        watch_cleanup() {
+          if [ -n "$new_pid" ] && [ "$new_pid" -gt 1 ] 2>/dev/null; then
+            kill "$new_pid" 2>/dev/null || true
+            wait "$new_pid" 2>/dev/null || true
+            new_pid=""
+          fi
+        }
+        trap 'watch_cleanup' EXIT
+        trap 'watch_cleanup; exit 143' TERM INT
+        end=$(( $(date +%s) + 10 ))
+        while [ ! -f "$T23H1/restart-trigger" ]; do
+          [ "$(date +%s)" -ge "$end" ] && exit 1
+          sleep 0.02
+        done
+        printf 'kill\n' > "$T23H1/kill-trigger"
+        end=$(( $(date +%s) + 5 ))
+        while [ ! -f "$T23H1/reaped" ]; do
+          [ "$(date +%s)" -ge "$end" ] && exit 1
+          sleep 0.02
+        done
+        "$T23H1/data/app/stillfail-station-fake" "$T23H1/data/run" 2720 ok "$T23H1/new.sig" </dev/null >/dev/null 2>&1 &
+        new_pid=$!
+        end=$(( $(date +%s) + 5 ))
+        while ! grep -q '"startedAt":2720' "$T23H1/data/run/station.json" 2>/dev/null; do
+          [ "$(date +%s)" -ge "$end" ] && exit 1
+          sleep 0.02
+        done
+        : > "$T23H1/restart-done"
+        wait "$new_pid" 2>/dev/null || true
+        new_pid=""
+      ) &
+      H1_WATCHER_PID=$!
+      REAL_CKSUM_H1="$(command -v cksum)"
+      cat > "$T23H1/bin/cksum" <<EOF
+#!/bin/sh
+if [ ! -f "$T23H1/restarted.once" ]; then
+  : > "$T23H1/restarted.once"
+  : > "$T23H1/restart-trigger"
+  end=\$(( \$(date +%s) + 10 ))
+  while [ ! -f "$T23H1/restart-done" ]; do
+    [ "\$(date +%s)" -ge "\$end" ] && break
+    sleep 0.02
+  done
+fi
+exec "$REAL_CKSUM_H1" "\$@"
+EOF
+      chmod +x "$T23H1/bin/cksum"
+      set +e
+      PATH="$T23H1/bin:$PATH" "$BIN" station-apply \
+        --data "$T23H1/data" --app "$T23H1/data/app" \
+        --archive "$T23H1/release.tar" --sha256 "$SHA2H1" \
+        --channel stable --run 1043 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T23H1/data/run/update.log" --write-exit
+      rc2h1=$?
+      set -e
+      kill_and_wait_pid "$H1_WATCHER_PID"
+      H1_WATCHER_PID=""
+      wait "$H1_REAPER_PID" 2>/dev/null || true
+      H1_REAPER_PID=""
+      [ "$rc2h1" = "0" ] || { echo "FAIL 4n-2h(1): expected rc=0, got $rc2h1" >&2; cat "$T23H1/data/run/update.log" >&2 || true; exit 1; }
+      ! grep -qF "SIGUSR2 failed for pid $OLD_PID" "$T23H1/data/run/update.log" || { echo "FAIL 4n-2h(1): signaled stale PID $OLD_PID" >&2; exit 1; }
+      [ -f "$T23H1/new.sig" ] || { echo "FAIL 4n-2h(1): new launcher did not receive SIGUSR2" >&2; exit 1; }
+      [ ! -e "$T23H1/healed" ] || { echo "FAIL 4n-2h(1): unexpected fallback self-heal" >&2; exit 1; }
+      [ "$(cat "$T23H1/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2h(1): expected update.exit=0" >&2; exit 1; }
+      [ "$(cat "$T23H1/data/run/update.exit.1043")" = "0" ] || { echo "FAIL 4n-2h(1): expected update.exit.1043=0" >&2; exit 1; }
+      [ "$(cat "$T23H1/data/app/VERSION")" = "0.1.101" ]
+      [ ! -e "$T23H1/data/app.old" ] || { echo "FAIL 4n-2h(1): app.old was not cleaned" >&2; exit 1; }
+      sa_assert_clean "$T23H1/data"
+
+      T23H2="$sa_work/e2e-sa-preswap-dead"
+      mkdir -p "$T23H2/data/app" "$T23H2/data/run" "$T23H2/bin" "$T23H2/stillfail-handed.1044"
+      make_fake_rescue "$T23H2/data"
+      printf '0.1.100\n' > "$T23H2/data/app/VERSION"
+      make_station_tar "$T23H2/src" "$T23H2/stillfail-handed.1044/release.tar" "0.1.101"
+      SHA2H2="$(sa_sha256 "$T23H2/stillfail-handed.1044/release.tar")"
+      printf '{"run":"1044","at":1044}\n' > "$T23H2/data/run/update.started"
+      printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23H2" > "$T23H2/fallback.sh"
+      chmod +x "$T23H2/fallback.sh"
+      cat > "$T23H2/data/run/update.fallback.1044.json" <<EOF
+{"script":"$T23H2/fallback.sh","given":[],"version":"0.1.101","at":1044,"run":"1044"}
+EOF
+      cp "$FAKE_LAUNCHER_BIN" "$T23H2/data/app/stillfail-station-fake"
+      chmod +x "$T23H2/data/app/stillfail-station-fake"
+      "$LAUNCHER_REAPER_BIN" "$T23H2/data/app/stillfail-station-fake" "$T23H2/data/run" 2730 \
+        "$T23H2/kill-trigger" "$T23H2/reaped" "$T23H2/old.pid" &
+      H2_REAPER_PID=$!
+      wait_file_grep "$T23H2/data/run/station.json" '"startedAt":2730' 40 0.05
+      REAL_CKSUM_H2="$(command -v cksum)"
+      cat > "$T23H2/bin/cksum" <<EOF
+#!/bin/sh
+printf 'kill\n' > "$T23H2/kill-trigger"
+end=\$(( \$(date +%s) + 5 ))
+while [ ! -f "$T23H2/reaped" ]; do
+  [ "\$(date +%s)" -ge "\$end" ] && break
+  sleep 0.02
+done
+exec "$REAL_CKSUM_H2" "\$@"
+EOF
+      chmod +x "$T23H2/bin/cksum"
+      set +e
+      PATH="$T23H2/bin:$PATH" "$BIN" station-apply \
+        --data "$T23H2/data" --app "$T23H2/data/app" \
+        --archive "$T23H2/stillfail-handed.1044/release.tar" --sha256 "$SHA2H2" \
+        --channel stable --run 1044 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23H2/data/run/update.log" --write-exit
+      rc2h2=$?
+      set -e
+      wait "$H2_REAPER_PID" 2>/dev/null || true
+      H2_REAPER_PID=""
+      [ "$rc2h2" = "75" ] || { echo "FAIL 4n-2h(2): expected rc=75, got $rc2h2" >&2; cat "$T23H2/data/run/update.log" >&2 || true; exit 1; }
+      grep -qF "(before swap)" "$T23H2/data/run/update.log"
+      [ "$(cat "$T23H2/data/run/update.exit")" = "75" ] || { echo "FAIL 4n-2h(2): expected update.exit=75" >&2; exit 1; }
+      [ "$(cat "$T23H2/data/run/update.exit.1044")" = "75" ] || { echo "FAIL 4n-2h(2): expected update.exit.1044=75" >&2; exit 1; }
+      [ -f "$T23H2/data/run/update.fallback.1044.json" ] || { echo "FAIL 4n-2h(2): fallback record was removed" >&2; exit 1; }
+      [ -f "$T23H2/stillfail-handed.1044/release.tar" ] || { echo "FAIL 4n-2h(2): handed archive was removed" >&2; exit 1; }
+      [ ! -e "$T23H2/healed" ] || { echo "FAIL 4n-2h(2): unexpected fallback self-heal" >&2; exit 1; }
+      [ "$(cat "$T23H2/data/app/VERSION")" = "0.1.100" ]
+      [ ! -e "$T23H2/data/app.old" ] || { echo "FAIL 4n-2h(2): app.old exists after pre-swap fallback" >&2; exit 1; }
+      sa_assert_clean "$T23H2/data"
+      echo "E2E 4n-2h PASS: pre-swap station.json re-read hands off to restarted PID and exits 75 before swap when launcher died"
+
+      # 4n-12: Real abi=3;rev=1 -> abi=4;rev=3 first upgrade relays to new updater and preserves <app>/node + <data>/node/v*;
+      # a second upgrade run directly by the new abi=4 updater keeps them and prunes stale v20.11.0.
+      T32="$sa_work/e2e-sa-abi3-to-abi4"
       OLD_ROOT="$T32/old-root"
       mkdir -p "$OLD_ROOT/pion/updater"
       ln -s "$ROOT/pion/base" "$OLD_ROOT/pion/base"
@@ -2192,22 +3472,22 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text()
 old = (
+    'pub let STATION_APPLY_ABI : Int = 4\n'
+    'pub let STATION_APPLY_REV : Int = 3\n'
+    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=3;"'
+)
+new = (
     'pub let STATION_APPLY_ABI : Int = 3\n'
     'pub let STATION_APPLY_REV : Int = 1\n'
     'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=3;rev=1;"'
 )
-new = (
-    'pub let STATION_APPLY_ABI : Int = 2\n'
-    'pub let STATION_APPLY_REV : Int = 1\n'
-    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=1;"'
-)
-assert src.count(old) == 1, "expected single ABI=3 declaration"
+assert src.count(old) == 1, "expected single ABI=4 declaration"
 p.write_text(src.replace(old, new, 1))
 PY
-      OLD_BIN="$T32/stillfail-updater-abi2"
+      OLD_BIN="$T32/stillfail-updater-abi3"
       UPDATER_HOST_CC=1 bash "$OLD_ROOT/pion/updater/scripts/build.sh" "" "$OLD_BIN" >/dev/null
       OLD_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$OLD_BIN" | sort -u)"
-      [ "$OLD_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL 4n-12: unexpected old ABI marker: $OLD_HITS" >&2; exit 1; }
+      [ "$OLD_HITS" = "stillfail-station-apply-abi=3;rev=1;" ] || { echo "FAIL 4n-12: unexpected old ABI marker: $OLD_HITS" >&2; exit 1; }
       mkdir -p "$T32/data/app/station" "$T32/data/run" "$T32/data/node/v24.22.1/bin" "$T32/data/node/v20.11.0/bin"
       make_fake_rescue "$T32/data"
       printf '0.1.100\n' > "$T32/data/app/VERSION"
@@ -2225,6 +3505,7 @@ PY
       chmod +x "$T32/src/stillfail/station/stillfail-station-pion" "$T32/src/stillfail/station/stillfail-updater"
       tar -cf "$T32/release1.tar" -C "$T32/src" stillfail
       SHA12A="$(sa_sha256 "$T32/release1.tar")"
+      make_host_update_meta "$T32/data" 1012
       start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9300 "ok"
       "$T32/data/run/stillfail-apply" station-apply \
         --data "$T32/data" --app "$T32/data/app" --archive "$T32/release1.tar" --sha256 "$SHA12A" \
@@ -2233,18 +3514,19 @@ PY
       sa_cleanup
       [ "$(cat "$T32/data/run/update.exit")" = "0" ]
       [ "$(cat "$T32/data/app/VERSION")" = "0.1.101" ]
-      grep -q 'relaying to staged updater' "$T32/data/run/update.log" || { echo "FAIL 4n-12: abi=2 did not relay to abi=3" >&2; exit 1; }
+      grep -q 'relaying to staged updater' "$T32/data/run/update.log" || { echo "FAIL 4n-12: abi=3 did not relay to abi=4" >&2; exit 1; }
       [ ! -e "$T32/data/app/NODE_VERSION" ] || { echo "FAIL 4n-12: NODE_VERSION leaked" >&2; exit 1; }
-      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=2->3 upgrade #1" >&2; exit 1; }
-      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=2->3 upgrade #1" >&2; exit 1; }
+      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=3->4 upgrade #1" >&2; exit 1; }
+      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=3->4 upgrade #1" >&2; exit 1; }
       [ ! -d "$T32/data/node/v20.11.0" ] || { echo "FAIL 4n-12: stale v20.11.0 not pruned on upgrade #1" >&2; exit 1; }
-      # Second upgrade run by the newly installed abi=3 updater (no app/NODE_VERSION, stale v20.11.0 re-added).
+      # Second upgrade run by the newly installed abi=4 updater (no app/NODE_VERSION, stale v20.11.0 re-added).
       printf '0.1.102\n' > "$T32/src/stillfail/VERSION"
       tar -cf "$T32/release2.tar" -C "$T32/src" stillfail
       mkdir -p "$T32/data/node/v20.11.0/bin"
       printf '#!/bin/sh\necho v20.11.0\n' > "$T32/data/node/v20.11.0/bin/node"
       chmod +x "$T32/data/node/v20.11.0/bin/node"
       SHA12B="$(sa_sha256 "$T32/release2.tar")"
+      make_host_update_meta "$T32/data" 1013
       start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9400 "ok"
       "$T32/data/app/station/stillfail-updater" station-apply \
         --data "$T32/data" --app "$T32/data/app" --archive "$T32/release2.tar" --sha256 "$SHA12B" \
@@ -2253,14 +3535,70 @@ PY
       sa_cleanup
       [ "$(cat "$T32/data/run/update.exit")" = "0" ]
       [ "$(cat "$T32/data/app/VERSION")" = "0.1.102" ]
-      ! grep -q 'relaying to staged updater' "$T32/data/run/update2.log" || { echo "FAIL 4n-12: abi=3->3 must not relay" >&2; exit 1; }
-      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=3 upgrade #2" >&2; exit 1; }
-      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=3 upgrade #2" >&2; exit 1; }
+      ! grep -q 'relaying to staged updater' "$T32/data/run/update2.log" || { echo "FAIL 4n-12: abi=4->4 must not relay" >&2; exit 1; }
+      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=4 upgrade #2" >&2; exit 1; }
+      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=4 upgrade #2" >&2; exit 1; }
       [ ! -d "$T32/data/node/v20.11.0" ] || { echo "FAIL 4n-12: stale v20.11.0 not pruned on upgrade #2" >&2; exit 1; }
       sa_assert_clean "$T32/data"
-      echo "E2E 4n-12 PASS: real abi=2->abi=3 relay preserves app/node and data/node/v* across both upgrades"
-    )
+      echo "E2E 4n-12 PASS: real abi=3->abi=4 relay preserves app/node and data/node/v* across both upgrades"
+}
+
+lane_ls_recover_and_sa_2e() {
+  lane_ls_recover
+  lane_sa_2e
+}
+
+start_lane() {
+  local name="$1" fn="$2"
+  local log="$work/lane_${name}.log"
+  (
+    set -Eeuo pipefail
+    LANE_CUR_NAME="$name"
+    trap 'rc=$?; case $- in *e*) echo "FAIL lane ${LANE_CUR_NAME} exited at line $LINENO (rc=$rc): $BASH_COMMAND" >&2 ;; esac' ERR
+    "$fn"
+  ) >"$log" 2>&1 &
+  LANE_PIDS+=("$!")
+  LANE_NAMES+=("$name")
+  LANE_LOGS+=("$log")
+}
+
+start_lane nongui lane_nongui
+if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then
+  start_lane mac_gui lane_mac_gui
+fi
+if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
+  start_lane linux_install lane_linux_install
+fi
+case "$(uname -s)" in
+  Darwin)
+    # Stagger 4n-2e's build.sh behind 4i'' so macos-26 runs 4 lanes max without a t=0 compile spike.
+    start_lane ls_recover_and_sa_2e lane_ls_recover_and_sa_2e
+    start_lane sa_main lane_sa_main
+    ;;
+  Linux)
+    start_lane sa_2e lane_sa_2e
+    start_lane sa_main lane_sa_main
     ;;
 esac
+
+failed_lanes=()
+for i in "${!LANE_PIDS[@]}"; do
+  rc=0
+  wait "${LANE_PIDS[$i]}" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    failed_lanes+=("${LANE_NAMES[$i]}(rc=$rc)")
+  fi
+done
+LANE_PIDS=()
+
+for i in "${!LANE_NAMES[@]}"; do
+  echo "--- [lane: ${LANE_NAMES[$i]}] ---"
+  cat "${LANE_LOGS[$i]}"
+done
+
+if [ "${#failed_lanes[@]}" -gt 0 ]; then
+  echo "FAIL: E2E lane(s) failed: ${failed_lanes[*]}" >&2
+  exit 1
+fi
 
 echo "ALL pion/updater TESTS PASSED"

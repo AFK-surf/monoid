@@ -88,8 +88,9 @@ fn thread_command_id(id : String) -> Bool {
 // refuses with it.
 fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Bool {
   let k = base_codec::json_str(key)
-  let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
-    let clear_held = delivery_clear_held_sql(t, "deliveries")?
+  let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake], sql_db::SqlError] {
+    // (given to no turn: `turn` is '')
+    let clear_held = delivery_clear_held_sql(t, "deliveries")? + (if t.has_column("deliveries", "turn")? { ", turn=''" } else { "" })
     let c = t.run_thread_entry(
       "UPDATE deliveries SET delivered_at=?1" + clear_held + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",
       [sql_db::int64_to_json(at), k, sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
@@ -97,7 +98,7 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
     )?
     if c != 1 { return Ok(None) }
     if let Some(write) = with_it { write(t)? }
-    Ok(Some(station_store::count_pending_in_tx(t, key)?))
+    Ok(Some(left_to_take(t, key)?))
   })
   match taken {
     Ok(Some(left)) => {
@@ -145,9 +146,14 @@ fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64
   Ok(StoppedInStore::{ waited, dropped, kept, told: owner.failover.turn_ends.stops_told.get(key) == Some(asked) })
 }
 
-// `cmd`, message `(thread, n)`, asked of session `key`, done now.
-fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
-  if !thread_command_ready(owner, key, cmd) { return }
+// The command that goes first in session `key` now, done. That one was asked for says no more than that: it, and what came
+// before it, may have been changed on their platform since, and one done ahead of what goes before it would clear, or let go
+// of, what the agent has yet to be told. So the chat is looked at again, as for its messages: what can be given is given, and
+// only what that look asks for is done. One cut short is made again (look_again.pion).
+fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String) -> Unit {
+  owner.rooms.drop_thread_commands(key)
+  if let Err(err) = deliver_pending(w, s, e, db, owner, only_keys=Some([key])) { io_eprintln(w, err) }
+  let (cmd, thread, n) = match owner.rooms.take_pending_thread_command(of=key) { Some((_, cmd, thread, n)) => (cmd, thread, n); None => return }
   let at = clock_now_ms(w)
   let mut ended : Option[StoppedInStore] = None
   let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_in_store(t, owner, key, thread, n, at)?); Ok(()) }

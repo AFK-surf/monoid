@@ -33,6 +33,37 @@ import "view"
 pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
   let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
+  // The request belongs to this visit. Keep it while the loading view changes to the station page.
+  let pending = signals::ref_new(false)
+  v.reacts(fn() { station_env_open.get(address) is Some(.FromProxy) }, fn(requested) {
+    if requested {
+      // An outgoing page can still observe a request for the next visit. Only claim one shown here.
+      v.after_layout(fn() { pending.v = station_env_open.get(address) is Some(.FromProxy) }) |> ignore
+    } else {
+      pending.v = false
+    }
+  })
+  let cancel_proxy = fn() {
+    if pending.v && station_env_open.get(address) is Some(.FromProxy) {
+      station_env_open.remove(address, loc="src/sfpages/station_node.pion@stillfail")
+    }
+  }
+  v.when_active(while_covered=true, fn() {
+    let stop = v.reacts_while(fn() {
+      ui::reactive_window_id() == sfbase::current_shell() && station_proxy_target.get() is Some((to, stay)) && to == address && stay == sfbase::app.nav.top_stay()
+    }, fn(wanted) {
+      if wanted {
+        station_proxy_target.set(Option::None)
+        settings::station_parts.put(address, "settings")
+        station_env_open.put(address, .FromProxy)
+      }
+    })
+    fn() { stop(); cancel_proxy() }
+  }) |> ignore
+  v.reacts(fn() { settings::station_parts.get(address) }, fn(part) {
+    if part != Some("settings") { cancel_proxy() }
+  }, at_start=false)
+
   let s_read = fn() { settings::station_read(core, here(), address) }
   let s_now = signals::computed(fn(_) {
     sfbase::station_view_of(s_read().value)
@@ -426,6 +457,23 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
         sf::waiting_node(b, fn(w) { block(w, key) }, note=fn() { sf::WaitNote::{ reading: true, text: if key == "parts" { wait } else { "" }, failing: [] } }, loc="src/sfpages/station_node.pion@stillfail")
         Option::None => block(b, key)
       }
+    }, on_list=fn(list, bring) {
+      // Consume the request only on the real settings page. A later manual scroll must stay where the user left it.
+      if bones is Option::None {
+        let requested = fn() {
+          station_env_open.get(address) is Some(.FromProxy) && part() == "settings" && blocks().contains("system")
+        }
+        list.reacts(requested, fn(pending) {
+          if pending {
+            list.after_layout(fn() {
+              if requested() {
+                station_env_open.put(address, .InPlace)
+                bring("system")
+              }
+            }) |> ignore
+          }
+        })
+      }
     }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) { station_head_node(h, core, here, s, host, manager, bones is Some(_), stint, tips) }, actions=fn(a) {
       if bones is Option::None {
         station_actions_node(a, core, here, s, fn() { local_stopped_in(address, host.get()) }, manager, tips)
@@ -646,7 +694,7 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
     "devices" => if (core.devices_on)() { [settings::devices_ask(here)] } else { [] }
     "processes" => [resources_ask(here, address)]
     "system" =>
-    if online && manager && station_env_open.get(address).unwrap_or(false) {
+    if online && manager && station_env_open.contains(address) {
       [station_env_form_ask(address, station_env_form(core, address))]
     } else {
       []
@@ -1677,7 +1725,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
   let env_opt = fn() { env_opt_now.get() }
   let env_list = fn() { match env_opt() { Some(xs) => xs.to_array(); Option::None => [] } }
   let has_env = fn() { env_opt() is Some(_) && ((online() && manager) || env_list().length() > 0) }
-  let env_open = signals::signal(station_env_open.get(address).unwrap_or(false))
+  let env_open = fn() { station_env_open.contains(address) }
   let search_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.search; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let search = fn() { search_now.get() }
   let diagnostics_now = signals::computed(fn(_) { match ov_of() { Some(ov) => ov.diagnostics; Option::None => Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1697,11 +1745,13 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
       g.show(has_env, fn(ev) {
         sf::group_rows_node(ev, fn(gr) {
           sf::link_row_node(gr, fn() { sf::t("web-pages.stations.agentEnv") }, fn() {
-            let now = !env_open.untracked()
-            station_env_open.put(address, now)
-            env_open.set(now)
-          }, note=fn() { station_env_summary(env_opt().unwrap_or(ImmArray::new())) }, folds=fn() { env_open.get() }, loc="src/sfpages/station_node.pion@stillfail")
-          sf::fold_part_node(gr, fn() { env_open.get() }, fn(ed) {
+            if signals::untracked(env_open) {
+              station_env_open.remove(address, loc="src/sfpages/station_node.pion@stillfail")
+            } else {
+              station_env_open.put(address, .InPlace)
+            }
+          }, note=fn() { station_env_summary(env_opt().unwrap_or(ImmArray::new())) }, folds=env_open, loc="src/sfpages/station_node.pion@stillfail")
+          sf::fold_part_node(gr, env_open, fn(ed) {
             ed.pick(fn() { manager && online() }, fn(p, editable) {
               if editable {
                 p.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore

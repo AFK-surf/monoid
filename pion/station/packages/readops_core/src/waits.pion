@@ -1,0 +1,49 @@
+// Which messages a session has yet to take, said beside how many (`SESSION_PENDING_SQL`). That number counts other
+// agents' letters and what waits in the session's other chats too: a device that went by it alone showed a message as
+// waiting for its agent, long after the agent had taken it, while a letter waited.
+
+import "base_codec"
+import "sql_db"
+
+/// How many waiting messages are said of a session at most, in all its chats.
+pub let WAITS_MOST : Int = 64
+
+let WAITS_OF_SQL : String = "SELECT j.value AS session, (SELECT json_group_array(json_array(d.thread, d.n)) FROM\n" +
+"    (SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session = j.value AND delivered_at IS NULL\n" +
+"     LIMIT ?2) d) AS waits FROM json_each(?1) j"
+
+/// What each of `keys` has yet to take of its chats' messages, by thread: `{"<thread>": [n, …]}`, both in order. `{}`:
+/// none, so what `pending` counts are letters. Of one with more than `WAITS_MOST` nothing is said, for a part of them
+/// would say of the rest that they were taken: a device goes by how many, as of a station from before.
+pub fn waits_of(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, base_codec::Json], sql_db::SqlError] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if keys.length() == 0 { return Ok(out) }
+  for r in db.all(WAITS_OF_SQL, [key_set_json(keys), base_codec::json_int(WAITS_MOST + 1)])? {
+    match base_codec::json_parse(js_text(field(r, "waits"))) {
+      Ok(Arr(rows)) if rows.length() <= WAITS_MOST => out.set(js_text(field(r, "session")), by_thread(rows))
+      _ => ()
+    }
+  }
+  Ok(out)
+}
+
+// Rows `[thread, n]` as `waits_of` says them.
+fn by_thread(rows : Array[base_codec::Json]) -> base_codec::Json {
+  let of : Map[Int64, Array[Int64]] = Map::new()
+  for x in rows {
+    if x is Arr(p) && p.length() == 2 && p[0] is Num(thread, _) && p[1] is Num(n, _) {
+      match of.get(thread.to_int64()) { Some(ns) => ns.push(n.to_int64()); None => of.set(thread.to_int64(), [n.to_int64()]) }
+    }
+  }
+  let threads = of.keys()
+  threads.sort()
+  let out : Array[(String, base_codec::Json)] = []
+  for thread in threads {
+    let ns = of[thread]
+    ns.sort()
+    let said : Array[base_codec::Json] = []
+    for n in ns { said.push(sql_db::int64_to_json(n)) }
+    out.push((thread.to_string(), base_codec::json_arr(said)))
+  }
+  base_codec::json_obj(out)
+}

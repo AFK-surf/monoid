@@ -532,6 +532,34 @@ fn store_statements(world : World, root : String) -> Result[(Array[StoreStatemen
   Ok((whole, parts[0]))
 }
 
+/// Runs all four store-plan checks and joins every failure so an early chat-plan mismatch never hides unprepared
+/// statements or non-chat plan regressions.
+fn check_store_plan_results(
+  chat_scans : Array[String],
+  chat_gaps : Array[(String, String)],
+  unprepared : Array[(String, String)],
+  gaps : Array[(String, String)],
+  partial_sort : String,
+) -> Result[Unit, String] {
+  let errs : Array[String] = []
+  for r in [
+    ensure_same_list(chat_scans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)"),
+    ensure_same_map(chat_gaps, known_chat_plan_gaps(partial_sort), "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)"),
+    ensure_same_map(unprepared, [], "statements that do not prepare (KNOWN_UNPREPARED only falls)"),
+    ensure_same_map(gaps, known_plan_gaps(), "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)"),
+  ] {
+    match r {
+      Ok(_) => ()
+      Err(e) => errs.push(e)
+    }
+  }
+  if errs.length() == 0 {
+    Ok(())
+  } else {
+    Err(errs.join("\n"))
+  }
+}
+
 fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   measured_once(g)?
   let (whole, parts) = store_statements(world, g.root)?
@@ -683,10 +711,7 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
     Some(k) => return fail("two statements share the key " + k)
     None => ()
   }
-  ensure_same_list(chat_scans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)")?
-  ensure_same_map(chat_gaps, known_chat_plan_gaps(partial_sort), "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)")?
-  ensure_same_map(unprepared, [], "statements that do not prepare (KNOWN_UNPREPARED only falls)")?
-  ensure_same_map(gaps, known_plan_gaps(), "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)")
+  check_store_plan_results(chat_scans, chat_gaps, unprepared, gaps, partial_sort)
 }
 
 /// A history read of `t_first_found`: its label in `historySql`, what it asks and the parameters its plan is asked with.

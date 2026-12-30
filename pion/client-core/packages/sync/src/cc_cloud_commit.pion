@@ -837,21 +837,17 @@ pub fn ClientCore::commit_cloud_workspace(
   }))
   let burst = sql::Burst::new(self.db)
   let gone_stations : Array[String] = []
-  let clean : Array[Map[String, Bool]] = []
+  let clean : Array[(Map[String, Bool], Option[store::DbGuard])] = []
   // (what was found clean is let go of until this commits: one rolled back is found again)
   let was_clean = self.ws_inventory_clean.get(ws.id)
   self.ws_inventory_clean.remove(ws.id)
   // (nothing to write and no station gone of a roster still found clean: no transaction; `cloud_stations_gone` reads no
   // table where `was_clean` still holds)
   let bindings_to_write = self.membership.station_bindings_to_write(self.db)
-  let ws_role_will_change = if is_valid_workspace_role(new_role) {
-    match self.membership.role_of(ws.id) {
-      Some(prev_role) => prev_role != new_role
-      None => false
-    }
-  } else {
-    false
-  }
+  let ws_role_will_change = is_valid_workspace_role(new_role) && (match self.membership.role_of(ws.id) {
+    Some(prev_role) => prev_role != new_role
+    None => false
+  })
   let enter_safe_cloud = prev_ws_row_exists && !has_local_lock && !prev_cloud_locked && next_cloud_locked
   let exit_safe_cloud = prev_ws_row_exists && !has_local_lock && prev_cloud_locked && !next_cloud_locked
   let epoch_bump_needed = ws_role_will_change || enter_safe_cloud || exit_safe_cloud
@@ -873,35 +869,23 @@ pub fn ClientCore::commit_cloud_workspace(
         sql::SqlResult::Ok(tables) => tables
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
-      match forget_stations_in_burst(b, gone_stations, station_tables) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+      if forget_stations_in_burst(b, gone_stations, station_tables) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
       }
     }
-    if ws_write_needed {
-      match store::upsert_workspace_in_burst(b, ws.id, raw_json, confirmed=Some(eff_now)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+    if ws_write_needed && store::upsert_workspace_in_burst(b, ws.id, raw_json, confirmed=Some(eff_now)) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    if let Some(me_str) = merged_me_json_opt {
+      if store::put_account_doc_in_burst(b, "me", me_str, confirmed=Some(eff_now)) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
       }
     }
-    match merged_me_json_opt {
-      Some(me_str) => match store::put_account_doc_in_burst(b, "me", me_str, confirmed=Some(eff_now)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      None => ()
+    if pref_goes && store::delete_workspace_pref_in_burst(b, ws.id, "station_memberships") is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
     }
-    if pref_goes {
-      match store::delete_workspace_pref_in_burst(b, ws.id, "station_memberships") {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
-    if tx_auth_epoch > 0L {
-      match store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+    if tx_auth_epoch > 0L && store::put_account_doc_in_burst(b, "auth_epoch", tx_auth_epoch.to_string()) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
     }
     match bindings_to_write {
       Some(encoded) => store::put_meta_in_burst(b, META_STATION_BINDINGS_KEY, encoded)
@@ -917,7 +901,10 @@ pub fn ClientCore::commit_cloud_workspace(
     sql::SqlResult::Ok(_) => {
       self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
       if clean.length() == 1 {
-        self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
+        match inventory_clean_capture(self.db, clean[0].0, reuse_server=clean[0].1) {
+          Some(ic) => self.ws_inventory_clean.set(ws.id, ic)
+          None => self.ws_inventory_clean.remove(ws.id)
+        }
       }
     }
   }

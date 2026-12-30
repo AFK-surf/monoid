@@ -103,6 +103,8 @@ AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
 L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
 FEEDBACK = DEPLOY / "feedback-token"
+STRIPE_CONFIG = DEPLOY / "stripe-config.json"
+AFK_CAN_DELETE_TOKEN = DEPLOY / "afk-can-delete-token"
 # One cloud answering as the other product too (src/guests.ts), once the secret both know is there (forward-secret):
 # the guests its CLOUDS entry lists, with their Google client (guest-google-oauth.json, as google-oauth.json is); for a
 # cloud that moved into another, where it forwards (forward-to: an origin).
@@ -357,7 +359,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -598,6 +600,53 @@ def feedback() -> dict:
     return {"FEEDBACK_TOKEN": FEEDBACK.read_text().strip()} if FEEDBACK.exists() else {}
 
 
+def stripe() -> dict:
+    if not STRIPE_CONFIG.exists():
+        print(f"note: {STRIPE_CONFIG} is missing; billing is disabled")
+        return {}
+    raw = STRIPE_CONFIG.read_text().strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        sys.exit(f"{STRIPE_CONFIG}: expected a JSON object")
+    if not isinstance(data, dict) or data.get("default_env") not in ("live", "test", "off") or not isinstance(data.get("envs"), dict):
+        sys.exit(f"{STRIPE_CONFIG}: expected {{default_env, envs}} with default_env in live|test|off")
+    if data["default_env"] != "off" and data["default_env"] not in data["envs"]:
+        sys.exit(f"{STRIPE_CONFIG}: expected default_env present in envs")
+    price_keys = ("pro_monthly", "pro_yearly", "team_monthly", "team_yearly")
+    for env_name, entry in data["envs"].items():
+        if env_name not in ("live", "test") or not isinstance(entry, dict):
+            sys.exit(f"{STRIPE_CONFIG}: envs keys must be live|test objects")
+        secret_key = entry.get("secret_key")
+        valid_prefixes = ("sk_live_", "rk_live_") if env_name == "live" else ("sk_test_", "rk_test_")
+        if not isinstance(secret_key, str) or not secret_key.strip().startswith(valid_prefixes):
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.secret_key must start with {' or '.join(valid_prefixes)}")
+        webhook_secret = entry.get("webhook_secret")
+        if not isinstance(webhook_secret, str) or not webhook_secret.strip():
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.webhook_secret must be a non-empty string")
+        api_url = entry.get("api_url")
+        if api_url is not None and api_url != "":
+            if not isinstance(api_url, str):
+                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
+            parsed_url = urllib.parse.urlparse(api_url.strip())
+            if parsed_url.scheme != "https" or not parsed_url.netloc or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
+                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
+        prices = entry.get("prices")
+        if not isinstance(prices, dict):
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must be an object")
+        vals = [prices.get(k) for k in price_keys]
+        if any(not isinstance(v, str) or not v.strip().startswith("price_") for v in vals) or len({v.strip() for v in vals}) != 4:
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must define 4 distinct price_* IDs ({', '.join(price_keys)})")
+    return {"STRIPE_CONFIG": json.dumps(data)}
+
+
+def afk_can_delete() -> dict:
+    if not AFK_CAN_DELETE_TOKEN.exists():
+        return {}
+    token = AFK_CAN_DELETE_TOKEN.read_text().strip()
+    return {"AFK_CAN_DELETE_TOKEN": token} if token else {}
+
+
 def guests() -> dict:
     value = {}
     listed = CLOUDS.get(CLOUD, {}).get("guests", [])
@@ -803,6 +852,8 @@ def main() -> None:
         print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
+        print("stripe", "present" if STRIPE_CONFIG.exists() else f"missing: billing disabled without {STRIPE_CONFIG}")
+        print("afk-can-delete", "present" if AFK_CAN_DELETE_TOKEN.exists() else f"missing: AFK delete pre-check disabled without {AFK_CAN_DELETE_TOKEN}")
         print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
         return
 
@@ -858,8 +909,10 @@ def main() -> None:
     ci_native_signer = None
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
+    if "api" in parts and (not args.dry_run or STRIPE_CONFIG.exists()):
+        stripe()
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},

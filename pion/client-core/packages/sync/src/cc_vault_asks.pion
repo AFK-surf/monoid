@@ -455,12 +455,12 @@ fn vault_asks_shown(found : Array[VaultAskFound]) -> Array[base_codec::Json] {
 }
 
 /// Fail-open per-workspace memoized batch state for `vault_ask_answer` / `with_vault_cards`.
-/// Validated on every access against DB generations (`vault_pref_gen`, `workspace`), `vault.cache_gen`,
+/// Validated on every access against DB handle and `workspace` `DbGuard`, `vault_pref_gen`, `vault.cache_gen`,
 /// personal lock entries, device/box keys, and safe-mode lock slot references.
 struct VaultAskMemo {
-  db_id : Int
+  db : sql::Sql
   pref_gen : Int64
-  ws_gen : Int64
+  ws_guard : store::DbGuard
   cache_gen : Int
   ws : String
   lang : String
@@ -520,10 +520,11 @@ fn vault_ask_opt_opt_str_eq(a : Option[Option[String]], b : Option[Option[String
 }
 
 fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMemo {
-  let db_id = self.db.id
-  let ro = self.db.is_read_only()
-  let pref_gen = store::vault_pref_gen(self.db)
-  let ws_gen = self.db.table_generation("workspace")
+  let db = self.db
+  let ro = db.is_read_only()
+  let pref_gen = store::vault_pref_gen(db)
+  let ws_guard = store::DbGuard::new(["workspace"], require_trusted=false)
+  let ws_settled = ws_guard.settle(db) is store::DbSettle::Reset
   let cache_gen = self.vault.cache_gen
   let lang = self.lang
   let sub = self.membership.effective_sub()
@@ -534,14 +535,14 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
     Ok((st, eff)) => (true, st, eff)
     Err(_) => (false, None, None)
   }
-  let safe = if reopened {
-    true
+  let (safe, ws_locked_cacheable) = if reopened {
+    (true, true)
   } else if !slot_ok {
-    true
+    (true, true)
   } else {
     match (slot_state, slot_eff) {
-      (None, None) => self.vault_ws_locked(ws)
-      _ => lock_safe_in(slot_state, slot_eff)
+      (None, None) => self.vault_ws_locked_checked(ws)
+      _ => (lock_safe_in(slot_state, slot_eff), true)
     }
   }
   let personal_loaded = self.lock_writes.personal.loaded
@@ -573,9 +574,10 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
   if !ro {
     match self.vault.ask_memo.get(ws) {
       Some(m) => {
-        if m.db_id == db_id &&
+        if physical_equal(m.db, db) &&
+        physical_equal(db, self.db) &&
+        m.ws_guard.is_current(db) &&
         m.pref_gen == pref_gen &&
-        m.ws_gen == ws_gen &&
         m.cache_gen == cache_gen &&
         m.ws == ws &&
         m.lang == lang &&
@@ -612,20 +614,22 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
       Err(_) => None
     }
   }
-  let lock : Result[vault::LockView, protocol::CoreError] = if !able || h.is_none() {
-    Err(vault_err("vault_unavailable", ""))
+  let (lock, lock_cacheable) : (Result[vault::LockView, protocol::CoreError], Bool) = if !able || h.is_none() {
+    (Err(vault_err("vault_unavailable", "")), false)
   } else {
-    self.vault_lock_of(ws, shown=true)
+    self.vault_lock_of_checked(ws, shown=true)
   }
   let me = match lock {
     Ok(l) => self.vault_me_shown(ws, l)
     Err(_) => None
   }
   let untrusted = lock is Err(_) || (me.is_none() && known == "known")
+  let ok_to_cache = !ro && ws_settled && ws_locked_cacheable && lock_cacheable && physical_equal(db, self.db) && ws_guard.is_current(self.db) && able && h.is_some()
+  let final_guard = if ok_to_cache { ws_guard } else { store::DbGuard::new(["workspace"], require_trusted=false) }
   let memo = VaultAskMemo::{
-    db_id,
+    db,
     pref_gen,
-    ws_gen,
+    ws_guard: final_guard,
     cache_gen,
     ws,
     lang,
@@ -659,11 +663,13 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
     items_cache: Map::new(),
     answers: Map::new(),
   }
-  if !ro && able && h.is_some() {
+  if ok_to_cache {
     if self.vault.ask_memo.length() >= 16 && !self.vault.ask_memo.contains(ws) {
       self.vault.ask_memo.clear()
     }
     self.vault.ask_memo.set(ws, memo)
+  } else {
+    self.vault.ask_memo.remove(ws)
   }
   memo
 }

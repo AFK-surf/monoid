@@ -1,0 +1,500 @@
+// Regression tests for profiles sig/stamp dedup, skipping software overview SQL
+// when `need_update=false`, guarding `DbGuard` snapshots against concurrent
+// source writes, and keeping `entry.sig` aligned with the actual built `stations`.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn pssd_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("profiles sig stamp dedup: " + what)
+  }
+}
+
+fn pssd_software_sql_count(ran : Array[String], from : Int) -> (Int, String) {
+  let mut c = 0
+  let mut first = ""
+  for i in from..<ran.length() {
+    let q = ran[i]
+    let part_sw = q.contains("FROM station_part WHERE address = ?1") && q.contains("software")
+    let fallback_sw = q.contains("json_object('version', u.value -> '$.version'") && q.contains("WHERE s.address = ?1 AND s.kind = 'overview'")
+    if part_sw || fallback_sw {
+      if c == 0 { first = q }
+      c += 1
+    }
+  }
+  (c, first)
+}
+
+fn pssd_parts_sql_count(ran : Array[String], from : Int) -> Int {
+  let mut c = 0
+  for i in from..<ran.length() {
+    if ran[i].contains("FROM station AS s LEFT JOIN profile_row") {
+      c += 1
+    }
+  }
+  c
+}
+
+fn pssd_clear_ws_caches(core : ClientCore) -> Unit {
+  core.db.row_caches.remove("workspace_all")
+  core.db.row_caches.remove("workspace_one")
+  core.db.row_caches.remove("workspace_one_absent")
+  core.db.list_caches.remove("workspace_list")
+  core.station_searches.workspace_docs.clear()
+}
+
+fn pssd_close(core : ClientCore, s : sqlite_shell::SqliteShell) -> Unit {
+  core.stop()
+  core.db.close()
+  s.dispose()
+}
+
+fn pssd_enable_safe_mode(core : ClientCore) -> Unit {
+  let keys = lw_keys()
+  let state = r2_moved_state(lw_genesis(keys, CH_WS))
+  core.lock_read_pending = false
+  core.lock_effective = Some(views::EffectiveLockState::{ ..state, ws: CH_WS })
+  core.device_id = lw_pub_hex(keys.a1_base)
+  core.device_sign_key = Some(ed25519_key_id(keys.a1_sign))
+}
+
+fn pssd_topic(ws : String) -> protocol::Topic {
+  protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(ws))] }
+}
+
+fn pssd_external_sql(s : sqlite_shell::SqliteShell, db : sql::Sql, q : String) -> Unit {
+  let args = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str(q))])
+  pssd_must(s.sh.ask("sql.exec", args) is shell::AskResult::Ok(_), "external sql failed: " + q)
+}
+
+test "profiles sig stamp dedup: safe mode tooOld skips software SQL while default returns canUpdate" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "profiles-sig-safe")
+  let h = match store::open_account_db(s.sh, "profiles-sig-safe") {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let core = ch_core_db(rt, ChStation::new(), h.db)
+  let infos = psr_workspace(core, [
+    "{\"id\":\"" + LW_ST + "\",\"name\":\"Protected\"}",
+    "{\"id\":\"st2\",\"name\":\"Old\",\"mode\":\"tasks\",\"version\":\"0.1.1100\"}",
+  ])
+  let old_addr = CH_WS + "/st2"
+  let ov = "{\"online\":true,\"updates\":[{\"id\":\"station\",\"updatable\":true,\"overridden\":false}],\"profiles\":[]}"
+  match core.db.run(
+    sql_station_overview_upsert(),
+    params=[base_codec::json_str(old_addr), base_codec::json_str(ov)],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.station_links.set(old_addr, link_seen("online", None, None, 0, None, None))
+  pssd_enable_safe_mode(core)
+  let listed = core.choose_ws_stations(CH_WS)
+  let row = ws_station_row(ws_station_rows_by_id(listed, infos.length()), listed, "st2")
+
+  // Run need_update=false on a cold cache first so default need_update=true cannot warm station_part_hot_val.
+  let from_skip = s.ran.length()
+  let block_skip = core.choose_safe_mode_block(old_addr, Some(row), need_update=false)
+  let sig = core.profile_rows_sig(CH_WS, infos, true)
+  let stations_parts = core.profiles_stations(CH_WS, infos, parts=Some(Map::new()))
+  let (sql_skip, first_skip) = pssd_software_sql_count(s.ran, from_skip)
+  pssd_must(sql_skip == 0, "cold need_update=false must issue 0 software SQL, got " + sql_skip.to_string() + ": " + first_skip)
+  let from_full = s.ran.length()
+  let stations = core.profiles_stations(CH_WS, infos)
+  let (sw_full, first_full) = pssd_software_sql_count(s.ran, from_full)
+  pssd_must(sw_full == 0, "cold profiles_stations must issue 0 software SQL, got " + sw_full.to_string() + ": " + first_full)
+  pssd_must(cj_string(block_skip, "reason") == Some("tooOld") && present::cj_get(block_skip, "canUpdate").is_none(), "need_update=false omits canUpdate key")
+  pssd_must(stations_parts.length() == 2 && stations_parts[1].unprotected && stations_parts[1].too_old && !stations_parts[1].can_protect, "profiles_stations(parts) preserves safe-mode flags")
+  pssd_must(stations.length() == 2 && stations[1].unprotected && stations[1].too_old && !stations[1].can_protect, "profiles_stations preserves safe-mode flags")
+  pssd_must(sig == core.profile_rows_sig_from_stations(infos, stations, true), "profile_rows_sig matches profile_rows_sig_from_stations")
+
+  // Now verify default need_update=true queries software overview for old_addr and returns canUpdate=true.
+  let from_default = s.ran.length()
+  let block_default = core.choose_safe_mode_block(old_addr, Some(row))
+  pssd_must(cj_string(block_default, "reason") == Some("tooOld"), "default block is tooOld")
+  pssd_must(present::cj_true(block_default, "canUpdate"), "default need_update=true returns canUpdate")
+  pssd_must(pssd_software_sql_count(s.ran, from_default).0 > 0, "default need_update=true reads software overview")
+  pssd_close(core, s)
+}
+
+test "profiles sig stamp dedup: warm hit, pr_same_parts db_gen update, yield resume, and edits clear yield" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, false)
+  let infos = match core.page_stations(0L, OPS_WS) {
+    Ok(xs) => xs
+    Err(_) => panic("profiles sig stamp dedup: no stations")
+  }
+  let addrs : Array[String] = []
+  for info in infos { addrs.push(info.address) }
+  let topic = pssd_topic(OPS_WS)
+
+  // 1. Cold make populates memo with matching snapshot and sig.
+  let kept0 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("cold profile_rows_cached: " + e)
+  }
+  let expected_sig = core.profile_rows_sig(OPS_WS, infos, true)
+  let (cold_ov, cold_g, cold_ok) = core.profile_rows_snap()
+  pssd_must(kept0.sig == expected_sig, "cold sig matches profile_rows_sig")
+  pssd_must(!kept0.stale && cold_ok && kept0.overview_gen == cold_ov && kept0.guard_.is_current(core.db) && kept0.guard_.gens[1] == cold_g.gens[1], "cold snap matches current")
+
+  // 2. Warm hit returns same ref and evaluate_profiles_topic succeeds with yield callback active.
+  let kept1 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("warm profile_rows_cached: " + e)
+  }
+  pssd_must(physical_equal(kept1, kept0), "warm hit reuses kept ref")
+  core.set_profiles_yield(Some(fn() { false }))
+  match core.evaluate_profiles_topic(7L, topic) {
+    Some(protocol::CoreEvent::Value(7L, _, None)) => ()
+    _ => panic("warm evaluate_profiles_topic did not return Value")
+  }
+  // With workspace caching disabled on a writable handle, a single warm + yield call reads sql_workspace_one once.
+  let had_fit = core.db.verified_tables.contains("station_fit")
+  core.db.verified_tables.remove("station_fit")
+  pssd_clear_ws_caches(core)
+  let ws_sql = store::sql_workspace_one()
+  let ws_reads = [0]
+  let _ = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q == ws_sql { ws_reads[0] += 1 }
+  }, fn() -> ProfileRowsKept {
+    match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+      Ok(k) => k
+      Err(e) => panic("warm yield profile_rows_cached: " + e)
+    }
+  })
+  if had_fit { core.db.verified_tables.set("station_fit", true) }
+  pssd_must(ws_reads[0] == 1, "warm + yield reads sql_workspace_one once, got " + ws_reads[0].to_string())
+  core.set_profiles_yield(None)
+
+  // 3. Delete the same profile_row twice so two consecutive reads see the identical missing row,
+  // forcing the second call into pr_same_parts while profile_station_parts_of backfills profile_row.
+  match core.db.run("DELETE FROM profile_row WHERE address = ?1", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let kept_del1 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("first delete profile_rows_cached: " + e)
+  }
+  match core.db.run("DELETE FROM profile_row WHERE address = ?1", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (_, g_after_del2, _) = core.profile_rows_snap()
+  let kept_del2 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("second delete pr_same_parts profile_rows_cached: " + e)
+  }
+  let (ov_after_call, g_after_call, ok_after_call) = core.profile_rows_snap()
+  pssd_must(physical_equal(kept_del2, kept_del1), "pr_same_parts reuses kept ref across backfill")
+  pssd_must(g_after_call.gens[1] > g_after_del2.gens[1], "profile_row backfill bumped gens[1] during pr_same_parts")
+  pssd_must(!kept_del2.stale && ok_after_call && kept_del2.overview_gen == ov_after_call && kept_del2.guard_.gens[1] == g_after_call.gens[1], "kept snap updated to post-backfill generation")
+
+  // Independently compute rev, auth, sig, and hand-joined expected stamp for parity check.
+  let rev_ind = core.overview_readings.workspace_profiles_rev_of(core.db.id, OPS_WS, addrs)
+  let auth_ind = core.auth.workspace_auth_gen(OPS_WS)
+  let sig_ind = core.profile_rows_sig(OPS_WS, infos, true)
+  let stamp_from_kept = core.profile_rows_stamp_of(kept_del2.db.id, kept_del2.overview_gen, kept_del2.guard_, !kept_del2.stale, kept_del2.profiles_rev, kept_del2.auth, kept_del2.sig)
+  let (cur_ov, cur_g, cur_ok) = core.profile_rows_snap()
+  let g_losses = if cur_ok { cur_g.losses.to_string() } else { "-1" }
+  let g0 = if cur_ok { cur_g.gens[0].to_string() } else { "-1" }
+  let g1 = if cur_ok { cur_g.gens[1].to_string() } else { "-1" }
+  let g2 = if cur_ok { cur_g.gens[2].to_string() } else { "-1" }
+  let expected_stamp = [
+    "parts", core.db.id.to_string(), cur_ov.to_string(), g_losses, g0, g1, g2,
+    rev_ind.0.to_string(), rev_ind.1.to_string(), auth_ind.to_string(),
+    core.lang, core.cloud_origin, sig_ind,
+  ].join("\u{1}")
+  let stamp_recomputed = core.profile_rows_stamp_of(core.db.id, cur_ov, cur_g, cur_ok, rev_ind, auth_ind, sig_ind)
+  pssd_must(stamp_from_kept == expected_stamp, "kept stamp matches hand-joined expected stamp")
+  pssd_must(stamp_from_kept == stamp_recomputed, "kept stamp matches independently recomputed stamp")
+
+  // Subsequent call must hit warm cache with 0 parts SQL.
+  let from_warm = s.ran.length()
+  let kept_warm = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("warm after pr_same_parts: " + e)
+  }
+  pssd_must(physical_equal(kept_warm, kept_del2), "call after pr_same_parts hits warm cache")
+  pssd_must(pssd_parts_sql_count(s.ran, from_warm) == 0, "warm hit after pr_same_parts issues 0 parts SQL")
+
+  // 4. Mid-run yield and resume via evaluate_profiles_topic matches whole result.
+  let want = prz_whole(core, 8, "profiles", 9)
+  prz_cold(core)
+  let (turns, got) = prz_run(core, 9, "profiles", "sig-stamp-resume", fn(_) { () })
+  pssd_must(turns >= 1, "yield/resume yielded at least once")
+  pssd_must(got == want, "yield/resume output matches whole")
+
+  // 5. Non-empty edits clears profiles_yield_now and does not cache empty sig.
+  core.profile_models.edits.set(pm_key(pcs_address(1), "p-1-0"), [pc_parse("{\"addModels\":[\"m-extra\"]}")])
+  core.set_profiles_yield(Some(fn() { true }))
+  match core.evaluate_profiles_topic(10L, topic) {
+    Some(protocol::CoreEvent::Value(10L, _, None)) => ()
+    _ => panic("edits_empty=false evaluate_profiles_topic did not return Value")
+  }
+  pssd_must(core.profiles_yield_now.is_none(), "edits_empty=false cleared profiles_yield_now")
+  pssd_must(core.profile_rows_memo.get(OPS_WS).is_none(), "edits_empty=false did not store empty-sig entry in memo")
+  core.profile_models.edits.clear()
+  core.set_profiles_yield(None)
+  pssd_close(core, s)
+}
+
+test "profiles sig stamp dedup: concurrent source write before parts SELECT creates stale new entry" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, false)
+  let infos = match core.page_stations(0L, OPS_WS) {
+    Ok(xs) => xs
+    Err(_) => panic("profiles sig stamp dedup: no stations")
+  }
+  let kept0 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("cold: " + e)
+  }
+  // Force parts reread; with_read_trace fires before the main parts SELECT executes, so prz_write updates
+  // station 1 before the SELECT sees Round 1 and exercises the new-entry stale branch.
+  kept0.stale = true
+  kept0.guard_.clear()
+  let (before_ov, _, _) = core.profile_rows_snap()
+  let saw_parts = [false]
+  let wrote = [false]
+  let kept_race = core.db.with_read_trace(fn(q : String) -> Unit {
+    if !wrote[0] && q.contains("FROM station AS s LEFT JOIN profile_row") {
+      saw_parts[0] = true
+      wrote[0] = true
+      prz_write(core, 1, 1)
+    }
+  }, fn() -> ProfileRowsKept {
+    match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+      Ok(k) => k
+      Err(e) => panic("race profile_rows_cached: " + e)
+    }
+  })
+  let (after_ov, _, _) = core.profile_rows_snap()
+  pssd_must(saw_parts[0] && wrote[0], "trace triggered concurrent source write before main parts SELECT")
+  pssd_must(!physical_equal(kept_race, kept0), "pre-select write produced new entry rather than pr_same_parts reuse")
+  pssd_must(after_ov > before_ov, "source overview generation advanced during race")
+  pssd_must(kept_race.stale, "new entry marked stale when concurrent source write occurred")
+
+  let kept_next = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("post-race profile_rows_cached: " + e)
+  }
+  pssd_must(!kept_next.stale && kept_next.overview_gen == after_ov, "next call picked up new source generation")
+  pssd_must(base_codec::json_stringify(kept_next.listed).contains("Round 1"), "next call immediately saw Round 1")
+  pssd_close(core, s)
+}
+
+test "profiles sig stamp dedup: pr_same_parts reuse branch ignores concurrent source write" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, false)
+  let infos = match core.page_stations(0L, OPS_WS) {
+    Ok(xs) => xs
+    Err(_) => panic("profiles sig stamp dedup: no stations")
+  }
+  // Populate all 20 profile_row entries first, then double-delete station 1 so the next reread sees the exact same missing state.
+  let _ = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("warm seed: " + e)
+  }
+  match core.db.run("DELETE FROM profile_row WHERE address = ?1", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let kept_del1 = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("first delete: " + e)
+  }
+  match core.db.run("DELETE FROM profile_row WHERE address = ?1", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // The second DELETE already invalidates the warm guard so parts are reread while kept_del1.guard_.is_valid() remains true.
+  pssd_must(!kept_del1.stale && kept_del1.guard_.is_valid(), "kept_del1 starts valid before reuse race")
+  let (before_ov, _, _) = core.profile_rows_snap()
+  let before_rev = kept_del1.profiles_rev
+  let ws_sql = store::sql_workspace_one()
+  let saw_parts = [false]
+  let wrote = [false]
+  // with_read_trace fires before each SQL statement. On parts SELECT, clear workspace caches so
+  // a subsequent sql_workspace_one fires after parts already returned Round 0, then trigger a source write.
+  let kept_race = core.db.with_read_trace(fn(q : String) -> Unit {
+    if !saw_parts[0] && q.contains("FROM station AS s LEFT JOIN profile_row") {
+      saw_parts[0] = true
+      pssd_clear_ws_caches(core)
+    } else if saw_parts[0] && !wrote[0] && q == ws_sql {
+      wrote[0] = true
+      prz_write(core, 1, 1)
+    }
+  }, fn() -> ProfileRowsKept {
+    match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+      Ok(k) => k
+      Err(e) => panic("pr_same_parts race: " + e)
+    }
+  })
+  let (after_ov, _, _) = core.profile_rows_snap()
+  pssd_must(saw_parts[0] && wrote[0], "trace fired sql_workspace_one after parts read")
+  pssd_must(after_ov > before_ov, "source overview generation advanced after parts read")
+  pssd_must(physical_equal(kept_race, kept_del1), "hit pr_same_parts reuse branch")
+  pssd_must(kept_race.overview_gen == before_ov, "kept_race.overview_gen kept pre-write value")
+  pssd_must(kept_race.profiles_rev == before_rev, "kept_race.profiles_rev kept pre-write value")
+  pssd_must(kept_race.stale, "kept_race marked stale after concurrent source write")
+  pssd_must(!kept_race.guard_.is_valid(), "kept_race.guard_ cleared after concurrent source write")
+  pssd_must(!base_codec::json_stringify(kept_race.listed).contains("Round 1"), "reuse branch returned old Round 0")
+
+  let parts_sql = [0]
+  let kept_next = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM station AS s LEFT JOIN profile_row") { parts_sql[0] += 1 }
+  }, fn() -> ProfileRowsKept {
+    match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+      Ok(k) => k
+      Err(e) => panic("post-reuse race: " + e)
+    }
+  })
+  pssd_must(parts_sql[0] > 0, "next call re-read parts SQL")
+  pssd_must(!physical_equal(kept_next, kept_del1), "next call rebuilt entry")
+  pssd_must(base_codec::json_stringify(kept_next.listed).contains("Round 1"), "next call saw Round 1")
+  pssd_close(core, s)
+}
+
+test "profiles sig stamp dedup: yield stamp ignores concurrent source write after parts read" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, false)
+  let infos = match core.page_stations(0L, OPS_WS) {
+    Ok(xs) => xs
+    Err(_) => panic("profiles sig stamp dedup: no stations")
+  }
+  let addrs : Array[String] = []
+  for info in infos { addrs.push(info.address) }
+  let (before_ov, before_g, before_ok) = core.profile_rows_snap()
+  let rev = core.overview_readings.workspace_profiles_rev_of(core.db.id, OPS_WS, addrs)
+  let auth = core.auth.workspace_auth_gen(OPS_WS)
+  let sig = core.profile_rows_sig(OPS_WS, infos, true)
+  let saw_parts = [false]
+  let wrote = [false]
+  core.set_profiles_yield(Some(fn() -> Bool {
+    if saw_parts[0] && !wrote[0] {
+      wrote[0] = true
+      prz_write(core, 1, 1)
+      return true
+    }
+    false
+  }))
+  let res = core.db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM station AS s LEFT JOIN profile_row") {
+      saw_parts[0] = true
+    }
+  }, fn() -> Result[ProfileRowsKept, String] {
+    core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true)
+  })
+  let (after_ov, after_g, after_ok) = core.profile_rows_snap()
+  core.set_profiles_yield(None)
+  pssd_must(res is Err("profiles_yielded"), "cold call yielded after concurrent write")
+  pssd_must(saw_parts[0] && wrote[0], "yield callback ran after parts read and triggered source write")
+  pssd_must(after_ov > before_ov, "source overview generation advanced before stop() stamped partial")
+  let list = pr_list_key("profiles", OPS_WS)
+  let saved_stamp = match core.profiles_resume.rows.get(list) {
+    Some(p) => p.stamp
+    None => panic("profiles sig stamp dedup: expected saved partial in profiles_resume.rows")
+  }
+  let stamp_after_gen = core.profile_rows_stamp_of(core.db.id, after_ov, after_g, after_ok, rev, auth, sig)
+  let stamp_before_base = core.profile_rows_stamp_of(core.db.id, before_ov, before_g, before_ok, rev, auth, sig)
+  pssd_must(saved_stamp != stamp_after_gen, "saved partial stamp must not adopt newer source ov_gen")
+  pssd_must(saved_stamp == stamp_before_base, "saved partial stamp keeps pre-write snapshot: " + saved_stamp + " vs " + stamp_before_base)
+
+  let resumed = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("resume after concurrent write: " + e)
+  }
+  pssd_must(core.profiles_resume.rows.get(list).is_none(), "stale partial dropped on resume")
+  pssd_must(base_codec::json_stringify(resumed.listed).contains("Round 1"), "resumed call saw Round 1")
+  pssd_close(core, s)
+}
+
+test "profiles sig stamp dedup: entry.sig reflects built stations when mode read drops after pre-sig" {
+  let rt = effect::Runtime::new()
+  let (core, s) = prz_open(rt, false)
+  let infos = match core.page_stations(0L, OPS_WS) {
+    Ok(xs) => xs
+    Err(_) => panic("profiles sig stamp dedup: no stations")
+  }
+  let orig_ws = match store::get_workspace(core.db, OPS_WS) {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => panic("missing workspace json")
+  }
+  let with_tasks = orig_ws.replace("\"id\":\"st1\"", "\"id\":\"st1\",\"mode\":\"tasks\"")
+  pssd_must(with_tasks != orig_ws, "injected mode=tasks into workspace json")
+  match core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(with_tasks), base_codec::json_int64(1000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sig_tasks = core.profile_rows_sig(OPS_WS, infos, true)
+  pssd_must(sig_tasks.contains("tasks"), "pre-sig contains tasks")
+
+  // Remove station_fit on a writable DB so workspace_db_trusted is false (workspace re-read each time)
+  // while profiles DbGuard (require_trusted=false) remains active and caches the entry.
+  let had_fit = core.db.verified_tables.contains("station_fit")
+  core.db.verified_tables.remove("station_fit")
+  core.set_profiles_yield(Some(fn() { false }))
+  let ws_sql = store::sql_workspace_one()
+  let saw_parts = [false]
+  let dropped = [false]
+  let kept_bad = core.db.with_read_trace(fn(q : String) -> Unit {
+    if !saw_parts[0] && q.contains("FROM station AS s LEFT JOIN profile_row") {
+      saw_parts[0] = true
+      pssd_clear_ws_caches(core)
+    } else if saw_parts[0] && !dropped[0] && q == ws_sql {
+      dropped[0] = true
+      let escaped = orig_ws.replace("'", "''")
+      pssd_external_sql(s, core.db, "UPDATE workspace SET json = '" + escaped + "' WHERE id = '" + OPS_WS + "'")
+    }
+  }, fn() -> ProfileRowsKept {
+    match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+      Ok(k) => k
+      Err(e) => panic("writable untrusted profile_rows_cached: " + e)
+    }
+  })
+  core.set_profiles_yield(None)
+  // Restore original workspace JSON with mode=tasks while table_generation("workspace") stays unchanged.
+  let restored_esc = with_tasks.replace("'", "''")
+  pssd_external_sql(s, core.db, "UPDATE workspace SET json = '" + restored_esc + "' WHERE id = '" + OPS_WS + "'")
+  pssd_clear_ws_caches(core)
+
+  pssd_must(saw_parts[0] && dropped[0], "trace dropped mode=tasks between pre-sig and profiles_stations")
+  let memo_bad = match core.profile_rows_memo.get(OPS_WS) {
+    Some(m) => m
+    None => panic("profiles sig stamp dedup: expected cached entry in profile_rows_memo")
+  }
+  pssd_must(physical_equal(memo_bad, kept_bad), "fault-injected entry was cached in profile_rows_memo")
+  pssd_must(kept_bad.stations.length() > 0 && kept_bad.stations[0].mode == "", "built stations recorded empty mode")
+  let expected_bad_sig = core.profile_rows_sig_from_stations(infos, kept_bad.stations, true)
+  pssd_must(kept_bad.sig == expected_bad_sig, "entry.sig matches profile_rows_sig_from_stations of built stations")
+  pssd_must(kept_bad.sig != sig_tasks && !kept_bad.sig.contains("tasks"), "entry.sig excludes stale pre-sig tasks")
+  pssd_must(kept_bad.guard_.is_current(core.db), "kept_bad.guard_ stays current so only sig mismatch forces rebuild")
+
+  let kept_healed = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("healed profile_rows_cached: " + e)
+  }
+  pssd_must(!physical_equal(kept_healed, kept_bad), "next call missed bad entry on sig mismatch and rebuilt")
+  pssd_must(kept_healed.stations[0].mode == "tasks", "next call self-healed mode=tasks")
+  pssd_must(kept_healed.sig == sig_tasks, "healed entry.sig matches mode=tasks")
+
+  let kept_third = match core.profile_rows_cached(core.profile_rows_memo, OPS_WS, infos, false, skip_station_rows=true) {
+    Ok(k) => k
+    Err(e) => panic("third profile_rows_cached: " + e)
+  }
+  pssd_must(physical_equal(kept_third, kept_healed), "third call hits healed cached entry")
+  if had_fit { core.db.verified_tables.set("station_fit", true) }
+  pssd_close(core, s)
+}

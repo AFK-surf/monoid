@@ -46,6 +46,10 @@ pub struct LinkTarget {
   pub login : String
   /// Where a service named by an address of its own machine opens (local_page_link).
   pub path : String
+  /// Billing return state from `/account?billing=success|cancel|portal`.
+  pub billing : String
+  /// Stripe Checkout session id from `/account?billing=success&session_id=...`.
+  pub session_id : String
 }
 
 ///|
@@ -79,6 +83,8 @@ pub fn link_target(v : codec::Json) -> LinkTarget {
     },
     login: settings::text(j, "login"),
     path: settings::text(j, "path"),
+    billing: settings::text(j, "billing"),
+    session_id: settings::text(j, "session_id"),
   }
 }
 
@@ -161,6 +167,14 @@ pub fn signed_out_links(src : Source) -> Unit {
           // offered an invitation shown already, web_history.pion)
           web_place_led_dropped()
           (shell.v.open_invite)(settings::text(Some(t), "token"))
+        }
+        // Keep `/account` billing return handoff even while signed out or with zero workspaces so it isn't lost.
+        Result::Ok(t) if (match t { .Object(_) => settings::text(Some(t), "opens") == "account", _ => false }) => {
+          let lt = link_target(t)
+          if lt.billing != "" || lt.session_id != "" {
+            billing_link_pending.set(Some((lt.billing, lt.session_id)))
+          }
+          link_opened_with(url)
         }
         // (any other of the app's waits for a workspace, the page's entry leading it still)
         Ok(codec::Json::Object(_)) => link_opened_with(url)
@@ -599,6 +613,27 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
+    // personal account settings (/account, optionally ?billing=success|portal|cancel&session_id=...)
+    "account" => {
+      if t.billing != "" || t.session_id != "" {
+        billing_link_pending.set(Some((t.billing, t.session_id)))
+      }
+      (shell.v.close_overlays)()
+      let route : settings::Route = settings::Route::Me
+      if app.nav.top() == Setting(route) {
+        if outside {
+          bring_chosen()
+        }
+        return true
+      }
+      if outside {
+        (shell.v.home)()
+        if app.nav.top() != Home {
+          app.nav.replace(Home)
+        }
+      }
+      open_page(Page::Setting(route))
+    }
     // a workspace's 设置 › 安全 (/w/<ws>/security), as the cloud's push of a newcomer waiting to be let in opens it: its
     // workspace in view, the page over Home (waiting to be let in, the workspace's waiting page is in its place)
     "security" => {
@@ -908,6 +943,7 @@ pub fn open_terminal(station : String, terminal : String, cwd : String, chat : S
 pub fn links_reset() -> Unit {
   link_workspace.v = ""
   notice_immediate_stay.v = Option::None
+  billing_link_pending.set(Option::None)
   link_src.v = Option::None
   link_later.clear()
   links_later_said()

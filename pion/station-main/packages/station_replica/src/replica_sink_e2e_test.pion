@@ -2360,7 +2360,7 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
     presign_ttl_sec=180L,
     max_object_bytes=broker_default_max_object_bytes,
   ))
-  let payload = Bytes::new(pace_slice * 2 + 13)
+  let payload = Bytes::new(65536 * 2 + 13)
   let sha = crypto::sha256_hex(payload)
   let key = "backup/ws/objects/cas/paced.enc"
   let now = 1700000000000L
@@ -2378,15 +2378,19 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
     ])),
   ]))
 
-  // Case 1: pacing sleeps for every slice and upload succeeds.
+  // Case 1: prior debt waits before presign-put, then reserve + post-send wait succeed.
   let mut paced_bytes = 0
   let mut sleeps = 0
   let mut puts = 0
   let ok_pace = S3Pace::{
-    take_wait: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
-      paced_bytes += n
-      10.0
+    wait_prior: fn(_ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
+      if sleeps == 0 { 10.0 } else { 0.0 }
     },
+    reserve: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
+      paced_bytes += n
+      Ok(PaceTicket::{ epoch: 0L, target: n.to_double() })
+    },
+    wait_ticket: fn(_t : PaceTicket, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 10.0 },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
@@ -2417,20 +2421,22 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
   assert(paced_client.put_immutable(key, payload).is_ok())
   assert(puts == 1)
   assert(paced_bytes == payload.length())
-  assert(sleeps >= 3)
+  assert(sleeps == 2)
 
-  // Case 2: cancellation inside pace.sleep stops before presign-put and PUT.
+  // Case 2: cancellation inside wait_prior sleep stops before presign-put and PUT.
   let mut cancel_sleeps = 0
   let mut cancel_posts = 0
   let mut cancel_puts = 0
   let cancel_pace = S3Pace::{
-    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 25.0 },
+    wait_prior: fn(_ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 25.0 },
+    reserve: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(PaceTicket::{ epoch: 0L, target: n.to_double() }) },
+    wait_ticket: fn(_t : PaceTicket, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 0.0 },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
     sleep: fn(_ms : Double) -> Bool {
       cancel_sleeps += 1
-      cancel_sleeps < 2
+      false
     },
   }
   let cancel_client = BrokerClient::new(
@@ -2461,7 +2467,9 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
   let mut flip_posts = 0
   let mut flip_puts = 0
   let flip_pace = S3Pace::{
-    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 5.0 },
+    wait_prior: fn(_ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 5.0 },
+    reserve: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(PaceTicket::{ epoch: 0L, target: n.to_double() }) },
+    wait_ticket: fn(_t : PaceTicket, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 0.0 },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
@@ -2492,7 +2500,7 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
   assert(flip_posts == 0 && flip_puts == 0)
 }
 
-test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned PUT" {
+test "BrokerClient reserves idle 4 MiB at 0.1 Mbps immediately and waits ~335s post-send" {
   let cfg = e2e_ok_str(BrokerConfig::new(
     "https://broker.example.test",
     "domain-prepace",
@@ -2512,27 +2520,30 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   let ceiling = bytes_per_second(0.1) // 12500.0 B/s
   assert(ceiling == 12500.0)
 
-  // Main case: real Pace::new() waits ~335.29s BEFORE presign-put is minted with 180s TTL.
+  // Main case: idle 4 MiB PUT mints 180s presign immediately, sends, then sleeps ~335.29s post-send.
   let pacer = Pace::new()
   let mut now_ms = start_ms
   let mut paced_bytes = 0
-  let mut pace_calls_after_presign = 0
   let mut presign_at = 0L
   let mut put_at = 0L
   let mut grant_expires = 0L
   let mut presign_count = 0
   let mut put_count = 0
   let pace_cfg = S3Pace::{
-    take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double {
-      if presign_count > 0 { pace_calls_after_presign += 1 }
+    wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double {
+      pacer.wait_prior_ms(c, t, rtts)
+    },
+    reserve: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] {
       paced_bytes += n
-      pacer.take_wait_ms(n, c, t, rtts)
+      Ok(pacer.reserve(n, c, t, rtts))
+    },
+    wait_ticket: fn(tk : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double {
+      pacer.wait_ticket_ms(tk, c, t, rtts)
     },
     rate: fn() -> Double { ceiling },
     now_ms: fn() -> Double { now_ms.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
     sleep: fn(ms : Double) -> Bool {
-      if presign_count > 0 { pace_calls_after_presign += 1 }
       let whole = ms.to_int64()
       let step = if whole.to_double() < ms { whole + 1L } else { whole }
       now_ms += step
@@ -2577,14 +2588,16 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   )
   assert(client.put_immutable(key, payload).is_ok())
   assert(paced_bytes == payload.length())
-  assert(presign_at - start_ms > 300000L)
-  assert(presign_at >= start_ms + 335000L)
+  assert(presign_at == start_ms)
+  assert(put_at == start_ms)
+  assert(now_ms - start_ms > 300000L)
+  assert(now_ms >= start_ms + 335000L)
   assert(put_count == 1 && presign_count == 1)
   assert(put_at < grant_expires)
-  assert(pace_calls_after_presign == 0)
 
-  // Subcase 1: abort_send cancels mid-pace (at ~10s) with zero presign-put and zero PUT.
+  // Subcase 1: abort_send cancels mid wait_prior (seeded with prior debt) with zero presign-put and zero PUT.
   let pacer_abort = Pace::new()
+  let _ = pacer_abort.reserve(payload.length(), ceiling, start_ms.to_double(), [])
   let mut abort_now = start_ms
   let mut abort_flag = false
   let mut abort_posts = 0
@@ -2599,7 +2612,9 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
     },
     abort_send=Some(fn() { abort_flag }),
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.take_wait_ms(n, c, t, rtts) },
+      wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.wait_prior_ms(c, t, rtts) },
+      reserve: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(pacer_abort.reserve(n, c, t, rtts)) },
+      wait_ticket: fn(tk : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.wait_ticket_ms(tk, c, t, rtts) },
       rate: fn() -> Double { ceiling },
       now_ms: fn() -> Double { abort_now.to_double() },
       rtts: fn() -> Array[RttSample] { [] },
@@ -2616,8 +2631,9 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   }
   assert(abort_posts == 0 && abort_puts == 0)
 
-  // Subcase 2: pace.sleep returns false mid-pace with zero presign-put and zero PUT.
+  // Subcase 2: pace.sleep returns false mid wait_prior with zero presign-put and zero PUT.
   let pacer_slp = Pace::new()
+  let _ = pacer_slp.reserve(payload.length(), ceiling, start_ms.to_double(), [])
   let mut slp_now = start_ms
   let mut slp_posts = 0
   let mut slp_puts = 0
@@ -2630,7 +2646,9 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
       Err("must not send")
     },
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.take_wait_ms(n, c, t, rtts) },
+      wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.wait_prior_ms(c, t, rtts) },
+      reserve: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(pacer_slp.reserve(n, c, t, rtts)) },
+      wait_ticket: fn(tk : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.wait_ticket_ms(tk, c, t, rtts) },
       rate: fn() -> Double { ceiling },
       now_ms: fn() -> Double { slp_now.to_double() },
       rtts: fn() -> Array[RttSample] { [] },

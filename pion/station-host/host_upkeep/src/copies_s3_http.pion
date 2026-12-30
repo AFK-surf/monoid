@@ -46,8 +46,12 @@ pub struct UploadPace {
 
 pub fn UploadPace::new() -> UploadPace { UploadPace::{ state: Mutex::new(station_replica::Pace::new()) } }
 
-fn UploadPace::take_wait_ms(self : UploadPace, bytes : Int, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> Double {
-  self.state.with_lock(fn(pace) { pace.take_wait_ms(bytes, ceiling, now, rtts) })
+pub fn UploadPace::reserve(self : UploadPace, bytes : Int, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> station_replica::PaceTicket {
+  self.state.with_lock(fn(pace) { pace.reserve(bytes, ceiling, now, rtts) })
+}
+
+pub fn UploadPace::wait_ticket_ms(self : UploadPace, ticket : station_replica::PaceTicket, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> Double {
+  self.state.with_lock(fn(pace) { pace.wait_ticket_ms(ticket, ceiling, now, rtts) })
 }
 
 fn UploadPace::try_take(self : UploadPace, bytes : Int, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> Bool {
@@ -80,14 +84,25 @@ pub fn upload_rtts() -> Array[station_replica::RttSample] {
 let UPLOAD_MBPS_CACHED : Mutex[Map[String, Double]] = Mutex::new(Map::new())
 
 /// Keeps `config`'s `backup.uploadMbps` as `data`'s rate now (`config` the whole config.json as written or read).
+/// Lock order: `upkeep_config_lock -> UPLOAD_PACE.state -> UPLOAD_MBPS_CACHED`.
 pub fn note_upload_mbps(data : String, config : base_codec::Json) -> Unit {
   let mbps = station_replica::read_backup_config(config).upload_mbps
-  UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.set(data, mbps) })
+  let ceiling = station_replica::bytes_per_second(mbps)
+  let now = clock_monotonic_us().to_double() / 1000.0
+  UPLOAD_PACE.state.with_lock(fn(p) {
+    UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.set(data, mbps) })
+    p.note_ceiling(ceiling, now)
+  })
+  if !(ceiling > 0.0) {
+    UPLOAD_PACE_WATCH.with_lock(fn(watch) { let _ = watch.observe(now, 0.0, 0.0) })
+  }
 }
 
 /// Reads `data`'s config.json again into the kept rate; one that cannot be read leaves it as it was.
 pub fn refresh_upload_mbps(w : World, data : String) -> Unit {
+  unsafe { upkeep_config_lock() }
   match read_json(w, data + "/config.json") { Ok(doc) => note_upload_mbps(data, doc); Err(_) => () }
+  unsafe { upkeep_config_unlock() }
 }
 
 /// `data`'s rate as last kept (`fallback`, the rate its upload began with, while none was).
@@ -107,16 +122,6 @@ fn pace_slow_word_from(watch : station_replica::PaceSlowWatch, rate : Double, ce
     " max_delay_ms=" + math_floor(most).to_int64().to_string() + " samples=" + samples.to_string())
 }
 
-/// The log line saying the backup's uploads have gone slower than `pace_slow_line` for a while, if `watch` says so now:
-/// numbers alone, nothing of a target, an account or a chat.
-pub fn pace_slow_word(watch : station_replica::PaceSlowWatch, pace : station_replica::Pace, ceiling : Double, now : Double) -> Option[String] {
-  let (d, m, n) = pace.last_delay_stats()
-  match pace.current_rate() {
-    Some(r) => pace_slow_word_from(watch, r, ceiling, now, d, m, n)
-    None => None
-  }
-}
-
 // Shutdown sends only bytes available in the shared burst; it never reserves a future upload slot.
 fn try_close_upload(bytes : Int, mbps : Double) -> Bool {
   let ceiling = station_replica::bytes_per_second(mbps)
@@ -134,23 +139,59 @@ pub fn s3_pace(
   now_ms : Option[() -> Double] = None,
   log : (String) -> Unit = fn(line) { host_runtime::log_out(line + "\n") },
 ) -> station_replica::S3Pace {
-  station_replica::S3Pace::{
-    take_wait: fn(n : Int, ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
-      let (wait, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
-        let wait = p.take_wait_ms(n, ceiling, now, samples)
-        let (delay, most, samples_n) = p.last_delay_stats()
-        (wait, p.current_rate(), delay, most, samples_n)
-      })
-      let word = match rate_opt {
-        Some(r) => UPLOAD_PACE_WATCH.with_lock(fn(watch) { pace_slow_word_from(watch, r, ceiling, now, delay, most, samples_n) })
-        None => None
+  let observe_slow = fn(rate_opt : Option[Double], ceiling : Double, now : Double, delay : Double, most : Double, samples_n : Int) -> Unit {
+    let word = match rate_opt {
+      Some(r) => UPLOAD_PACE_WATCH.with_lock(fn(watch) { pace_slow_word_from(watch, r, ceiling, now, delay, most, samples_n) })
+      None => {
+        if !(ceiling > 0.0) {
+          UPLOAD_PACE_WATCH.with_lock(fn(watch) { let _ = watch.observe(now, 0.0, 0.0) })
+        }
+        None
       }
-      match word { Some(line) => log(line); None => () }
+    }
+    match word { Some(line) => log(line); None => () }
+  }
+  station_replica::S3Pace::{
+    wait_prior: fn(_ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
+      let (wait, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        let wait = p.wait_prior_ms(live_ceiling, now, samples)
+        let (delay, most, samples_n) = p.last_delay_stats()
+        (wait, live_ceiling, p.current_rate(), delay, most, samples_n)
+      })
+      observe_slow(rate_opt, live_ceiling, now, delay, most, samples_n)
       wait
     },
-    // (read as each slice goes: a rate changed in the settings holds the upload under way at once)
+    reserve: fn(n : Int, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Result[station_replica::PaceTicket, station_replica::S3ErrorKind] {
+      if host_runtime::cancelled(stop) { return Err(station_replica::S3ErrorKind::Cancelled) }
+      let (ticket_res, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        if host_runtime::cancelled(stop) {
+          let (delay, most, samples_n) = p.last_delay_stats()
+          return (Err(station_replica::S3ErrorKind::Cancelled), live_ceiling, p.current_rate(), delay, most, samples_n)
+        }
+        let ticket = p.reserve(n, live_ceiling, now, samples)
+        let (delay, most, samples_n) = p.last_delay_stats()
+        (Ok(ticket), live_ceiling, p.current_rate(), delay, most, samples_n)
+      })
+      if ticket_res.is_ok() {
+        observe_slow(rate_opt, live_ceiling, now, delay, most, samples_n)
+      }
+      ticket_res
+    },
+    wait_ticket: fn(ticket : station_replica::PaceTicket, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
+      let (wait, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        let wait = p.wait_ticket_ms(ticket, live_ceiling, now, samples)
+        let (delay, most, samples_n) = p.last_delay_stats()
+        (wait, live_ceiling, p.current_rate(), delay, most, samples_n)
+      })
+      observe_slow(rate_opt, live_ceiling, now, delay, most, samples_n)
+      wait
+    },
+    // (read as each request goes: a rate changed in the settings holds the upload under way at once)
     rate: fn() -> Double { station_replica::bytes_per_second(mbps()) },
-    now_ms: now_ms.unwrap_or(fn() -> Double { (clock_monotonic_us() / 1000L).to_double() }),
+    now_ms: now_ms.unwrap_or(fn() -> Double { clock_monotonic_us().to_double() / 1000.0 }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
       match w {

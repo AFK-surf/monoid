@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "sql_db"
 
 // The workspace's connect directory (station/src/connects/directory.ts, workspace.ts): `<data>/connects-directory.json`
@@ -23,7 +23,7 @@ pub let MAX_ALLOWLIST : Int = 512
 // The hash a claim is ordered by among those of one term: of what makes it the claim (never a time), a line each.
 pub fn claim_hash(ws : String, id : String, origin : String, holder : String, epoch : Int64, print : String, removed : Bool) -> String {
   let text = ["connect-claim/1",ws,id,origin,holder,epoch.to_string(),print,if removed { "1" } else { "0" }].join("\n")
-  crypto::sha256_hex(text.to_bytes())
+  host_shim::sha256_hex(text.to_bytes())
 }
 
 fn epoch_of(j : base_codec::Json, k : String) -> Int64 {
@@ -268,7 +268,7 @@ fn dir_hub_connect_id_for(local_id : String) -> String {
   }
   let safe = sb.to_string()
   if safe == local_id && safe.length() > 0 && safe.length() <= 128 { return safe }
-  let digest = crypto::sha256_hex(("hub-connect-id\n" + local_id).to_bytes()).slice(0, 16)
+  let digest = host_shim::sha256_hex(("hub-connect-id\n" + local_id).to_bytes()).slice(0, 16)
   let prefix = if safe.length() > 111 { safe.slice(0, 111) } else { safe }
   if prefix == "" { "hub_" + digest } else { prefix + "_" + digest }
 }
@@ -386,7 +386,7 @@ pub fn plugin_connect_leader(ws : String, id : String, online : Array[String]) -
   let mut best_hash = ""
   for s in online {
     if s == "" { continue }
-    let h = crypto::sha256_hex((ws + "\u{0}" + id + "\u{0}" + s).to_bytes())
+    let h = host_shim::sha256_hex((ws + "\u{0}" + id + "\u{0}" + s).to_bytes())
     if best == "" || h < best_hash || (h == best_hash && s < best) { best = s; best_hash = h }
   }
   best

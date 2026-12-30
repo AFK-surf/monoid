@@ -89,12 +89,12 @@ test "cloud evicted: the history plans, tallies and probes nothing of a chat let
   // A thread's next page and a probe of a long one: none of one let go.
   for id in [2, 3, 4, 5] {
     hrb_must(core.history_entries_read(DL_ST, id).is_none(), "next page of " + id.to_string())
-    hrb_must(!core.history_thread_behind(DL_ST, id), "not behind: " + id.to_string())
+    hrb_must(core.history_thread_behind(DL_ST, id) == Some(false), "not behind: " + id.to_string())
     let probes = HoleProbes::new()
     probes.push(id)
     hrb_must(core.history_probe_step(DL_ST, probes).is_none() && !probes.failed && probes.length() == 0, "probe of " + id.to_string())
   }
-  hrb_must(core.history_entries_read(DL_ST, 1).is_some() && core.history_thread_behind(DL_ST, 1), "a chat on the disk is read")
+  hrb_must(core.history_entries_read(DL_ST, 1).is_some() && core.history_thread_behind(DL_ST, 1) == Some(true), "a chat on the disk is read")
   // The tally waits on those on the disk alone.
   let behind : Map[Int, Bool] = Map::new()
   hrb_must(core.history_tally_slice(DL_ST, ids, behind), "tally")
@@ -105,7 +105,7 @@ test "cloud evicted: the history plans, tallies and probes nothing of a chat let
   let back = hs_paths(core, ids)
   hrb_must(back == ["/threads/1/entries?after=30&limit=50", "/threads/3/entries?after=30&limit=50", "/threads/4/entries?from=11&to=19", "/threads/6/entries?after=30&limit=50", "/threads/7/entries?after=30&limit=50"], "restored plan: " + back.join(","))
   hrb_must(hs_paths(core, ids) == back, "restored warm plan")
-  hrb_must(core.history_thread_behind(DL_ST, 3) && !core.history_thread_behind(DL_ST, 2), "behind again")
+  hrb_must(core.history_thread_behind(DL_ST, 3) == Some(true) && core.history_thread_behind(DL_ST, 2) == Some(false), "behind again")
   core.stop()
 }
 

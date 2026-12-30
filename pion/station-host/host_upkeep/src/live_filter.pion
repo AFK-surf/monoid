@@ -1,6 +1,6 @@
 // The restore builder checks these local pages before importing any session. See live-filter.ts.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "station_replica"
 
 fn live_revision(cat : Catalog) -> String {
@@ -22,7 +22,7 @@ fn stage_live_filter(cat : Catalog, dir : String) -> Result[Option[base_codec::J
     let page = tags.join("\n")
     write_part(dir+"/live-"+pages.to_string(),page.to_bytes())?
     pages += 1
-    digest = crypto::sha256_hex((digest+"\n"+page).to_bytes())
+    digest = host_shim::sha256_hex((digest+"\n"+page).to_bytes())
     Ok(())
   }))?
   match state {
@@ -30,7 +30,7 @@ fn stage_live_filter(cat : Catalog, dir : String) -> Result[Option[base_codec::J
     _ => return Err("The S3 copy changed. Restore it again.")
   }
   let target = cat.client.target
-  let binding = crypto::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.base).to_bytes())
+  let binding = host_shim::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.base).to_bytes())
   Ok(Some(base_codec::json_obj([
     ("target",base_codec::json_str(target.id)), ("binding",base_codec::json_str(binding)),
     ("ledger",base_codec::json_str(ledger)), ("revision",base_codec::json_str(live_revision(cat))),

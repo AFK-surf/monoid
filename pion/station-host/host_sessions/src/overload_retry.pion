@@ -63,7 +63,7 @@ fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   for key in owner.waiting.keys() {
     if owner.failover.restored_retry_waits.contains(key) { continue }
     let last = match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
-    if overload_waits(last) {
+    if overload_waits(last) || is_exited_retry_wait(last) {
       let since = db.first(
         "SELECT 1 FROM (SELECT thread,n FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT thread,n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.at>?2 LIMIT 1",
         [base_codec::json_str(key), sql_db::row_val(last, "ended_at")],

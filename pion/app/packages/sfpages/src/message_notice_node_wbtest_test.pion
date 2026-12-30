@@ -46,6 +46,7 @@ fn nt_msg(
   said~ : String = "",
   link~ : Int = -1,
   profile_action~ : String = "",
+  proxy_action~ : String = "",
   profile~ : String = "",
   install~ : codec::Json = codec::Json::Null,
   software~ : codec::Json = codec::Json::Null,
@@ -73,7 +74,7 @@ fn nt_msg(
     ("words", settings::str(words)),
     ("md", if md is codec::Json::Null { nt_paragraph(words) } else { md }),
   ]
-  for field in [("detail", detail), ("note", note), ("profileAction", profile_action)] {
+  for field in [("detail", detail), ("note", note), ("profileAction", profile_action), ("proxyAction", proxy_action)] {
     if field.1 != "" { n.push((field.0, settings::str(field.1))) }
   }
   if said != "" {
@@ -527,11 +528,363 @@ test "facts that follow each other are one run of the list; an agent's row, a ch
   let row = nt_msg(words="登录已失效", failed=true, state="stopped", profile_action="重新登录", seq=5, ts="row")
   let listed = nt_listed([fact(1), fact(2), opened, fact(4), row, fact(6), fact(7), fact(8)])
   if listed != "2 opened t4 row 3" { panic("listed: " + listed) }
+  // (consecutive openedChat notices form their own group, never mixing with plain facts)
+  let op = fn(i : Int) { sfbase::Message::{ ..nt_opened(), seq: i.to_double(), ts: "op" + i.to_string() } }
+  let mixed = sfbase::entries_of(sfbase::ChatView::{ ..nt_view(), messages: [fact(1), op(2), op(3), fact(4), fact(5)] })
+  let desc = collections::arr_filter(collections::arr_map(mixed, fn(e) {
+    match e {
+      .NoticeGroup(g) => (if g.opened_chats { "O:" } else { "F:" }) + g.count.to_string()
+      .Said(m) => m.ts
+      _ => ""
+    }
+  }), fn(s) { s != "" }).join(" ")
+  if desc != "t1 O:2 F:2" { panic("mixed groups: " + desc) }
+  let split_op = nt_listed([op(1), op(2)], unread=2.0)
+  if split_op != "op1 | op2" { panic("openedChat unread split: " + split_op) }
   // (a failure gone by is a fact as any other)
   let failures = nt_listed([nt_msg(failed=true, seq=1, ts="t1"), nt_msg(failed=true, detail=nt_failed_said, seq=2, ts="t2")])
   if failures != "2" { panic("listed: " + failures) }
   let split = nt_listed([fact(1), fact(2)], unread=2.0)
   if split != "t1 | t2" { panic("listed: " + split) }
+}
+
+///|
+fn nt_opened_item(i : Int, title~ : String = "", maker~ : String = "anthropic", runtime~ : String = "claude", for_person~ : Bool = false, with_chats~ : Bool = true, href~ : String = "\u{0}", empty_chat_href~ : Bool = false, status~ : String = "", archived~ : Bool = false, note~ : String = "") -> sfbase::Message {
+  let t = if title != "" { title } else { "子任务 " + i.to_string() + "：排查构建与测试" }
+  let link = if href == "\u{0}" { "https://app.still.fail/o/ws1/st1/sub-" + i.to_string() } else { href }
+  let prefix = if for_person { "已为你创建对话：" } else { "已创建对话：" }
+  let words = if link != "" { prefix + "[" + t + "](" + link + ")" } else { prefix + t }
+  let chats : codec::Json = if with_chats && (link != "" || empty_chat_href) {
+    let fs : Array[(String, codec::Json)] = [
+      ("href", settings::str(if empty_chat_href { "" } else { link })),
+      ("title", settings::str(t)),
+      ("agents", codec::Json::Array([settings::obj([("runtime", settings::str(runtime)), ("maker", settings::str(maker))])])),
+    ]
+    if archived { fs.push(("archived", codec::Json::True)) }
+    if note != "" { fs.push(("note", settings::str(note))) }
+    if status != "" { fs.push(("status", settings::str(status))) }
+    codec::Json::Array([settings::obj(fs)])
+  } else {
+    codec::Json::Array([])
+  }
+  sfbase::message_of(settings::obj([
+    ("seq", nt_num(i.to_double())),
+    ("thread", nt_num(7.0)),
+    ("ts", settings::str("op" + i.to_string())),
+    ("authorKind", settings::str("ember")),
+    ("system", codec::Json::True),
+    ("author", settings::str("still.fail")),
+    ("text", settings::str(words)),
+    ("by", settings::obj([("name", settings::str("still.fail"))])),
+    ("reportable", codec::Json::False),
+    ("notice", settings::obj([("failed", codec::Json::False), ("words", settings::str(words)), ("md", nt_paragraph(words)), ("openedChat", codec::Json::True)])),
+    ("chats", chats),
+    ("createdAt", nt_num(i.to_double())),
+    ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
+  ]))
+}
+
+///|
+fn nt_opened_group(n : Int) -> sfbase::NoticeGroupInfo {
+  let items : Array[sfbase::Message] = []
+  let makers = [("openai", "codex"), ("anthropic", "claude"), ("google", "agy")]
+  for i in 1..=n {
+    let mk = makers[(i - 1) % 3]
+    items.push(nt_opened_item(i, title="子任务 " + i.to_string() + "：核对 CI 与离屏对比图", maker=mk.0, runtime=mk.1))
+  }
+  let last = items[n - 1]
+  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: true, items }
+}
+
+///|
+test "openedChat target extraction handles chats metadata, empty href fallback, linkless notice, and 5-language prefix stripping" {
+  let with_meta = nt_opened_item(1, title="排查 CI", maker="openai", runtime="codex")
+  let t1 = opened_chat_target(with_meta)
+  if !(t1.0 == "https://app.still.fail/o/ws1/st1/sub-1" && t1.1 == "排查 CI" && t1.3.length() == 1 && !t1.4) {
+    panic("with_meta target mismatch: " + t1.0 + " | " + t1.1)
+  }
+  let mention_only = nt_opened_item(2, title="跟进发版", with_chats=false, for_person=true)
+  let t2 = opened_chat_target(mention_only)
+  if !(t2.0 == "https://app.still.fail/o/ws1/st1/sub-2" && t2.1 == "跟进发版" && t2.4) {
+    panic("mention_only target mismatch: " + t2.0 + " | " + t2.1)
+  }
+  // Empty chats[0].href must fall back to mention URL in notice_words / text (P2-3)
+  let empty_chat_href = nt_opened_item(3, title="补回退链接", empty_chat_href=true)
+  let t3 = opened_chat_target(empty_chat_href)
+  if !(t3.0 == "https://app.still.fail/o/ws1/st1/sub-3" && t3.1 == "补回退链接") {
+    panic("empty chats[0].href fallback failed: " + t3.0 + " | " + t3.1)
+  }
+  // Truly linkless notice must return empty href, never a fake URL
+  let no_link = nt_opened_item(4, title="纯文本夹具", with_chats=false, href="")
+  let t4 = opened_chat_target(no_link)
+  if !(t4.0 == "" && t4.1 == "纯文本夹具") {
+    panic("linkless notice mismatch: " + t4.0 + " | " + t4.1)
+  }
+  // Preview guard skips non-chat URLs (including external URLs containing /chats/) and read-only sources
+  let dummy_here = MessageNodeHere::{ station: "ws1/st1", session: "s1", view: fn() { nt_view() }, width: fn() { 760.0 }, tips: sf::TipLayer::new(fn() { None }), stint: fn() { 0 }, jump: None, picture: None }
+  if !opened_chat_previewable(nt_src(), dummy_here, "https://app.still.fail/o/ws1/st1/sub-1") { panic("valid /o/ link must be previewable") }
+  if !opened_chat_previewable(nt_src(), dummy_here, "https://app.still.fail/w/ws1/s/st1/chats/sub-1") { panic("valid /chats/ link must be previewable") }
+  if !opened_chat_previewable(nt_src(), dummy_here, "https://app.still.fail/chats/sub-1") { panic("valid same-origin /chats/<id> link must be previewable") }
+  if opened_chat_previewable(nt_src(), dummy_here, "https://example.com/not-a-chat") { panic("non-chat URL must not preview") }
+  if opened_chat_previewable(nt_src(), dummy_here, "https://example.com/docs/chats/a/b") { panic("external /chats/ URL must not preview") }
+  if opened_chat_previewable(nt_src(), dummy_here, "https://app.still.fail/search?q=/chats/sub-a") { panic("same-origin query /chats/ URL must not preview") }
+  if opened_chat_previewable(nt_src(), dummy_here, "https://app.still.fail/docs/chats/a/b/c") { panic("same-origin multi-segment /chats/ URL must not preview") }
+  if opened_chat_previewable(nt_src(read_only=true), dummy_here, "https://app.still.fail/o/ws1/st1/sub-1") { panic("read-only source must not preview") }
+  // Leading non-chat mention (station link in parsed.mentions) must be skipped when falling back from text
+  let (picked_href, picked_title) = opened_chat_first_mention("在 @[Maple](https://app.still.fail/w/ws1/s/st1) 上打开 @[真子对话](https://app.still.fail/o/ws1/st1/sub-9)")
+  if !(picked_href == "https://app.still.fail/o/ws1/st1/sub-9" && picked_title == "真子对话") {
+    panic("opened_chat_first_mention must skip non-chat mentions, got " + picked_href + " | " + picked_title)
+  }
+  if opened_strip_prefix("Opened a chat for you: Fix CI") != "Fix CI" { panic("en for you strip failed") }
+  if opened_strip_prefix("Opened a chat: Check logs") != "Check logs" { panic("en strip failed") }
+  if opened_strip_prefix("已建立對話：測試") != "測試" { panic("zh-TW strip failed") }
+  if opened_strip_prefix("チャットを作成しました: 確認") != "確認" { panic("ja strip failed") }
+  if opened_strip_prefix("대화를 열어 드렸습니다: 점검") != "점검" { panic("ko strip failed") }
+  if !opened_for_person_in("已为你创建对话：测试") || !opened_for_person_in("Opened a chat for you: Test") || opened_for_person_in("已创建对话：测试") {
+    panic("opened_for_person_in mismatch")
+  }
+}
+
+///|
+test "openedChat row reuse A -> B -> A releases old hover card, tracks reactive linked metadata, and skips invalid previews" {
+  chats_named.clear()
+  let link_a = "https://app.still.fail/o/ws1/st1/sub-a"
+  let link_b = "https://app.still.fail/o/ws1/st1/sub-b"
+  chats_named.put("ws1/st1\u{1}" + link_a, Named::Chat("ws1/st1", "sub-a", false, Option::None))
+  chats_named.put("ws1/st1\u{1}" + link_b, Named::Chat("ws1/st1", "sub-b", false, Option::None))
+  let row_b = settings::obj([
+    ("id", settings::str("sub-b")),
+    ("session", settings::str("sub-b")),
+    ("thread", nt_num(42.0)),
+    ("title", settings::str("卡片B标题")),
+    ("agents", codec::Json::Array([settings::obj([("runtime", settings::str("codex")), ("agentText", settings::str("Codex"))])])),
+    ("last", settings::obj([("seq", nt_num(1.0)), ("preview", settings::str("卡片B预览摘要"))])),
+    ("unread", codec::Json::False),
+    ("station", settings::str("ws1/st1")),
+    ("stationName", settings::str("Willow")),
+    ("time", settings::obj([("lastActiveAt", sffixture::ago("1 分钟前", "2026-11-11 21:07"))])),
+  ])
+  let left_sessions : Array[String] = []
+  let calls : Array[(String, codec::Json)] = []
+  let base_src = nt_src(calls=calls)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      let sess = settings::text(Some(codec::Json::Object(params)), "session")
+      if name == "chatRow" {
+        if sess == "sub-a" {
+          // Pending chatRow lets us verify reactive linked metadata updates inside the open card
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        if sess == "sub-b" {
+          return sfbase::Topic::{ value: Some(row_b), error: Option::None, version: 1 }
+        }
+      }
+      (base_src.topic_read)(name, params)
+    },
+    leave: fn(name, params, reason) {
+      if name == "chatRow" || name == "chatPeek" {
+        left_sessions.push(name + ":" + settings::text(Some(codec::Json::Object(params)), "session"))
+      }
+      if reason is sfbase::TopicLeave::Owned(stop) { stop() }
+    },
+    release: fn(name, params) {
+      if name == "chatRow" || name == "chatPeek" {
+        left_sessions.push(name + ":" + settings::text(Some(codec::Json::Object(params)), "session"))
+      }
+    },
+  }
+  let mk_linked = fn(title : String, href : String, archived : Bool) -> sfbase::Message {
+    let words = "已创建对话：[" + title + "](" + href + ")"
+    sfbase::message_of(settings::obj([
+      ("seq", nt_num(1.0)),
+      ("thread", nt_num(7.0)),
+      ("ts", settings::str("op-reuse")),
+      ("authorKind", settings::str("ember")),
+      ("system", codec::Json::True),
+      ("author", settings::str("still.fail")),
+      ("text", settings::str(words)),
+      ("by", settings::obj([("name", settings::str("still.fail"))])),
+      ("reportable", codec::Json::False),
+      ("notice", settings::obj([("failed", codec::Json::False), ("words", settings::str(words)), ("md", nt_paragraph(words)), ("openedChat", codec::Json::True)])),
+      ("chats", codec::Json::Array([settings::obj([
+        ("href", settings::str(href)),
+        ("title", settings::str(title)),
+        ("archived", nt_flag(archived)),
+        ("agents", codec::Json::Array([settings::obj([("runtime", settings::str("claude")), ("maker", settings::str("anthropic"))])])),
+      ])])),
+      ("createdAt", nt_num(1.0)),
+      ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
+    ]))
+  }
+  let msg = signals::signal(mk_linked("子任务 A", link_a, false))
+  let t = nt_new(760.0, src, fn() { msg.get() }, platform=0, comma=true)
+  let rect_a = match t.rect_of("子任务 A") { Some(r) => r, Option::None => panic("missing rect for A") }
+  // Hover A (archived=false, chatRow pending) -> card opens in Sample state (not Archived yet)
+  t.move_to(rect_a.0 + rect_a.2 / 2.0, rect_a.1 + rect_a.3 / 2.0)
+  t.run_for(hover_open_ms * 2.0)
+  if nt_says(t, sf::t("android-chat.search.archived")) {
+    panic("non-archived linked metadata must not render Archived before update")
+  }
+  // Same href with updated linked metadata (`archived: true`) updates reactively inside open card!
+  msg.set(mk_linked("子任务 A2", link_a, true))
+  t.run_for(ui::move_most_ms)
+  if !nt_says(t, "子任务 A2") || !nt_says(t, sf::t("android-chat.search.archived")) {
+    panic("reactive linked metadata update failed inside open hover card: " + nt_drawn(t))
+  }
+  // Reuse same slot for B -> old A card MUST disappear and A's chatRow subscription MUST be released
+  msg.set(mk_linked("子任务 B", link_b, false))
+  t.run_for(ui::move_most_ms)
+  if !nt_says(t, "子任务 B") || nt_says(t, sf::t("android-chat.search.archived")) {
+    panic("slot reuse A -> B failed: " + nt_drawn(t))
+  }
+  if !nt_says(t, "卡片B标题") || !nt_says(t, "卡片B预览摘要") {
+    panic("expected B hover card to render live preview after reuse, got: " + nt_drawn(t))
+  }
+  if !left_sessions.contains("chatRow:sub-a") {
+    panic("slot reuse A -> B must release A chatRow subscription, left=" + left_sessions.join(","))
+  }
+  // Move away -> card closes cleanly and B's subscription is released
+  t.move_to(10.0, 10.0)
+  t.run_for(hover_close_ms * 2.0)
+  if nt_says(t, "卡片B预览摘要") {
+    panic("hover card must dismiss on pointer leave: " + nt_drawn(t))
+  }
+  if !left_sessions.contains("chatRow:sub-b") {
+    panic("pointer leave must release B chatRow subscription, left=" + left_sessions.join(","))
+  }
+  // External URL containing /chats/ never triggers link.parse
+  let bad_calls : Array[(String, codec::Json)] = []
+  let bad = nt_new(760.0, nt_src(calls=bad_calls), fn() { nt_opened_item(4, title="外部链接", href="https://example.com/docs/chats/not-ours") }, platform=0, comma=true)
+  let rb = match bad.rect_of("外部链接") { Some(r) => r, Option::None => panic("missing rect for bad link") }
+  bad.move_to(rb.0 + rb.2 / 2.0, rb.1 + rb.3 / 2.0)
+  bad.run_for(hover_open_ms * 2.0)
+  if collections::arr_any(bad_calls, fn(c) { c.0 == "link.parse" }) { panic("external /chats/ URL must not call link.parse") }
+}
+
+///|
+test "openedChat find counts rendered title without stripped prefix, highlights active vs passive matches, and clears on close" {
+  find_reset()
+  let m1 = nt_opened_item(1, title="排查 CI 缓存与构建失败")
+  let m2 = nt_opened_item(2, title="排查 CI 日志截断")
+  if find_times_drawn(m1, ["已创建对话"]) != 0 { panic("stripped prefix must not be counted by find_times_drawn") }
+  if find_times_drawn(m1, ["排查 CI"]) != 1 { panic("rendered title must be counted by find_times_drawn") }
+  let chat_k = "ws1/st1\u{1}s1"
+  let items = [m1, m2]
+  let last = items[1]
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items }
+  let t = nt_run(760.0, fn() { g }, platform=0, comma=true)
+  let finding = findings.untracked()
+  finding.chat.set(chat_k)
+  finding.found.set(Some(Found::{ words: ["排查 CI"], hits: [(1.0, 0), (2.0, 0)], held: 2, of: 2, whole: true }))
+  finding.at.set(0)
+  finding.k.set(0)
+  t.run_for(ui::frame_period_default)
+  let th = sf::theme()
+  let count_bg = fn(color : Int64) -> Int {
+    collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == color }).length()
+  }
+  if count_bg(th.find_active_bg()) != 1 || count_bg(th.find_bg()) != 1 {
+    panic("expected 1 active and 1 passive find highlight, got active=" + count_bg(th.find_active_bg()).to_string() + " passive=" + count_bg(th.find_bg()).to_string())
+  }
+  // Closing find clears all highlight marks
+  finding.chat.set("")
+  finding.found.set(Option::None)
+  t.run_for(ui::frame_period_default)
+  if count_bg(th.find_active_bg()) != 0 || count_bg(th.find_bg()) != 0 {
+    panic("closing find must clear openedChat highlight marks")
+  }
+  find_reset()
+}
+
+///|
+test "openedChat mixed group shows 为你创建 only on openedForPerson rows and checks all 18 unique rows" {
+  let items = [
+    nt_opened_item(1, title="普通子任务"),
+    nt_opened_item(2, title="代开子任务", for_person=true),
+  ]
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: false, opened_chats: true, items }
+  let t = nt_run(760.0, fn() { g }, platform=0, comma=true)
+  let for_you_count = collections::arr_filter(t.words(), fn(w) { w.0 == "已为你创建" }).length()
+  if for_you_count != 1 { panic("expected exactly 1 已为你创建 label in mixed group, got " + for_you_count.to_string()) }
+  let g18 = nt_opened_group(18)
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true)
+  let t18 = nt_run(760.0, fn() { g18 }, opened=opened, platform=0, comma=true, h=1400.0)
+  for i in 1..=18 {
+    let expected = "子任务 " + i.to_string() + "：核对 CI 与离屏对比图"
+    let hits = collections::arr_filter(t18.words(), fn(w) { w.0 == expected }).length()
+    if hits != 1 { panic("expected unique row " + expected + ", got " + hits.to_string()) }
+  }
+  // `notice_group_sought` is strictly for scroll positioning and must NOT leave persistent accent_bg tint
+  let sk = notice_group_state_key("ws1/st1\u{1}s1", "op1", true)
+  notice_group_sought.put(sk, "op2")
+  let t_sought = nt_run(760.0, fn() { g }, platform=0, comma=true)
+  let accent_hits = collections::arr_filter(t_sought.drawn_rects(), fn(r) { r.4 == sf::theme().p.accent_bg }).length()
+  if accent_hits != 0 { panic("notice_group_sought must not paint persistent accent_bg, got " + accent_hits.to_string()) }
+  notice_group_sought.clear()
+}
+
+///|
+test "openedChat group of 18 collapses to latest 3, expands all above, collapses back, and stays collapsed when 19th arrives" {
+  let n = signals::signal(18)
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let t = nt_run(760.0, fn() { nt_opened_group(n.get()) }, opened=opened, platform=0, comma=true, h=1400.0)
+  if !nt_says(t, "已创建 18 个对话") || !nt_says(t, "展开其余 15 个") { panic("collapsed header: " + nt_drawn(t)) }
+  if nt_says(t, "子任务 1：核对 CI 与离屏对比图") { panic("older item must be hidden when collapsed") }
+  if !nt_says(t, "子任务 16：核对 CI 与离屏对比图") || !nt_says(t, "子任务 18：核对 CI 与离屏对比图") { panic("latest 3 must be shown when collapsed: " + nt_drawn(t)) }
+  // Expanding shows all 18 rows and updates toggle to 收起
+  nt_press(t, "展开其余 15 个")
+  if !nt_says(t, "收起") || !nt_says(t, "子任务 1：核对 CI 与离屏对比图") || !nt_says(t, "子任务 18：核对 CI 与离屏对比图") {
+    panic("expanded must show all 18: " + nt_drawn(t))
+  }
+  if opened.get(notice_group_state_key("ws1/st1\u{1}s1", "op1", true)) != Some(true) { panic("open state must be persisted under session+kind key") }
+  // Collapsing hides earlier 15 again
+  nt_press(t, "收起")
+  if !nt_says(t, "展开其余 15 个") || nt_says(t, "子任务 1：核对 CI 与离屏对比图") { panic("collapsed again mismatch") }
+  // New 19th item arriving while collapsed must NOT auto-expand
+  n.set(19)
+  t.run_for(ui::move_most_ms)
+  if !nt_says(t, "已创建 19 个对话") || !nt_says(t, "展开其余 16 个") { panic("19th header mismatch: " + nt_drawn(t)) }
+  if nt_says(t, "子任务 16：核对 CI 与离屏对比图") || !nt_says(t, "子任务 19：核对 CI 与离屏对比图") {
+    panic("19th arrival must shift latest 3 without expanding: " + nt_drawn(t))
+  }
+  // Small group (<=3) shows all rows and static non-button header
+  let small = nt_run(760.0, fn() { nt_opened_group(3) }, platform=0, comma=true)
+  if !nt_says(small, "已创建 3 个对话") || !nt_says(small, "子任务 1：核对 CI 与离屏对比图") || !nt_says(small, "子任务 3：核对 CI 与离屏对比图") {
+    panic("small group mismatch: " + nt_drawn(small))
+  }
+  if nt_says(small, "展开其余") { panic("small group must not show fold toggle") }
+  if small.all(.Button).length() != 3 { panic("small group header must be static (expected 3 row buttons, got " + small.all(.Button).length().to_string() + ")") }
+}
+
+///|
+test "openedChat single and grouped cards pass audit across 320/390/768/1280, 1.0/1.3 scale, and both looks" {
+  let wrong : Array[String] = []
+  let viewports : Array[(Double, Double, Bool, Int)] = [
+    (320.0, 1.0, false, 2), (320.0, 1.0, true, 2), (320.0, 1.3, false, 2), (320.0, 1.3, true, 2),
+    (390.0, 1.0, false, 2), (390.0, 1.0, true, 2), (390.0, 1.3, false, 2), (390.0, 1.3, true, 2),
+    (768.0, 1.0, false, 0), (768.0, 1.0, true, 0), (768.0, 1.3, true, 0),
+    (1280.0, 1.0, false, 0), (1280.0, 1.0, true, 0), (1280.0, 1.3, false, 0), (1280.0, 1.3, true, 0),
+  ]
+  for vp in viewports {
+    let (w, scale, comma, plat) = vp
+    let single = nt_new(w, nt_src(), fn() { nt_opened_item(1, title="排查 CI 构建缓存失效与偶现红单问题", maker="openai", runtime="codex") }, platform=plat, comma=comma)
+    if scale != 1.0 { single.set_font_scale(scale); single.run_for(ui::move_most_ms) }
+    let sf = nt_faults(single, w)
+    if !sf.is_empty() { wrong.push("single at \{w}/\{scale}/comma=\{comma}: " + sf.join("; ")) }
+    for n in [2, 3, 18] {
+      for open in (if n > 3 { [false, true] } else { [false] }) {
+        let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+        if open { opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true) }
+        let t = nt_run(w, fn() { nt_opened_group(n) }, opened=opened, platform=plat, comma=comma, h=1600.0)
+        if scale != 1.0 { t.set_font_scale(scale); t.run_for(ui::move_most_ms) }
+        let faults = nt_faults(t, w)
+        if !faults.is_empty() { wrong.push("group n=\{n} open=\{open} at \{w}/\{scale}/comma=\{comma}: " + faults.join("; ")) }
+      }
+    }
+  }
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
 }
 
 ///|
@@ -542,7 +895,7 @@ fn nt_group(n : Int, changed~ : Bool = false) -> sfbase::NoticeGroupInfo {
     items.push(if changed && i == n { nt_changed(ts="run" + i.to_string(), seq=i) } else { nt_msg(words="第 " + i.to_string() + " 件事", seq=i, ts="run" + i.to_string()) })
   }
   let last = items[n - 1]
-  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, items }
+  sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: false, items }
 }
 
 ///|
@@ -554,7 +907,7 @@ test "up to three facts in a row are shown whole, a line each, and more fold int
   if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded: " + nt_drawn(t)) }
   nt_click(t, "第 5 件事 另有 4 条")
   if nt_drawn(t) != "收起 | 第 1 件事 | 第 2 件事 | 第 3 件事 | 第 4 件事 | 第 5 件事" { panic("five, open: " + nt_drawn(t)) }
-  if opened.get("ng:run1") != Some(true) { panic("not kept open by its run") }
+  if opened.get(notice_group_state_key("ws1/st1\u{1}s1", "run1", false)) != Some(true) { panic("not kept open by its run") }
   nt_press(t, "收起")
   if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded again: " + nt_drawn(t)) }
 }
@@ -579,7 +932,7 @@ test "a run of facts is drawn with nothing wrong, folded and open, at every widt
       for room in nt_rooms() {
         let (w, scale, comma) = room
         let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-        if open { opened.put("ng:run1", true) }
+        if open { opened.put(notice_group_state_key("ws1/st1\u{1}s1", "run1", false), true) }
         let t = nt_run(w, fn() { nt_group(n, changed=true) }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma, h=900.0)
         if scale != 1.0 {
           t.set_font_scale(scale)
@@ -622,4 +975,261 @@ test "a picture of the chat offers nothing: each notice a fact, what its agent w
   let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, picture=picture)
   if nt_drawn(t) != words + " | 四项都查完了，等你确认上线时间。" { panic("drawn: " + nt_drawn(t)) }
   if t.all(.Button).length() != 0 { panic("something to press in a picture") }
+}
+
+///|
+test "opened_chat_target and chat_link_title_of prefer link text over untitled fallback but keep explicit 新对话 title" {
+  let href = "https://app.still.fail/o/ws1/st1/s-sub"
+  let with_label = "已创建对话：[真实标题](\{href})"
+  let bare_notice = "已创建对话：\{href}"
+  let untitled_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+  let named_new_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+
+  let m_untitled_label = sfbase::Message::{ ..nt_msg(words=with_label), text: with_label, chats: [untitled_lc] }
+  let m_untitled_bare = sfbase::Message::{ ..nt_msg(words=bare_notice), text: bare_notice, chats: [untitled_lc] }
+  let m_named_new = sfbase::Message::{ ..nt_msg(words=with_label), text: with_label, chats: [named_new_lc] }
+
+  if opened_chat_target(m_untitled_label).1 != "真实标题" { panic("untitled notice should prefer link label, got: " + opened_chat_target(m_untitled_label).1) }
+  if opened_chat_target(m_untitled_bare).1 != "新对话" { panic("untitled bare notice should fall back to 新对话, got: " + opened_chat_target(m_untitled_bare).1) }
+  if opened_chat_target(m_named_new).1 != "新对话" { panic("explicitly named 新对话 must be kept, got: " + opened_chat_target(m_named_new).1) }
+
+  if chat_link_title_of(m_untitled_label, href) != "真实标题" { panic("chat_link_title_of untitled should prefer link label, got: " + chat_link_title_of(m_untitled_label, href)) }
+  if chat_link_title_of(m_untitled_bare, href) != "新对话" { panic("chat_link_title_of bare untitled should fall back to 新对话, got: " + chat_link_title_of(m_untitled_bare, href)) }
+  if chat_link_title_of(m_named_new, href) != "新对话" { panic("chat_link_title_of explicit 新对话 must be kept, got: " + chat_link_title_of(m_named_new, href)) }
+}
+
+///|
+test "openedChat keeps the maker, status and chevron on the title's first line with web and native line metrics" {
+  let was = ui::web_lines_on()
+  let wrong : Array[String] = []
+  for web in [true, false] {
+    for state in [("alert", "失败", "openai", "codex"), ("done", "已完成", "anthropic", "claude")] {
+      let (kind, label, maker, runtime) = state
+      for grouped in [false, true] {
+        for wrapped in [false, true] {
+          let title = if wrapped { "排查跨端消息流卡片在窄屏与大字号下折行时的基线对齐与状态展示问题" } else { "核对缓存" }
+          let m = nt_opened_item(1, title=title, maker=maker, runtime=runtime, status=kind)
+          let platform = if web { 0 } else { 2 }
+          let t = if grouped {
+            let g = sfbase::NoticeGroupInfo::{ ..nt_opened_group(1), items: [m] }
+            nt_run(390.0, fn() { g }, platform=platform, comma=true)
+          } else {
+            nt_new(390.0, nt_src(), fn() { m }, platform=platform, comma=true)
+          }
+          // A new Tester resets web_lines, so set it on the window we actually measure.
+          ui::set_web_lines(web)
+          t.draw()
+          let at = "\{kind} web=\{web} grouped=\{grouped} wrapped=\{wrapped}"
+          let lines = collections::arr_filter(t.text_runs(), fn(r) { title.contains(r.text) })
+          if lines.is_empty() || (lines.length() > 1) != wrapped || collections::arr_map(lines, fn(r) { r.text }).join("") != title {
+            wrong.push(at + ": unexpected title lines: " + nt_drawn(t))
+            continue
+          }
+          // Read the first drawn line, since the title node's box includes all its lines.
+          let first = (lines[0].top + lines[0].bottom) / 2.0
+          let tree = collections::opt_unwrap(ui::view_tree())
+          let nodes = collections::arr_filter(tree.drawn(), fn(d) { d.alpha > 0.5 })
+          let marks = collections::arr_filter(nodes, fn(d) { d.x + d.w <= lines[0].x0 && (!d.shapes.is_empty() || d.picture is Some(_)) })
+          let icons = collections::arr_filter(nodes, fn(d) { tree.drawn_name(d.id) == "/icon/state-" + kind + "/" })
+          let arrows = collections::arr_filter(nodes, fn(d) { tree.drawn_name(d.id) == "/icon/chevron-right/" })
+          let labels = collections::arr_filter(nodes, fn(d) { d.words == label })
+          let trails = collections::arr_filter(nodes, fn(d) { d.words == "已创建对话" })
+          if marks.length() != 1 || icons.length() != 1 || arrows.length() != 1 || labels.length() != 1 || trails.length() != (if grouped { 0 } else { 1 }) {
+            wrong.push(at + ": maker=\{marks.length()} status=\{icons.length()} chevron=\{arrows.length()} label=\{labels.length()} trail=\{trails.length()}")
+            continue
+          }
+          let mid = fn(d : view::Drawn) { d.y + d.h / 2.0 }
+          for part in [("maker", marks[0]), ("status", icons[0]), ("label", labels[0]), ("chevron", arrows[0])] {
+            let y = mid(part.1)
+            if (y - first).abs() > 1.0 { wrong.push(at + ": " + part.0 + " at \{y}, first line at \{first}") }
+          }
+          let icon = mid(icons[0])
+          if (mid(labels[0]) - icon).abs() > 1.0 || !labels[0].words_optical_ink {
+            wrong.push(at + ": status at \{icon}, caption at \{mid(labels[0])}")
+          }
+          if !grouped && (!trails[0].words_optical_ink || (!wrapped && (mid(trails[0]) - icon).abs() > 1.0)) {
+            wrong.push(at + ": status at \{icon}, trailing caption at \{mid(trails[0])}")
+          }
+        }
+      }
+    }
+  }
+  ui::set_web_lines(was)
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+}
+
+///|
+test "openedChat renders all 6 live statuses in single and grouped cards across widths, font scale, dark, and Comma/Classic with zero faults" {
+  let states = [
+    ("busy", "工作中", false, ""),
+    ("waiting", "等待", false, ""),
+    ("wait", "等待你处理", false, ""),
+    ("alert", "失败", false, ""),
+    ("done", "已完成", false, ""),
+    ("", "已归档", true, "已归档"),
+  ]
+  let items : Array[sfbase::Message] = []
+  for i in 0..<states.length() {
+    let s = states[i]
+    items.push(nt_opened_item(i + 1, title="子任务 " + (i + 1).to_string() + "：核对构建缓存与测试", status=s.0, archived=s.2, note=s.3))
+  }
+  let last = items[items.length() - 1]
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: items.length(), count: items.length(), failed: false, last_said: false, opened_chats: true, items }
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true)
+  let wrong : Array[String] = []
+  for look in [true, false] {
+    for dark in [false, true] {
+      for vp in [(320.0, 1.0), (390.0, 1.0), (390.0, 1.3), (760.0, 1.0)] {
+        let (w, scale) = vp
+        let t = nt_run(w, fn() { g }, opened=opened, platform=if w < 500.0 { 2 } else { 0 }, comma=look, h=1200.0)
+        sf::set_dark(Some(dark))
+        if scale != 1.0 {
+          t.set_font_scale(scale)
+        }
+        t.run_for(ui::move_most_ms)
+        if sf::theme().dark != dark { wrong.push("dark mode did not apply: want=" + dark.to_string() + " at w=" + w.to_string()) }
+        for s in states {
+          if !nt_says(t, s.1) { wrong.push("missing status label " + s.1 + " at w=" + w.to_string() + " scale=" + scale.to_string() + " comma=" + look.to_string() + " dark=" + dark.to_string()) }
+        }
+        let fs = nt_faults(t, w)
+        if !fs.is_empty() { wrong.push("openedChat statuses w=" + w.to_string() + " scale=" + scale.to_string() + " comma=" + look.to_string() + " dark=" + dark.to_string() + ": " + fs.join(" | ")) }
+      }
+    }
+  }
+  sf::set_dark(Option::None)
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+  // Single row status transitions dynamically
+  let cur = signals::signal(nt_opened_item(1, title="动态状态子任务", status="busy"))
+  let ts = nt_new(390.0, nt_src(), fn() { cur.get() }, platform=2, comma=true)
+  if !nt_says(ts, "工作中") { panic("initial busy label missing") }
+  for next in [("waiting", "等待"), ("wait", "等待你处理"), ("alert", "失败"), ("done", "已完成")] {
+    cur.set(nt_opened_item(1, title="动态状态子任务", status=next.0))
+    ts.run_for(ui::frame_period_default)
+    if !nt_says(ts, next.1) { panic("missing dynamic status " + next.1) }
+    let fs = nt_faults(ts, 390.0)
+    if !fs.is_empty() { panic("openedChat dynamic " + next.0 + ": " + fs.join(" | ")) }
+  }
+  cur.set(nt_opened_item(1, title="动态状态子任务", archived=true, note="已归档"))
+  ts.run_for(ui::frame_period_default)
+  if !nt_says(ts, "已归档") { panic("missing dynamic archived") }
+  let fs_arch = nt_faults(ts, 390.0)
+  if !fs_arch.is_empty() { panic("openedChat dynamic archived: " + fs_arch.join(" | ")) }
+}
+
+///|
+test "openedChat ja/en 320x1.3 openedForPerson single and grouped cards pass audit with zero faults" {
+  let prev_lang = sf::language()
+  for lang in ["ja", "en"] {
+    let single = nt_opened_item(1, title="Subtask 1: verify cache", for_person=true, status="wait")
+    let ts = nt_new(320.0, nt_src(), fn() { single }, platform=2, comma=true)
+    sf::set_language(Some(lang))
+    let wait_label = sf::t("web-main.chatMark.wait")
+    let for_person_label = sf::t("common.notices.opened_for_you")
+    ts.set_font_scale(1.3)
+    ts.run_for(ui::move_most_ms)
+    if !nt_says(ts, wait_label) || !nt_says(ts, for_person_label) {
+      let got = nt_drawn(ts)
+      sf::set_language(Some(prev_lang))
+      panic("missing labels in " + lang + " single card: want=[" + wait_label + ", " + for_person_label + "] got=" + got)
+    }
+    let fs_s = nt_faults(ts, 320.0)
+    if !fs_s.is_empty() {
+      sf::set_language(Some(prev_lang))
+      panic("openedForPerson single " + lang + " 320x1.3: " + fs_s.join(" | "))
+    }
+    let items = [
+      nt_opened_item(1, title="Subtask 1: verify cache", for_person=true, status="wait"),
+      nt_opened_item(2, title="Subtask 2: idle row", for_person=true, status=""),
+      nt_opened_item(3, title="Subtask 3: done row", for_person=true, status="done"),
+    ]
+    let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: 3.0, last_notice_seq: 3.0, total: 3, count: 3, failed: false, last_said: false, opened_chats: true, items }
+    let tg = nt_run(320.0, fn() { g }, platform=2, comma=true, h=800.0)
+    sf::set_language(Some(lang))
+    tg.set_font_scale(1.3)
+    tg.run_for(ui::move_most_ms)
+    if !nt_says(tg, wait_label) || !nt_says(tg, for_person_label) {
+      let got = nt_drawn(tg)
+      sf::set_language(Some(prev_lang))
+      panic("missing labels in " + lang + " grouped card: want=[" + wait_label + ", " + for_person_label + "] got=" + got)
+    }
+    let fs_g = nt_faults(tg, 320.0)
+    if !fs_g.is_empty() {
+      sf::set_language(Some(prev_lang))
+      panic("openedForPerson group " + lang + " 320x1.3: " + fs_g.join(" | "))
+    }
+  }
+  sf::set_language(Some(prev_lang))
+}
+
+///|
+test "openedChat group updates row status dynamically via NoticeGroupLoader" {
+  let state_sig = signals::signal("busy")
+  let info = sfbase::NoticeGroupInfo::{
+    first_ts: "op1",
+    first_seq: 1.0,
+    last_seq: 2.0,
+    last_notice_seq: 2.0,
+    total: 2,
+    count: 2,
+    failed: false,
+    last_said: false,
+    opened_chats: true,
+    items: [],
+  }
+  let loader = NoticeGroupLoader::{
+    load_range: fn(lo, hi) {
+      let cur = state_sig.get()
+      let all = [
+        nt_opened_item(1, title="Loader 子任务 1", status=cur),
+        nt_opened_item(2, title="Loader 子任务 2", status="done"),
+      ]
+      collections::array_slice_clamp(all, lo, hi)
+    },
+    load_seqs: fn(_) { [] },
+    find_target: fn(_) { Option::None },
+  }
+  let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let t = nt_frame(390.0, fn(f, here) {
+    notice_group_said_node(f, nt_src(), here, fn() { "ng:op1" }, fn() { row_side(390.0) }, fn() { 0.0 }, fn() { info }, fn() { Some(loader) }, opened, copied) |> ignore
+  }, platform=2, comma=true, h=600.0)
+  t.run_for(ui::move_most_ms)
+  let check_row1 = fn(want_label : String) {
+    let want = "Loader 子任务 1 " + want_label
+    let hit = collections::arr_filter(t.all(.Button), fn(b) { b.label.starts_with("Loader 子任务 1") })
+    if hit.length() != 1 || hit[0].label != want {
+      let got = if hit.length() > 0 { hit[0].label } else { "<missing>" }
+      panic("expected row 1 button label '" + want + "', got '" + got + "'")
+    }
+  }
+  check_row1("工作中")
+  for next in [("waiting", "等待"), ("wait", "等待你处理"), ("alert", "失败"), ("done", "已完成")] {
+    state_sig.set(next.0)
+    t.run_for(ui::frame_period_default)
+    check_row1(next.1)
+    let fs = nt_faults(t, 390.0)
+    if !fs.is_empty() { panic("loader dynamic " + next.0 + ": " + fs.join(" | ")) }
+  }
+}
+
+///|
+test "a folded plain fact notice renders ×3, has no layout faults, and opens its detail when pressed" {
+  let words = "上下文压缩了多次，已自动换新"
+  let m = nt_msg(words=words, failed=false, count=3, last=11)
+  for room in nt_rooms() {
+    let (w, scale, comma) = room
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    let t = nt_new(w, nt_src(), fn() { m }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+    }
+    if !nt_says(t, words + " ×3") { panic("missing folded count at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+    let faults = nt_faults(t, w)
+    if !faults.is_empty() { panic("folded plain fact at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
+    nt_click(t, words + " ×3")
+    if opened.get(m.ts) != Some(true) { panic("not opened at \{w}, \{scale}, comma \{comma}") }
+    if !nt_says(t, "1 分钟前") { panic("missing time detail when opened at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+  }
 }

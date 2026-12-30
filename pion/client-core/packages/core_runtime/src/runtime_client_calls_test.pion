@@ -762,3 +762,25 @@ test "B1a R7 P2-2: device/choice found absent on its read again takes this run's
   reply_storage(h, "device/choice", None)
   rcc_must(saved.length() >= 1 && base_codec::json_stringify(saved[0]).contains("\"defaultTui\":true"), "written as this run holds it")
 }
+
+test "pick.defaultAgyFileInput while device/choice is unread writes nothing and merges cleanly once read" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::ReadError("busy"), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  send(h, sess, "{\"id\":73,\"call\":\"pick.defaultAgyFileInput\",\"params\":{\"agyFileInput\":false}}")
+  rcc_must(saved.length() == 0, "nothing written over unread device/choice")
+  rcc_must(base_codec::json_stringify(sess.core.choose.device).contains("\"defaultAgyFileInput\":false"), "held in memory")
+  try_hydrate_device_choice(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "device/choice", Some("{\"defaultAgyFileInput\":true,\"last\":\"kept\",\"defaultTui\":true}".to_bytes()))
+  rcc_must(saved.length() >= 1, "written back once read")
+  let doc = base_codec::json_stringify(saved[saved.length() - 1])
+  rcc_must(doc.contains("\"defaultAgyFileInput\":false") && doc.contains("\"last\":\"kept\"") && doc.contains("\"defaultTui\":true"), "merged over disk: " + doc)
+}

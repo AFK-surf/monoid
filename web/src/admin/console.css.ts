@@ -155,6 +155,8 @@ export const lineAside = style([metadata, { minWidth: "0", justifyContent: "flex
 globalStyle(`${lineAside} [data-off]`, { color: vars.amber });
 export const link = style({ color: vars.text, textDecoration: "underline", textDecorationColor: vars.lineStrong, textUnderlineOffset: "3px" });
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "20px" });
+/** What the actions leave out and where to do it: a line of its own under them. */
+export const actionsNote = style([hint, { flex: "1 0 100%", margin: "0" }]);
 /** A command as wide as the dialog, scrolled within rather than spilling past it. */
 export const command = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr)" });
 

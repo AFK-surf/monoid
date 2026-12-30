@@ -96,3 +96,106 @@ test "pre-registration key: once closed, nothing is unsealed, made or let go of,
   id.make_prereg_k("u-c", pr_pop, fn(r : Result[(String, String), String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
   dp_must(said[2] == "closed" && d.sealed.get(prereg_secret_key("u-c")).is_none(), "closed")
 }
+
+test "pre-registration key: unseal_prereg_k wipes all bytes on mismatch, length error, empty, none-first, error, and close" {
+  let valid = dp_seed(31)
+  let other = dp_seed(32)
+  let extra_a = dp_nonzero(61)
+  let extra_b = dp_nonzero(71)
+
+  for strict in [false, true] {
+    let cases : Array[(String, Result[Array[Option[Bytes]], String], String, Int)] = [
+      ("short", Ok([Some(valid)]), "personal_no_key", 1),
+      ("long", Ok([Some(valid), Some(extra_a), Some(extra_b)]), "personal_no_key", 3),
+      ("bad-key", Ok([Some(other), Some(extra_a)]), "personal_no_key", 2),
+      ("none-first", Ok([None, Some(extra_a)]), "personal_no_key", 1),
+      ("empty", Ok([]), "personal_no_key", 0),
+      ("store-err", Err("key_invalidated"), "key_invalidated", 0),
+    ]
+    for c in cases {
+      let (label, resp, want_err, want_handed) = c
+      let f = FakeKeep::new()
+      f.drawn = copy_bytes(valid)
+      let d = DpKeep::new()
+      let id = dp_identity(f, d)
+      let made : Array[String] = []
+      id.make_prereg_k("u-b", pr_pop, fn(r) {
+        match r { Ok(x) => made.push(x.0); Err(e) => panic(e) }
+      })
+      d.override_many = Some(resp)
+      let single_before = d.get_sealed_calls
+      let many_before = d.get_sealed_many_calls
+      let strict_before = d.get_sealed_strict_calls
+      let handed_before = d.handed_sealed.length()
+      let got_err : Array[String] = []
+      id.unseal_prereg_k("u-b", made[0], "claim", ["vault-box"], fn(r) {
+        match r { Err(e) => got_err.push(e); Ok(_) => panic("should fail: " + label) }
+      }, strict=strict)
+      dp_must(got_err == [want_err], label + " err: " + got_err.join(","))
+      dp_must(d.get_sealed_calls == single_before, label + " skips get_sealed")
+      dp_must(d.get_sealed_many_calls == many_before + (if strict { 0 } else { 1 }), label + " many count")
+      dp_must(d.get_sealed_strict_calls == strict_before + (if strict { 1 } else { 0 }), label + " strict count")
+      dp_must(d.handed_sealed.length() - handed_before == want_handed, label + " handed count")
+      dp_must(dp_all_handed_wiped(d), label + " wiped all handed bytes")
+    }
+
+    let fc = FakeKeep::new()
+    fc.drawn = copy_bytes(valid)
+    let dc = DpKeep::new()
+    let idc = dp_identity(fc, dc)
+    let made_c : Array[String] = []
+    idc.make_prereg_k("u-b", pr_pop, fn(r) {
+      match r { Ok(x) => made_c.push(x.0); Err(e) => panic(e) }
+    })
+    dc.sealed.set("vault-box", extra_a)
+    dc.hold_sealed = true
+    let closed_err : Array[String] = []
+    idc.unseal_prereg_k("u-b", made_c[0], "claim", ["vault-box"], fn(r) {
+      match r { Err(e) => closed_err.push(e); Ok(_) => panic("closed succeeded") }
+    }, strict=strict)
+    dp_must(dc.held.length() == 1 && closed_err.length() == 0, "prereg sealed read held")
+    idc.forget()
+    dc.hold_sealed = false
+    dp_drain_held(dc)
+    dp_must(dc.held.length() == 0, "prereg close-during-read drained held")
+    dp_must(dc.get_sealed_calls == 0 && dc.get_sealed_many_calls == (if strict { 0 } else { 1 }) && dc.get_sealed_strict_calls == (if strict { 1 } else { 0 }), "prereg close-during-read dispatch")
+    dp_must(closed_err == ["closed"], "prereg close-during-read returns closed")
+    dp_must(dc.handed_sealed.length() == 2 && dp_all_handed_wiped(dc), "prereg close-during-read wiped all bytes")
+  }
+}
+
+test "pre-registration key: unseal_prereg_k success does not clear fresh_personal" {
+  let f = FakeKeep::new()
+  let d = DpKeep::new()
+  let id = dp_identity(f, d)
+  let fresh_id : Array[String] = []
+  id.make_personal_k(None, fn(r) {
+    match r { Ok((k, Some(h))) => { fresh_id.push(k); id.release_personal(h) }; _ => panic("make fresh") }
+  }, quietly=true)
+  let prereg_seed = dp_seed(45)
+  f.drawn = copy_bytes(prereg_seed)
+  let prereg_id : Array[String] = []
+  id.make_prereg_k("u-b", pr_pop, fn(r) {
+    match r { Ok(x) => prereg_id.push(x.0); Err(e) => panic(e) }
+  })
+  let box_bytes = dp_nonzero(81)
+  d.sealed.set("vault-box", box_bytes)
+  let ok : Array[Bool] = []
+  id.unseal_prereg_k("u-b", prereg_id[0], "claim", ["vault-box"], fn(r) {
+    match r {
+      Ok((h, extra)) => {
+        dp_must(extra.length() == 1, "extra returned")
+        match extra[0] { Some(b) => dp_must(!dp_all_zero(b) && b == box_bytes, "extra preserved on success"); None => panic("missing extra") }
+        dp_verify_handle(id, h, prereg_seed, "prereg")
+        ok.push(true)
+        id.release_personal(h)
+      }
+      Err(e) => panic(e)
+    }
+  })
+  dp_must(ok == [true], "unseal_prereg_k succeeded exactly once")
+  dp_must(id.personal_fresh == Some(fresh_id[0]) && id.personal_fresh_seed.is_some(), "unseal_prereg_k keeps fresh_personal intact")
+  let gone : Array[Bool] = []
+  id.forget_fresh_personal_k(fresh_id[0], fn(g) { gone.push(g) })
+  dp_must(gone == [true], "fresh_personal can still be forgotten after unseal_prereg_k")
+}

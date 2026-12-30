@@ -46,6 +46,13 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.notice.cutOffRestartstation 重启导致本轮中断，回复即可继续station 重新啟動導致本輪中斷，回覆即可繼續Station restarted and interrupted this turn; reply to continuestation の再起動によりこのターンが中断されました。返信すると続行できますstation이 재시작되어 이번 차례가 중단되었습니다. 답장하면 계속 진행합니다
   #|station.notice.denied模型服务拒绝了请求（403），未说明原因模型服務拒絕了請求（403），未說明原因The provider refused the request (403) without saying whyモデルプロバイダーが理由を示さずリクエストを拒否しました（403）모델 제공자가 이유 설명 없이 요청을 거부했습니다(403)
   #|station.notice.exitedagent 进程意外退出，回复即可恢复agent 處理程序意外結束，回覆即可恢復Agent exited; reply to resumeagent プロセスが終了しました。返信すると再開しますagent 프로세스가 종료되었습니다. 답장하면 재개됩니다
+  #|station.notice.exitedCage隔离服务连接断开了，回复即可重试隔離服務連線中斷了，回覆即可重試Sandbox service disconnected; reply to retryサンドボックスサービスとの接続が切れました。返信すると再試行します샌드박스 서비스와의 연결이 끊겼습니다. 답장하면 다시 시도합니다
+  #|station.notice.exitedCageExhausted隔离服务连接断开了，已自动重试 2 次仍未恢复，请检查工作站状态后重试隔離服務連線中斷了，已自動重試 2 次仍未恢復，請檢查工作站狀態後重試Sandbox service disconnected and did not recover after 2 automatic retries; check the station and retryサンドボックスサービスとの接続が切れ、2 回自動再試行しましたが復旧しませんでした。station を確認してから再試行してください샌드박스 서비스와의 연결이 끊겼고 2번 자동 재시도했지만 복구되지 않았습니다. station을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedExhaustedagent 意外退出了，已自动重试 2 次仍异常退出，展开详情查看后重试agent 意外結束了，已自動重試 2 次仍異常結束，展開詳情查看後重試Agent exited unexpectedly after 2 automatic retries; expand details to check before retryingagent が予期せず終了しました。2 回自動再試行しましたが復旧しなかったため、詳細を確認してから再試行してくださいagent가 예기치 않게 종료되었습니다. 2번 자동 재시도했지만 계속 종료되어 상세 내용을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedKilledagent 进程被系统终止了，回复即可恢复agent 處理程序被系統終止了，回覆即可恢復Agent process was terminated; reply to resumeagent プロセスがシステムにより強制終了されました。返信すると再開しますagent 프로세스가 시스템에 의해 종료되었습니다. 답장하면 재개됩니다
+  #|station.notice.exitedLaunchagent 进程启动失败，展开详情查看，回复即可重试agent 處理程序啟動失敗，展開詳情查看，回覆即可重試Agent failed to start; expand details to check, or reply to retryagent プロセスの起動に失敗しました。詳細を確認し、返信すると再試行しますagent 프로세스를 시작하지 못했습니다. 상세 내용을 확인하고 답장하면 다시 시도합니다
+  #|station.notice.exitedLaunchExhaustedagent 进程启动失败，已自动重试 2 次仍无法启动，展开详情排查后重试agent 處理程序啟動失敗，已自動重試 2 次仍無法啟動，展開詳情排查後重試Agent failed to start after 2 automatic retries; expand details to investigate before retryingagent プロセスの起動に失敗しました。2 回自動再試行しましたが起動できませんでした。詳細を確認してから再試行してくださいagent 프로세스를 시작하지 못했습니다. 2번 자동 재시도했지만 시작하지 못했습니다. 상세 내용을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedRetryingagent 意外退出了，正在自动重试agent 意外結束了，正在自動重試Agent exited unexpectedly; retrying automaticallyagent が予期せず終了しました。自動で再試行していますagent가 예기치 않게 종료되었습니다. 자동으로 다시 시도하고 있습니다
   #|station.notice.failed本轮出错，回复即可重试本輪出錯，回覆即可重試This turn failed; reply to retryこのターンでエラーが発生しました。返信すると再試行します이번 턴에 오류가 발생했습니다. 답장하면 다시 시도합니다
   #|station.notice.failedWhy本轮出错：{why}本輪出錯：{why}This turn failed: {why}このターンでエラーが発生しました：{why}이번 턴에 오류가 발생했습니다: {why}
   #|station.notice.file（文件）（檔案）(File)（ファイル）(파일)
@@ -256,6 +263,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.browser.hostAway这个标签页的浏览器没有响应，请稍后再试這個分頁的瀏覽器沒有回應，請稍後再試This tab's browser isn't answering; try again in a momentこのタブのブラウザが応答していません。しばらくしてからもう一度お試しください이 탭의 브라우저가 응답하지 않습니다. 잠시 후 다시 시도하세요
   #|station.refused.browser.readOnly只读成员不能操作这个标签页；请联系 workspace 管理员唯讀成員不能操作這個分頁；請聯絡 workspace 管理員Read-only members can't control this tab; ask a workspace admin閲覧のみのメンバーはこのタブを操作できません。ワークスペースの管理者に依頼してください읽기 전용 멤버는 이 탭을 조작할 수 없습니다. 워크스페이스 관리자에게 요청하세요
   #|station.refused.busy这台 station 暂时忙不过来，请稍后再试（{status}）這台 station 暫時忙不過來，請稍後再試（{status}）This station is busy; try again shortly ({status})この station は現在混み合っています。しばらくしてからもう一度お試しください（{status}）이 station이 지금 바쁩니다. 잠시 후 다시 시도하세요({status})
+  #|station.refused.chat.activeJobsChanged这个对话的后台任务已变化（当前 {n} 个），尚未停止任何任务，请重新确认后再切换。這個對話的背景任務已變化（目前 {n} 個），尚未停止任何任務，請重新確認後再切換。This chat's active background jobs changed ({n} now). Nothing was stopped; review and confirm again.このチャットのバックグラウンドジョブが変化しました（現在 {n} 件）。何も停止していません。内容を確認してもう一度実行してください。이 대화의 백그라운드 작업이 변경되었습니다(현재 {n}개). 아무 작업도 중지되지 않았습니다. 확인 후 다시 시도하세요.
   #|station.refused.chat.archivedStays这个对话已归档，请先取消归档再切换 station。這個對話已封存，請先取消封存再切換 station。This chat is archived. Unarchive it, then switch stations.このチャットはアーカイブされています。アーカイブを解除してから station を切り替えてください。이 대화는 보관되어 있습니다. 보관을 해제한 뒤 station을 바꾸세요.
   #|station.refused.chat.cloudArchived这个对话在云端归档里，内容还没取回。请先打开它，等内容显示后再切换 station。這個對話在雲端封存裡，內容還沒取回。請先開啟它，等內容顯示後再切換 station。This chat is in the cloud archive. Open it and wait for its messages, then switch stations.このチャットはクラウドアーカイブにあります。開いて内容が表示されてから station を切り替えてください。이 대화는 클라우드 보관함에 있습니다. 대화를 열어 내용이 표시된 뒤 station을 바꾸세요.
   #|station.refused.chat.gone这台 station 上找不到这个对话；请回到对话列表重新打开這台 station 上找不到這個對話；請回到對話列表重新開啟This station has no such chat; go back to the chat list and open it againこの station にこのチャットが見つかりません。チャット一覧に戻って開き直してください이 station에서 이 대화를 찾을 수 없습니다. 대화 목록으로 돌아가 다시 여세요
@@ -1035,6 +1043,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.wait.borrowHostNamed{host} 重连{host} 重連{host} to reconnect{host} の再接続{host} 재연결
   #|station.wait.borrowHostNamedRetry{host} 借出账号{host} 借出帳號{host} to lend the account{host} のアカウント貸出{host} 계정 대여
   #|station.wait.creditsAPI Key 余额恢复API Key 餘額恢復API key credits to recoverAPI キー残高の回復API 키 잔액 회복
+  #|station.wait.exited自动重试自動重試automatic retry自動再試行자동 재시도
   #|station.wait.network连接恢复連線恢復the connection to come back接続の復旧연결 복구
   #|station.wait.overloaded模型恢复可用模型恢復可用the model to free upモデルの空き모델 여유 확보
   #|station.weixin.notRegistered没有这次扫码对应的微信登录，请重新扫码沒有這次掃碼對應的微信登入，請重新掃碼No WeChat login from that scan; scan againその QR コードスキャンに対応する WeChat ログインが見つかりません。もう一度スキャンしてください해당 QR 스캔에 연결된 WeChat 로그인을 찾을 수 없습니다. 다시 스캔하세요

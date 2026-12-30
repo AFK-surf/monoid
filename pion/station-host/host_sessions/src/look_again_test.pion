@@ -513,6 +513,40 @@ test "look again: what a step of a station's start left is owed still after the 
   })
 }
 
+// (after an update it has notes to tell its agent, written there first. "gone": its directory is. "in the way": what has the place of its
+// notes there)
+test "look again: a chat whose notes cannot be written has them with a later turn, and is told where it cannot begin" (w : World) {
+  for how in ["gone", "in the way"] {
+    bpr_run(w, "look-notes-" + how.split(" ")[0], ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE sessions SET profile_pinned=1,told_notes=0", [])
+      let room = text_column(ma_row(db, "SELECT workspace FROM sessions WHERE key='s1'"), "workspace")
+      if how == "gone" { clone_rm_rf(room) } else { debug_assert(station_sys::mkdir_p(room + "/.stillfail-instructions.md"), how) }
+      let _ = rn_said(db, owner)
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && waiting_delay_ms(owner, clock.now_mono()) == -1L, how + ": looked at, no look owed")
+      let sent = bpr_launched(told)
+      debug_assert(chr_int(db, "SELECT told_notes AS c FROM sessions WHERE key='s1'", []) == 0L, how + ": they are owed still")
+      if how != "gone" {
+        debug_assert(sent.length() == 1 && la_gives_hi(sent[0]) && !sent[0].contains(".stillfail-instructions.md"), how + ": begun without them: " + sent.join("|"))
+        return
+      }
+      let said = bpr_said(db, 1L).join("|")
+      debug_assert(sent.length() == 0 && said.contains("session workspace does not exist"), "told: " + said)
+      debug_assert(station_sys::mkdir_p(room), "its directory")
+      clock.advance(1000L)
+      hs_say(db, 31, "go on now")
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "heard")
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && la_gives_hi(sent[0]) && sent[0].contains("go on now") && sent[0].contains(".stillfail-instructions.md"), "begun, with its notes: " + sent.join("|"))
+      debug_assert(chr_int(db, "SELECT told_notes AS c FROM sessions WHERE key='s1'", []) > 0L, "they are told")
+    })
+  }
+}
+
 test "look again: a retry cancelled though the store did not take the words for it is cancelled, and asks for no look" (w : World) {
   bpr_run(w, "look-cancel", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)

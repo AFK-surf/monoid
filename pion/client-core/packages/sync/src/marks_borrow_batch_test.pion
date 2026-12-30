@@ -331,7 +331,7 @@ test "borrow batch: fifteen lenders cold in two statements, as each read alone m
   let moved_to = dbs.ran.length()
   mbb_must(pcs_asked(dbs, moved, moved_to, MBB_FITS) + pcs_asked(dbs, moved, moved_to, MBB_PARTS) == 0, "one moved: no batch")
   mbb_must(pcs_asked(dbs, moved, moved_to, MBB_FIT) == 1 && pcs_asked(dbs, moved, moved_to, MBB_PROFILED) == 1, "one moved: its own reads")
-  // (edits shown over the profiles: nothing kept of the panel's lenders, their profiles read at once all the same)
+  // (edits shown over station 2's profiles: station 2 stays uncached while unedited lenders remain cached)
   mbb_lenders_cold(core)
   core.profile_models.edits.set(pm_key(pcs_address(2), "p0"), [dk_parse("{\"addModels\":[\"custom-overlay-model\"]}")])
   let edits = dbs.ran.length()
@@ -339,7 +339,8 @@ test "borrow batch: fifteen lenders cold in two statements, as each read alone m
   let edits_to = dbs.ran.length()
   mbb_must(pcs_asked(dbs, edits, edits_to, MBB_FIT) == 1 && pcs_asked(dbs, edits, edits_to, MBB_PROFILED) == 1 &&
     pcs_asked(dbs, edits, edits_to, MBB_FITS) == 1 && pcs_asked(dbs, edits, edits_to, MBB_PARTS) == 1, "edits: no lender's point read")
-  mbb_must(core.overview_cache.borrow_overviews.length() == 0, "edits: no lender kept")
+  mbb_must(!core.overview_cache.borrow_overviews.contains(pcs_address(2)), "edits: edited lender not kept")
+  mbb_must(core.overview_cache.borrow_overviews.length() == n - 2, "edits: unedited lenders kept")
   dbs.dispose()
 }
 

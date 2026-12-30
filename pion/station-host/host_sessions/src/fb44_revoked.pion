@@ -116,13 +116,14 @@ fn ProfileDoor::mark_borrow_unavailable(
   now_ms : Int64,
   not_renewed~ : Bool = false,
 ) -> Unit {
+  self.flush_pending_profile(db, id)
   self.tokens.borrowed.borrow_failed.set(id, true)
   let orders = self.tokens.borrowed.orders
   orders.keep(id, Some(orders.start(id)))
   let (prev_check, _) = status_of(db, id)
   let detail = if not_renewed { words.tr("station.share.notRenewed", []) } else { words.tr("station.share.hostOffline", [("host", host_name)]) }
   let failed = borrowed_offline_check(prev_check, detail, if not_renewed { "auth" } else { "transient" })
-  let _ = keep_check_and_quota_at(db, id, Some(failed), None, now_ms)
+  if keep_check_and_quota_at(db, id, Some(failed), None, now_ms) is Ok(_) { self.tokens.status_writes.drop_check(id) }
 }
 
 fn ProfileDoor::is_borrow_unavailable(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
@@ -600,7 +601,7 @@ fn handle_open_failure_failover_outcome(
       let next_rt = text_column(updated, "runtime")
       let next_prof = text_column(updated, "profile")
       let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
-      let auto = if pending.is_none() && tid_live > 0L { Some(ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, "")) } else { None }
+      let auto = if pending.is_none() && tid_live > 0L { Some(ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, "", None)) } else { None }
       match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, mirror_external=pending.is_some(), trigger_thread=trig_t, auto~) {
         Some(admitted_prof) => {
           let launch_row = if admitted_prof != next_prof {
@@ -709,11 +710,17 @@ fn switch_unlent_profile(
   key : String, err : String, tried : Array[String], now_ms : Int64,
 ) -> Option[Map[String, base_codec::Json]] {
   let prof_id = text_column(row, "profile")
-  match owner.failover.on_mark_borrow_unavailable {
-    Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
-    None => ()
+  // When `host_upkeep` is wired (`owner.borrow.share.is_some()`), it owns `ShareEvent::BorrowUnavailable`
+  // (including `not_renewed`, drained between `take_replies` and `apply_replies` before `replay_parked` in `drain_borrow_wake`)
+  // and omits it for workspace-local or transient/stale refusals (`NOT_THERE`, busy, stale reply, local cancel).
+  // Direct callers without a share actor still mark the profile unavailable here.
+  if owner.borrow.share.is_none() {
+    match owner.failover.on_mark_borrow_unavailable {
+      Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
+      None => ()
+    }
+    let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
   }
-  let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
   let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
   if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
   let rt = text_column(row, "runtime")

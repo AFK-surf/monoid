@@ -912,11 +912,17 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   }
   // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
   // `rekeyOn`)
-  if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
+  let had_conv_reset = self.vault_station_stream_reset(st, resumed=resumed)
+  let want_conv = had_conv_reset || self.vault_ws_has_priors(ws)
+  let need_full_conv = want_conv && self.vault.station_read_fresh.get(st) != Some(true)
+  if resumed && !need_full_conv && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
     self.vault_rekey_gone_soon(ws)
+    if want_conv {
+      self.vault_converge_epochs_soon(ws)
+    }
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)
@@ -1120,6 +1126,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.choose.records_by_topic.remove(key)
     self.made.topic_gone(key)
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
+    if topic.name == "pick" && topic.param("summary") is Some(base_codec::Json::Bool(true)) {
+      self.choose.summary_other_deps.remove(choose_pick_key(topic_text(topic, "station"), topic_text(topic, "of")))
+    }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   if topic.name == "profiles" { self.profile_rows_hidden(topic) }
@@ -1139,6 +1148,8 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
     self.subchats_watch(topic, [])
     self.subchats_deps.remove(protocol::topic_key(topic))
+  } else if topic.name == "history" && !self.topic_held_now(protocol::topic_key(topic)) {
+    self.history_lm_deps.remove(protocol::topic_key(topic))
   } else if topic.name == "driveBrowse" {
     self.browse_held.stopped(topic_text(topic, "place"))
   } else if topic.name == "drive" {

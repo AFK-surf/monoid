@@ -174,33 +174,43 @@ fn marks_json_of(
 }
 
 /// The whole marks a `GET /marks` answer last wrote with its tag: what a `304` of that tag replays, with no read of
-/// `shared_mark`, while neither it nor `shared_meta` was written since (their generations as it was written).
+/// `shared_mark`, while the same handle holds valid `shared_mark` and `shared_meta` guards (`store::DbGuard`).
 struct MarksKept {
   payload : base_codec::Json
   viewer : SharedViewer
   tag : (String, String)
-  marks_gen : Int64
-  meta_gen : Int64
+  db : sql::Sql
+  guard_ : store::DbGuard
   mut json : Option[base_codec::Json]
 }
 
 fn StationEvents::keep_whole_marks(self : StationEvents, payload : base_codec::Json, viewer : SharedViewer, tag : Option[(String, String)]) -> Unit {
   self.woke.marks_kept = match tag {
-    Some(t) => Some(MarksKept::{ payload, viewer, tag: t, marks_gen: self.db.table_generation("shared_mark"), meta_gen: self.db.table_generation("shared_meta"), json: None })
+    Some(t) => {
+      let g = store::DbGuard::new(["shared_mark", "shared_meta"], require_trusted=false)
+      match g.settle(self.db) {
+        store::DbSettle::Kept | store::DbSettle::Reset =>
+        Some(MarksKept::{ payload, viewer, tag: t, db: self.db, guard_: g, json: None })
+        store::DbSettle::Unusable => None
+      }
+    }
     None => None
   }
 }
 
 /// What a `304` of the held marks `tag` replays (`reconstruct_marks_json_from_db` of what is kept), and the
-/// `shared_mark` generation it is exactly what is kept at, where it is (`apply_marks_to_db`'s `kept_gen`): the
+/// `shared_mark` guard it is exactly what is kept at, where it is (`apply_marks_to_db`'s `kept_guard`): the
 /// marks this run last wrote with that tag, made in memory where nothing wrote either table since, else read once.
-fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[Int64])] {
-  let marks_gen = self.db.table_generation("shared_mark")
+fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[SharedMarkGuard])] {
+  let snap_db = self.db
+  let snap_guard = store::DbGuard::new(["shared_mark", "shared_meta"], require_trusted=false)
+  let snap_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
+  let marks_guard = shared_mark_guard(snap_db)
   match self.woke.marks_kept {
-    Some(kept) if self.shared_viewer.is_some() && same_email(kept.viewer.me, viewer_email) && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
-    kept.marks_gen == marks_gen && kept.meta_gen == self.db.table_generation("shared_meta") =>
+    Some(kept) if marks_guard.is_some() && self.shared_viewer.is_some() && same_email(kept.viewer.me, viewer_email) && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
+    physical_equal(kept.db, self.db) && kept.guard_.is_current(self.db) =>
     match kept.json {
-      Some(j) => return Some((j, Some(marks_gen)))
+      Some(j) => return Some((j, marks_guard))
       None => match kept_marks_rows(kept.payload) {
         Some(rows) => {
           let selves : Array[base_codec::Json] = []
@@ -210,7 +220,7 @@ fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag 
           // (one that says what it keeps otherwise than it reads back is read as it is kept, as before)
           if lossless[0] {
             kept.json = Some(j)
-            return Some((j, Some(marks_gen)))
+            return Some((j, marks_guard))
           }
         }
         None => ()
@@ -220,7 +230,26 @@ fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag 
   }
   let lossless = [true]
   match self.reconstruct_marks_json_from_db(viewer_email, lossless~) {
-    Some(j) => Some((j, if lossless[0] { Some(marks_gen) } else { None }))
+    Some(j) =>
+    if snap_ok {
+      if !physical_equal(snap_db, self.db) || !snap_guard.is_current(self.db) {
+        return None
+      }
+      let replay_guard = if lossless[0] {
+        match marks_guard {
+          Some(g) if shared_mark_guard_matches(g, self.db) => marks_guard
+          _ => None
+        }
+      } else {
+        None
+      }
+      Some((j, replay_guard))
+    } else {
+      if !physical_equal(snap_db, self.db) || self.db.is_closed() {
+        return None
+      }
+      Some((j, None))
+    }
     None => None
   }
 }
@@ -639,24 +668,25 @@ pub let SHARED_MARKS_SCOPED_MAX : Int = 64
 /// (`new`), the station's marks whole.
 struct HeldMarksCache {
   mut marks : Option[Map[String, String]]
-  mut gen : Int64
+  mut db : Option[sql::Sql]
+  guard_ : store::DbGuard
   // (Some: the keys the burst's rows look up, read by key; None: the station's marks read whole)
   wanted : Option[Array[base_codec::Json]]
-  // (the keys read since `gen`, `kind:k`)
+  // (the keys read since `guard_`, `kind:k`)
   read : Map[String, Bool]
   // (a live burst's: the station's marks held across bursts, read through)
   mut memo : Option[SharedMarksMemo]
 }
 
 fn HeldMarksCache::new() -> HeldMarksCache {
-  HeldMarksCache::{ marks: None, gen: -1L, wanted: None, read: Map::new(), memo: None }
+  HeldMarksCache::{ marks: None, db: None, guard_: store::DbGuard::new(["shared_mark"], require_trusted=false), wanted: None, read: Map::new(), memo: None }
 }
 
 fn HeldMarksCache::for_rows(rows : Array[base_codec::Json]) -> HeldMarksCache {
   let shared : Array[base_codec::Json] = []
   for row in rows { if is_shared_chat_row(row) { shared.push(row) } }
   let wanted = if shared.length() <= SHARED_MARKS_SCOPED_MAX { Some(scoped_shared_mark_keys(shared)) } else { None }
-  HeldMarksCache::{ marks: None, gen: -1L, wanted, read: Map::new(), memo: None }
+  HeldMarksCache::{ marks: None, db: None, guard_: store::DbGuard::new(["shared_mark"], require_trusted=false), wanted, read: Map::new(), memo: None }
 }
 
 /// The shared rows a burst of a station's events tells (`chat-shared`).
@@ -691,10 +721,15 @@ fn HeldMarksCache::get(
   if !is_shared_chat_row(row) {
     return sql::SqlResult::Ok(None)
   }
-  let cur = b.db.table_generation("shared_mark")
-  if self.gen != cur {
+  let current = match self.db {
+    Some(held_db) => physical_equal(held_db, b.db) && self.guard_.is_current(b.db)
+    None => false
+  }
+  if !current {
     self.marks = None
     self.read.clear()
+    self.db = None
+    self.guard_.clear()
   }
   let keys = match self.wanted {
     None => {
@@ -718,6 +753,7 @@ fn HeldMarksCache::get(
       Some(missing)
     }
   }
+  let snapped = if self.db.is_some() { true } else { self.guard_.settle(b.db) != store::DbSettle::Unusable }
   let read = match (keys, self.memo) {
     (Some(pairs), _) if pairs.length() == 0 => sql::SqlResult::Ok(Map::new())
     (Some(pairs), Some(memo)) => marks_read_held(memo, b, station, pairs)
@@ -727,6 +763,8 @@ fn HeldMarksCache::get(
     sql::SqlResult::Err(e) => {
       self.marks = None
       self.read.clear()
+      self.db = None
+      self.guard_.clear()
       return sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(m) => m
@@ -742,7 +780,12 @@ fn HeldMarksCache::get(
     }
     None => self.marks = Some(found)
   }
-  self.gen = b.db.table_generation("shared_mark")
+  if snapped && self.guard_.is_current(b.db) {
+    self.db = Some(b.db)
+  } else {
+    self.db = None
+    self.guard_.clear()
+  }
   sql::SqlResult::Ok(self.marks)
 }
 
@@ -918,6 +961,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
 /// kept made again and nothing written. Rows kept in another language are worded again a step at a time after the first
 /// views (`shared.reword`), never as a core starts.
 pub fn ClientCore::init_row_language(self : ClientCore, lang : String) -> Unit {
+  i18n::use_catalog(lang)
   self.build_said.lang = lang
   self.local_outbox.lang = lang
   self.events.shared_lang = lang
@@ -934,16 +978,9 @@ pub fn ClientCore::init_row_language(self : ClientCore, lang : String) -> Unit {
 /// switch, the rows kept put in words of it at once (`reword_shared_rows`); a start or a mount restoring what its prefs
 /// say (`false`) writes none of them at once, leaving them to `shared.reword`, a step at a time after the first views.
 pub fn ClientCore::set_row_language(self : ClientCore, lang : String, reword : Bool = true) -> Unit {
-  self.build_said.lang = lang
-  self.local_outbox.lang = lang
-  self.events.shared_lang = lang
-  for station in self.extra_events.keys() {
-    match self.extra_events.get(station) {
-      Some(ev) => ev.shared_lang = lang
-      None => ()
-    }
-  }
-  if self.lang == lang {
+  let same = self.lang == lang
+  self.init_row_language(lang)
+  if same {
     // (rows said to be in another language than the core's, as one this run began in, are worded in it now; none said,
     // they stay as they are, as a language never changed reads none of them; a start or a mount leaves them to
     // `shared.reword`)
@@ -956,7 +993,6 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String, reword : B
     }
     return
   }
-  self.lang = lang
   self.queue_view_refresh(fn(_t) { true })
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()
@@ -988,11 +1024,11 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String, reword : B
 /// rows are in reads none of them.
 let SHARED_ROWS_LANG_META_KEY : String = store::SHARED_ROWS_LANG_META_KEY
 
-/// What `SHARED_ROWS_LANG_META_KEY` says ('' for none) as `rd` last read or wrote it of `db`, where nothing has written
-/// `meta` or rolled back since.
+/// What `SHARED_ROWS_LANG_META_KEY` says ('' for none) as `rd` last read or wrote it of `db`, where the same physical
+/// handle stands and nothing has written `meta` or rolled back since.
 fn shared_rows_lang_held(rd : StationReadings, db : sql::Sql) -> Option[String] {
   match rd.shared_rows_lang {
-    Some((id, generation, value)) if id == db.id && generation == db.table_generation("meta") && store::row_cache_trusted(db) => Some(value)
+    Some(held) if physical_equal(held.db, db) && held.guard_.is_current(db) => Some(held.value)
     _ => None
   }
 }
@@ -1004,21 +1040,32 @@ fn shared_rows_lang_read(rd : StationReadings, db : sql::Sql) -> sql::SqlResult[
     Some(value) => return sql::SqlResult::Ok(value)
     None => ()
   }
-  let generation = db.table_generation("meta")
+  let g = store::DbGuard::new(["meta"], require_trusted=true)
+  let ok = g.settle(db) != store::DbSettle::Unusable
   // (a language said before the rows kept then were worded again since titles were kept "" is none)
   let said = match store::get_meta(db, SHARED_ROWS_LANG_META_KEY) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      rd.shared_rows_lang = None
+      return sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(kept) => kept.unwrap_or("")
   }
   let value = if said == "" {
     ""
   } else {
     match store::get_meta(db, store::SHARED_REWORD_V_KEY) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Err(e) => {
+        rd.shared_rows_lang = None
+        return sql::SqlResult::Err(e)
+      }
       sql::SqlResult::Ok(v) => if v == Some("1") { said } else { "" }
     }
   }
-  rd.shared_rows_lang = Some((db.id, generation, value))
+  rd.shared_rows_lang = if ok && g.is_current(db) {
+    Some(SharedRowsLangHeld::{ db, guard_: g, value })
+  } else {
+    None
+  }
   sql::SqlResult::Ok(value)
 }
 
@@ -1034,7 +1081,12 @@ fn StationEvents::unmark_shared_rows_lang_in_burst(self : StationEvents, b : sql
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       // (held at the generation the delete moved to: a rollback moves it again, so it is read again then)
-      self.rd.shared_rows_lang = Some((b.db.id, b.db.table_generation("meta"), ""))
+      let g = store::DbGuard::new(["meta"], require_trusted=true)
+      self.rd.shared_rows_lang = if g.settle(b.db) != store::DbSettle::Unusable {
+        Some(SharedRowsLangHeld::{ db: b.db, guard_: g, value: "" })
+      } else {
+        None
+      }
       sql::SqlResult::Ok(())
     }
   }
@@ -1096,7 +1148,12 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String, marked_only 
     sql::SqlResult::Ok(_) => ()
   }
   if b.commit() is sql::SqlResult::Ok(_) {
-    rd.shared_rows_lang = Some((self.db.id, self.db.table_generation("meta"), lang))
+    let g = store::DbGuard::new(["meta"], require_trusted=true)
+    rd.shared_rows_lang = if physical_equal(b.db, self.db) && g.settle(self.db) != store::DbSettle::Unusable {
+      Some(SharedRowsLangHeld::{ db: self.db, guard_: g, value: lang })
+    } else {
+      None
+    }
     for station in updated.keys() {
       self.outbox.tell(CoreEvent::ChatsChanged(station, updated.get(station).unwrap_or([])))
     }
@@ -1317,6 +1374,7 @@ fn StationEvents::apply_retold_shared_rows(
     sql::SqlResult::Ok(k) => k
   }
   let held_marks = HeldMarksCache::for_rows(rows)
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   for id in events.keys() {
     match events.get(id) {
       Some(Some(row)) => {
@@ -1330,12 +1388,12 @@ fn StationEvents::apply_retold_shared_rows(
             self.note_chat_put(put)
             if put.changed { changed.push(id) }
             let cb = self.on_chat_client_key
-            let chat_gen = b.db.table_generation("chat")
+            let _ = chat_guard.settle(b.db)
             match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
-            if b.db.table_generation("chat") != chat_gen { known.forget() }
+            if !chat_guard.is_current(b.db) { known.forget() }
           }
         }
       }

@@ -51,7 +51,6 @@ test "read_index_history_sidecar_v2: seal fast path does zero full verify; unsea
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
   let dir = rhs_tmp("v2seal")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"
@@ -545,12 +544,10 @@ test "read_index_history_sidecar_v2: path separator matches search side, >4MiB i
   rhs_cleanup(dir)
 }
 
-test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped tail (<1MiB and >1MiB), and empty station rescans" (w : World) {
+test "read_index_history_sidecar_v3: multi-file sidecar does not skip escaped tail (<1MiB and >1MiB), and empty station rescans" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
-  builders_search::clear_history_prefilter_warm_queue()
   let dir = rhs_tmp("v3p1a")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"
@@ -562,7 +559,6 @@ test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped
   let st = HistorySidecarWorkerState::new()
   let logs : Array[String] = []
   let wall = host_shim::wall_ms() + 10000L
-  let wall_fn = Some(fn() -> Int64 { wall })
 
   // P2-4: Empty station logs `empty` once, does NOT block rescan when a session appears later.
   rhs_run_builder_to_idle(b, db, st, w, wall, logs)
@@ -583,14 +579,13 @@ test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "empty station must rescan after session insert")
 
   // P1-A: Test unindexed trailing file with `\u0069` escaped token (raw bytes do NOT contain `mcp__sf-garden__issue_get`)
-  // in BOTH <1 MiB (no v3 block table) and >1 MiB (v3 block table) sizes, with fresh `.hbf` warmed.
+  // in BOTH <1 MiB and >1 MiB sizes.
   let escaped_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"escaped tail mcp__sf-garden__\\u0069ssue_get\"}]}}\n"
   let pad_line = rhs_make_line("2026-10-18T08:00:30Z", "ordinary padding line without target token 0123456789abcdef0123456789abcdef0123456789abcdef")
 
   // Case A: <1 MiB unindexed trailing file.
   let f_small = prof + "/projects/-w-s/tail_small.jsonl"
   rhs_write(f_small, escaped_line)
-  let _ = builders_search::hist_prefilter_warm_file_prod_outcome(f_small, wall_override=wall_fn)
   debug_assert(
     db.exec(
       "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_mf','first','cc',10,'claude');" +
@@ -607,7 +602,7 @@ test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped
   debug_assert(st_sm == "ok", "p1a small status ok, got " + st_sm)
   debug_assert(rhs_extract_history_hits(got_sm).length() >= 2, "p1a small must find BOTH first.jsonl and escaped tail_small.jsonl")
 
-  // Case B: >1 MiB unindexed trailing file with v3 `.hbf` warmed.
+  // Case B: >1 MiB unindexed trailing file.
   let f_large = prof + "/projects/-w-s/tail_large.jsonl"
   let lsb = StringBuilder::new()
   for _ in 0..<8000 { lsb.write_string(pad_line) }
@@ -618,7 +613,6 @@ test "read_index_history_sidecar_v3: multi-file hbf Absent does not skip escaped
     None => 0L
   }
   debug_assert(large_sz > 1048576L, "tail_large.jsonl > 1 MiB")
-  let _ = builders_search::hist_prefilter_warm_file_prod_outcome(f_large, wall_override=wall_fn)
   debug_assert(
     db.exec(
       "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_mf','tail_large','cc',30,'claude');" +

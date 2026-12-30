@@ -1,0 +1,132 @@
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+test "WaitPool closes idle SearchReadConn during continuous non-search jobs without recv_timeout expiring" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-wpsi-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/mesh/cloud.json",
+      "{\"provider\":\"stillfail\",\"workspace\":\"ws-wpsi\",\"station\":\"st-wpsi\"}".to_bytes(),
+    ),
+    "write cloud.json",
+  )
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-wpsi');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'ember','CHAT','t-wpsi',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','pool idle needle',1);",
+    ).is_ok(),
+    "seed db",
+  )
+  db.close()
+
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let stop = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(1, 8)
+  let clock = Mutex::new(1000L)
+  let set_clock = fn(t : Int64) -> Unit { let _ = clock.lock(); clock.set(t); clock.unlock() }
+  let read_clock = fn() -> Int64 { let v = clock.lock(); clock.unlock(); v }
+  let base_conns = sqlite_ffi::table_use().0
+  let non_search = fn() -> Unit {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::JobLogRead("/nonexistent-wpsi", 5, "", host_http::Pending::waiting(ch))), "submit JobLogRead")
+    debug_assert(ch.recv_timeout(2000L) is Ok(Some(_)), "JobLogRead reply")
+  }
+  let run_peer_search = fn() -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::PeerRequest::local("ws-wpsi", "st-caller", "{\"method\":\"search.query\",\"query\":\"pool idle needle\",\"kinds\":[\"message\"],\"limit\":5}", plane)
+    let job = PeerRead::{ ask: ask, data: dir, assets: dir, stop: stop, plane: Some(plane), poster_flight: PosterFlight::new() }
+    debug_assert(pool.submit(Job::PeerRead(job)), "submit PeerRead search")
+    match plane.input.recv_timeout(2000L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => {
+        match res {
+          Ok(ans) => debug_assert(base_codec::json_stringify(ans.json()).contains("pool idle needle"), "peer search hit")
+          Err(e) => panic("peer search err: " + e)
+        }
+      }
+      _ => panic("expected peer search reply")
+    }
+  }
+  let run_member_search = fn() -> Unit {
+    let viewer = host_mesh::Viewer::{
+      managed_by_org: false,
+      org_mode: "",
+      no_download: false,
+      sub: "u-wpsi",
+      email: "lin@example.com",
+      name: "Lin",
+      role: "member",
+      workspace: "ws-wpsi",
+      device: "dev-wpsi",
+      home: true,
+      lock_base: None,
+      lock_proof: None,
+    }
+    let inbox = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(viewer, "GET", "/search", "{}", "", 301L, inbox)
+    let job = member_search_job(stop, dir, viewer, "q=pool&kinds=message&limit=5", ask, None)
+    debug_assert(pool.submit(Job::MemberSearch(job)), "submit MemberSearch")
+    match inbox.input.recv_timeout(2000L) {
+      Ok(Some(Told(tok, status, _, body))) => debug_assert(tok == 301L && status == 200 && body.contains("pool idle needle"), "member search hit: " + body)
+      _ => panic("expected member search reply")
+    }
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      host_upkeep::sessions_thread(s, pool.name, fn(s : Scope) -> Unit {
+        pool.run_worker(w, s, None, None, false, 600000L, search_now_ms=read_clock, search_idle_ms=30000L)
+      })
+    })
+    // Warm-up search finishes fallback search_scope_step DDL if unindexed (closing any tainted handle).
+    run_peer_search()
+    // Second search opens the clean resident connection (1000ms) and keeps it warm.
+    run_peer_search()
+    non_search()
+    let got_open = sqlite_ffi::table_use().0
+    debug_assert(got_open == base_conns + 1L, "PeerRead search keeps conn warm: base=" + base_conns.to_string() + " got=" + got_open.to_string())
+
+    // Inside hot window (29999ms idle): non-search jobs keep the connection open and MemberSearch reuses it.
+    set_clock(30999L)
+    non_search()
+    non_search()
+    debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "conn stays open inside 30s hot window")
+    run_member_search()
+    non_search()
+    debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "MemberSearch keeps conn warm")
+
+    // Past 30s idle (60999ms): non-search job closes SearchReadConn even though recv_timeout is 600s.
+    set_clock(60999L)
+    non_search()
+    non_search()
+    debug_assert(sqlite_ffi::table_use().0 == base_conns, "non-search job closed idle SearchReadConn")
+
+    // Subsequent search cleanly reopens.
+    run_peer_search()
+    non_search()
+    debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "search reopens after idle close")
+
+    pool.stop()
+  })
+  debug_assert(sqlite_ffi::table_use().0 == base_conns, "worker exit closes SearchReadConn")
+  host_native::release_shell()
+  let _ = host_upkeep::remove_tree_under_root(root, dir)
+}

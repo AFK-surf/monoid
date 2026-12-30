@@ -22,6 +22,7 @@ test "archive session_json and turn_summary_json parity" {
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "profilePinned"), base_codec::json_bool(true)))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "fast"), base_codec::json_bool(false)))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "tui"), base_codec::json_bool(true)))
+  assert(base_codec::json_get(sj, "agyFileInput").is_none())
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "speed"), base_codec::json_str("fast")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "afresh"), base_codec::json_null()))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "running"), base_codec::json_bool(true)))
@@ -43,6 +44,38 @@ test "archive session_json and turn_summary_json parity" {
   assert(base_codec::json_eq(readops_core::json_val_or_null(tj, "waitWatch"), base_codec::json_bool(true)))
   let ab = readops_core::json_val_or_null(tj, "about")
   assert(base_codec::json_eq(readops_core::json_val_or_null(ab, "seq"), base_codec::json_int(3)))
+}
+
+test "archive session_json distinguishes agy_file_input true, false, and null" {
+  let r_on : Map[String, base_codec::Json] = Map::new()
+  r_on.set("key", base_codec::json_str("s-on"))
+  r_on.set("agy_file_input", base_codec::json_int(1))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(session_json(r_on), "agyFileInput"), base_codec::json_bool(true)))
+
+  let r_off : Map[String, base_codec::Json] = Map::new()
+  r_off.set("key", base_codec::json_str("s-off"))
+  r_off.set("agy_file_input", base_codec::json_int(0))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(session_json(r_off), "agyFileInput"), base_codec::json_bool(false)))
+
+  let r_null : Map[String, base_codec::Json] = Map::new()
+  r_null.set("key", base_codec::json_str("s-null"))
+  r_null.set("agy_file_input", base_codec::json_null())
+  assert(base_codec::json_get(session_json(r_null), "agyFileInput").is_none())
+
+  // shared.pion agents[] output helper matches archive.pion semantics
+  let v_on : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_on, r_on)
+  assert(v_on.length() == 1 && v_on[0].0 == "agyFileInput" && base_codec::json_eq(v_on[0].1, base_codec::json_bool(true)))
+  let v_off : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_off, r_off)
+  assert(v_off.length() == 1 && v_off[0].0 == "agyFileInput" && base_codec::json_eq(v_off[0].1, base_codec::json_bool(false)))
+  let v_null : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_null, r_null)
+  assert(v_null.length() == 0)
+  let r_missing : Map[String, base_codec::Json] = Map::new()
+  let v_missing : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_missing, r_missing)
+  assert(v_missing.length() == 0)
 }
 
 test "chatparts latest_turn and is_integer_json" {
@@ -88,7 +121,7 @@ test "chatparts start_left_failed: never while its last turn waits for its stati
     base_codec::json_obj([("outcome", said(outcome)), ("declared", said(declared)), ("detail", said(detail))])
   }
   for process in ["coldFailed", "warmFailed"] {
-    for why in ["network: reset", "overloaded: server_overloaded", "borrow_not_lent: its station did not answer"] {
+    for why in ["network: reset", "overloaded: server_overloaded", "borrow_not_lent: its station did not answer", "exited_retry: launch-socket: control socket disconnected"] {
       assert(!start_left_failed(process, turn("failed", "waiting", why)))
       // (its tries spent)
       assert(start_left_failed(process, turn("failed", "", why)))
@@ -587,4 +620,51 @@ test "fb293 pr1: extract_turn_detail_meta uses last marker and validates schema 
   assert(base_codec::json_eq(clean_comp, raw_ok) && meta_comp is None)
   let (clean_rl, meta_rl) = extract_rate_limit_detail_meta(base_codec::json_str("failed"), raw_ok)
   assert(base_codec::json_eq(clean_rl, base_codec::json_str("rate_limit: err")) && meta_rl.is_some())
+}
+
+test "agy_file_of_last emits exact agyFile attachment metadata only for empty-text agy file messages" {
+  let valid_name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let valid_path = "/srv/w/.stillfail/uploads/" + valid_name
+  let bad_name = "pasted-text-a9f10000-1111-3222-8333-444444444444.txt"
+  assert(readops_core::is_agy_file_input_name(valid_name))
+  assert(!readops_core::is_agy_file_input_name(bad_name))
+  assert(!readops_core::is_agy_file_input_name("notes.txt"))
+  let last_ok = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("person")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str("other.png")), ("path", base_codec::json_str("/tmp/other.png"))]),
+      base_codec::json_obj([("name", base_codec::json_str(valid_name)), ("path", base_codec::json_str(valid_path))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_ok, "") == Some((valid_name, valid_path)))
+  assert(agy_file_of_last(last_ok, "hello") is None)
+  let last_agent = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str(valid_name)), ("path", base_codec::json_str(valid_path))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_agent, "") is None)
+  let last_bad = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("person")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str(bad_name)), ("path", base_codec::json_str("/tmp/" + bad_name))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_bad, "") is None)
+}
+
+test "readops_core::message_view and readops_views entry emit agyText when non-empty" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("n", base_codec::json_int(1))
+  row.set("kind", base_codec::json_str("message"))
+  row.set("author_kind", base_codec::json_str("person"))
+  row.set("author", base_codec::json_str("lin@example.com"))
+  row.set("text", base_codec::json_str(""))
+  row.set("agy_text", base_codec::json_str("hello-agy"))
+  let msg = readops_core::to_message(row)
+  assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "agyText"), base_codec::json_str("hello-agy")))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "text"), base_codec::json_str("")))
 }

@@ -189,7 +189,9 @@ test "opened bench: unread writes on a lead of 450 sub-chats" {
         Some(r) => r
         None => panic("no parent")
       }
-      Some(views::ThreadChatRead::{ station: CO_ST, thread: 7, gen: core.db.table_generation("chat"), row })
+      let chat_guard = store::DbGuard::new(["chat"])
+      let _ = chat_guard.settle(core.db)
+      Some(views::ThreadChatRead::{ station: CO_ST, thread: 7, db: core.db, guard_: chat_guard, row })
     } else { None }
     let from = s.ran.length()
     let t = clock_monotonic_us()

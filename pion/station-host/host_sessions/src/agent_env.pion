@@ -476,8 +476,15 @@ fn apply_pool_egress_route_to_launch(
   self_exe~ : Option[String] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  let effective_ls : Option[(String, String)] = match launch_socket {
+    Some(pair) => Some(pair)
+    None => match route {
+      host_upkeep::PoolEgressRoute::EgressCage(lkey, sock) => Some((lkey, sock))
+      _ => None
+    }
+  }
   if effective_os == "linux" {
-    if let Some((key, sock)) = launch_socket {
+    if let Some((key, sock)) = effective_ls {
       match route {
         host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
         _ => ()
@@ -549,6 +556,7 @@ fn apply_pool_egress_route_to_launch(
       }
     }
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressCage(_, _) => Err("launch_socket egress requires Linux")
     host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
       let env = spec.env.to_array()
@@ -577,10 +585,11 @@ fn apply_pool_egress_to_launch(
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
   let cg = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
-  let ls = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
+  let (route, ls_res) = host_upkeep::pool_egress_resolve_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let ls = ls_res?
   let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   apply_pool_egress_route_to_launch(
-    host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed),
+    route,
     spec,
     w=Some(w),
     cgroup_path=cg,
@@ -603,11 +612,11 @@ fn apply_pool_egress_to_env_map(
   check_socket~ : Option[(String) -> Result[Unit, String]] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
-  let route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
-  let ls_opt = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  let (route, ls_res) = host_upkeep::pool_egress_resolve_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed, os_name=effective_os)
+  let ls_opt = ls_res?
   let cg_opt = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
   let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
-  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   if effective_os == "linux" {
     if let Some((key, sock)) = ls_opt {
       match route {
@@ -646,6 +655,7 @@ fn apply_pool_egress_to_env_map(
       Ok(())
     }
     host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressCage(_, _) => Err("launch_socket egress requires Linux")
     host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
       let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
       let arr : Array[(String, String)] = []
@@ -702,77 +712,7 @@ pub fn profile_http_request(
   proxy_url~ : Option[String] = None,
   most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
-  if let Some(u) = proxy_url {
-    if !host_upkeep::pool_is_proxy_url(u) {
-      return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
-    }
-    return host_connects::http_request_cancel_proxy(
-      w,
-      stop,
-      method,
-      url,
-      headers,
-      body,
-      timeout_ms,
-      host_connects::HttpProxyMode::Proxy(u),
-      most~,
-    )
-  }
-  let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
-  if data != "" && profile_id != "" {
-    let share_id = field(prop(raw_profile, "share"), "id")
-    let pool_borrowed = match raw_profile {
-      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
-      _ => None
-    }
-    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
-      host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_proxy(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            host_connects::HttpProxyMode::Proxy(upstream_url),
-            most~,
-          )
-        }
-      }
-      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
-        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_bound(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            source_ip,
-            dns_opt.unwrap_or(""),
-            most~,
-          )
-        }
-      }
-      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
-      host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
-      host_upkeep::PoolEgressRoute::EgressDefault => ()
-    }
-  }
-  host_connects::http_request_cancel_proxy(
-    w,
-    stop,
-    method,
-    url,
-    headers,
-    body,
-    timeout_ms,
-    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
-    most~,
-  )
+  profile_http_request_with(w, stop, data, method, url, headers, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most=most)
 }
 
 /// `profile_http_request` as the account logic takes its transport: (method, url, headers, body) -> (status, body).

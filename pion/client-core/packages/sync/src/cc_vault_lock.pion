@@ -50,19 +50,31 @@ fn ClientCore::vault_ws_read(self : ClientCore, ws : String) -> (Option[base_cod
 
 /// Whether the workspace's cloud view says `locked: true`, cached per workspace-table write generation
 /// so hot Hub frame guards (`hub_workspace_allowed`) avoid re-parsing the full workspace document.
-fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
+/// Returns `(locked, cacheable)`.
+fn ClientCore::vault_ws_locked_checked(self : ClientCore, ws : String) -> (Bool, Bool) {
+  let db0 = self.db
   let cache = self.overview_cache.ws_locked
-  let usable = cache.settle(self.db)
-  if usable {
-    if cache.get(ws) is Some(v) { return v }
+  let same_handle = match self.overview_cache.ws_locked_db {
+    Some(prev) => physical_equal(prev, db0)
+    None => false
   }
-  let (locked, cacheable) = match self.db.all(
+  if !same_handle {
+    cache.clear()
+    self.overview_cache.ws_locked_db = Some(db0)
+  }
+  let usable = cache.settle(db0)
+  if !usable {
+    self.overview_cache.ws_locked_db = None
+  } else if cache.get(ws) is Some(v) {
+    return (v, true)
+  }
+  let (locked, cacheable) = match db0.all(
     "SELECT CASE WHEN json_valid(json) AND json_type(json, '$.locked') = 'true' THEN 1 ELSE 0 END FROM workspace WHERE id = ?",
     params=[base_codec::json_str(ws)],
   ) {
     sql::SqlResult::Ok(rows) => (rows.length() > 0 && sql::col_int(rows[0], 0) != 0, true)
     sql::SqlResult::Err(_) =>
-    match store::get_workspace(self.db, ws) {
+    match store::get_workspace(db0, ws) {
       sql::SqlResult::Ok(Some(row)) =>
       match base_codec::json_parse(row.json) {
         base_codec::JsonParseResult::Ok(j) => (vj_is_obj(Some(j)) && vj_true(j, "locked"), true)
@@ -72,10 +84,14 @@ fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
       sql::SqlResult::Err(_) => (false, false)
     }
   }
-  if usable && cacheable && cache.is_current(self.db) {
+  if usable && cacheable && physical_equal(db0, self.db) && cache.is_current(self.db) {
     cache.put(ws, locked)
   }
-  locked
+  (locked, cacheable)
+}
+
+fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
+  self.vault_ws_locked_checked(ws).0
 }
 
 /// Whether the workspace is in safe mode as the vault goes by it (`safeMode`): its lock held on and checking out (a
@@ -102,16 +118,27 @@ fn ClientCore::vault_lock_unread(self : ClientCore, ws : String) -> Bool {
   true
 }
 
-/// The lock `ws`'s vaults go by (`lockOf`), or why there is none.
-fn ClientCore::vault_lock_of(self : ClientCore, ws : String, shown : Bool = false) -> Result[vault::LockView, protocol::CoreError] {
+/// The lock `ws`'s vaults go by (`lockOf`), or why there is none, with whether the result may be cached.
+fn ClientCore::vault_lock_of_checked(
+  self : ClientCore,
+  ws : String,
+  shown : Bool = false,
+) -> (Result[vault::LockView, protocol::CoreError], Bool) {
   if self.lock_reopened(ws) {
-    return Err(vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", [])))
+    return (Err(vault_err("vault_not_signer", i18n::tr(self.lang, "core-misc.vault.notSigner", []))), true)
   }
-  if !self.vault_safe(ws) {
-    return self.vault_personal_lock(ws, shown~)
+  let slot = self.vault_lock_slot(ws)
+  let (safe, safe_cacheable) = match slot {
+    Err(_) => (true, true)
+    Ok((None, None)) => self.vault_ws_locked_checked(ws)
+    Ok((st, eff)) => (lock_safe_in(st, eff), true)
+  }
+  if !safe {
+    let (res, cacheable) = self.vault_personal_lock_checked(ws, shown~)
+    return (res, safe_cacheable && cacheable)
   }
   let needs = vault_err("vault_needs_lock", i18n::tr(self.lang, "core-misc.vault.needsLock", []))
-  match self.vault_lock_slot(ws) {
+  let res = match slot {
     Err(_) => Err(vault_err("vault_lock_invalid", "the workspace's lock does not check out"))
     Ok((_, Some(eff))) =>
     if eff.moved {
@@ -135,6 +162,11 @@ fn ClientCore::vault_lock_of(self : ClientCore, ws : String, shown : Bool = fals
     Ok((Some(st), None)) => if st.disabled { Err(needs) } else { Ok(lock_view_of(st)) }
     Ok((None, None)) => Err(needs)
   }
+  (res, safe_cacheable)
+}
+
+fn ClientCore::vault_lock_of(self : ClientCore, ws : String, shown : Bool = false) -> Result[vault::LockView, protocol::CoreError] {
+  self.vault_lock_of_checked(ws, shown~).0
 }
 
 /// The members a workspace's view names (`cloudMemberSubs`), none where it names none.
@@ -201,9 +233,12 @@ fn vault_active_subs(h : VaultHeldEdit) -> Array[String] {
   out
 }
 
-/// The person's own lock with their teammates' (`personalLockOf` with `personalExtras`): never the person's own chain
-/// replaced by what a station said; a teammate's taken only where it is a member the view names or one of a vault held.
-fn ClientCore::vault_personal_lock(self : ClientCore, ws : String, shown : Bool = false) -> Result[vault::LockView, protocol::CoreError] {
+/// The person's own lock with their teammates' (`personalLockOf` with `personalExtras`), with whether the result may be cached.
+fn ClientCore::vault_personal_lock_checked(
+  self : ClientCore,
+  ws : String,
+  shown : Bool = false,
+) -> (Result[vault::LockView, protocol::CoreError], Bool) {
   let before_uncached = self.lock_writes.verified.uncached_refusals()
   let state = self.personal_standing()
   let standing = match state {
@@ -218,38 +253,65 @@ fn ClientCore::vault_personal_lock(self : ClientCore, ws : String, shown : Bool 
     self.lock_effective_sign_key_for_ws(ws)
   }
   let sub = self.membership.effective_sub()
-  if sub.length() == 0 || self.db.is_read_only() {
-    return self.vault_personal_lock_on(ws, standing, self.personal_pinned(), my_signer=signer)
+  if sub.length() == 0 {
+    return (self.vault_personal_lock_on(ws, standing, self.personal_pinned(), my_signer=signer), true)
+  }
+  let db0 = self.db
+  let pre = store::DbGuard::new(["workspace"], require_trusted=false)
+  let pre_ok = !(pre.settle(db0) is store::DbSettle::Unusable)
+  let cache = self.vault.personal_lock_cache
+  if !pre_ok {
+    cache.clear()
+    self.vault.personal_lock_db = None
+    self.vault.personal_lock_guard.clear()
+    return (self.vault_personal_lock_on(ws, standing, self.personal_pinned(), my_signer=signer), false)
+  }
+  let same_handle = match self.vault.personal_lock_db {
+    Some(prev) => physical_equal(prev, db0)
+    None => false
+  }
+  if !same_handle || !self.vault.personal_lock_guard.same_epoch(db0) {
+    cache.clear()
+    self.vault.personal_lock_db = Some(db0)
+    self.vault.personal_lock_guard = pre.copy()
   }
   // The array can change in place. Include every entry, even when the length and last entry stay the same.
   let pinned = base_codec::json_stringify(base_codec::json_arr(self.person_lock_entries))
   let key = base_codec::json_stringify(base_codec::json_arr([
-    base_codec::json_int(self.db.id),
+    base_codec::json_int(db0.id),
     base_codec::json_int64(self.lock_writes.verified.generation()),
-    base_codec::json_int64(store::vault_pref_gen(self.db)),
-    base_codec::json_int64(self.db.table_generation("workspace")),
+    base_codec::json_int64(store::vault_pref_gen(db0)),
+    base_codec::json_int64(pre.gen_at(0)),
     base_codec::json_str(ws), base_codec::json_str(sub),
     base_codec::json_str(self.lang), base_codec::json_str(state),
     match signer { Some(k) => base_codec::json_str(k); None => base_codec::json_null() },
     base_codec::json_str(crypto::sha256_hex(pinned.to_bytes())),
   ]))
-  let cache = self.vault.personal_lock_cache
   match cache.get(key) {
-    Some(view) => return view
+    Some(view) => return (view, true)
     None => ()
   }
   let (view, cacheable) = self.vault_ws_read(ws)
   let result = self.vault_personal_lock_on(ws, standing, self.personal_pinned(), my_signer=signer, workspace_view=Some(view))
+  let is_sql_err = match result {
+    Err(e) if e.code == "sql_error" => true
+    _ => false
+  }
   // An unavailable verifier can cause a refusal or a view that omits a teammate's devices.
-  if cacheable && self.lock_writes.verified.uncached_refusals() == before_uncached {
-    match result {
-      Err(e) if e.code == "sql_error" => return result
-      _ => ()
-    }
+  let ok = cacheable &&
+  self.lock_writes.verified.uncached_refusals() == before_uncached &&
+  !is_sql_err &&
+  physical_equal(db0, self.db) &&
+  pre.is_current(self.db)
+  if ok {
     if cache.length() >= 16 { cache.clear() }
     cache.set(key, result)
   }
-  result
+  (result, ok)
+}
+
+fn ClientCore::vault_personal_lock(self : ClientCore, ws : String, shown : Bool = false) -> Result[vault::LockView, protocol::CoreError] {
+  self.vault_personal_lock_checked(ws, shown~).0
 }
 
 /// `personalChecked` of `pinned` (the person's own chain, or a prefix of it) with the teammates' chains and roles.
@@ -460,12 +522,15 @@ fn vault_box_for(h : VaultHeldEdit, lock : vault::LockView, device : String, sub
 }
 
 /// What the rules take of what a station says (`fitsWith`): checked against the lock as held here, a vault waiting to
-/// be keyed anew (`waitingAs`) as the lock it waits by took it, its items checked against that lock.
+/// be keyed anew (`waitingAs`) as the lock it waits by took it, its items checked against that lock or a verified prior.
 struct VaultFits {
   checks : vault::Crypto
   ws : String
   lock : Option[vault::LockView]
   waiting : (base_codec::Json) -> Option[vault::LockView]
+  took_as : (base_codec::Json) -> Option[vault::LockView]
+  prior_item_allowed : (base_codec::Json, base_codec::Json) -> Bool
+  live_epochs : (String) -> (Array[Int64], Bool)
 }
 
 /// Whether a vault's version is of the shape kept (`vault_core::vault_record_shape_ok`): one that is not is never put
@@ -486,16 +551,52 @@ fn VaultFits::vault(self : VaultFits, v : base_codec::Json) -> Bool {
   }
 }
 
-fn VaultFits::item(self : VaultFits, h : VaultHeldEdit, i : base_codec::Json) -> Bool {
-  match (self.lock, h.get_in("vaults", vj_text(i, "vault"))) {
-    (Some(l), Some(v)) => {
-      let as_ = if vault_trusted(l, v, checks=self.checks) { Some(l) } else { (self.waiting)(v) }
-      match as_ {
-        Some(a) => vault_item_trusted(a, v, i, checks=self.checks)
-        None => false
+fn VaultFits::item(
+  self : VaultFits,
+  h : VaultHeldEdit,
+  i : base_codec::Json,
+  extra_priors~ : Array[base_codec::Json] = [],
+) -> Bool {
+  let vid = vj_text(i, "vault")
+  match self.lock {
+    Some(l) => {
+      match h.get_in("vaults", vid) {
+        Some(v) => {
+          let as_ = if vault_trusted(l, v, checks=self.checks) { Some(l) } else { (self.waiting)(v) }
+          match as_ {
+            Some(a) => if vault_item_trusted(a, v, i, checks=self.checks) { return true }
+            None => ()
+          }
+        }
+        None => ()
       }
+      // Also validate against verified priors/before matching the item's epoch, only when the signer is still
+      // active in `v_cur` and `lock` OR exact `(vid, iid, sig)` was snapshotted in `vaultCarryAllowed`.
+      match h.get_in("vaults", vid) {
+        Some(v_cur) if !vj_true(v_cur, "deleted") => {
+          let item_epoch = vj_num(i, "epoch")
+          let cands = vault_prior_candidates(h, vid, item_epoch)
+          for p in extra_priors {
+            if vj_text(p, "id") == vid && vj_num(p, "epoch") == item_epoch {
+              cands.push(p)
+            }
+          }
+          for p in cands {
+            let as_ = if vault_trusted(l, p, checks=self.checks) { Some(l) } else { (self.took_as)(p) }
+            match as_ {
+              Some(a) =>
+              if vault_item_trusted(a, p, i, checks=self.checks) && (self.prior_item_allowed)(v_cur, i) {
+                return true
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      false
     }
-    _ => false
+    None => false
   }
 }
 
@@ -515,8 +616,36 @@ fn VaultFits::ask(self : VaultFits, a : base_codec::Json) -> Bool {
 
 fn ClientCore::vault_fits(self : ClientCore, ws : String) -> VaultFits {
   match self.vault_lock_of(ws) {
-    Ok(l) => VaultFits::{ checks: self.vault_verify_crypto(), ws, lock: Some(l), waiting: fn(v : base_codec::Json) -> Option[vault::LockView] { self.vault_waiting_as(ws, l, v) } }
-    Err(_) => VaultFits::{ checks: self.vault_verify_crypto(), ws, lock: None, waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None } }
+    Ok(l) => VaultFits::{
+      checks: self.vault_verify_crypto(),
+      ws,
+      lock: Some(l),
+      waiting: fn(v : base_codec::Json) -> Option[vault::LockView] {
+        if vj_true(v, "deleted") {
+          self.vault_kept_for(ws, v)
+        } else {
+          self.vault_waiting_as(ws, l, v)
+        }
+      },
+      took_as: fn(v : base_codec::Json) -> Option[vault::LockView] {
+        self.vault_took_as(ws, v)
+      },
+      prior_item_allowed: fn(v_cur : base_codec::Json, i : base_codec::Json) -> Bool {
+        self.vault_signer_guard_allows(ws, l, v_cur, i)
+      },
+      live_epochs: fn(vid : String) -> (Array[Int64], Bool) {
+        self.vault_live_epochs_guard(ws, vid)
+      },
+    }
+    Err(_) => VaultFits::{
+      checks: self.vault_verify_crypto(),
+      ws,
+      lock: None,
+      waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+      took_as: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+      prior_item_allowed: fn(_v_cur : base_codec::Json, _i : base_codec::Json) -> Bool { false },
+      live_epochs: fn(_vid : String) -> (Array[Int64], Bool) { ([], true) },
+    }
   }
 }
 

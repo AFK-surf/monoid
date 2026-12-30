@@ -770,11 +770,11 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
       None => return SeenKept::NotKept
     }
   }
-  let was = match cur {
-    Some(j) => base_codec::json_stringify(j)
-    None => ""
+  let same = match cur {
+    Some(j) => base_codec::json_stringify_equal(j, next)
+    None => false
   }
-  if was == base_codec::json_stringify(next) {
+  if same {
     return SeenKept::Unchanged
   }
   let wrote = if !seen_worth_writing(self.lock_writes.seen_put.get(ws), seen) {

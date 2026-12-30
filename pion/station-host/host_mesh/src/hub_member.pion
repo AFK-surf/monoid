@@ -435,6 +435,8 @@ fn Plane::hub_result(self : Plane, st : HubMember, status : Int, kind : String, 
   }
   st.ending = st.ending || end
   if (!end && st.pending_bytes > STREAM_BEHIND) || st.pending_bytes > HUB_REPLY_BODY_MAX {
+    let limit = if !end && st.pending_bytes > STREAM_BEHIND { STREAM_BEHIND } else { HUB_REPLY_BODY_MAX }
+    self.warn_stream_behind("hub", st.pending_bytes, limit)
     self.hub_reset(st.id, st.priority, station_mesh::HUB_OVERFLOW, "station stream queue full")
     return
   }

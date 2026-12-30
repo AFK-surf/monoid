@@ -80,8 +80,9 @@ fn WsRenames::drop_workspace(self : WsRenames, ws : String) -> Array[Int64] {
 
 /// Whether what a rename shows changed since this was last asked; taken.
 pub fn ClientCore::take_ws_renames_touched(self : ClientCore) -> Bool {
-  let t = self.ws_renames.touched
+  let t = self.ws_renames.touched || self.device_access.touched
   self.ws_renames.touched = false
+  self.device_access.touched = false
   t
 }
 

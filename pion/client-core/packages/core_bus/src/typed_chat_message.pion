@@ -100,10 +100,12 @@ pub struct TypedLinkedAgent {
 pub struct TypedLinkedChat {
   pub href : String
   pub title : String
+  pub untitled : Option[Bool]
   pub archived : Option[Bool]
   pub note : Option[String]
   pub thread : Option[Int64]
   pub agents : Option[Rows[TypedLinkedAgent]]
+  pub status : Option[String]
 }
 
 #derive(Eq, Json)
@@ -155,6 +157,7 @@ pub struct TypedNoticeShown {
   pub compact_session : Option[String]
   pub link_at : Option[Int64]
   pub profile_action : Option[String]
+  pub proxy_action : Option[String]
   pub software : Option[TypedNoticeSoftware]
   pub detail : Option[String]
   pub lines : Option[Rows[String]]
@@ -479,17 +482,29 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   if m.install.is_some() { return true }
   guard m.notice is Some(n) else { return false }
   if n.standing.is_some() || n.software.is_some() { return true }
-  let said = [n.note, n.said, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  let said = [n.note, n.said, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
   for v in said {
     if v.unwrap_or("") != "" { return true }
   }
   m.profile.unwrap_or("") != "" && n.profile_action.unwrap_or("") != ""
 }
 
-/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that says a chat
-/// was opened, and what a person asked.
+/// What folding run a system notice belongs to (sfbase `notice_fold_kind_raw`):
+/// 0 = never folds, 1 = plain fact, 2 = openedChat notice.
+pub fn chat_msg_notice_fold_kind(m : TypedChatMessage) -> Int {
+  if !m.system || m.asked == Some(true) || chat_msg_notice_stands(m) {
+    return 0
+  }
+  if m.notice is Some(n) && n.opened_chat == Some(true) {
+    return 2
+  }
+  1
+}
+
+/// Whether `m` may fold into a run of plain-fact notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that
+/// says a chat was opened, and what a person asked.
 pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
-  m.system && m.asked != Some(true) && !(m.notice is Some(n) && n.opened_chat == Some(true)) && !chat_msg_notice_stands(m)
+  chat_msg_notice_fold_kind(m) == 1
 }
 
 /// Whether `m.card` renders inline in place of `m.text` (excluding `pluginAsk`).

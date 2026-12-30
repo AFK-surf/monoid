@@ -45,6 +45,7 @@ let PEER_CHAT_WRITES : ImmArray[String] = [
   "session.archive","session.notice","session.notice.owed","session.left","session.configure","thread.classify",
   "session.handoff","session.handoff.activate","session.handoff.abort",
   "session.handoff.chat.prepare","session.handoff.chat.rows","session.handoff.chat.activate","session.handoff.chat.status",
+  LEFT_JOB_NOTICE_METHOD,LEFT_JOB_WAKE_DONE_METHOD,LEFT_JOBS_LIST_METHOD,LEFT_JOBS_CONTROL_METHOD,HANDOFF_MOVE_POST_METHOD,
 ]
 
 fn inbound_ctrl_write_guard(method : String, request : base_codec::Json) -> Option[String] {
@@ -172,7 +173,8 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
-        match handoff_handle_chat_status(self.db, self.data, field(cloud, "workspace"), req.peer, ws, request, owner.wall_ms(w)) {
+        let leaving = station_moving_to(owner, field(request, "session").trim(), req.peer)
+        match handoff_handle_chat_status(self.db, self.data, req.peer, request, owner.wall_ms(w), leaving~) {
           Ok(v) => Ok(v)
           Err(e) => Err(reject(e))
         }
@@ -185,24 +187,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         match handoff_handle_chat_activate(Some(w), self.db, owner, self.data, req.peer, ws, request, jobs=Some(self.jobs), now_ms=owner.wall_ms(w)) {
           Ok(v) => {
             if prop(v, "woke") is Bool(true) {
-              let target_key = field(v, "session")
-              let target_tid = handoff_json_i64(v, "thread", 0L)
-              let evs : Array[base_codec::Json] = []
-              if target_key != "" {
-                settle_moved_cards(self.db, self.system_cards(self.passwords, self.vault_door()), target_key, owner.wall_ms(w))
-                self.events.invalidate_session_ws(target_key)
-                if prop(v, "clearedMoved") is Bool(true) { evs.push(moved_row(target_key, ws)) }
-                evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(target_key))]))
-              }
-              if target_tid > 0L { evs.push(shared_thread_event(target_tid)) }
-              if target_key != "" { for pin in handoff_pin_events(self.db, target_key) { evs.push(pin) } }
-              if evs.length() > 0 { self.events.changed(evs) }
-              self.notified = true
-              self.notices.look = true
-              match deliver_pending(w, s, engine, self.db, owner, only_keys=if target_key != "" { Some([target_key]) } else { None }) {
-                Err(e) => io_eprintln(w, e)
-                _ => ()
-              }
+              handoff_chat_goes_on(w, s, engine, self.db, owner, Some(self), field(v, "session"), handoff_json_i64(v, "thread", 0L), ws, prop(v, "clearedMoved") is Bool(true), request)
             }
             Ok(v)
           }
@@ -242,6 +227,66 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         Err(reject("not a full station of this workspace"))
       } else {
         peer_left(self.db,field(cloud,"workspace"),ws,req.peer,request,clock_now_ms(w))
+      }
+    }
+    "session.job.notice" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match peer_job_notice_at(self.db, self.notices, field(cloud, "workspace"), ws, req.peer, request, clock_now_ms(w)) {
+          Ok((ans, pushed)) => {
+            if pushed {
+              self.notified = true
+              let sk = field(request, "session").trim()
+              match deliver_pending(w, s, engine, self.db, owner, only_keys=if sk != "" { Some([sk]) } else { None }) {
+                Err(e) => io_eprintln(w, e)
+                _ => ()
+              }
+            }
+            Ok(ans)
+          }
+          Err(e) => Err(e)
+        }
+      }
+    }
+    "session.job.wakeDone" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_job_wake_done_at(self.db, Some(self.jobs), field(cloud, "workspace"), ws, request, clock_now_ms(w))
+      }
+    }
+    "session.leftJobs.list" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_left_jobs_list_at(self.db, self.jobs, field(cloud, "station"), field(cloud, "name"), field(cloud, "workspace"), ws, request)
+      }
+    }
+    "session.leftJobs.control" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_left_jobs_control_at(self.db, self.jobs, field(cloud, "workspace"), ws, request, clock_now_ms(w))
+      }
+    }
+    "session.handoff.movePost" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match peer_handoff_move_post_at(Some(w), self.db, owner, self.data, field(cloud, "workspace"), ws, request, clock_now_ms(w)) {
+          Ok((ans, woke)) => {
+            if woke {
+              let sk = field(request, "session").trim()
+              match deliver_pending(w, s, engine, self.db, owner, only_keys=if sk != "" { Some([sk]) } else { None }) {
+                Err(e) => io_eprintln(w, e)
+                _ => ()
+              }
+            }
+            Ok(ans)
+          }
+          Err(e) => Err(e)
+        }
       }
     }
     "thread.classify" => classify_peer(w,self,cloud,ws,request)
@@ -377,7 +422,7 @@ fn PeerRead::run(
     "session.read" => {
       let args = prop(request,"args")
       let name = field(args,"chat").trim()
-      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~) }
+      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~,cancel=Some(self.stop),gone=Some(fn() -> Bool { self.ask.is_cancelled() })) }
     }
     "session.file" => {
       let ans = peer_file(db,self.data,cloud,ws,request)
@@ -401,7 +446,12 @@ fn PeerRead::run(
     other => Err(reject("unknown peer read method " + other))
   }
   db.close()
-  reply_peer(self.ask,match op { _ if index_stop_said(reads) => Err(READ_STOPPED); Ok(v) => Ok(v); Err(e) => Err(e.message) })
+  reply_peer(self.ask,match op {
+    _ if index_stop_said(reads) => Err(READ_STOPPED)
+    _ if host_runtime::cancelled(self.stop) || self.ask.is_cancelled() => Err("request cancelled")
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  })
 }
 
 fn finish_peer_list(db : sql_db::Db, ask : host_mesh::PeerRequest, cloud : base_codec::Json, ws : String, request : base_codec::Json, reads~ : Option[IndexStop] = None) -> Unit {

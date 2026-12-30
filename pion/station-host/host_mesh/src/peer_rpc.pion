@@ -38,6 +38,10 @@ let MAX_HEAD : Int = 1048576
 // Capacity refusal from a peer's local transport slot budget (direct or Hub): callers that
 // wait/retry on local saturation match this exact reason instead of treating it as unreachable.
 pub let PEER_TRANSPORT_BUSY : String = "peer transport busy"
+// What the teller of a tell the hub keeps for no station asleep (`station_mesh::HUB_UNKEPT_TELL_METHODS`) is answered
+// when that station is asleep: not told, and no asking again will tell it before it wakes. Callers match this exact
+// reason to keep what was not taken instead of trying again.
+pub let PEER_ASLEEP : String = "station is asleep"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
@@ -377,13 +381,19 @@ fn Sink::match_score(self : Sink, method : String) -> Int {
 }
 
 fn select_sink(sinks : Array[Sink], method : String) -> Option[Sink] {
-  let mut best : Option[Sink] = None
+  let at = sink_index(sinks, method)
+  if at < 0 { None } else { Some(sinks[at]) }
+}
+
+// Which of `sinks` takes `method`, -1 when none does.
+fn sink_index(sinks : Array[Sink], method : String) -> Int {
+  let mut best = -1
   let mut best_score = -1
-  for s in sinks {
-    let sc = s.match_score(method)
+  for i in 0..<sinks.length() {
+    let sc = sinks[i].match_score(method)
     if sc > best_score {
       best_score = sc
-      best = Some(s)
+      best = i
     }
   }
   best

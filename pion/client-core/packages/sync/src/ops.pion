@@ -467,7 +467,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     "session.retry" =>
     make_station_op_at(params, "key", "POST", "/sessions/", "/retry", Some(p_pick(params, ["thread", "seq"])), OpEffect::Process(key_raw))
     "session.reassign" =>
-    make_station_op_at(params, "key", "POST", "/sessions/", "/reassign", Some(p_pick(params, ["thread", "seq"])), OpEffect::Process(key_raw))
+    make_station_op_at(params, "key", "POST", "/sessions/", "/reassign", Some(p_pick(params, ["thread", "seq", "unpin", "profile", "profiles", "allowProfile", "retryOwn"])), OpEffect::Process(key_raw))
     "session.handoff" =>
     make_station_op_at(
       params,
@@ -475,7 +475,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       "POST",
       "/sessions/",
       "/handoff",
-      Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings"])),
+      Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings", "activeJobs", "expectedActiveJobs"])),
       OpEffect::Session(p_word(params, "key")),
     )
     "session.unlockAuto" => make_station_op(params, "POST", "/sessions/unlock-auto", Some(p_pick(params, ["keys", "all"])), OpEffect::None)
@@ -512,13 +512,13 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     }
     "session.settings" => {
       let body = p_pick(params, [
-        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh",
+        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "agyFileInput", "context", "repick", "afresh",
       ])
       make_station_op_at(params, "key", "POST", "/sessions/", "/settings", Some(body), OpEffect::Session(p_word(params, "key")))
     }
     "session.new" => {
       let body = p_pick(params, [
-        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset", "folder",
+        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "agyFileInput", "context", "preset", "folder",
       ])
       make_station_op(params, "POST", "/sessions", Some(body), OpEffect::Session(None))
     }

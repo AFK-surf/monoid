@@ -37,9 +37,9 @@ fn catalog_sql[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
 
 pub fn delete_target_scope(t : station_replica::NormalizedS3Target) -> String {
   if t.kind == "broker" {
-    crypto::sha256_hex(("broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+    host_shim::sha256_hex(("broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
   } else {
-    crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+    host_shim::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
   }
 }
 
@@ -518,20 +518,12 @@ fn read_catalog_pin(db : sql_db::Db, domain : String, binding : String, ws : Str
 
 fn update_pending(t : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String, origin : String,
   pending : CatalogPending,reserve : Bool = false) -> Result[Unit,sql_db::SqlError] {
-  let args = [base_codec::json_str(delete_target_scope(target)),base_codec::json_str(ws),base_codec::json_str(origin)]
-  let row = t.first("SELECT pending_legacy,pending_compaction FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",args)?
-  let old = match row {
-    None => CatalogPending::{legacy:false,compaction:false}
-    Some(r) => CatalogPending::{legacy:row_i64_opt_j(r,"pending_legacy")==Some(1L),compaction:row_i64_opt_j(r,"pending_compaction")==Some(1L)}
-  }
+  let old = read_catalog_pending(t, target, ws, origin)?
+  if pending_noop(old, pending, reserve) { return Ok(()) }
   let legacy = pending.legacy || (reserve && old.legacy)
   let dirty = pending.compaction || (reserve && old.compaction)
-  if legacy==old.legacy && dirty==old.compaction { return Ok(()) }
-  let flag = if legacy { 1L } else { 0L }
-  let compact = if dirty { 1L } else { 0L }
-  args.push(base_codec::json_str(target.id))
-  args.push(sql_db::int64_to_json(flag))
-  args.push(sql_db::int64_to_json(compact))
+  let args = [base_codec::json_str(delete_target_scope(target)),base_codec::json_str(ws),base_codec::json_str(origin),
+    base_codec::json_str(target.id),sql_db::int64_to_json(if legacy { 1L } else { 0L }),sql_db::int64_to_json(if dirty { 1L } else { 0L })]
   let _ = t.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,pending_legacy,pending_compaction) VALUES(?1,?2,?3,?4,?5,?6) " +
     "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET target_id=excluded.target_id,pending_legacy=excluded.pending_legacy,pending_compaction=excluded.pending_compaction",args)?
   Ok(())
@@ -633,7 +625,7 @@ fn CatalogRead::allowed(self : CatalogRead, members : Array[String]) -> Bool {
 fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3Target, ws : String, origin : String,
   data : String = "", allow_archive_preserving : Bool = false) -> Result[CatalogRead,String] {
   let fence = local_fence(target,ws,origin)?
-  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let binding = delete_target_scope(target)
   let load = fn() -> Result[Option[station_replica::FencePin],String] {
     if let Some(d) = db { return catalog_sql(read_catalog_pin(d,domain,binding,ws,origin)) }
@@ -713,6 +705,7 @@ fn submit_catalog_matches(db : sql_db::Db, ws : String, fence : station_replica:
 
 fn sync_pending_tx(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
   ws : String, origin : String, target : station_replica::NormalizedS3Target, flag : CatalogPending, reserve : Bool) -> Result[Unit, String] {
+  if sync_pending_skip_tx(db, domain, expected, pin, ws, origin, target, flag, reserve)? { return Ok(()) }
   catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let current = read_catalog_pin(t,domain,delete_target_scope(target),ws,origin)?
     if !same_catalog_pin(expected,Some(pin)) || !same_catalog_pin(current,Some(pin)) { return Err(sql_db::sql_error(1,"The backup pin changed. Open the catalog again.")) }
@@ -723,7 +716,7 @@ fn sync_pending_tx(db : sql_db::Db, domain : String, expected : Option[station_r
 pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String, origin : String,
   owner : String, formerly : Array[String], backup : () -> station_replica::NormalizedBackupConfig) -> Result[CatalogAccess, String] {
   let fence = local_fence(target, ws, origin)?
-  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let prior = formerly.contains(origin)
   let initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
   let mut expected = initial; let mut pending : Option[CatalogPending] = None; let mut failed = false; let mut saw_remote_replay = false

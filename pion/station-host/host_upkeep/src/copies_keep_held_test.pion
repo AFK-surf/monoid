@@ -64,6 +64,8 @@ fn kht_run(name : String, n : Int, order : Array[(Int, KhtStop)], gone~ : Bool =
   let clock = fn() -> Int64 { now }
   let mesh = rsc_mesh_ask(roots, online, [0], peer_handles=Some(handles), now_ms=Some(clock))
   let run = KhtRun::{ sent: 0, asks: 0, late: 0, least: n, held: [] }
+  let mut holders_dirty = true
+  let mut holders_count = 0
   let ask = fn(w2 : String, to : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     run.asks += 1
     run.late += 1
@@ -71,14 +73,21 @@ fn kht_run(name : String, n : Int, order : Array[(Int, KhtStop)], gone~ : Bool =
       if shut.contains(to) { return Err(Failed::{ refused: true, why: "not accepting copies", unreached: false }) }
       if jstr(r, "kind") == "batch" { run.sent += 1 }
     }
-    mesh(w2, to, r, b)
+    let res = mesh(w2, to, r, b)
+    if jstr(r, "method") == "replica.put" { holders_dirty = true }
+    res
   }
   let look = fn(minutes : Int) -> Unit {
     for _ in 0..<minutes {
       for p in ids {
+        let had = hlt_kept(roots[p], ws, a)
         let _ = cs[p].run_hand_over_on(ask, clock)
-        let held = rsc_holders(roots, ids, ws, a).length()
-        if held < run.least { run.least = held }
+        if had && !hlt_kept(roots[p], ws, a) { holders_dirty = true }
+        if holders_dirty {
+          holders_count = rsc_holders(roots, ids, ws, a).length()
+          holders_dirty = false
+        }
+        if holders_count < run.least { run.least = holders_count }
       }
       now += 60000L
     }
@@ -95,6 +104,8 @@ fn kht_run(name : String, n : Int, order : Array[(Int, KhtStop)], gone~ : Bool =
   look(60)
   run.late = 0
   look(60)
+  let final_holders = rsc_holders(roots, ids, ws, a).length()
+  if final_holders < run.least { run.least = final_holders }
   for i in 0..<n { if hlt_kept(roots[ids[i]], ws, a) { run.held.push(i) } }
   let _ = remove_tree_under_root(parent, base)
   run

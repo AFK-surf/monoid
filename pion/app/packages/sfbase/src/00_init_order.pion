@@ -2300,7 +2300,7 @@ let md_split_cache : Array[MdArraySplit] = []
 
 let chat_tabs_empty : core_bus::TypedChatTabs = core_bus::TypedChatTabs::{ open: core_bus::Rows::of([]), shown: Option::None, auto: Option::None, can_reopen: Option::None }
 
-pub let chat_switch_none : core_bus::TypedChatSwitchStation = core_bus::TypedChatSwitchStation::{ session: "", reason: "", at: 0L, targets: core_bus::Rows::of([]), handoff_skip_reason: Option::None, reset_at: Option::None, reset_at_source: Option::None, retry_at: Option::None, active_jobs: Option::None }
+pub let chat_switch_none : core_bus::TypedChatSwitchStation = core_bus::TypedChatSwitchStation::{ session: "", reason: "", at: 0L, targets: core_bus::Rows::of([]), handoff_skip_reason: Option::None, reset_at: Option::None, reset_at_source: Option::None, retry_at: Option::None, active_jobs: Option::None, active_jobs_handoff: Option::None, local_accounts: Option::None, own_recovered: Option::None, profile_pinned: Option::None, station_auto: Option::None, about_thread: Option::None, about_seq: Option::None }
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
@@ -3071,6 +3071,12 @@ pub let review : ShellSignal[Option[Review]] = ShellSignal::new(signals::signal_
 
 // A request to return to belongs to the window in which it was opened.
 pub let security_return : ShellSignal[Option[SecurityReturn]] = ShellSignal::new(signals::signal_ref(Option::None))
+
+// Pending `/account?billing=...&session_id=...` return handoff to the Account settings page in this window.
+pub let billing_link_pending : ShellSignal[Option[(String, String)]] = ShellSignal::new(signals::signal(Option::None))
+
+// monoid-process-global: account billing status version shared across windows so kept Usage pages re-read after billing updates
+pub let billing_generation : signals::Signal[Int] = signals::signal(0)
 
 // origin: viewer.mbt:827:5:45:52
 pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
@@ -5834,6 +5840,7 @@ let init_window_shell : Unit = {
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(billing_link_pending, fn() { signals::signal(Option::None) })
   shell_kept_signal(remote_hub_all, fn() { signals::signal([]) })
   shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   shell_kept_signal(remote_spaces, fn() { signals::signal([]) })
@@ -5943,6 +5950,9 @@ pub let folder_prompt_most : Int = 4000
 
 // origin: folders.pion
 let new_chat_folder_now : signals::Signal[Option[(String, String)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+let new_chat_tags_now : ui::WindowSlot[signals::Signal[Option[(String, Array[String])]]] = ui::WindowSlot::new(fn() { signals::signal(Option::None) })
+let new_chat_tag_watcher_seq : ui::WindowSlot[signals::Ref[Int]] = ui::WindowSlot::new(fn() { signals::ref_new(0) })
+let new_chat_tag_watchers : ui::WindowSlot[Array[(Int, () -> Unit)]] = ui::WindowSlot::new(fn() { [] })
 
 // origin: folder_order.pion
 // monoid-process-global: the device's prefs (listDisplay) said ahead of the core, one for every window as the prefs are

@@ -22,3 +22,26 @@ test "an outline row says the place's name in the language of the app" {
   }
   sf::set_language(None)
 }
+
+///|
+test "outline_item reads pending flag and outline_rows_put drops pending rows from cross-open cache" {
+  let row_pending = settings::obj([
+    ("seq", codec::Json::Number(1.0, Option::None)),
+    ("words", codec::Json::String("（文件）")),
+    ("pending", codec::Json::True),
+  ])
+  let row_done = settings::obj([
+    ("seq", codec::Json::Number(2.0, Option::None)),
+    ("words", codec::Json::String("抗审核正文")),
+  ])
+  let item1 = outline_item(row_pending, false)
+  let item2 = outline_item(row_done, false)
+  if !item1.pending || item2.pending { panic("pending flag parsed incorrectly") }
+  let rows : collections::OrderedMap[Double, OutlineItem] = collections::ordered_map_new()
+  rows.set(1.0, item1)
+  rows.set(2.0, item2)
+  outline_rows_put("ws1/st1\u{1}99", rows)
+  let kept = outline_rows_of("ws1/st1\u{1}99")
+  if collections::ordered_map_contains_mapkey(kept, 1.0) { panic("pending row must not be cached") }
+  if !collections::ordered_map_contains_mapkey(kept, 2.0) { panic("hydrated row must be cached") }
+}

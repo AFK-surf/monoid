@@ -1,7 +1,7 @@
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_replica"
 import "station_store"
@@ -49,6 +49,7 @@ struct S3Keeping {
   mut step_yields : Int
   mut zero_progress_yields : Int
   mut step_window_start_mono_ms : Int64
+  mut committed_since_boot : Bool
   mut hard_evicts_seen : Int
   landed_chunks : Map[String, Bool]
   mut landed_gen : String
@@ -299,7 +300,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           if stamp == "" || host_runtime::cancelled(stop) { s3_release_slot_pin(targets, slot, exports, self.closed, self.pending_unpins); continue }
           let secret = if target.kind == "broker" { target.broker_token } else { target.secret_access_key }
           let identity = station_replica::s3_known_fingerprint(target) + ":" +
-          crypto::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + target.include_attachments.to_string() + ":" + head.origin
+          host_shim::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + target.include_attachments.to_string() + ":" + head.origin
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
             other => {
@@ -562,7 +563,7 @@ fn S3Backup::sync(
   overview~ : Option[CopiesOverviewBus] = None,
   on_yield : () -> Unit = fn() {}, step_ms : Int64 = LIVE_STEP_MS, step_staged : Int64 = LIVE_STEP_STAGED,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L }, on_log : Option[(String) -> Unit] = None,
-  step_yield_window_ms : Int64 = S3_STEP_YIELD_MAX_WINDOW_MS,
+  step_yield_window_ms : Int64 = S3_STEP_YIELD_MAX_WINDOW_MS, step_yield_min_commits : Int = S3_STEP_YIELD_MIN_COMMITS,
 ) -> Unit {
   let said = head_said(head)
   s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
@@ -604,9 +605,8 @@ fn S3Backup::sync(
           state.at = Some(now_ms())
           self.record(slot,state,None,overview=overview)
         },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool {
-          let window_open = state.step_window_start_mono_ms < 0L || now_mono_ms() - state.step_window_start_mono_ms < step_yield_window_ms
-          window_open && state.zero_progress_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said)
-        },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err,prior_ticket=state.pin_ticket,keep_ticket=fn(t : S3PinTicket) -> Unit { state.pin_ticket = t; kept_step_pin = !(t is S3PinTicket::NotSent) },landed_chunks=Some(state.landed_chunks),step_stats=Some(step_stats),on_hard_evicts=on_he,published_partial=Some(fn(_) {}),allow_inv_yield=state.zero_progress_yields < S3_INV_YIELD_ZERO_PROGRESS_LIMIT)
+          s3_should_step_yield(state, step_stats, now_mono_ms(), step_yield_window_ms, step_yield_min_commits) && self.has_newer_head_for(head.workspace, target, slot, said)
+        },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err,prior_ticket=state.pin_ticket,keep_ticket=fn(t : S3PinTicket) -> Unit { state.pin_ticket = t; kept_step_pin = !(t is S3PinTicket::NotSent) },landed_chunks=Some(state.landed_chunks),step_stats=Some(step_stats),on_hard_evicts=on_he,published_partial=Some(fn(_) {}),allow_inv_yield=state.committed_since_boot && state.zero_progress_yields < S3_INV_YIELD_ZERO_PROGRESS_LIMIT)
       }
       _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
@@ -739,7 +739,7 @@ fn S3Backup::sync(
     Ok(missing) => {
       if missing > 0 { log_err(s3_skipped_attachments_line(target.id, missing, step_stats)) }
       if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
-      state.done = said
+      state.done = said; state.committed_since_boot = true
       state.tries = 0
       state.again = -1L
       state.reason = ""

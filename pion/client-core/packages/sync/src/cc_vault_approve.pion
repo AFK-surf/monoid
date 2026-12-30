@@ -548,10 +548,17 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         return
       }
     }
-    let grant_with = fn(item : base_codec::Json) -> Unit {
+    let grant_with = fn(item : base_codec::Json, read_only_key : Option[(Bytes, base_codec::Json, vault::LockView)]) -> Unit {
       // (the item as it is signed now, carried on or not: what it lists is checked again on it, never only on the
       // version first read)
+      let cleanup_ro = fn() -> Unit {
+        match read_only_key {
+          Some((rk, _, _)) => vault_core::zero_bytes(rk)
+          None => ()
+        }
+      }
       if vj_true(item, "deleted") {
+        cleanup_ro()
         vault_core::zero_bytes(priv_key)
         k(Err(unknown_item))
         return
@@ -561,27 +568,51 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         None => vj_field(v, "lasts")
       }
       if !views::vault_allows_scope(signed_lasts, grant_scope) {
+        cleanup_ro()
         vault_core::zero_bytes(priv_key)
         k(Err(vault_err("vault_scope", i18n::tr(self.lang, "core-misc.vault.scopeTooLong", []))))
         return
       }
-      // (opened as the stations take it, written under the key it is opened with: `#plain`)
-      if !self.vault_item_trusted(read_lock, v, item) || vj_num(item, "epoch") != vj_num(v, "epoch") {
-        vault_core::zero_bytes(priv_key)
-        k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
-        return
-      }
-      let bytes = match vault_core::decrypt(key, vj_text(item, "ct"), vault_core::item_context(ws, vid, iid, vj_num(item, "version"), vj_num(item, "epoch"))) {
-        Ok(b) => b
-        Err(e) => {
-          vault_core::zero_bytes(priv_key)
-          k(Err(vault_err("vault_invalid", e)))
-          return
+      let is_ro = read_only_key.is_some()
+      let bytes = match read_only_key {
+        Some((rk, pv, pl)) => {
+          if !self.vault_item_trusted(pl, pv, item) || vj_num(item, "epoch") != vj_num(pv, "epoch") {
+            cleanup_ro()
+            vault_core::zero_bytes(priv_key)
+            k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
+            return
+          }
+          let d = vault_core::decrypt(rk, vj_text(item, "ct"), vault_core::item_context(ws, vid, iid, vj_num(item, "version"), vj_num(item, "epoch")))
+          vault_core::zero_bytes(rk)
+          match d {
+            Ok(b) => b
+            Err(e) => {
+              vault_core::zero_bytes(priv_key)
+              k(Err(vault_err("vault_invalid", e)))
+              return
+            }
+          }
+        }
+        None => {
+          // (opened as the stations take it, written under the key it is opened with: `#plain`)
+          if !self.vault_item_trusted(read_lock, v, item) || vj_num(item, "epoch") != vj_num(v, "epoch") {
+            vault_core::zero_bytes(priv_key)
+            k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
+            return
+          }
+          match vault_core::decrypt(key, vj_text(item, "ct"), vault_core::item_context(ws, vid, iid, vj_num(item, "version"), vj_num(item, "epoch"))) {
+            Ok(b) => b
+            Err(e) => {
+              vault_core::zero_bytes(priv_key)
+              k(Err(vault_err("vault_invalid", e)))
+              return
+            }
+          }
         }
       }
-      // The item as granted: its renewal written (a sign-in's newer cookies), then the grant sealed and sent.
+      // The item as granted: its renewal written (skipped on read-only prior fallback), then the grant sealed and sent.
       let renew_and_grant = fn(item : base_codec::Json) -> Unit {
-        self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, fn(bytes : Bytes, granted_item : base_codec::Json) -> Unit {
+        let finish_grant = fn(bytes : Bytes, granted_item : base_codec::Json) -> Unit {
           vault_core::zero_bytes(priv_key)
           if !ok() {
             vault_core::zero_bytes(bytes)
@@ -611,7 +642,12 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
               }
             }
           })
-        })
+        }
+        if is_ro {
+          finish_grant(bytes, item)
+        } else {
+          self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, finish_grant)
+        }
       }
       // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
       // the station's word alone): one that does not yet is shared first (`approve`'s `mine`), its next version written
@@ -680,7 +716,15 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         }, copy, at=Some(station), on_receipt=fn(raw : base_codec::Json) -> Unit { received.push(raw) })
       }
       if already_mine {
-        push_target(item, true)
+        if is_ro {
+          renew_and_grant(item)
+        } else {
+          push_target(item, true)
+        }
+        return
+      }
+      if is_ro {
+        refused()
         return
       }
       guard current && base_codec::json_get(item, "listing") is Some(_) else {
@@ -689,6 +733,12 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       }
       let lf = vj_fields(base_codec::json_get(item, "listing")).copy()
       base_codec::json_obj_set(lf, "mine", base_codec::json_bool(true))
+      if !self.vault_key_current_ok(ws, v, key) {
+        vault_core::zero_bytes(priv_key)
+        vault_core::zero_bytes(bytes)
+        k(Err(self.vault_stale()))
+        return
+      }
       match self.vault_item_signed(ws, vid, iid, vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, bytes, Some(base_codec::json_obj(lf))) {
         Err(e) => {
           vault_core::zero_bytes(priv_key)
@@ -698,51 +748,82 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         Ok(next) => push_target(next, false)
       }
     }
-    if vj_num(item, "epoch") >= vj_num(v, "epoch") {
-      grant_with(item)
+    let i_ep = vj_num(item, "epoch")
+    let v_ep = vj_num(v, "epoch")
+    let cur_ok = i_ep == v_ep && self.vault_item_trusted(read_lock, v, item) &&
+    vault_decrypt_ok(key, vj_text(item, "ct"), vault_core::item_context(ws, vid, iid, vj_num(item, "version"), i_ep))
+    if cur_ok {
+      grant_with(item, None)
       return
     }
-    // (still under an earlier key, its keying anew stopped half-way: carried on first, the person asked once)
-    let known : Array[(Int64, Bytes)] = [(vj_num(v, "epoch"), key)]
-    match self.vault_held(ws) {
-      Ok(x) =>
-      match VaultHeldEdit::of(x).get_in("before", vid) {
-        Some(m) =>
-        match base_codec::json_get(m, vj_num(item, "epoch").to_string()) {
-          Some(b) =>
-          match vault_key_of_device(b, device) {
-            Some(mine) =>
-            match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(b, "epoch")), kem=self.vault_kem()) {
-              Ok(old) => known.push((vj_num(b, "epoch"), old))
-              Err(_) => ()
+    let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let pub_box = match vault_core::box_public(priv_key, kem=self.vault_kem()) { Ok(p) => p; Err(_) => "" }
+    let v_sig = vj_sig(v)
+    let temp_by_sig : Array[(String, Bytes)] = []
+    let mut matched_prior : Option[(base_codec::Json, vault::LockView, Bytes)] = None
+    match h_opt {
+      Some(h) => {
+        for p in vault_prior_candidates(h, vid, i_ep) {
+          if vj_sig(p) == v_sig { continue }
+          let p_lock = if self.vault_trusted(read_lock, p) { Some(read_lock) } else { self.vault_took_as(ws, p) }
+          let pl = match p_lock { Some(l) => l; None => continue }
+          if !self.vault_item_trusted(pl, p, item) { continue }
+          match self.vault_unseal_prior_local(ws, priv_key, pub_box, p, device) {
+            Some(old) => {
+              let dec_ok = vault_decrypt_ok(old, vj_text(item, "ct"), vault_core::item_context(ws, vid, iid, vj_num(item, "version"), i_ep))
+              temp_by_sig.push((vj_sig(p), old))
+              if dec_ok && matched_prior.is_none() {
+                matched_prior = Some((p, pl, old))
+              }
             }
             None => ()
           }
-          None => ()
         }
-        None => ()
       }
-      Err(_) => ()
+      None => ()
     }
-    self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
-      self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit {
-        end()
-        for i in 1..<known.length() {
-          vault_core::zero_bytes(known[i].1)
-        }
-        let now = match self.vault_items(ws, vid) {
-          Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => item }
-          Err(_) => item
-        }
-        grant_with(now)
-      })
-    }, fn() -> Unit {
-      for i in 1..<known.length() {
-        vault_core::zero_bytes(known[i].1)
+    match matched_prior {
+      None => {
+        vault_zero_key_pairs(temp_by_sig)
+        grant_with(item, None)
       }
-      vault_core::zero_bytes(priv_key)
-      k(Err(self.vault_stale()))
-    })
+      Some((pv, pl, pkey)) => {
+        let can_carry = match h_opt {
+          Some(h) => v_ep >= vj_num(pv, "epoch") && self.vault_member_guard_allows(ws, h, pv, v) && self.vault_signer_guard_allows(ws, read_lock, v, item)
+          None => false
+        }
+        let ro_key = vault_bytes_copy(pkey)
+        if !can_carry {
+          // Read-only fallback: copy key bytes, zero temp keys, do not carry/renew/rewrite `mine`.
+          vault_zero_key_pairs(temp_by_sig)
+          grant_with(item, Some((ro_key, pv, pl)))
+          return
+        }
+        let known : Array[(Int64, Bytes)] = [(v_ep, key)]
+        self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
+          self.vault_carry_now_k(ws, vid, known, cap, epoch, fn(_n : Int) -> Unit {
+            end()
+            vault_zero_key_pairs(temp_by_sig)
+            let now = match self.vault_items(ws, vid) {
+              Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => item }
+              Err(_) => item
+            }
+            if vault_same_item(now, item) {
+              // Carry refused or did not advance item: fall back to read-only prior key.
+              grant_with(item, Some((ro_key, pv, pl)))
+            } else {
+              vault_core::zero_bytes(ro_key)
+              grant_with(now, None)
+            }
+          }, known_by_sig=temp_by_sig)
+        }, fn() -> Unit {
+          vault_core::zero_bytes(ro_key)
+          vault_zero_key_pairs(temp_by_sig)
+          vault_core::zero_bytes(priv_key)
+          k(Err(self.vault_stale()))
+        })
+      }
+    }
   })
 }
 
@@ -849,6 +930,11 @@ fn ClientCore::vault_renewed_k(
     }
   }
   let text = base_codec::json_stringify(plain).to_bytes()
+  if !self.vault_key_current_ok(ws, v, key) {
+    vault_core::zero_bytes(text)
+    k(bytes, item)
+    return
+  }
   match self.vault_item_signed(ws, vj_text(v, "id"), vj_text(item, "id"), vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, text, base_codec::json_get(item, "listing")) {
     Err(_) => {
       vault_core::zero_bytes(text)
@@ -939,23 +1025,38 @@ fn ClientCore::vault_cross_readable(
   if vj_true(i, "deleted") || base_codec::json_get(i, "listing").is_none() {
     return None
   }
-  if vj_num(i, "epoch") == vj_num(v, "epoch") {
-    return match self.vault_read_as(ws, lock, v, Some(device)) {
-      Some(as_) => if vault_keyed_to(v, device, b) { Some((v, as_)) } else { None }
-      None => None
+  let ie = vj_num(i, "epoch")
+  let ve = vj_num(v, "epoch")
+  if ie == ve {
+    match self.vault_read_as(ws, lock, v, Some(device)) {
+      Some(as_) if vault_keyed_to(v, device, b) && self.vault_item_trusted(as_, v, i) => return Some((v, as_))
+      _ => ()
     }
   }
-  if vj_num(i, "epoch") < vj_num(v, "epoch") {
-    let was = match h.get_in("before", vj_text(v, "id")) {
-      Some(m) => match base_codec::json_get(m, vj_num(i, "epoch").to_string()) { Some(x) => x; None => return None }
-      None => return None
-    }
-    return match self.vault_took_as(ws, was) {
-      Some(as_) => if vault_keyed_to(was, device, b) { Some((was, as_)) } else { None }
-      None => None
+  let vid = vj_text(v, "id")
+  let v_sig = vj_sig(v)
+  let mut fallback : Option[(base_codec::Json, vault::LockView)] = None
+  for was in vault_prior_candidates(h, vid, ie) {
+    if vj_sig(was) == v_sig { continue }
+    match self.vault_took_as(ws, was) {
+      Some(as_) if vault_keyed_to(was, device, b) => {
+        if self.vault_item_trusted(as_, was, i) {
+          return Some((was, as_))
+        }
+        if fallback.is_none() {
+          fallback = Some((was, as_))
+        }
+      }
+      _ => ()
     }
   }
-  None
+  if ie == ve {
+    match self.vault_read_as(ws, lock, v, Some(device)) {
+      Some(as_) if vault_keyed_to(v, device, b) => return Some((v, as_))
+      _ => ()
+    }
+  }
+  fallback
 }
 
 fn ClientCore::vault_approve_browse_read(
@@ -1228,30 +1329,32 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         return
       }
     }
-    // (the version its key is of and the lock its item is read by: the vault's as it is read, else the last kept of an
-    // earlier key as the lock took it then, `tookAs`)
-    let (key_vault, item_lock) = if vj_num(item, "epoch") == vj_num(v, "epoch") {
-      (v, as_)
-    } else if vj_num(item, "epoch") < vj_num(v, "epoch") {
-      match h.get_in("before", vid) {
-        Some(m) =>
-        match base_codec::json_get(m, vj_num(item, "epoch").to_string()) {
-          Some(b) => match self.vault_took_as(src, b) { Some(was) => (b, was); None => { k(Err(unknown_item)); return } }
-          None => {
-            k(Err(unknown_item))
-            return
-          }
-        }
-        None => {
-          k(Err(unknown_item))
-          return
-        }
+    // (the candidate vault versions and locks: current vault first when epochs match, then all `priors ∪ before`)
+    let ie = vj_num(item, "epoch")
+    let ve = vj_num(v, "epoch")
+    let v_sig = vj_sig(v)
+    let all_cands : Array[(base_codec::Json, vault::LockView)] = []
+    if ie == ve {
+      all_cands.push((v, as_))
+    }
+    for p in vault_prior_candidates(h, vid, ie) {
+      if vj_sig(p) == v_sig { continue }
+      match self.vault_took_as(src, p) {
+        Some(was) => all_cands.push((p, was))
+        None => ()
       }
-    } else {
+    }
+    if all_cands.length() == 0 {
       k(Err(unknown_item))
       return
     }
-    if !self.vault_item_trusted(item_lock, key_vault, item) {
+    let trusted_cands : Array[(base_codec::Json, vault::LockView)] = []
+    for c in all_cands {
+      if self.vault_item_trusted(c.1, c.0, item) {
+        trusted_cands.push(c)
+      }
+    }
+    if trusted_cands.length() == 0 {
       k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
       return
     }
@@ -1260,12 +1363,16 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
       k(Err(vault_err("vault_scope", i18n::tr(self.lang, "core-misc.vault.scopeTooLong", []))))
       return
     }
-    let mine = match vault_key_of_device(key_vault, device) {
-      Some(m) => m
-      None => {
-        k(Err(no_key))
-        return
+    let keyed_cands : Array[(base_codec::Json, base_codec::Json)] = []
+    for c in trusted_cands {
+      match vault_key_of_device(c.0, device) {
+        Some(m) => keyed_cands.push((c.0, m))
+        None => ()
       }
+    }
+    if keyed_cands.length() == 0 {
+      k(Err(no_key))
+      return
     }
     self.vault_box_key_k(i18n::tr(self.lang, "core-misc.vault.reason.approve", [("name", vj_text(listing, "name"))]), fn(b : Result[Bytes, protocol::CoreError]) -> Unit {
       let priv_key = match b {
@@ -1275,22 +1382,31 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
           return
         }
       }
-      let cert_box = match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box"); None => "" }
       let bytes = if !ok() {
         Err(self.vault_stale())
-      } else if vault_core::box_public(priv_key, kem=self.vault_kem()) != Ok(cert_box) {
-        Err(no_key)
       } else {
-        match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(src, vid, vj_num(key_vault, "epoch")), kem=self.vault_kem()) {
-          Err(e) => Err(vault_err("vault_invalid", e))
-          Ok(vk) => {
-            let d = vault_core::decrypt(vk, vj_text(item, "ct"), vault_core::item_context(src, vid, iid, vj_num(item, "version"), vj_num(item, "epoch")))
-            vault_core::zero_bytes(vk)
-            match d {
-              Ok(x) => Ok(x)
-              Err(e) => Err(vault_err("vault_invalid", e))
+        let pub_box = match vault_core::box_public(priv_key, kem=self.vault_kem()) { Ok(p) => p; Err(_) => "" }
+        let mut got_bytes : Option[Bytes] = None
+        let mut saw_box = false
+        for kc in keyed_cands {
+          let cert_box = match base_codec::json_get(kc.1, "cert") { Some(c) => vj_text(c, "box"); None => "" }
+          if pub_box != cert_box { continue }
+          saw_box = true
+          match vault_core::open_seal(priv_key, vj_text(kc.1, "wrapped"), vault_core::key_context(src, vid, vj_num(kc.0, "epoch")), kem=self.vault_kem()) {
+            Ok(vk) => {
+              let d = vault_core::decrypt(vk, vj_text(item, "ct"), vault_core::item_context(src, vid, iid, vj_num(item, "version"), vj_num(item, "epoch")))
+              vault_core::zero_bytes(vk)
+              match d {
+                Ok(x) => { got_bytes = Some(x); break }
+                Err(_) => ()
+              }
             }
+            Err(_) => ()
           }
+        }
+        match got_bytes {
+          Some(x) => Ok(x)
+          None => if !saw_box { Err(no_key) } else { Err(vault_err("vault_invalid", "the item does not open with its vault's key")) }
         }
       }
       vault_core::zero_bytes(priv_key)

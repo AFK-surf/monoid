@@ -29,6 +29,8 @@ function makeFixture(
   const host = {
     meshRelays: () => [],
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: (workspace: string) => opts?.lockMembers?.(workspace) ?? null,
@@ -54,6 +56,11 @@ function makeFixture(
     delivered: async () => {},
     forgetMailRetry() {},
     betaTold() {},
+    activePaidPlan: () => null,
+    hasActiveSubscription: () => false,
+    hasBlockingSubscriptionAnyEnv: () => false,
+    hasUnexpiredPendingCheckoutAnyEnv: () => false,
+    isCreatingManaged: () => false,
   } as unknown as DirectoryHost;
 
   const members = new DirectoryMembers(db, host);

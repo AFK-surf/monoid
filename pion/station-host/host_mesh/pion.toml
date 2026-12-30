@@ -31,8 +31,8 @@ station_vault = { path = "../../station-main/packages/station_vault" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 proc = { workspace = true }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/net" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "924997c0ce5a013dd70c4ade44af41bcb9ac74bf", subdir = "std/http" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/net" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/http" }
 
 [dev-dependencies]
 prop = { workspace = true }
@@ -53,7 +53,10 @@ c_sources = ["native/mesh_sock.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/tmpdir_sweep_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/tmpdir_sweep_test.c"]
+
+[link.test.windows]
+c_sources = ["native/tmpdir_sweep_test.c"]

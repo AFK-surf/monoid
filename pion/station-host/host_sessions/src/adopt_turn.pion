@@ -342,7 +342,7 @@ fn resume_waits(db : sql_db::Db, owner : TurnOwner, key : String, turn : String,
     OwnTurn::May(_, _) | OwnTurn::Gone => false
     OwnTurn::Away => { owner.failover.unbound_resumes.set(key, (turn, tid)); true }
     OwnTurn::NotYet(_, ms) => {
-      if !owner.active.contains(key) && !has_suspended_turn(owner, key) { cap_look_at(owner, key, Some(ResumeWake(tid, "", true, None, turn)), owner.mono_ms() + ms) }
+      if !owner.active.contains(key) && !has_suspended_turn(owner, key) { cap_look_at(owner, key, Some(ResumeWake(tid, "", true, None, turn, None)), owner.mono_ms() + ms) }
       true
     }
   }
@@ -627,13 +627,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
   owner.failover.spans.opened(key)
   if !compact { turn_span_started(db, owner, key, turn, text_column(on, "runtime"), text_column(on, "model")) }
-  let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && !(kind is Claude && claude_tui_runner(runners, id)) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
+  let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && (!(kind is Claude && claude_tui_runner(runners, id)) || claude_tui_steerable_runner(runners, id)) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
   let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_unread_marks) = if kind is Vibe {
     restore_vibe_handover_refs(said_json, turn)
   } else {
     (None, 0, false, [])
   }
-  let adopted_run = Running::{ queue: steer_queue(text_column(on, "runtime")), progress_post: false, progress_seq: 0L, pending: adopted_pending, tried: [profile], profile: profile, prompt: "", steerable: adopted_steerable, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: adopted_unread, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: adopted_direct_ack, compact: compact }
+  let adopted_run = Running::{ queue: steer_queue(text_column(on, "runtime"), asked=calls_before(db, owner, turn)), progress_post: false, progress_seq: 0L, pending: adopted_pending, tried: [profile], profile: profile, prompt: "", steerable: adopted_steerable, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: adopted_unread, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: adopted_direct_ack, compact: compact }
   if adopted_unread_marks.length() > 0 { adopted_run.mark_unread_deliveries(adopted_unread_marks) }
   match adopted_pending {
     Some(pi) if pi.deliveries.length() > 0 => adopted_run.mark_unread_deliveries(pi.deliveries)
@@ -682,7 +682,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let asked = if asks { written_marks_ask(w, link, [input], stop, leave) } else { Ok([input]) }
     let result = match (agent, asked) { (Ok(a), Ok(inputs)) => (a.turn)(WarmTurn::{ ..followed, input: inputs[0] }, fail_kind); (Err(why), _) => Err(why); (_, Err(why)) => Err(why) }
     input.inbox.stop()
-    let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+    let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some() || link.exited) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
     if result.is_err() { input.failed_on(link.said_run()) }
     // (`stop` is cancelled here only as it ends: one cancelled since it was kept is told so by `followed_taken`)

@@ -313,17 +313,11 @@ fn ClientCore::call_changelog_seen(self : ClientCore, id : Int64) -> Option[prot
 
 /// The `changelog` topic (`compute`).
 fn ClientCore::evaluate_changelog_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let news = match topic.param("news") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-  let part = match topic.param("part") {
-    Some(base_codec::Json::Str(p)) => Some(p)
-    _ => None
-  }
-  let limit = match topic.param("limit") {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => present::CHANGELOG_PAGE
+  let news = topic.param_bool("news").unwrap_or(false)
+  let part = topic.param_str("part")
+  let limit = match topic.param_num("limit") {
+    Some(d) => d.to_int()
+    None => present::CHANGELOG_PAGE
   }
   let v = present::cl_view(
     self.changelog_field("device"),

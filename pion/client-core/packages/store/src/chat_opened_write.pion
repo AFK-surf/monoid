@@ -8,7 +8,7 @@ let OPENED_AGENT_KEYS : Array[String] = ["key", "runtime", "model", "effort", "p
 /// What of an agent's `lastTurn` is read: how and when it ended, what it said it needs, done or waits for.
 let OPENED_TURN_KEYS : Array[String] = ["startedAt", "endedAt", "ending", "declared", "outcome", "detail", "need", "waitFor", "waitWatch"]
 
-let OPENED_LAST_KEYS : Array[String] = ["seq", "text"]
+let OPENED_LAST_KEYS : Array[String] = ["seq", "text", "agyFile"]
 let OPENED_CARD_KEYS : Array[String] = ["seq", "dismissed", "text", "card", "message"]
 let OPENED_DECISION_KEYS : Array[String] = ["seq", "dismissed", "text", "message"]
 let OPENED_NEED_KEYS : Array[String] = ["seq", "dismissed", "message"]

@@ -123,7 +123,7 @@ fn pool_test_detail(share : codec::Json, calls : Array[codec::Json], width : Dou
   let station = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true}}")
   // ProfileDetail.account.items is the wire field. pd_entry projects it to members for the station rows.
   let account = pool_test_json("{\"key\":\"share:sh1\",\"several\":false,\"items\":[{\"station\":\"ws1/st2\",\"stationId\":\"st2\",\"profileId\":\"host-cc\",\"role\":\"host\"}]}")
-  let places = pool_test_json("{\"items\":[{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true}]}")
+  let places = pool_test_json("{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"allowed\":true}],\"total\":1}")
   let detail = settings::obj([("state", settings::str("fresh")), ("station", station), ("profile", profile), ("account", account)])
   let models = pool_test_json("{\"state\":\"fresh\",\"enabledCount\":1,\"totalCount\":2,\"hasMore\":false,\"profileModelPolicy\":true,\"profileModelDelta\":true,\"profileDisabledModels\":true,\"modelsReading\":false,\"modelsSaving\":false,\"modelPolicy\":\"allowlist\",\"items\":[{\"id\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"series\":\"Claude\",\"named\":true},{\"id\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"series\":\"Claude\",\"named\":true,\"disabled\":true}]}")
   setting_tester(.Profile("ws1/st1", "cc"), width, platform=platform, h=1100.0, host=fn(t) { t.set_font_scale(scale) }, over_pages=fn(s) {
@@ -613,8 +613,8 @@ test "console_only station hides manual profile management, shows banner, filter
   // 5b) Standard station account detail move targets exclude peer console_only station (move row is non-clickable when only peer is console_only).
   let std_own_station = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"sharing\":true}}")
   let std_own_profile = pool_test_json("{\"id\":\"own-cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"checkTone\":\"green\",\"checkLine\":\"已登录\"}")
-  let std_places_with_co = pool_test_json("{\"items\":[{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true},{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"profileMode\":\"console_only\"}]}")
-  let std_detail = settings::obj([("state", settings::str("fresh")), ("station", std_own_station), ("profile", std_own_profile)])
+  let std_places_with_co = pool_test_json("{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"allowed\":true}],\"total\":1}")
+  let std_detail = settings::obj([("state", settings::str("fresh")), ("station", std_own_station), ("profile", std_own_profile), ("account", settings::obj([("key", settings::str("sub:claude:lin@example.com"))]))])
   let t_std_move = setting_tester(.Profile("ws1/st2", "own-cc"), 1280.0, platform=0, h=1100.0, over_pages=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
       let r = (s.topic_read)(name, params)
@@ -627,6 +627,44 @@ test "console_only station hides manual profile management, shows banner, filter
   })
   if t_std_move.find("迁移到其他 station") is Some(_) {
     panic("standard station account detail must not offer moving to a console_only peer station")
+  }
+  // 5c) Two-page profilePlaces with an online target on page 2 exposes move target, and place_row_json preserves Some(false) vs None.
+  let std_places_p1 = pool_test_json("{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"allowed\":true}],\"total\":2,\"cursor\":\"1\"}")
+  let std_places_p2 = pool_test_json("{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st3\",\"name\":\"Cedar\",\"online\":true,\"allowed\":false}],\"total\":2}")
+  let t_std_move2 = setting_tester(.Profile("ws1/st2", "own-cc"), 1280.0, platform=0, h=1100.0, over_pages=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = (s.topic_read)(name, params)
+      match name {
+        "profileDetail" => sfbase::Topic::{ ..r, value: Some(std_detail) }
+        "profilePlaces" => {
+          let cur = settings::text(Some(codec::Json::Object(params)), "cursor")
+          sfbase::Topic::{ ..r, value: Some(if cur == "1" { std_places_p2 } else { std_places_p1 }) }
+        }
+        _ => r
+      }
+    } }
+  })
+  if t_std_move2.find("迁移到其他 station") is Option::None {
+    panic("standard station account detail must offer moving when page 2 has an online peer station")
+  }
+  let row_flags = place_row_json(core_bus::TypedProfilePlaceRow::{
+    id: "st3", name: "Cedar", online: true, allowed: false,
+    accept_auto_chats: false, tasks_only: false,
+    unprotected: Some(false), too_old: Some(true), can_protect: None,
+    labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "env", value: "old" }, core_bus::TypedStrEntry::{ key: "env", value: "prod" }])),
+    egress_group: None,
+  })
+  if settings::field(Some(row_flags), "unprotected") != Some(codec::Json::False) || settings::field(Some(row_flags), "tooOld") != Some(codec::Json::True) || settings::field(Some(row_flags), "canProtect") is Some(_) {
+    panic("place_row_json must preserve Some(false) and omit None: " + row_flags.stringify())
+  }
+  if place_label(core_bus::TypedProfilePlaceRow::{
+    id: "st3", name: "Cedar", online: true, allowed: false,
+    accept_auto_chats: false, tasks_only: false,
+    unprotected: None, too_old: None, can_protect: None,
+    labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "env", value: "old" }, core_bus::TypedStrEntry::{ key: "env", value: "prod" }])),
+    egress_group: None,
+  }, "env") != Some("prod") {
+    panic("place_label must use last-value-wins for duplicate keys")
   }
   // 6) profiles_first_node hides Add Profile button for console_only station and shows managed label.
   let base_src = sffixture::fixture("settings")

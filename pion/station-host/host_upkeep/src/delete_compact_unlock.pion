@@ -64,6 +64,7 @@ struct CompactWarmup {
   warmed_due_dirty : Map[String,Bool]
   all_uploaded : Array[String]
   skip_attempted : Bool
+  skip_noop : Bool
   mark_verified : Bool
   receipts_watermark : String
 }
@@ -73,7 +74,7 @@ fn dcu_empty_compact() -> CompactWarmup {
     cat: None, snap: None, cached_heads: None, prelisted: None,
     staged: [], prewritten: Map::new(), prewritten_root: None,
     prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "",
-    warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false,
+    warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false, skip_noop: false,
     mark_verified: false, receipts_watermark: "",
   }
 }
@@ -634,6 +635,14 @@ fn dcu_warm_compact(
     Err(e) => return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "scan", abort_err: e })
   }
   if !sweep && !cat.root_rows.contains("v:pending") && !compact_due {
+    match dcu_compact_noop_clean(arch, db, t, ws, origin, cat, mod_seq0, force) {
+      Ok(true) => {
+        cat.release_caches()
+        return Ok(CompactWarmup::{ ..dcu_empty_compact(), skip_noop: true })
+      }
+      Ok(false) => ()
+      Err(e) => { cat.release_caches(); return Err(e) }
+    }
     return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: prewrite_aborted, abort_reason: abort_reason })
   }
   // Pre-LIST before uploading any pre-compacted bundles so a clean snapshot stays 0-LIST under lock.
@@ -771,7 +780,7 @@ fn dcu_warm_compact(
     cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prelisted: prelisted,
     staged: staged, prewritten: prewritten, prewritten_root: prewritten_root,
     prewrite_aborted: prewrite_aborted, warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "",
-    warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false,
+    warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false, skip_noop: false,
     mark_verified: mark_verified, receipts_watermark: receipts_watermark,
   })
 }

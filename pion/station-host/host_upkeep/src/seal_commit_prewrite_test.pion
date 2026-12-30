@@ -51,10 +51,12 @@ fn w7a_floor_pace(
   taken_total : Array[Int],
 ) -> station_replica::S3Pace {
   station_replica::S3Pace::{
-    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+    wait_prior: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 0.0 },
+    reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Result[station_replica::PaceTicket, station_replica::S3ErrorKind] {
       taken_total[0] = taken_total[0] + n
-      1000.0
+      Ok(station_replica::PaceTicket::{ epoch: 0L, target: n.to_double() })
     },
+    wait_ticket: fn(_t : station_replica::PaceTicket, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 1000.0 },
     rate: fn() -> Double { 1000000.0 },
     now_ms: fn() -> Double { 0.0 },
     rtts: fn() -> Array[station_replica::RttSample] { [] },

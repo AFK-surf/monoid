@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "station_common"
 import "station_replica"
 import "station_sys"
@@ -136,7 +136,7 @@ fn read_verified_own(
   match found {
     None => Ok(None)
     Some(bytes) => {
-      if crypto::sha256_hex(bytes) != expected_hash {
+      if host_shim::sha256_hex(bytes) != expected_hash {
         return Err("hash mismatch: " + path)
       }
       Ok(Some(bytes))
@@ -491,7 +491,7 @@ pub fn kept_head_digest(root : String, ws : String, origin : String, gen : Strin
   copy_named(ws, origin)?
   if !station_replica::is_gen(gen) { return Err("not a copy's name") }
   match read_under(root, ws + "/" + origin + "/" + gen + "/head.json", HEAD_MOST)? {
-    Some(b) => Ok(crypto::sha256_hex(b))
+    Some(b) => Ok(host_shim::sha256_hex(b))
     None => Ok("")
   }
 }
@@ -501,7 +501,7 @@ fn kept_head_is(root : String, ws : String, origin : String, gen : String, base 
   copy_named(ws, origin)?
   if !station_replica::is_gen(gen) { return Err("not a copy's name") }
   match read_under(root, ws + "/" + origin + "/" + gen + "/head.json", HEAD_MOST) {
-    Ok(Some(b)) if crypto::sha256_hex(b) == base => Ok(b)
+    Ok(Some(b)) if host_shim::sha256_hex(b) == base => Ok(b)
     _ => Err("head base mismatch")
   }
 }
@@ -520,7 +520,7 @@ pub fn kept_put_whole_head(root : String, ws : String, origin : String, gen : St
 pub fn kept_put_head_patch(root : String, ws : String, origin : String, gen : String, base : String, target : String, size : Int, patch : Bytes) -> Result[String, String] {
   let held = kept_head_is(root, ws, origin, gen, base)?
   let bytes = station_replica::apply_patch(held, patch, size)?
-  if crypto::sha256_hex(bytes) != target { return Err("head patch does not apply: target") }
+  if host_shim::sha256_hex(bytes) != target { return Err("head patch does not apply: target") }
   kept_put(root, ws, origin, gen, "head", "head.json", bytes)?
   kept_head_digest(root, ws, origin, gen)
 }
@@ -532,7 +532,7 @@ pub fn kept_put_file(root : String, ws : String, origin : String, hash : String,
   if bytes.length() > KEPT_MOST { return Err("too large") }
   let rel = ws + "/" + origin + "/files/" + hash
   if is_file_under(root, rel) { return Ok(()) }
-  let actual = crypto::sha256_hex(bytes)
+  let actual = host_shim::sha256_hex(bytes)
   if actual != hash { return Err("refusing to store CAS object with sha256 mismatch: expected " + hash + ", got " + actual) }
   whole_sys(root, rel, bytes)
 }

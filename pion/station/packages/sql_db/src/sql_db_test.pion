@@ -3965,3 +3965,11 @@ test "file_open_conns_end_close drops isolated idle entry only when zero conns a
   expect(FILE_STAMPS_COMMIT_SEQ.load() > seq0, "drop bumps FILE_STAMPS_COMMIT_SEQ")
   clear_file_stamp_cache()
 }
+
+test "package release_all_memory increments LET_GO without a Db receiver" {
+  let before = LET_GO.load()
+  release_all_memory()
+  expect(LET_GO.load() == before + 1, "first release_all_memory increments LET_GO")
+  release_all_memory()
+  expect(LET_GO.load() == before + 2, "second release_all_memory increments LET_GO")
+}

@@ -12,6 +12,7 @@ import "core_bus"
 import "i18n"
 import "session_state"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 import "vault_core"
@@ -348,7 +349,15 @@ fn ClientCore::with_chat_station(
     handoff_stage,
   }
   if store::station_switches_chats(overview) {
-    let (next_out, sw_opt) = self.switch_station_apply(station, out, row_agents, host, auth_actions=store::station_acts_on_auth(overview))
+    let (next_out, sw_opt) = self.switch_station_apply(
+      station,
+      out,
+      row_agents,
+      host,
+      auth_actions=store::station_acts_on_auth(overview),
+      rate_limit_actions=store::station_acts_on_rate_limit(overview),
+      active_jobs_handoff=store::station_handoffs_active_jobs(overview),
+    )
     out = match sw_opt {
       Some(sw) => core_bus::TypedChatView::{ ..next_out, switch_station: Some(sw) }
       None => next_out
@@ -358,7 +367,7 @@ fn ClientCore::with_chat_station(
   }
   match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
     Some((session, at)) => {
-      out = with_refill_at(out, session, at.to_int64())
+      out = with_refill_at(out, session, at.to_int64(), host.now_ms)
       self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)
     }
     None => ()
@@ -743,7 +752,7 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
   // (and the list and `chatRow`, whose row of it said the move failed: `local.ts` `dismissMoveFailed`'s `rowsChanged`)
   self.device_touch("chats")
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name == "chats" { return true }
+    if t.name == "chats" || t.name == "chatListPluginData" { return true }
     if t.name == "chatRow" {
       let address = topic_text(t, "station")
       let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
@@ -971,19 +980,40 @@ fn ClientCore::settle_chat_outbox(
   settled : views::SettledOutbox,
   memo~ : Option[views::ChatMessages] = None,
 ) -> sql::SqlResult[Unit] {
-  match outbox_set_aside_on(self.db, station, th) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  let args = [base_codec::json_str(station), base_codec::json_int(th)]
-  let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
-    args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
-    sql_outbox_put()
-  }
-  let before_gen = self.db.table_generation("outbox")
-  match self.db.run(stmt, params=args) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => self.workspace_marks.outbox_changed(station, th, before_gen, self.db.table_generation("outbox"))
+  let db0 = self.db
+  let ro_entry = outbox_entry_read_only(db0, self.db, self.local_outbox.db)
+  if !ro_entry {
+    let (pre0, pre0_ok) = outbox_write_guard(db0)
+    if !pre0_ok || !outbox_handle_ok(db0, self.db, self.local_outbox.db) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox handle unavailable" })
+    }
+    match outbox_set_aside_on(db0, station, th) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if !outbox_handle_ok(db0, self.db, self.local_outbox.db) || !pre0.is_current_at(db0, 0) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox handle invalidated" })
+    }
+    let args = [base_codec::json_str(station), base_codec::json_int(th)]
+    let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
+      args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
+      sql_outbox_put()
+    }
+    match db0.run(stmt, params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => {
+        // Swapped handle, read-only no-op, closed handle, or rollback: fail closed before local settlement side effects.
+        if !outbox_handle_ok(db0, self.db, self.local_outbox.db) || !pre0.same_epoch(db0) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "settle outbox write invalidated" })
+        }
+        // On the same persisted handle, skip `outbox_changed` when another write moved the generation (fail closed)
+        // while still applying local settlement because this write persisted.
+        match outbox_write_gen_pair(db0, self.db, pre0, pre0_ok) {
+          Some((before_gen, after_gen)) => self.workspace_marks.outbox_changed(station, th, before_gen, after_gen)
+          None => ()
+        }
+      }
+    }
   }
   // (what is kept, as the view settled it (`after` moved on), held as written: a later write of the thread's outbox
   // writes it, never what was held before)

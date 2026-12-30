@@ -1,7 +1,7 @@
 // One authenticated mark pass per physical target, workspace and origin.
 // The fence makes removals durable before deleting any physical key.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "sql_db"
 import "station_common"
 import "station_replica"
@@ -150,13 +150,11 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         let cat = self.catalog(db,t,first.ws,origin)?
         del_cat = Some(cat)
         let contended = dcu_catalog_changed(t,first.ws,origin,mod_seq0,warm.cat,cat)
-        let stale_pw = catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN
-        if (contended && warm.prewrite_aborted) || stale_pw {
-          del_skip_reason = if stale_pw { "prewrite_stale" } else { "prewrite_aborted" }
+        if let Some((reason, busy_on_exhaust)) = dcu_delete_retry_skip_reason(contended, warm, cat, attempt) {
+          del_skip_reason = reason
           cat.release_caches()
           if attempt < 2 { return Err(DCU_RETRY_PREWRITE) }
-          del_skip_reason = del_skip_reason + "_exhausted"
-          return Err(catalog_busy)
+          if busy_on_exhaust { del_skip_reason = del_skip_reason + "_exhausted"; return Err(catalog_busy) }
         }
         cat.loaded_limit = DCU_LOADED_LIMIT
         cat.ensure_warm_loaded_capacity()
@@ -322,7 +320,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             break
           }
         }
-        if warm.skip_attempted { break }
+        if warm.skip_attempted || warm.skip_noop { break }
         if warm.warm_roots_aborted {
           if let Some(wc) = warm.cat { wc.release_caches() }
           if let Some(sp) = warm.snap { sp.release_caches() }
@@ -336,6 +334,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let mut commit_uncertain = false
         let mut locked_cat : Option[Catalog] = None
         let mut swept_ok = false
+        let mut cmp_open_ms = 0L
         let mut cmp_mark_ms = 0L
         let mut cmp_compact_ms = 0L
         let mut cmp_contended = false
@@ -345,7 +344,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         cmp_mark_stats.pw_abort = warm.abort_reason
         let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
           cmp_contended = catalog_mod_seq(t, pair.0, pair.1) != mod_seq0
-          let cat = self.catalog(db,t,pair.0,pair.1)?
+          let t_open0 = clock_monotonic_us() / 1000L
+          let cat_res = self.catalog(db,t,pair.0,pair.1)
+          cmp_open_ms = clock_monotonic_us() / 1000L - t_open0
+          let cat = cat_res?
           locked_cat = Some(cat)
           cmp_contended = dcu_catalog_changed(t, pair.0, pair.1, mod_seq0, warm.cat, cat)
           let stale_pw = catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN
@@ -484,12 +486,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           cat.release_caches()
           run
         },try_only=!force,on_wait=self.cfg.yield_asks,op="compact",slow_detail=fn() -> String {
-          let prelist = match locked_cat { Some(c) => c.last_stats.prelist; None => "none" }
-          let tail = match locked_cat { Some(c) => " " + c.commit_detail(); None => "" }
-          "contended=" + cmp_contended.to_string() + " attempt=" + attempt.to_string() +
-          " pending=" + cmp_pending.to_string() + " skip_reason=" + cmp_skip_reason +
-          " mark_ms=" + cmp_mark_ms.to_string() + " " + cmp_mark_stats.detail() +
-          " prelist=" + prelist + " compact_ms=" + cmp_compact_ms.to_string() + tail
+          dcu_compact_slow_detail(cmp_contended, attempt, cmp_pending, cmp_skip_reason, cmp_open_ms, cmp_mark_ms, cmp_mark_stats, cmp_compact_ms, locked_cat)
         })
         let flush_res = match locked_cat {
           Some(c) => match c.flush_deferred_delete() {
@@ -619,7 +616,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   let visit = fn(m : station_replica::CloudManifest,text : String,old : Bool) -> Result[Unit,String] {
     self.going()?
     let id = m.archive_id
-    let sha = crypto::sha256_hex(text.to_bytes())
+    let sha = host_shim::sha256_hex(text.to_bytes())
     let receipt = receipts.get(id)
     match receipt {
       Some(r) => {
@@ -710,7 +707,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
           let body = station_replica::cloud_manifest_to_json(kept)
           let _ = cat.manifest("a:"+id,body)?
           cat.set("a:"+id,Some(body))?
-          if let Some(r) = receipt { changed.push((kept,crypto::sha256_hex(body.to_bytes()),r)) }
+          if let Some(r) = receipt { changed.push((kept,host_shim::sha256_hex(body.to_bytes()),r)) }
         }
         None => { cat.set("a:"+id,None)?; cat.set("m:"+id,None)? }
       }

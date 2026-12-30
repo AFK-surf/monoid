@@ -194,6 +194,8 @@ pub struct CloudSync {
   mut on_me_unauthorized : Option[((Bool) -> Unit) -> Unit]
   mut on_me_unauthorized_res : Option[((MeRefreshResult) -> Unit) -> Unit]
   mut on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit]
+  // (whether this device may enter a workspace, as an ask for its credential was answered: `cc_device_access.pion`)
+  mut on_device_access : Option[(String, DeviceAccessSaid) -> Unit]
 }
 
 pub fn CloudSync::new(
@@ -258,6 +260,7 @@ pub fn CloudSync::new(
     on_me_unauthorized: None,
     on_me_unauthorized_res: None,
     on_workspace_unauthorized: None,
+    on_device_access: None,
   }
   cs.retry_failed_cred_deletes()
   cs
@@ -308,6 +311,18 @@ pub fn CloudSync::set_on_socket_down(
 ) -> Unit {
   self.on_socket_down = cb
   self.on_socket_up = on_up
+}
+
+/// Told what each ask for a workspace's credential said of this device: let in, or refused by its organization's policy.
+pub fn CloudSync::set_on_device_access(self : CloudSync, cb : Option[(String, DeviceAccessSaid) -> Unit]) -> Unit {
+  self.on_device_access = cb
+}
+
+fn CloudSync::say_device_access(self : CloudSync, ws : String, said : DeviceAccessSaid) -> Unit {
+  match self.on_device_access {
+    Some(cb) => cb(ws, said)
+    None => ()
+  }
 }
 
 /// Notify `/v1/events` and `/v1/me` reconciler of a `client.wake`: cuts backoff sleep short,

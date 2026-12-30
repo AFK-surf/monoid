@@ -60,7 +60,7 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 
 - A person's own lock is the root of trust for their devices. A workspace lock keeps the roster (members, stations) and follows each person's lock for their devices.
 - Never ask people to tell the two locks apart. Keep 安全模式, 受信任设备, and 批准 as one flow. Never send people to 个人锁 to enter a workspace or name it where the workspace lock appeared.
-- Only a person changes their own devices. Owners and admins remove a member, never someone else's single device.
+- Only a person changes their own devices. Owners and admins remove a member, never someone else's single device. One exception: where an organization manages the workspace and its device admission policy is on, its admins may approve or revoke a single device's access to that organization's workspaces, never touching the person's own lock or any other workspace.
 - Safe-mode members get a personal lock automatically (`pion/client-core/packages/sync/src/cc_own_lock.pion`, `pion/client-core/packages/views/AGENTS.md`) with no re-approval. Do not widen that rule (never by device id, never the approver of a device already on the lock), and do not narrow it without owner approval.
 - Every error, refusal, and wait tells the person what to do next. Leave no dead ends.
 

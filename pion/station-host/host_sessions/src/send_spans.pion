@@ -29,8 +29,10 @@ struct SendSpan {
   mut targets : Array[String]
   // What it waits for now and since when, and how long each wait before took.
   mut why : String
+  mut detail : String
   mut since : Int64
   holds : Map[String, Int64]
+  account_holds : Map[String, Int64]
   // How long the login's host waited to renew it, of the wait for a login (-1: not said).
   mut renewed : Int64
   // The turn it was given to (-1: not yet), begun for it or already under way (`steered`).
@@ -75,7 +77,7 @@ fn SendSpans::posting(self : SendSpans, ask : host_mesh::MemberAsk, taken : Int6
 fn SendSpan::of(parent : String, way : String, came : Int64, taken : Int64, began : Int64) -> SendSpan {
   SendSpan::{
     parent, way, came, taken, began, store_ms: -1L, answered: -1L, status: 0, step: "", error: "",
-    thread: 0L, n: 0L, targets: [], why: "other", since: began, holds: Map::new(), renewed: -1L, key: "", turn: "", runtime: "",
+    thread: 0L, n: 0L, targets: [], why: "other", detail: "", since: began, holds: Map::new(), account_holds: Map::new(), renewed: -1L, key: "", turn: "", runtime: "",
     steered: false, started: -1L, launched: -1L, opened: -1L, asked: -1L, ready: -1L, session: "", written: -1L,
   }
 }
@@ -128,11 +130,12 @@ fn SendSpans::refused(self : SendSpans, ask : host_mesh::MemberAsk, taken : Int6
 }
 
 // The messages for session `key` not given to a turn wait for `why` from now on.
-fn SendSpans::held(self : SendSpans, key : String, why : String) -> Unit {
+// `detail` carries a fixed low-cardinality sub-reason when `why` is "account".
+fn SendSpans::held(self : SendSpans, key : String, why : String, detail~ : String = "") -> Unit {
   if self.waiting.length() == 0 { return }
   let now = self.now()
   for s in self.waiting {
-    if s.turn == "" && s.why != why && s.targets.contains(key) { s.wait_for(why, now) }
+    if s.turn == "" && (s.why != why || s.detail != detail) && s.targets.contains(key) { s.wait_for(why, now, detail~) }
   }
 }
 
@@ -143,10 +146,16 @@ fn SendSpans::lent(self : SendSpans, key : String, renewed : Option[Int64]) -> U
   }
 }
 
-fn SendSpan::wait_for(self : SendSpan, why : String, now : Int64) -> Unit {
+fn SendSpan::wait_for(self : SendSpan, why : String, now : Int64, detail~ : String = "") -> Unit {
   let ms = now - self.since
-  if ms > 0L { self.holds.set(self.why, self.holds.get(self.why).unwrap_or(0L) + ms) }
+  if ms > 0L {
+    self.holds.set(self.why, self.holds.get(self.why).unwrap_or(0L) + ms)
+    if self.why == "account" && self.detail != "" {
+      self.account_holds.set(self.detail, self.account_holds.get(self.detail).unwrap_or(0L) + ms)
+    }
+  }
   self.why = why
+  self.detail = detail
   self.since = now
 }
 
@@ -292,6 +301,12 @@ fn SendSpans::say(self : SendSpans, s : SendSpan, outcome : String, at : Int64) 
     if hold != "" {
       attrs.push(("stillfail.hold", base_codec::json_str(hold)))
       part("stillfail.hold_ms", 0L, most)
+      if hold == "account" {
+        let mut detail = ""
+        let mut detail_most = 0L
+        for d in s.account_holds.keys() { if s.account_holds[d] > detail_most { detail = d; detail_most = s.account_holds[d] } }
+        if detail != "" { attrs.push(("stillfail.hold_detail", base_codec::json_str(detail))) }
+      }
     }
     // (one that came while the login was asked for already waited for part of the renewal alone)
     let login = s.holds.get("login").unwrap_or(-1L)

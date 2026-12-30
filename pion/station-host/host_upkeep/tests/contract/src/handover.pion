@@ -27,7 +27,7 @@ fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
     let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
     let _ = db.exec("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON")
     let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-      station_store::insert_session_in(t,station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false})?
+      station_store::insert_session_in(t,station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false,agy_file_input:None})?
       let thread = station_store::open_thread_of(t,"chat","c-1",Some("one"),None,1L,KEY)?
       let _ = station_store::join_thread(t,thread,KEY,"stillfail",1L)?
       for text in ["first","alpha-reply-1"] {
@@ -44,7 +44,7 @@ fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   if !fs_mkdir_p(w,ws) { return Err("cannot make " + ws) }
   fs_write(w,ws + "/notes.md","# notes\n")?
   let made = fn() -> Result[Unit,sql_db::SqlError] {
-    store.insert_session(station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false})?
+    store.insert_session(station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false,agy_file_input:None})?
     let thread = store.ensure_thread("stillfail","chat","c-1",Some("one"),None,1L,home=Some(KEY))?
     store.join_thread(thread,KEY,"stillfail",1L)?
     store.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {

@@ -301,7 +301,7 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   })
   let pub_res2 = live_ok(lpu_publish(level2, rig2, next_head2))
   debug_assert(pub_res2 == 0, "P1-2B repair publish succeeds with 0 missing, got " + pub_res2.to_string())
-  debug_assert(repaired && !saw_u404_2 && prewrite_started2 && lock_entries2 >= 2, "P1-2B repair must trigger P0-2 retry (>=2 commit lock entries, u404=" + saw_u404_2.to_string() + "), got " + lock_entries2.to_string())
+  debug_assert(repaired && !saw_u404_2 && prewrite_started2 && lock_entries2 == 1, "P1-2B repair must trigger pre-lock bail (1 commit lock entry, u404=" + saw_u404_2.to_string() + "), got " + lock_entries2.to_string())
   let after2 = open2()
   let got_obj2 = match live_ok(after2.get("c:" + bh2)) { Some(r) => live_ok(live_key(after2, "cas", r)); None => "" }
   debug_assert(got_obj2 == new_obj2, "repaired object preserved")

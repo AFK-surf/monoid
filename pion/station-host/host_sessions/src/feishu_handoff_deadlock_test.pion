@@ -372,6 +372,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     ).is_ok(),
     "seed s-fb",
   )
+  hs_message(db, "s-fb", turn="turn-fb")
 
   let owner = wt_test_owner(dir)
   let pool = WaitPool::new(1, 16)
@@ -494,8 +495,8 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     token: 99L, key: "s-wt", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
     error: "no eligible peer station available for handoff", failure_reason: "",
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 302L, surface: "feishu:feishu-1", channel: "oc_wt", thread_ts: "om_wt", title: "WT", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
-    triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 302L, surface: "feishu:feishu-1", channel: "oc_wt", thread_ts: "om_wt", title: "WT", auto_title: "", connect: "feishu-1" }]),
+    record: "",
     turn: "turn-wt", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
     pending_reply: None, choice: None, deferred: false, resolved_runtime: "", subscription_only: true,
   }
@@ -574,12 +575,11 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   owner.failover.handoff_in_flight.set("chat:wt-native", 101L)
   let wtn_outcome = NativeChatHandoffOutcome::{
     token: 101L, key: "chat:wt-native", ws: "ws-1", home_ws: "ws-1", reason: "pre_turn_exhausted",
-    ok: false, retain_in_flight: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
+    ok: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
     target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
     choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff", failure_reason: "",
     turn: "turn-wtn", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
-    pending_reply: None, subscription_only: true,
-  }
+    pending_reply: None, subscription_only: true,allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, engine, db, owner, dir, None, wtn_outcome)
   })
@@ -795,8 +795,8 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
     token: 201L, key: "s-wt-api", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
     error: "no eligible peer station available for handoff", failure_reason: "",
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 601L, surface: "feishu:feishu-1", channel: "oc_wta", thread_ts: "om_wta", title: "WT API", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
-    triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 601L, surface: "feishu:feishu-1", channel: "oc_wta", thread_ts: "om_wta", title: "WT API", auto_title: "", connect: "feishu-1" }]),
+    record: "",
     turn: "turn-wta", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
     pending_reply: None, choice: None, deferred: false, resolved_runtime: "", subscription_only: true,
   }
@@ -831,8 +831,8 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
     token: 202L, key: "s-wt-api-term", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
     error: "no eligible peer station available for handoff", failure_reason: "",
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 602L, surface: "feishu:feishu-1", channel: "oc_wtat", thread_ts: "om_wtat", title: "WT API Term", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
-    triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 602L, surface: "feishu:feishu-1", channel: "oc_wtat", thread_ts: "om_wtat", title: "WT API Term", auto_title: "", connect: "feishu-1" }]),
+    record: "",
     turn: "turn-wtat", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
     pending_reply: None, choice: None, deferred: false, resolved_runtime: "", subscription_only: true,
   }

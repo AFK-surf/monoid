@@ -289,30 +289,9 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       role: wrole,
     })
   }
-  let relays : Array[String] = []
-  match base_codec::json_get(j, "relay_urls") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(u) => if u.length() > 0 { relays.push(u) }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
+  let mut relays = cloud_nonempty_str_array(j, "relay_urls")
   if relays.length() == 0 {
-    match base_codec::json_get(j, "relays") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match xs[i] {
-            base_codec::Json::Str(u) => if u.length() > 0 { relays.push(u) }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
+    relays = cloud_nonempty_str_array(j, "relays")
   }
   if relays.length() == 0 {
     match j_opt_str(j, "relay_url") {
@@ -401,44 +380,7 @@ pub fn parse_cloud_workspace_strict(
           Err(msg) => return Err("malformed workspace: " + msg)
           Ok(_) => ()
         }
-        let endpoint_id = match j_opt_str(s, "endpoint_id") {
-          Some(v) => Some(v)
-          None => j_opt_str(s, "endpointId")
-        }
-        let relay = match j_opt_str(s, "relay") {
-          Some(v) => Some(v)
-          None =>
-          match j_opt_str(s, "relay_url") {
-            Some(v) => Some(v)
-            None => j_opt_str(s, "relayUrl")
-          }
-        }
-        let ips : Array[String] = []
-        match base_codec::json_get(s, "ips") {
-          Some(base_codec::Json::Arr(ip_xs)) => {
-            for k in 0..<ip_xs.length() {
-              match ip_xs[k] {
-                base_codec::Json::Str(ip) => if ip.length() > 0 { ips.push(ip) }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        stations.push(CloudStation::{
-          id: sid,
-          name: j_str(s, "name"),
-          online: cloud_station_online(s),
-          url: j_opt_str(s, "url"),
-          endpoint_id: endpoint_id,
-          relay: relay,
-          ips: ips,
-          mode: j_opt_str(s, "mode"),
-          emoji: j_opt_str(s, "emoji"),
-          icon: j_opt_str(s, "icon"),
-          version: j_opt_str(s, "version"),
-          joined: j_bool(s, "joined"),
-        })
+        stations.push(cloud_station_from_json(s, sid, cloud_nonempty_str_array(s, "ips")))
       }
     }
     _ => return Err("malformed workspace: stations must be array")
@@ -451,6 +393,51 @@ pub fn parse_cloud_workspace_strict(
     stations: stations,
     raw: j,
   })
+}
+
+fn cloud_nonempty_str_array(j : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(v) => if v.length() > 0 { out.push(v) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn cloud_station_from_json(s : base_codec::Json, sid : String, ips : Array[String]) -> CloudStation {
+  let endpoint_id = match j_opt_str(s, "endpoint_id") {
+    Some(v) => Some(v)
+    None => j_opt_str(s, "endpointId")
+  }
+  let relay = match j_opt_str(s, "relay") {
+    Some(v) => Some(v)
+    None =>
+    match j_opt_str(s, "relay_url") {
+      Some(v) => Some(v)
+      None => j_opt_str(s, "relayUrl")
+    }
+  }
+  CloudStation::{
+    id: sid,
+    name: j_str(s, "name"),
+    online: cloud_station_online(s),
+    url: j_opt_str(s, "url"),
+    endpoint_id: endpoint_id,
+    relay: relay,
+    ips: ips,
+    mode: j_opt_str(s, "mode"),
+    emoji: j_opt_str(s, "emoji"),
+    icon: j_opt_str(s, "icon"),
+    version: j_opt_str(s, "version"),
+    joined: j_bool(s, "joined"),
+  }
 }
 
 /// Whether the cloud does not say `s` is offline: only an explicit `"online": false` does (`link.ts`
@@ -475,20 +462,7 @@ fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace
             let s = xs[i]
             let sid = j_str(s, "id")
             if sid.length() > 0 {
-              stations.push(CloudStation::{
-                id: sid,
-                name: j_str(s, "name"),
-                online: cloud_station_online(s),
-                url: j_opt_str(s, "url"),
-                endpoint_id: match j_opt_str(s, "endpoint_id") { Some(v) => Some(v); None => j_opt_str(s, "endpointId") },
-                relay: match j_opt_str(s, "relay") { Some(v) => Some(v); None => match j_opt_str(s, "relay_url") { Some(v) => Some(v); None => j_opt_str(s, "relayUrl") } },
-                ips: [],
-                mode: j_opt_str(s, "mode"),
-                emoji: j_opt_str(s, "emoji"),
-                icon: j_opt_str(s, "icon"),
-                version: j_opt_str(s, "version"),
-                joined: j_bool(s, "joined"),
-              })
+              stations.push(cloud_station_from_json(s, sid, []))
             }
           }
         }
@@ -636,6 +610,120 @@ pub fn parse_cloud_event(text : String) -> Option[CloudEvent] {
   }
 }
 
+fn cloud_parse_json_response[T](
+  body : Bytes,
+  malformed_prefix : String,
+  parse : (base_codec::Json) -> Result[T, String],
+) -> Result[T, String] {
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => parse(j)
+    base_codec::JsonParseResult::Err(e) => Err(malformed_prefix + e)
+  }
+}
+
+fn cloud_fetch_json_k[T](
+  sh : shell::Shell,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : Option[Bytes],
+  malformed_prefix : String,
+  parse : (base_codec::Json) -> Result[T, String],
+  k : (effect::Exit[T]) -> Unit,
+  on_status : (Int) -> Unit = fn(_ : Int) -> Unit {},
+) -> Unit {
+  sh.fetch_k(method, url, headers, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(resp) => {
+        on_status(resp.status)
+        if resp.status < 200 || resp.status >= 300 {
+          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
+          return
+        }
+        match cloud_parse_json_response(resp.body, malformed_prefix, parse) {
+          Ok(v) => k(effect::Exit::Succeeded(v))
+          Err(msg) => k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+        }
+      }
+    }
+  })
+}
+
+fn cloud_fetch_structured_k[T](
+  sh : shell::Shell,
+  url : String,
+  token : String,
+  malformed_prefix : String,
+  parse : (base_codec::Json) -> Result[T, String],
+  k : (effect::Exit[Result[T, CloudHttpError]]) -> Unit,
+) -> Unit {
+  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(resp) => {
+        if resp.status < 200 || resp.status >= 300 {
+          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
+          return
+        }
+        match cloud_parse_json_response(resp.body, malformed_prefix, parse) {
+          Ok(v) => k(effect::Exit::Succeeded(Ok(v)))
+          Err(msg) => k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+        }
+      }
+    }
+  })
+}
+
+fn cloud_persist_json_if_changed[T](
+  sh : shell::Shell,
+  db : sql::Sql,
+  persist : Bool,
+  j : base_codec::Json,
+  value : T,
+  ws_id : Option[String],
+  k : (effect::Exit[T]) -> Unit,
+) -> Unit {
+  if !persist {
+    k(effect::Exit::Succeeded(value))
+    return
+  }
+  let raw_json = base_codec::json_stringify(j)
+  let now_ms = sh.rt.now()
+  let unchanged = match ws_id {
+    None =>
+    match store::get_account_doc(db, "me") {
+      sql::SqlResult::Ok(Some(kept)) => kept == raw_json
+      _ => false
+    }
+    Some(id) =>
+    match store::get_workspace(db, id) {
+      sql::SqlResult::Ok(Some(r)) => r.confirmed.is_some() && r.json == raw_json
+      _ => false
+    }
+  }
+  if unchanged && !db.is_read_only() && !db.is_closed() {
+    k(effect::Exit::Succeeded(value))
+    return
+  }
+  let burst = sql::Burst::new(db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match ws_id {
+      None => store::put_account_doc_in_burst(b, "me", raw_json, confirmed=Some(now_ms))
+      Some(id) => {
+        // Cloud MUST NEVER overwrite station-owned `station(address, "overview")` rows;
+        // full Cloud workspace metadata (including station roster) lives strictly in `workspace.json`.
+        store::upsert_workspace_in_burst(b, id, raw_json, confirmed=Some(now_ms))
+      }
+    }
+  }) {
+    sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+    sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(value))
+  }
+}
+
 /// Fetch `GET <origin>/v1/me`, strictly validate with `parse_cloud_me_strict`, and optionally persist
 /// (`persist=false` lets `ClientCore::commit_cloud_me` execute the atomic 5-step commit order).
 pub fn fetch_me_k(
@@ -647,52 +735,10 @@ pub fn fetch_me_k(
   persist : Bool = true,
 ) -> Unit {
   let url = join_base_url(origin, "/v1/me")
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  cloud_fetch_json_k(sh, "GET", url, cloud_auth_headers(token), None, "malformed /v1/me json: ", parse_cloud_me_strict, fn(ex : effect::Exit[CloudMe]) -> Unit {
     match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed /v1/me json: " + e)))
-            return
-          }
-        }
-        let me = match parse_cloud_me_strict(j) {
-          Ok(m) => m
-          Err(msg) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-            return
-          }
-        }
-        if !persist {
-          k(effect::Exit::Succeeded(me))
-          return
-        }
-        let raw_json = base_codec::json_stringify(j)
-        let now_ms = sh.rt.now()
-        // (one kept as it came is not written again)
-        match store::get_account_doc(db, "me") {
-          sql::SqlResult::Ok(Some(kept)) if kept == raw_json && !db.is_read_only() && !db.is_closed() => {
-            k(effect::Exit::Succeeded(me))
-            return
-          }
-          _ => ()
-        }
-        let burst = sql::Burst::new(db)
-        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          store::put_account_doc_in_burst(b, "me", raw_json, confirmed=Some(now_ms))
-        }) {
-          sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
-          sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(me))
-        }
-      }
+      effect::Exit::Succeeded(me) => cloud_persist_json_if_changed(sh, db, persist, me.raw, me, None, k)
+      other => k(other)
     }
   })
 }
@@ -708,54 +754,11 @@ pub fn fetch_workspace_k(
   persist : Bool = true,
 ) -> Unit {
   let url = join_base_url(origin, "/v1/workspaces/" + ws_id)
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  let parse = fn(j : base_codec::Json) -> Result[CloudWorkspace, String] { parse_cloud_workspace_strict(j, ws_id) }
+  cloud_fetch_json_k(sh, "GET", url, cloud_auth_headers(token), None, "malformed workspace json: ", parse, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
     match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed workspace json: " + e)))
-            return
-          }
-        }
-        let ws = match parse_cloud_workspace_strict(j, ws_id) {
-          Ok(w) => w
-          Err(msg) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-            return
-          }
-        }
-        if !persist {
-          k(effect::Exit::Succeeded(ws))
-          return
-        }
-        let raw_json = base_codec::json_stringify(j)
-        let now_ms = sh.rt.now()
-        // (one kept confirmed as it came is not written again)
-        match store::get_workspace(db, ws.id) {
-          sql::SqlResult::Ok(Some(r)) if r.confirmed.is_some() && r.json == raw_json && !db.is_read_only() && !db.is_closed() => {
-            k(effect::Exit::Succeeded(ws))
-            return
-          }
-          _ => ()
-        }
-        let burst = sql::Burst::new(db)
-        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          // Cloud MUST NEVER overwrite station-owned `station(address, "overview")` rows;
-          // full Cloud workspace metadata (including station roster) lives strictly in `workspace.json`.
-          store::upsert_workspace_in_burst(b, ws.id, raw_json, confirmed=Some(now_ms))
-        }) {
-          sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
-          sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(ws))
-        }
-      }
+      effect::Exit::Succeeded(ws) => cloud_persist_json_if_changed(sh, db, persist, ws.raw, ws, Some(ws.id), k)
+      other => k(other)
     }
   })
 }
@@ -887,31 +890,7 @@ pub fn fetch_member_credential_k(
 ) -> Unit {
   let url = join_base_url(origin, "/v1/workspaces/" + ws_id + "/credential")
   let body = base_codec::json_stringify(member_credential_body(device, said)).to_bytes()
-  sh.fetch_k("POST", url, cloud_auth_headers(token, json_body=true), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        on_status(resp.status)
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Failed(effect::EffectError::Custom(parse_cloud_error(resp.status, resp.body))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed credential json: " + e)))
-            return
-          }
-        }
-        match parse_member_credential(j) {
-          Ok(c) => k(effect::Exit::Succeeded(c))
-          Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e)))
-        }
-      }
-    }
-  })
+  cloud_fetch_json_k(sh, "POST", url, cloud_auth_headers(token, json_body=true), Some(body), "malformed credential json: ", parse_member_credential, k, on_status=on_status)
 }
 
 /// Structured-error fetch for `GET <origin>/v1/me`, returning exact HTTP status in `CloudHttpError`
@@ -922,31 +901,7 @@ pub fn fetch_me_structured_k(
   token : String,
   k : (effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit,
 ) -> Unit {
-  let url = join_base_url(origin, "/v1/me")
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed /v1/me json: " + e)))
-            return
-          }
-        }
-        match parse_cloud_me_strict(j) {
-          Ok(me) => k(effect::Exit::Succeeded(Ok(me)))
-          Err(msg) => k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-        }
-      }
-    }
-  })
+  cloud_fetch_structured_k(sh, join_base_url(origin, "/v1/me"), token, "malformed /v1/me json: ", parse_cloud_me_strict, k)
 }
 
 /// Structured-error fetch for `GET <origin>/v1/workspaces/<ws_id>`, returning exact HTTP status
@@ -958,29 +913,12 @@ pub fn fetch_workspace_structured_k(
   ws_id : String,
   k : (effect::Exit[Result[CloudWorkspace, CloudHttpError]]) -> Unit,
 ) -> Unit {
-  let url = join_base_url(origin, "/v1/workspaces/" + ws_id)
-  sh.fetch_k("GET", url, cloud_auth_headers(token), None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Failed(effect::EffectError::Custom("malformed workspace json: " + e)))
-            return
-          }
-        }
-        match parse_cloud_workspace_strict(j, ws_id) {
-          Ok(w) => k(effect::Exit::Succeeded(Ok(w)))
-          Err(msg) => k(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-        }
-      }
-    }
-  })
+  cloud_fetch_structured_k(
+    sh,
+    join_base_url(origin, "/v1/workspaces/" + ws_id),
+    token,
+    "malformed workspace json: ",
+    fn(j : base_codec::Json) -> Result[CloudWorkspace, String] { parse_cloud_workspace_strict(j, ws_id) },
+    k,
+  )
 }

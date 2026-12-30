@@ -94,6 +94,21 @@ fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   }
 }
 
+// A turn begun to name its chat is that and no more till its agent is given something, and says so till then (`names` in
+// `turns.posted`, turn_order.pion): where the chat moves to another station meanwhile, nothing of it is gone on with there
+// (handoff_stands_by.pion). It says so no more before anything is given, whatever becomes of that then: what tells of it may never be
+// noted, or be known to the station that ran before this one alone. One that a station from before began never says so.
+
+/// Whether the turn `row` is to name its chat, and no more.
+fn names_only(row : Map[String, base_codec::Json]) -> Bool { text_column(row, "posted").contains("\"names\"") }
+
+/// The agent of `turn` is to be given something now. An error: the store does not take that, and it is given nothing yet.
+fn names_no_more(db : sql_db::Db, turn : String) -> Result[Unit, sql_db::SqlError] {
+  let id = [base_codec::json_str(turn)]
+  if db.first("SELECT * FROM turns WHERE id=?1", id)? is Some(r) && names_only(r) { let _ = db.run("UPDATE turns SET posted=json_remove(posted,'$.names') WHERE id=?1", id)? }
+  Ok(())
+}
+
 fn start_title_with(
   w : Option[World], s : Option[Scope], e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
   key : String, srow : Map[String, base_codec::Json], turn : String, to : String, thread_id : Int64, trigger_ts : String, now : Int64,

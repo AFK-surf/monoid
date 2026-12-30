@@ -6,6 +6,7 @@ import "host_http"
 import "sql_db"
 import "station_store"
 import "js_json"
+import "readops_core"
 import "readops_views"
 import "host_runtime"
 import "station_sys"
@@ -32,7 +33,7 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
     }
     keys.push(text_column(member,"key"))
   }
-  if keys.length() == 0 { return Err(reject("no agent takes part in that chat")) }
+  if keys.length() == 0 { return Err(reject(NO_AGENT_WORDS)) }
   Ok(keys)
 }
 
@@ -77,8 +78,8 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Ok(QuotedCardCheck::NeedPrep(_)) => { note_send_failed(owner, "card", "unready"); return said(503, "card lookup is not ready") }
     Err(e) => { note_send_failed(owner, "card", send_store_error(e)); return said(500, e.message) }
   }
-  let (files, inline_att, inline_written) = match inline_spec {
-    Some((iname, ibytes)) => {
+  let (files, inline_att, inline_written, inline_agy_text) = match inline_spec {
+    Some((iname, iwords, ibytes)) => {
       // Check thread state and recipients before writing the inline file to disk.
       match db.first("SELECT hidden_by FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
         Ok(Some(r)) => if text_column(r,"hidden_by") == "manual" { return message_refused(host_upkeep::config_lang(w, data), reject(ARCHIVED_BY_HAND_WORDS)) }
@@ -89,14 +90,14 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
         return message_refused(host_upkeep::config_lang(w, data), e)
       }
       match write_inline_agy_file(db, data, thread, iname, ibytes) {
-        Ok((att, dest, name, created)) => (append_inline_attachment(files, att), Some(att), Some((dest, name, created)))
+        Ok((att, dest, name, created)) => (append_inline_attachment(files, att), Some(att), Some((dest, name, created)), Some(iwords))
         Err(e) => {
           if e.code != -1 { note_send_failed(owner, "attachments", send_store_error(e)) }
           return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
         }
       }
     }
-    None => (files, None, None)
+    None => (files, None, None, agy_text_from_uploaded_files(text, files))
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
@@ -106,9 +107,12 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
     if text_column(row,"hidden_by") == "manual" { return Err(reject(ARCHIVED_BY_HAND_WORDS)) }
-    let targets = recipients(t,tid,None)?
+    // (of several agents those that are here take it; where none is yet, or any more, it is said again after the move)
+    let targets : Array[String] = []
+    for key in recipients(t,tid,None)? { if takes_here(t,key)? { targets.push(key) } }
+    if targets.length() == 0 { return Err(reject(CHAT_MOVING_WORDS)) }
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:quotes_json,declared:None,client:client,card:None,options:None,proposal:None,at:at}
-    let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets,mentioned_out=Some(mentioned_viewers))?
+    let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets,mentioned_out=Some(mentioned_viewers),agy_text=inline_agy_text)?
     // (its answer, said once: kept here, kept in the book, given)
     let said = match inline_att {
       Some(att) => base_codec::json_stringify(base_codec::json_obj([("n", sql_db::int64_to_json(n)), ("inlineFile", att)]))
@@ -129,7 +133,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Ok((n, read_n, said, targets)) => {
       // (kept before anything is told: what the store keeps, the same answer at the same time)
       match receipt { Some(r) => r.kept(at, said); None => () }
-      let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws, said=said, sessions=targets)
+      let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws, said=said, sessions=targets, agy_text=inline_agy_text)
       let copies_opt = match owner { Some(o) => o.copies; None => None }
       if mentioned_viewers.length() > 0 {
         tell_mentioned_changes(events, copies_opt, thread, mentioned_viewers, n)
@@ -175,25 +179,35 @@ let NOT_UPLOADED_WORDS : String = "the file was not uploaded"
 /// (64 KiB: 1/4 of `HUB_WINDOW`, keeping JSON bodies below `mesh::speed_min_bytes` = 512 KiB so hedging stays on).
 let INLINE_AGY_MAX_BYTES : Int = 65536
 
-/// Matches `^pasted-text-a9f10000-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt$` (length 52).
-fn is_agy_file_input_name(name : String) -> Bool {
-  if name.length() != 52 || !name.starts_with("pasted-text-a9f10000-") || !name.ends_with(".txt") { return false }
-  for i in 21..<48 {
-    let c = name.code_unit_at(i)
-    if i == 25 || i == 30 || i == 35 {
-      if c != 45 { return false }
-    } else if i == 26 {
-      if c != 52 { return false }
-    } else if i == 31 {
-      if c != 56 && c != 57 && c != 97 && c != 98 { return false }
-    } else if !is_lower_hex(c) {
-      return false
+fn agy_text_from_uploaded_files(text : String, files : Option[String]) -> Option[String] {
+  if text != "" { return None }
+  let raw = match files { Some(s) => s; None => return None }
+  let atts = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => return None }
+  for att in atts {
+    let name = match base_codec::json_get(att, "name") { Some(Str(s)) => s; _ => continue }
+    let path = match base_codec::json_get(att, "path") { Some(Str(s)) => s; _ => continue }
+    if !readops_core::is_agy_file_input_name(name) { continue }
+    match station_sys::read_file_strict(path) {
+      Ok(b) if b.length() > 0 => {
+        let take = if b.length() > INLINE_AGY_MAX_BYTES {
+          let mut end = INLINE_AGY_MAX_BYTES
+          while end > 0 && (b[end].to_int() & 0xC0) == 0x80 {
+            end -= 1
+          }
+          b.slice(0, end) // cap: INLINE_AGY_MAX_BYTES UTF-8 boundary best-effort preview/search copy; full file stays on disk
+        } else {
+          b
+        }
+        let s = take.to_string()
+        if s != "" { return Some(s) }
+      }
+      _ => ()
     }
   }
-  true
+  None
 }
 
-fn parse_inline_agy_file(parsed : base_codec::Json, text : String) -> Result[Option[(String, Bytes)], sql_db::SqlError] {
+fn parse_inline_agy_file(parsed : base_codec::Json, text : String) -> Result[Option[(String, String, Bytes)], sql_db::SqlError] {
   let raw = match base_codec::json_get(parsed, "inlineFile") {
     Some(Null) | None => return Ok(None)
     Some(v) => v
@@ -201,10 +215,10 @@ fn parse_inline_agy_file(parsed : base_codec::Json, text : String) -> Result[Opt
   let name = match base_codec::json_get(raw, "name") { Some(Str(s)) => s; _ => return Err(reject("invalid inline file name")) }
   let words = match base_codec::json_get(raw, "text") { Some(Str(s)) => s; _ => return Err(reject("invalid inline file text")) }
   if text != "" { return Err(reject("inline file requires empty message text")) }
-  if !is_agy_file_input_name(name) { return Err(reject("invalid inline file name")) }
+  if !readops_core::is_agy_file_input_name(name) { return Err(reject("invalid inline file name")) }
   let bytes = words.to_bytes()
   if bytes.length() == 0 || bytes.length() > INLINE_AGY_MAX_BYTES { return Err(reject("invalid inline file size")) }
-  Ok(Some((name, bytes)))
+  Ok(Some((name, words, bytes)))
 }
 
 fn write_inline_agy_file(db : sql_db::Db, data : String, thread : Int64, name : String, bytes : Bytes) -> Result[(base_codec::Json, String, String, Bool), sql_db::SqlError] {
@@ -260,19 +274,23 @@ fn append_inline_attachment(files : Option[String], att : base_codec::Json) -> O
 /// What `recipients` and `message` say of a chat that was archived by hand (`say`'s `checkChat`).
 let ARCHIVED_BY_HAND_WORDS : String = "that chat was archived by hand"
 
+/// What they say of a chat that every agent left.
+let NO_AGENT_WORDS : String = "no agent takes part in that chat"
+
 /// The refusal of a message's transaction: a chat archived by hand is `station.chat.archived` in the station's own words
-/// (Node's `Said(station.chat.archived, stationLang())`, 409 here, `thrownAnswer`'s 500 there); any other refusal of
-/// the chat (`unknown chat`, a chat that is moving) is 409 with no code, and a store failure 500, both as JSON.
+/// (Node's `Said(station.chat.archived, stationLang())`, 409 here, `thrownAnswer`'s 500 there), one that moves is
+/// `chat_moving`; any other refusal of the chat (`unknown chat`) is 409 with no code, and a store failure 500, both as JSON.
 fn message_refused(station_words : host_upkeep::Words, e : sql_db::SqlError) -> host_http::Reply {
   if e.code != -1 { return said(500, e.message) }
   if e.message == ARCHIVED_BY_HAND_WORDS { return said_coded(station_words, 409, "station.chat.archived") }
+  if e.message == CHAT_MOVING_WORDS { return chat_moving() }
   said(409, e.message)
 }
 
 // A person's message `n` written in thread `thread` at `at` for `sessions` to take: its entry, told to the members who
 // see it (with the read mark it moved, `read_n`, told to its writer), and the answer to its writer.
-fn member_message_written(events : Option[MemberEvents], thread : Int64, n : Int64, read_n : Option[base_codec::Json], author : String, text : String, files : Option[String], quotes : Option[String], at : Int64, viewer_ws : String, said : String = "", sessions~ : Array[String] = []) -> (base_codec::Json, host_http::Reply) {
-  let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes)
+fn member_message_written(events : Option[MemberEvents], thread : Int64, n : Int64, read_n : Option[base_codec::Json], author : String, text : String, files : Option[String], quotes : Option[String], at : Int64, viewer_ws : String, said : String = "", sessions~ : Array[String] = [], agy_text~ : Option[String] = None) -> (base_codec::Json, host_http::Reply) {
+  let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes, agy_text=agy_text)
   match events {
     Some(ev) => tell_member_message(ev, thread, entry, read_n, author, viewer_ws, sessions=sessions)
     None => ()
@@ -311,23 +329,52 @@ fn parse_files_arg(args : base_codec::Json) -> Array[String] {
   out
 }
 
-// Whether session `key` takes a letter here now, asked in the letter's own transaction for a letter from here and from
-// another station alike: not one said gone (`handed_over`), shown where it went or not yet, whose letter would stay
-// behind.
-fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlError] {
-  match t.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(key)])? {
-    Some(_) => Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
-    None => Ok(())
-  }
+// Whether what is said to session `key` is taken here, asked in the transaction that writes it: not while its chat is on
+// its way here, nor once it is said gone (`handed_over`), shown where it went or not yet. Kept here then, it would stay
+// behind, or go with what this station lets go of as the move ends.
+fn takes_here(t : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] {
+  let away = "SELECT 1 FROM handed_over WHERE session=?1 UNION ALL SELECT 1 FROM sessions WHERE key=?1 AND ws LIKE 'coming:%' LIMIT 1"
+  Ok(t.first(away,[base_codec::json_str(key)])?.is_none())
 }
 
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "") -> Result[base_codec::Json,sql_db::SqlError] {
-  let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))])
+// `takes_here` for a letter, from here and from another station alike.
+fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlError] {
+  if takes_here(t,key)? { return Ok(()) }
+  Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
+}
+
+// After which message in `thread` a note written now comes, by its `ts`: a chat keeps that as it moves to another station,
+// while each station has its own clock and numbers. The station's own messages get the platform's `ts` only once sent there,
+// so they are passed over. But of a chat put away in its cloud archive only the last entry is sure to be here until all of it
+// is back: there it is that one, by its number where it has no `ts` to keep. 0: nobody wrote there yet.
+fn note_place(db : sql_db::Db, thread : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let last = db.first("SELECT COALESCE(stays,n) AS place FROM (SELECT e.n,CASE WHEN e.author_kind<>'station' THEN e.ts END AS stays,t.cloud_evicted_at AS away FROM threads t JOIN entries e ON e.thread=t.id WHERE t.id=?1) WHERE stays IS NOT NULL OR away IS NOT NULL ORDER BY n DESC LIMIT 1",[thread])?
+  Ok(match last { Some(r) => sql_db::row_val(r,"place"); None => base_codec::json_int(0) })
+}
+
+// Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that
+// the station archived by itself come back with their chats, as for a message: an archived chat's agent is given nothing,
+// and the sender would be told that the letter was sent. One given to nobody (its sender's own copy, a note to a person)
+// brings nothing back; `note`, its chat's agent reads it with what the person writes next there (`notes_before`), so it says
+// after which message it came (`note_place`). The letter and what came back are put in `told`, for members' streams once
+// committed.
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], note~ : Bool = false, told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
+  let fields = [("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))]
+  if note { fields.push(("note",note_place(db,thread)?)) }
+  let metadata = base_codec::json_obj(fields)
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
   let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
-  let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING n",
+  let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING *",
     [thread,sql_db::int64_to_json(count),base_codec::json_str(eff_ts),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
-  match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
+  let kept = match row { Some(r) => r; None => return Err(reject("letter was not stored")) }
+  if to.length() > 0 {
+    let id = json_id(thread)?
+    for key in to { let _ = station_store::deliver_letter_in_tx(db,id,count,key,now)? }
+    let back = station_store::bring_back_in_tx(db,id,"agent",sender,given_to=Some(to))?
+    told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))
+  }
+  told.push(base_codec::json_obj([("type",base_codec::json_str("letters")),("id",thread),("letters",base_codec::json_arr([readops_views::letter_entry_view(kept)]))]))
+  Ok(())
 }
 
 fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, data~ : String = "") -> base_codec::Json {
@@ -360,15 +407,12 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
     let title = headed_as(t,sender,text_column(row,"sender_title"),own_ws,optional(text_column(row,"ws")).unwrap_or(heads.home),now)?
     let link = heads.link(t,sender)?
     let surface = match t.first("SELECT surface FROM threads WHERE id=?1",[tid])? { Some(r) => text_column(r,"surface"); None => "" }
-    let n = append_letter(t,tid,sender,heads.came(surface,title,link,text),"in",title,now,attachments=attachments,link=link)?
-    for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
-    letter_change_in_tx(t,tid,n,told)?
+    append_letter(t,tid,sender,heads.came(surface,title,link,text),"in",title,now,attachments=attachments,link=link,to=targets,told~)?
     match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
       Some(own) => {
         let their = text_column(row,"title")
         let their_link = heads.link(t,to)?
-        let own_n = append_letter(t,sql_db::row_val(own,"id"),sender,heads.went(text_column(own,"surface"),their,their_link,text),"out",their,now,attachments=attachments,link=their_link)?
-        letter_change_in_tx(t,sql_db::row_val(own,"id"),own_n,told)?
+        append_letter(t,sql_db::row_val(own,"id"),sender,heads.went(text_column(own,"surface"),their,their_link,text),"out",their,now,attachments=attachments,link=their_link,told~)?
       }
       None => ()
     }
@@ -377,16 +421,6 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
   })
   if said is Ok(_) { match on_rows { Some(tell) => if told.length() > 0 { tell(told) }; None => () } }
   said
-}
-
-// The letter `(thread, n)` written in this transaction, as members' streams are told it (store.ts `insertLetter`'s
-// `letters` change, its entry as GET /threads/:id/letters has it).
-fn letter_change_in_tx(t : sql_db::Db, thread : base_codec::Json, n : base_codec::Json, out : Array[base_codec::Json]) -> Result[Unit,sql_db::SqlError] {
-  match t.first("SELECT * FROM letters WHERE thread=?1 AND n=?2",[thread,n])? {
-    Some(r) => out.push(base_codec::json_obj([("type",base_codec::json_str("letters")),("id",thread),("letters",base_codec::json_arr([readops_views::letter_entry_view(r)]))]))
-    None => ()
-  }
-  Ok(())
 }
 
 // Changes a writer off the sessions actor made, handed to it to tell as the store's (`Request::SharesChanged`).
@@ -450,11 +484,11 @@ fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L,
 // station and key, for its sessions to take; only in the workspace the request was admitted in.
 fn peer_letter_thread(db : sql_db::Db, target : String, home : String, workspace : String, only_thread : Option[Int64] = None) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
   let row = match only_thread {
-    Some(tid) => match db.first("SELECT th.id,th.surface,th.channel,th.thread_ts,th.hidden_by,s.archived_by,s.workspace,s.came_from,s.began_on,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN threads th ON th.id=?4 WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(workspace),sql_db::int64_to_json(tid)])? {
+    Some(tid) => match db.first("SELECT th.id,th.surface,th.channel,th.thread_ts,th.hidden_by,s.archived_by,s.workspace,s.came_from,s.began_on,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN threads th ON th.id=?4 WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(workspace),sql_db::int64_to_json(tid)])? {
       Some(r) => r
       None => return Err(reject("no session " + target + " on this station (it may have been deleted)"))
     }
-    None => match db.first("SELECT th.id,th.surface,th.channel,th.thread_ts,th.hidden_by,s.archived_by,s.workspace,s.came_from,s.began_on,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(workspace)])? {
+    None => match db.first("SELECT th.id,th.surface,th.channel,th.thread_ts,th.hidden_by,s.archived_by,s.workspace,s.came_from,s.began_on,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(workspace)])? {
       Some(r) => r
       None => return Err(reject("no session " + target + " on this station (it may have been deleted)"))
     }
@@ -731,11 +765,13 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
     }
   }
   let targets : Array[String] = []
-  for member in t.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3",[tid,base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
+  for member in t.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.archived_by IS NOT 'manual' AND COALESCE(s.ws,?2)=?3",[tid,base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
     let key = text_column(member,"key")
     can_accept_letter(t,key)?
     targets.push(key)
   }
+  // (a shared chat that its agents left: kept for nobody, its sender would be told that it was sent)
+  if targets.length() == 0 { return Err(reject("no agent takes part in that chat")) }
   let attachments = claims.attachments
   let surface = text_column(row,"surface")
   match opener {
@@ -747,11 +783,7 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
       // (the opening message: its thread told changed, its devices reading it: store.ts `addEntries`)
       told.push(comma_thread_row(tid))
     }
-    None => {
-      let n = append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link)?
-      for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
-      letter_change_in_tx(t,tid,n,told)?
-    }
+    None => append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link,to=targets,told~)?
   }
   if hub_key.is_some() || relay_key.is_some() {
     hub_inbox_commit_tx(t, hub_key, now, relay_key~)?

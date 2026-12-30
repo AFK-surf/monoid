@@ -262,3 +262,24 @@ test "owed given: what a turn whose end is owed had yet to read is not kept for 
   engine.close()
   ws_close(dir, db)
 }
+
+test "owed given: what is owed has the number of the last of it that was read, the same on each station that hands it on" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, run) = ws_written(w, "given-last")
+  // (the message read before its agent's first call, a note of a move after its second one: neither is noted)
+  run.queue.echoes.set(1, 1L)
+  run.queue.seq = 2
+  run.queue.asked = 4L
+  let moved = Running::{ ..run, pending: Some(PendingInput::{ ..no_input(), moved: true }) }
+  owner.failover.owed_acks.owe(WS_KEY, "t", OwedAckKind::Written, 2100L, 2100L)
+  let mut owed = OwedEnds::new()
+  owed.owe_given(given_unnoted(owner, WS_KEY, moved, 2200L))
+  for station in ["its own", "the next", "the third"] {
+    let g = owed.given["t"]
+    debug_assert(g.given.moved && g.given.deliveries.length() == 1 && g.read_seq == 5L, station + ": " + g.read_seq.to_string())
+    let next = OwedEnds::new()
+    next.take_up(owed.hand_on())
+    owed = next
+  }
+  ws_close(dir, db)
+}

@@ -25,16 +25,23 @@ fn ctr_row(db : sql_db::Db, key : String) -> String {
   [text_column(r, "runtime"), text_column(r, "profile"), text_column(r, "model"), text_column(r, "effort"), text_column(r, "profiles"), pinned].join(" ")
 }
 
-// The row of the session a Task's first put began. It is held as for a tier first, so no agent is started here.
-fn ctr_put(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, hold : Bool = true) -> String {
+// What a put of `msgs` is answered. The Task's session is held as for a tier first, so no agent is started here.
+fn ctr_ask(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, msgs : String, answered : Int64, hold : Bool = true) -> Result[String, String] {
   let engine = r2_test_engine(dir, owner.events)
-  let key = "cm1:TASK:" + task
-  if hold { let _ = owner.tiers.hold(key, owner.mono_ms()) }
+  if hold { let _ = owner.tiers.hold("cm1:TASK:" + task, owner.mono_ms()) }
+  let answers : Array[Result[String, String]] = []
   scope(w, fn(s : Scope) -> Unit {
-    match handle_comma_put(w, s, engine, db, dir, owner, "cm1", task, task, "ws1", start, CTR_MSGS, "[]", "claude", bind_profile, 0L) { Ok(_) => (); Err(e) => panic("put: " + e) }
+    answers.push(handle_comma_put(w, s, engine, db, dir, owner, "cm1", task, task, "ws1", start, msgs, "[]", "claude", bind_profile, answered))
   })
   engine.close()
-  ctr_row(db, key)
+  // (a restore it began is over, whose room the actor lets go then)
+  while owner.box.try_recv() is Ok(Some(req)) { match req { Release(k) => owner.rooms.end(k); _ => () } }
+  answers[0]
+}
+
+// The row of the session a Task's first put began, after a put of `msgs`.
+fn ctr_put(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, hold : Bool = true, msgs~ : String = CTR_MSGS, answered~ : Int64 = 0L) -> String {
+  match ctr_ask(w, dir, db, owner, task, start, bind_profile, msgs, answered, hold~) { Ok(_) => ctr_row(db, "cm1:TASK:" + task); Err(e) => panic("put: " + e) }
 }
 
 fn ctr_done(dir : String, db : sql_db::Db) -> Unit {

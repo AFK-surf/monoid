@@ -373,7 +373,7 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
     let words = "已创建对话：[共享调试：配对后连不上](\{link})"
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String(words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])]))])))])
+        with_chat_message(v, 9.0, [("text", codec::Json::String(words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("openedChat", codec::Json::True), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])]))])))])
       } else {
         v
       }
@@ -384,9 +384,9 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    if !(t.find("已创建对话：共享调试：配对后连不上") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
+    if !(t.find("共享调试：配对后连不上") is Some(_) && t.find("已创建对话") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
     if !(t.find("](") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:382: none of its Markdown") }
-    t.tap_run("共享调试：配对后连不上")
+    t.tap_text("共享调试：配对后连不上")
     if !(named(calls, "link.parse").length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") }
     match sfbase::app.nav.top() {
       .Chat(r) => { if !(r.session == "s-c2") { panic("assert_eq failed at chat_parity_wbtest.mbt:386") } }
@@ -927,4 +927,92 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
       panic("\{label}: expected chat link \{want_chat}, got " + t.opened().join(","))
     }
   }
+}
+
+///|
+/// Hold the tab replies until both presses have been made, so the panel reads only the last front tab.
+fn proxy_chat(platform : Int, tabs : Array[() -> Unit], forms : Array[String]) -> ui::Tester {
+  new_run()
+  let base = with_local_side_tabs(sffixture::fixture("settings"), ([], ""))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let t = (base.topic_read)(name, params)
+    guard name == "chat" && t.value is Some(v) else { return t }
+    let notice = settings::obj([
+      ("failed", codec::Json::True), ("words", settings::str("Region unavailable")),
+      ("standing", stopped_standing()), ("proxyAction", settings::str("Set proxy")),
+      ("software", settings::obj([("runtime", settings::str("codex")), ("kind", settings::str("settings")), ("action", settings::str("Software settings"))])),
+    ])
+    sfbase::Topic::{ ..t, value: Some(with_chat_message(v, 9.0, [("notice", notice)])) }
+  }, call: fn(name, params, done) {
+    if name == "agentEnv.form.open" { forms.push(name) }
+    if name == "chat.tabs.open" {
+      tabs.push(fn() { (base.call)(name, params, done) })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0, platform=platform)
+  t.set_window_beside_size(1, 760.0, 900.0)
+  t
+}
+
+///|
+test "Set proxy refused by a dialog leaves the next Software settings press alone" {
+  for platform in [0, 3] {
+    let forms : Array[String] = []
+    let t = proxy_chat(platform, [], forms)
+    if !cw_open_in_window(t, 0) { panic("could not detach chat") }
+    t.run_for(ui::move_most_ms)
+    sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c2"))
+    t.run_for(ui::move_most_ms)
+    sf::ask("Rename", "Save", fn(_) { }, value="Chat")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting_modal() || !cw_press(t, 1, "Set proxy") { panic("missing dialog or proxy button") }
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting_modal() || sfbase::app.nav.top() is .Setting(_) { panic("dialog did not refuse navigation") }
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if !cw_press(t, 1, "Software settings") { panic("missing ordinary action") }
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != .Setting(.Station("ws1/st1")) { panic("station did not open") }
+    if settings::station_parts.get("ws1/st1") == Some("settings") || !forms.is_empty() { panic("refused proxy request leaked into Software settings") }
+  }
+}
+
+///|
+test "Set proxy waits for the chat to show a new station tab" {
+  let tabs : Array[() -> Unit] = []
+  let forms : Array[String] = []
+  let t = proxy_chat(0, tabs, forms)
+  t.click(.Button, label="Set proxy")
+  t.run_for(ui::move_most_ms)
+  if tabs.length() != 1 || !forms.is_empty() || settings::station_parts.get("ws1/st1") == Some("settings") { panic("unanswered tab already opened Settings") }
+  (tabs[0])()
+  t.run_for(ui::move_most_ms)
+  if settings::station_parts.get("ws1/st1") != Some("settings") || forms.length() != 1 { panic("expected one editor when the station tab opens") }
+}
+
+///|
+test "History preempts Set proxy before the station tab mounts" {
+  let tabs : Array[() -> Unit] = []
+  let forms : Array[String] = []
+  let t = proxy_chat(0, tabs, forms)
+  t.click(.Button, label="Set proxy")
+  t.key(ui::key_of_char('h'), mods=ui::mod_cmd | ui::mod_shift_key)
+  if tabs.length() != 2 { panic("missing station or history tab") }
+  (tabs[0])()
+  (tabs[1])()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Software settings")
+  if tabs.length() != 3 { panic("missing ordinary tab") }
+  (tabs[2])()
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, 0, "概览") { panic("missing station overview") }
+  if settings::station_parts.get("ws1/st1") == Some("settings") || !forms.is_empty() { panic("preempted proxy request leaked into Software settings") }
+  t.click(.Button, label="Set proxy")
+  if tabs.length() != 4 { panic("missing second proxy press") }
+  (tabs[3])()
+  t.run_for(ui::move_most_ms)
+  if settings::station_parts.get("ws1/st1") != Some("settings") || forms.is_empty() { panic("the active tab did not open the proxy editor") }
 }

@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import { CLIENT_FEATURE_KEYS, ORG_DEFAULT_OFF_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -32,10 +32,28 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
 export const PLANS = {
   free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
   standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
-  beta: { workspaces: 10, members: 10, stations: 60, rigs: 60 },
+  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  team: { workspaces: 10, members: 20, stations: 30, rigs: 30 },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60 },
   admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
+export type PaidPlan = "pro" | "team";
+export interface BillingCloudStationOffer {
+  included: number;
+  vcpus: number;
+  ram_gib: number;
+  active_hours_per_month?: number;
+  storage_gib: number;
+}
+export interface BillingOffer {
+  plan: PaidPlan;
+  interval: "month" | "year";
+  amount_cents: number;
+  currency: "usd";
+  limits: { workspaces: number; members: number; stations: number; rigs: number };
+  cloud_station: BillingCloudStationOffer;
+}
 /** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
  * (directory/referrals.ts `freeCaps`). */
 export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
@@ -88,7 +106,8 @@ export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECT
  * as it is as this is sent, null in no workspace now (it lets its socket go). It answers whether it holds a socket
  * (`live`).
  */
-export type Delivery = { frames?: string[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[] };
+export type ScopedFrame = { frame: string; sids: string[] };
+export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[] };
 /** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
@@ -125,7 +144,7 @@ export type PushAppTarget = { id: string; app?: string };
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[]; sso_required?: true };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {
@@ -143,7 +162,8 @@ export type PersonLockAsk = { sub: string; root?: string; genesis?: string; afte
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
-  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  billingUserEnv: "me", billingCustomer: "me", billingSetCustomer: "me", billingUserInfo: "me", billingStatusData: "me", billingApplyStripeSync: "me", billingSubscriptionVersion: "me", billingPendingCheckout: "me", billingReserveCheckout: "me", billingFinalizePendingCheckout: "me", billingReleasePendingCheckout: "me", billingClearPendingCheckout: "me", billingClearPendingCheckoutBySession: "me", billingDeleteContext: "me", activePaidPlan: "me", hasActiveSubscription: "me", hasBlockingSubscription: "me", hasBlockingSubscriptionAnyEnv: "me", hasUnexpiredPendingCheckout: "me", hasUnexpiredPendingCheckoutAnyEnv: "me", afkDeleteTargets: "me", afkCanDelete: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationScheduleEpoch: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
@@ -152,15 +172,16 @@ export const FAMILIES: Record<string, string> = {
   registerPush: "push", pushLanguage: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
   tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", tellAdmins: "broadcast", alarm: "broadcast",
 };
-for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
+for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
   "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
+  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceL4es", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
+FAMILIES.adminSetBillingEnv = "admin";
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
   "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
   "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",
@@ -176,7 +197,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
+export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
@@ -278,7 +299,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
+    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
     if (key === "ui_config" || key === "ui_policy") continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
@@ -306,16 +327,16 @@ type FeatureRule = ClientFeatureRule;
 /** Make the standalone defaults explicit before the workspace starts inheriting the org defaults. */
 export function preserveUiPolicyForOrg(current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
   const features = { ...current?.features };
-  for (const key of ORG_DEFAULT_OFF_FEATURES) features[key] ??= "all";
+  for (const key of ORG_MANAGED_FEATURES) features[key] ??= "all";
   return orgPolicyOf({ chats_mine_only: current?.chats_mine_only === true, features });
 }
 
-const ORG_DEFAULT_OFF: ReadonlySet<ClientFeatureKey> = new Set(ORG_DEFAULT_OFF_FEATURES);
+const ORG_MANAGED: ReadonlySet<ClientFeatureKey> = new Set(ORG_MANAGED_FEATURES);
 
-/** What a feature is with nothing kept for it: an org's workspace keeps what runs and manages it off
- * (`ORG_DEFAULT_OFF_FEATURES`), anything else shows it to everyone. */
-export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "off" {
-  return org && ORG_DEFAULT_OFF.has(key) ? "off" : "all";
+/** What a feature is with nothing kept for it: an org's workspace shows what runs and manages it to its
+ * owners and admins (`ORG_MANAGED_FEATURES`), who could not set it up otherwise; anything else is shown to everyone. */
+export function defaultFeatureRule(key: ClientFeatureKey, org: boolean): "all" | "managers" {
+  return org && ORG_MANAGED.has(key) ? "managers" : "all";
 }
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const sortedSet = (xs: string[]) => [...new Set(xs)].sort();
@@ -398,7 +419,7 @@ export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boo
 /** What a policy turns off for one reader (`WorkspaceUiConfig`), null with nothing: `chats_mine_only` holds members
  * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and the people of each
  * department it names and of every department under it (org-iam.ts `UNDER`: a path under another begins with it).
- * What the policy keeps nothing for is the workspace's default: an org's turns some off with no policy at all. */
+ * What the policy keeps nothing for is the workspace's default: an org's hides some from its members with no policy at all. */
 export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
   const org = ctx.org === true;
   if (!policy && !org) return null;
@@ -512,7 +533,7 @@ export function orgPolicyOf(policy: WorkspaceUiPolicy | null): WorkspaceUiPolicy
 }
 
 /** A policy (an org's workspace's) with departments or accounts taken out of every audience naming them (they are
- * gone): an audience left naming no one becomes `off` or `managers`, `off` kept as nothing where it is the feature's
+ * gone): an audience left naming no one becomes `off` or `managers`, kept as nothing where it is the feature's
  * default. Undefined for a policy that named none of them; null for one left with nothing apart from the defaults. */
 function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | null | undefined {
   if (!policy?.features) return undefined;

@@ -1,0 +1,156 @@
+// Immutable per-station precomputed lending metadata for `borrowable_options`.
+// Depends solely on `(s, ov, lang)` and never on `here`, `own_here`, `taken`, `runtime`, or `now`.
+
+import "base_codec"
+import "i18n"
+
+pub struct BorrowModelGroup {
+  raws : Array[String]
+  keys : Array[String]
+}
+
+pub struct BorrowProfilePrep {
+  raw : base_codec::Json
+  share_id : Option[String]
+  runtimes : Array[String]
+  model_group : Int
+  borrowing : base_codec::Json
+}
+
+pub struct BorrowStationPrep {
+  sharing : Bool
+  mark : base_codec::Json
+  from_name : base_codec::Json
+  from_text : base_codec::Json
+  key_groups : Array[BorrowModelGroup]
+  profiles : Array[BorrowProfilePrep]
+}
+
+let NOT_SHARING_BORROW_STATION_PREP : BorrowStationPrep = BorrowStationPrep::{
+  sharing: false,
+  mark: base_codec::Json::Null,
+  from_name: base_codec::Json::Null,
+  from_text: base_codec::Json::Null,
+  key_groups: [],
+  profiles: [],
+}
+
+pub fn not_sharing_borrow_station_prep() -> BorrowStationPrep {
+  NOT_SHARING_BORROW_STATION_PREP
+}
+
+pub fn make_borrow_station_prep(s : ChooseStation, ov : base_codec::Json, lang : String) -> BorrowStationPrep {
+  if !cj_true(ov, "sharing") {
+    return NOT_SHARING_BORROW_STATION_PREP
+  }
+  let profiles : Array[BorrowProfilePrep] = []
+  let key_groups : Array[BorrowModelGroup] = []
+  let group_by_sig : Map[String, Int] = Map::new()
+  let seen_mk : Map[String, String] = Map::new()
+  let station_json = base_codec::json_str(s.station)
+  let station_name_json = base_codec::json_str(s.name)
+  let bool_true = base_codec::json_bool(true)
+  let bool_false = base_codec::json_bool(false)
+  let empty_allow = base_codec::json_arr([])
+  let avail = available_profiles_of(ov)
+  for j in 0..<avail.length() {
+    let p = avail[j]
+    if cj_string(p, "runtime") == Some("acp") {
+      continue
+    }
+    let share = cj_at(p, "share")
+    if cj_string(share, "role") == Some("user") {
+      continue
+    }
+    let share_id = cj_string(share, "id")
+    let p_rts = ch_strings(cj_arr(p, "runtimes"))
+    if p_rts.length() == 0 {
+      continue
+    }
+    let raws : Array[String] = []
+    let sig_parts : Array[String] = []
+    let ms = cj_arr(p, "models")
+    for m_idx in 0..<ms.length() {
+      match ms[m_idx] {
+        base_codec::Json::Str(m) => {
+          raws.push(m)
+          sig_parts.push(m.length().to_string())
+          sig_parts.push(":")
+          sig_parts.push(m)
+          sig_parts.push(";")
+        }
+        _ => ()
+      }
+    }
+    if raws.length() == 0 {
+      continue
+    }
+    let sig = mn_join(sig_parts, "")
+    let model_group = match group_by_sig.get(sig) {
+      Some(g) => g
+      None => {
+        let keys : Array[String] = []
+        for m_idx in 0..<raws.length() {
+          let m = raws[m_idx]
+          let mk = match seen_mk.get(m) {
+            Some(k) => k
+            None => {
+              let k = model_key(m)
+              seen_mk.set(m, k)
+              k
+            }
+          }
+          keys.push(mk)
+        }
+        let g = key_groups.length()
+        key_groups.push(BorrowModelGroup::{ raws, keys })
+        group_by_sig.set(sig, g)
+        g
+      }
+    }
+    let plan = match cj_get(p, "planText") {
+      Some(base_codec::Json::Str(pt)) => pt
+      _ => profile_plan_text(p, lang)
+    }
+    let shared = share_id.is_some() && cj_string(share, "role") == Some("host")
+    let allow_said = cj_null(share, "allow")
+    let allow_json = if shared { ch_str_arr(ch_strings(cj_arr_of(cj_at(share, "allow")))) } else { empty_allow }
+    let borrow : Array[(String, base_codec::Json)] = [
+      ("station", station_json),
+      ("stationName", station_name_json),
+      ("profile", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
+      ("profileName", base_codec::json_str(match cj_string(p, "name") { Some(x) => x; None => "" })),
+    ]
+    if plan.length() > 0 {
+      borrow.push(("planText", base_codec::json_str(plan)))
+    }
+    borrow.push(("subscription", if cj_string(cj_at(p, "access"), "kind") == Some("subscription") { bool_true } else { bool_false }))
+    borrow.push(("pending", if shared && allow_said { bool_true } else { bool_false }))
+    borrow.push(("allow", allow_json))
+    profiles.push(BorrowProfilePrep::{
+      raw: p,
+      share_id,
+      runtimes: p_rts,
+      model_group,
+      borrowing: base_codec::json_obj(borrow),
+    })
+  }
+  if profiles.length() == 0 {
+    return BorrowStationPrep::{
+      sharing: true,
+      mark: base_codec::Json::Null,
+      from_name: base_codec::Json::Null,
+      from_text: base_codec::Json::Null,
+      key_groups,
+      profiles,
+    }
+  }
+  BorrowStationPrep::{
+    sharing: true,
+    mark: station_mark_of(Some(s), s.name),
+    from_name: station_name_json,
+    from_text: base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)])),
+    key_groups,
+    profiles,
+  }
+}

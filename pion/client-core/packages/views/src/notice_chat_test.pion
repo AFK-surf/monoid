@@ -779,6 +779,91 @@ test "equal notices fold up to the one an agent stands at, and stop at an elsewh
   nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_str(nc_get(fln, "standing"), "state") == "stopped" && j_str(fln, "reassignSession") == "k", "folded limit notices stand where the last one does: " + base_codec::json_stringify(fln))
 }
 
+test "identical plain fact notices fold into one, while interactive, linked, structured, and failed notices never mix" {
+  let words = "上下文压缩了多次，已自动换新"
+  let fact = fn(seq : Int, text : String, note : String, detail : String) -> base_codec::Json {
+    let n = base_codec::json_int(seq)
+    let fields : Array[(String, base_codec::Json)] = [("failed", base_codec::json_bool(false)), ("words", base_codec::json_str(text))]
+    if note != "" { fields.push(("note", base_codec::json_str(note))) }
+    if detail != "" { fields.push(("detail", base_codec::json_str(detail))) }
+    base_codec::json_obj([("seq", n), ("system", base_codec::json_bool(true)), ("text", base_codec::json_str(text)), ("createdAt", n), ("notice", base_codec::json_obj(fields))])
+  }
+  let plain = fn(seq : Int) -> base_codec::Json { fact(seq, words, "", "") }
+  let run = [plain(1), plain(2), plain(3)]
+  let folded = fold_notices(ct_msgs_of(run))
+  nc_must(folded.length() == 1 && folded[0].seq == 1L, "three identical plain fact notices fold onto the first: " + folded.length().to_string())
+  let fn1 = nc_notice(ct_json(folded[0]))
+  nc_must(j_opt_int(fn1, "count") == Some(3) && j_opt_int(fn1, "lastSeq") == Some(3) && !j_bool(fn1, "failed"), "folded fact keeps count, lastSeq, and failed=false: " + base_codec::json_stringify(fn1))
+  let parted = fold_notices(ct_msgs_of(run), after=[2L])
+  nc_must(parted.length() == 2 && j_opt_int(nc_notice(ct_json(parted[0])), "count") == Some(2) && j_opt_int(nc_notice(ct_json(parted[1])), "count") == None, "after boundary splits plain fact notices")
+  // Failure and non-failure with identical words never fold together.
+  let mixed = fold_notices(ct_msgs_of([plain(1), nc_problem(2, words), plain(3)]))
+  nc_must(mixed.length() == 3, "failure and plain fact never fold together: " + mixed.length().to_string())
+  // Non-empty words, matching note, no detail/note/attachments/quotes/cards, and plain single-line text required.
+  nc_must(fold_notices(ct_msgs_of([fact(1, "", "", ""), fact(2, "", "", "")])).length() == 2, "empty words do not fold")
+  nc_must(fold_notices(ct_msgs_of([fact(1, words, "a", ""), fact(2, words, "a", "")])).length() == 2, "plain facts with note do not fold")
+  nc_must(fold_notices(ct_msgs_of([fact(1, words, "", "code 1"), fact(2, words, "", "code 1")])).length() == 2, "plain facts with detail do not fold")
+  nc_must(fold_notices(ct_msgs_of([fact(1, "已设置 DEMO_KEY", "", ""), fact(2, "已设置 DEMO_KEY", "", "")])).length() == 2, "underscore markdown marker does not fold")
+  nc_must(fold_notices(ct_msgs_of([fact(1, "查看 https://example.com/a", "", ""), fact(2, "查看 https://example.com/a", "", "")])).length() == 2, "link text does not fold")
+  nc_must(fold_notices(ct_msgs_of([nv_set(plain(1), "text", base_codec::json_str("first\nsecond")), nv_set(plain(2), "text", base_codec::json_str("first\nsecond"))])).length() == 2, "multiline raw text does not fold")
+  // Interactive, structured, or linked notices never fold.
+  let with_notice = fn(m : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json { nv_set(m, "notice", nv_set(nc_notice(m), k, v)) }
+  let cases : Array[(String, base_codec::Json)] = [
+    ("openedChat", with_notice(plain(2), "openedChat", base_codec::json_bool(true))),
+    ("standing", with_notice(plain(2), "standing", base_codec::json_obj([("session", base_codec::json_str("k")), ("state", base_codec::json_str("slot"))]))),
+    ("lines", with_notice(plain(2), "lines", base_codec::json_arr([base_codec::json_str("before")]))),
+    ("sides", with_notice(plain(2), "sides", base_codec::json_obj([("was", base_codec::json_str("a")), ("now", base_codec::json_str("b")), ("to", base_codec::json_str("to")), ("wasMaker", base_codec::json_str("m")), ("wasRuntime", base_codec::json_str("r")), ("nowMaker", base_codec::json_str("m")), ("nowRuntime", base_codec::json_str("r"))]))),
+    ("said", with_notice(plain(2), "said", base_codec::json_str("done"))),
+    ("detail", with_notice(plain(2), "detail", base_codec::json_str("body"))),
+    ("note", with_notice(plain(2), "note", base_codec::json_str("hint"))),
+    ("software", with_notice(plain(2), "software", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("state", base_codec::json_str("old")), ("action", base_codec::json_str("update"))]))),
+    ("linkAt", with_notice(plain(2), "linkAt", base_codec::json_int(0))),
+    ("profileAction", with_notice(plain(2), "profileAction", base_codec::json_str("sign_in"))),
+    ("proxyAction", with_notice(plain(2), "proxyAction", base_codec::json_str("open"))),
+    ("retrySession", with_notice(plain(2), "retrySession", base_codec::json_str("k"))),
+    ("asked", nv_set(plain(2), "asked", base_codec::json_bool(true))),
+    ("chats", nv_set(plain(2), "chats", base_codec::json_arr([base_codec::json_obj([("href", base_codec::json_str("https://app.still.fail/o/w/s/c1")), ("title", base_codec::json_str("c1"))])]))),
+    ("attachments", nv_set(plain(2), "attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("a.txt")), ("path", base_codec::json_str("/a.txt")), ("size", base_codec::json_int(1))])]))),
+    ("quotes", nv_set(plain(2), "quotes", base_codec::json_arr([base_codec::json_obj([("author", base_codec::json_str("a")), ("text", base_codec::json_str("q")), ("comment", base_codec::json_str(""))])]))),
+    ("card", nv_set(plain(2), "card", base_codec::json_obj([("type", base_codec::json_str("login"))]))),
+    ("decision", nv_set(plain(2), "decision", base_codec::json_obj([("resolved", base_codec::json_bool(true))]))),
+    ("options", nv_set(plain(2), "options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("ok"))])]))),
+    ("proposal", nv_set(plain(2), "proposal", base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("p")), ("status", base_codec::json_str("pending"))]))),
+  ]
+  for c in cases {
+    let res = fold_notices(ct_msgs_of([plain(1), c.1, plain(3)]))
+    nc_must(res.length() == 3, c.0 + " notice must not fold: " + res.length().to_string())
+  }
+}
+
+test "nc_chat projects three afreshCompactions notices as ×3 and keeps fenced, attachment, link, and underscore notices apart" {
+  // 1) Three consecutive real coded afreshCompactions notices fold into one ×3.
+  let afresh = fn(n : Int) -> (Int, String) {
+    nc_msg(n, "上下文已多次压缩，已自动换新上下文，先读回需要的内容再接着做", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.afreshCompactions", failed=false))
+  }
+  let compacted = nc_messages(nc_chat([afresh(1), afresh(2), afresh(3)], "[]", "{}"))
+  nc_must(compacted.length() == 1, "three afreshCompactions fold into one: " + compacted.length().to_string())
+  let cn = nc_notice(compacted[0])
+  nc_must(j_opt_int(cn, "count") == Some(3) && j_opt_int(cn, "lastSeq") == Some(3) && !j_bool(cn, "failed"), "afreshCompactions count=3 lastSeq=3: " + base_codec::json_stringify(cn))
+  // 2) Same headline with different fenced code blocks (detail) must not fold.
+  let fenced = fn(n : Int, body : String) -> (Int, String) {
+    nc_msg(n, "抄送结果\n\n```\n" + body + "\n```", n * 1000)
+  }
+  let code_msgs = nc_messages(nc_chat([fenced(1, "alpha"), fenced(2, "beta")], "[]", "{}"))
+  nc_must(code_msgs.length() == 2, "fenced code blocks with different detail must not fold: " + code_msgs.length().to_string())
+  // 3) Same headline non-failure notices with attachments must not fold.
+  let with_att = fn(n : Int, name : String) -> (Int, String) {
+    nc_msg(n, "已同步文件", n * 1000, extra=",\"attachments\":[{\"kind\":\"file\",\"name\":\"" + name + "\",\"token\":\"tok-" + n.to_string() + "\"}]")
+  }
+  let att_msgs = nc_messages(nc_chat([with_att(1, "a.txt"), with_att(2, "b.txt")], "[]", "{}"))
+  nc_must(att_msgs.length() == 2, "notices with attachments must not fold: " + att_msgs.length().to_string())
+  // 4) Non-failure notices with links or underscores (triggering .Md path in UI) must not fold.
+  let link_msgs = nc_messages(nc_chat([nc_msg(1, "参见 https://example.com/doc", 1000), nc_msg(2, "参见 https://example.com/doc", 2000)], "[]", "{}"))
+  nc_must(link_msgs.length() == 2, "notices with links must not fold: " + link_msgs.length().to_string())
+  let under_msgs = nc_messages(nc_chat([nc_msg(1, "变量 DEMO_KEY 已生效", 1000), nc_msg(2, "变量 DEMO_KEY 已生效", 2000)], "[]", "{}"))
+  nc_must(under_msgs.length() == 2, "notices with underscore must not fold: " + under_msgs.length().to_string())
+}
+
 test "failures one after another are one only for one reason, however long it is" {
   let failed = fn(n : Int, why : String, coded : Bool) -> (Int, String) {
     let code = if coded { ",\"noticeCode\":" + nc_code("station.notice.failedWhy", args="{\"why\":\"" + why + "\"}") } else { "" }
@@ -841,7 +926,7 @@ test "agent_wait omits seconds for indeterminate failed waits and keeps real dea
       base_codec::JsonParseResult::Err(e) => panic(e)
     }
   }
-  for detail in ["borrow_not_lent: offline", "network: timed out", "overloaded: 529", "overloaded"] {
+  for detail in ["borrow_not_lent: offline", "network: timed out", "exited_retry: launch-socket: control socket disconnected", "overloaded: 529", "overloaded"] {
     let w = mk("failed", "waiting", detail, 15)
     nc_must(base_codec::json_get(w, "seconds").is_none(), detail + " must omit fake denominator, got " + base_codec::json_stringify(w))
   }

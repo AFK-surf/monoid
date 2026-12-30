@@ -8,6 +8,7 @@
 // merges surviving uploads without re-uploading, and commits the catalog and receipts.
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "sql_db"
 import "station_replica"
 import "station_store"
@@ -198,7 +199,7 @@ fn SealStagedPass::new(
 
 fn SealStagedPass::allocate(self : SealStagedPass, kind : String) -> String {
   self.seq += 1
-  self.base + "/objects/" + kind + "/" + crypto::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
+  self.base + "/objects/" + kind + "/" + host_shim::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
 }
 
 fn SealStagedPass::ctx(self : SealStagedPass, path : String) -> station_replica::Sfb1Context {
@@ -336,11 +337,11 @@ fn SealStagedPass::put_file(
         whole.update(piece)
         let raw_len = piece.length().to_int64()
         off = off + raw_len
-        let sha = crypto::sha256_hex(piece)
+        let sha = host_shim::sha256_hex(piece)
         let small = station_replica::bundle_eligible(piece.length())
         let raw = already_zst || small
         let payload = if raw { piece } else { match cas_compress(piece) { Ok(b) => b; Err(e) => { err = e; break } } }
-        let stored = crypto::sha256_hex(payload)
+        let stored = host_shim::sha256_hex(payload)
         let start = off - raw_len
         let put = fn() -> Result[String, String] {
           if small {
@@ -630,7 +631,7 @@ fn SealStagedPass::stage_archive(
     attachments: attachments,
   }
   let manifest_plain = station_replica::cloud_manifest_to_json(manifest).to_bytes()
-  let manifest_sha = crypto::sha256_hex(manifest_plain)
+  let manifest_sha = host_shim::sha256_hex(manifest_plain)
   if manifest_plain.length() > 33554432 { return Err("Cloud manifest too large") }
   let receipt = station_store::CloudReceipt::{
     target_scope: delete_target_scope(self.t),

@@ -125,6 +125,21 @@ let PROFILE_ACTIONS : Array[ProfileAction] = [
     lang: "en",
     refused: true,
   },
+  ProfileAction::{
+    said: ["模型服務不支援此 station 所在地區：設定代理伺服器"], // non-ui: the station's words, matched on input
+    lang: "zh-TW",
+    refused: true,
+  },
+  ProfileAction::{
+    said: ["モデルサービスがこの station の地域に対応していません：プロキシを設定してください"], // non-ui: the station's words, matched on input
+    lang: "ja",
+    refused: true,
+  },
+  ProfileAction::{
+    said: ["모델 서비스가 이 station의 지역을 지원하지 않습니다: 프록시 설정"], // non-ui: the station's words, matched on input
+    lang: "ko",
+    refused: true,
+  },
 ]
 
 /// A profile's notice as a chat says it: what happened (its profile named where it is known), what to do after, and the
@@ -743,6 +758,7 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
   let mut quote = ""
   let mut note = ""
   let mut action = ""
+  let mut open_agent_env = false
   let mut link_at = -1
   let said = if failed {
     None
@@ -757,11 +773,10 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
       words = n.words
       note = n.note
     }
-    None =>
-    if profiled {
+    None => {
       let mut known : Option[ProfileAction] = None
       for a in PROFILE_ACTIONS {
-        if a.said.contains(station_words) {
+        if (profiled || a.refused) && a.said.contains(station_words) {
           known = Some(a)
           break
         }
@@ -772,8 +787,9 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
           words = what
           note = after
           action = does
+          open_agent_env = a.refused
         }
-        None => {
+        None if profiled => {
           let zh = words.index_of("：") // non-ui: where a profile's link begins, matched on input
           let en = words.index_of(": ")
           if zh >= 0 {
@@ -782,26 +798,26 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
             link_at = utf16_len(words.slice(0, en)) + 2
           }
         }
-      }
-    } else {
-      match (if failed { software_notice_target(station_words) } else { None }) {
-        Some(sw) => {
-          words = sw.words
-          note = sw.note
-        }
-        None => {
-          let (own, under, quoted) = nv_under(station_words)
-          let (what, cause) = if failed { nv_failure_apart(own) } else { (own, "") }
-          words = what
-          if mh_units(cause) <= NC_RAW_NOTE_MOST {
-            note = cause
+        None =>
+        match (if failed { software_notice_target(station_words) } else { None }) {
+          Some(sw) => {
+            words = sw.words
+            note = sw.note
           }
-          if quoted || !failed {
-            quote = under
-          } else {
-            detail = nv_both(under, detail)
+          None => {
+            let (own, under, quoted) = nv_under(station_words)
+            let (what, cause) = if failed { nv_failure_apart(own) } else { (own, "") }
+            words = what
+            if mh_units(cause) <= NC_RAW_NOTE_MOST {
+              note = cause
+            }
+            if quoted || !failed {
+              quote = under
+            } else {
+              detail = nv_both(under, detail)
+            }
+            detail = nv_both(cause, detail)
           }
-          detail = nv_both(cause, detail)
         }
       }
     }
@@ -814,7 +830,7 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
     out.push(("said", base_codec::json_str(quote)))
   }
   if action != "" {
-    out.push(("profileAction", base_codec::json_str(action)))
+    out.push((if open_agent_env { "proxyAction" } else { "profileAction" }, base_codec::json_str(action)))
   }
   if link_at >= 0 {
     out.push(("linkAt", base_codec::json_int(link_at)))

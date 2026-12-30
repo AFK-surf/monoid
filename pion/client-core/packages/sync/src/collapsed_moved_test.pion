@@ -1,0 +1,265 @@
+// Parity tests for `collapsed_moved` against the original O(W^2) reference implementation:
+// - same prefs ref, same `groupCollapsed` ref, and same workspace value refs (including shared `NaN`)
+// - empty objects (including empty vs non-null with duplicate keys), missing `groupCollapsed`, and non-`Obj` <-> `Obj`
+// - missing key vs explicit `Json::Null` (must not report moved)
+// - duplicate keys (first-key wins matching `base_codec::json_obj_get`)
+// - nested `Obj`/`Arr` equality and inequality, plus exact add/delete/modify output order
+// - large `W=500` cases (0, 1, 10 changed, add/del/mod mix)
+
+import "base_codec"
+
+fn cm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("collapsed_moved_test: " + msg)
+  }
+}
+
+/// Original O(W^2) reference implementation kept solely for exact parity checks.
+fn collapsed_moved_ref(before : base_codec::Json, after : base_codec::Json) -> Array[String] {
+  let a = base_codec::json_get(before, "groupCollapsed").unwrap_or(base_codec::Json::Null)
+  let b = base_codec::json_get(after, "groupCollapsed").unwrap_or(base_codec::Json::Null)
+  let out : Array[String] = []
+  for m in [a, b] {
+    match m {
+      base_codec::Json::Obj(fs) => {
+        for f in fs {
+          let (ws, _) = f
+          if !out.contains(ws) && !base_codec::json_eq(base_codec::json_get(a, ws).unwrap_or(base_codec::Json::Null), base_codec::json_get(b, ws).unwrap_or(base_codec::Json::Null)) {
+            out.push(ws)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn cm_same(before : base_codec::Json, after : base_codec::Json, want : Array[String], label : String) -> Unit {
+  let got = collapsed_moved(before, after)
+  let ref_out = collapsed_moved_ref(before, after)
+  cm_must(got == ref_out, label + ": got [" + got.join(",") + "] != ref [" + ref_out.join(",") + "]")
+  cm_must(got == want, label + ": got [" + got.join(",") + "] != want [" + want.join(",") + "]")
+}
+
+fn cm_prefs(gc : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("appearance", base_codec::json_str("dark")), ("groupCollapsed", gc)])
+}
+
+fn cm_gc_fields(n : Int, changed_mod : Int, salt : String) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    let v = if changed_mod > 0 && i % changed_mod == 0 { "p1\np2\n" + salt } else { "p1\np2" }
+    fs.push(("ws-" + i.to_string(), base_codec::json_str(v)))
+  }
+  fs
+}
+
+test "collapsed_moved matches reference on physical_equal, empty, missing, and non-Obj transitions" {
+  let gc = base_codec::json_obj([("w1", base_codec::json_str("a")), ("w2", base_codec::Json::Null)])
+  let p_same = cm_prefs(gc)
+  cm_same(p_same, p_same, [], "same prefs ref")
+
+  let p_same_gc = base_codec::json_obj([("appearance", base_codec::json_str("light")), ("groupCollapsed", gc)])
+  cm_same(p_same, p_same_gc, [], "same groupCollapsed ref")
+
+  let missing = base_codec::json_obj([("appearance", base_codec::json_str("dark"))])
+  let empty = base_codec::json_obj([])
+  cm_same(missing, empty, [], "both missing groupCollapsed")
+  cm_same(missing, cm_prefs(base_codec::Json::Null), [], "missing vs explicit null")
+  cm_same(missing, cm_prefs(base_codec::json_obj([])), [], "missing vs empty obj")
+  cm_same(cm_prefs(base_codec::json_obj([])), cm_prefs(base_codec::json_obj([])), [], "empty vs empty obj")
+
+  let non_objs : Array[(String, base_codec::Json)] = [
+    ("null", base_codec::Json::Null),
+    ("bool", base_codec::json_bool(true)),
+    ("arr", base_codec::json_arr([base_codec::json_str("w1")])),
+    ("str", base_codec::json_str("w1")),
+  ]
+  for x in non_objs {
+    let (kind, v) = x
+    cm_same(cm_prefs(v), cm_prefs(base_codec::Json::Null), [], kind + " vs null")
+    cm_same(cm_prefs(v), cm_prefs(gc), ["w1"], kind + " vs obj (null key omitted)")
+    cm_same(cm_prefs(gc), cm_prefs(v), ["w1"], "obj vs " + kind + " (null key omitted)")
+  }
+
+  let gc_empty_nulls = base_codec::json_obj([("w1", base_codec::Json::Null), ("w2", base_codec::Json::Null)])
+  cm_same(cm_prefs(base_codec::json_obj([])), cm_prefs(gc_empty_nulls), [], "empty obj vs all-null obj")
+  cm_same(cm_prefs(gc_empty_nulls), cm_prefs(base_codec::json_obj([])), [], "all-null obj vs empty obj")
+
+  // Empty object vs object with non-null values and first-key-null/non-null duplicate keys (collapsed_moved_one path).
+  let gc_mixed_dups = base_codec::json_obj([
+    ("dup_null_first", base_codec::Json::Null),
+    ("w_first", base_codec::json_str("a")),
+    ("dup_null_first", base_codec::json_str("ignored")),
+    ("dup_val_first", base_codec::json_str("b")),
+    ("dup_val_first", base_codec::Json::Null),
+    ("w_last", base_codec::json_int(1)),
+  ])
+  cm_same(cm_prefs(base_codec::json_obj([])), cm_prefs(gc_mixed_dups), ["w_first", "dup_val_first", "w_last"], "empty obj vs mixed dup obj")
+  cm_same(cm_prefs(gc_mixed_dups), cm_prefs(base_codec::json_obj([])), ["w_first", "dup_val_first", "w_last"], "mixed dup obj vs empty obj")
+
+  // Top-level duplicate `groupCollapsed` obeys first-key wins.
+  let dup_top_a = base_codec::json_obj([
+    ("groupCollapsed", base_codec::json_obj([("w1", base_codec::json_str("a"))])),
+    ("groupCollapsed", base_codec::json_obj([("w2", base_codec::json_str("b"))])),
+  ])
+  let dup_top_b = base_codec::json_obj([
+    ("groupCollapsed", base_codec::json_obj([("w1", base_codec::json_str("a"))])),
+    ("groupCollapsed", base_codec::json_obj([("w3", base_codec::json_str("c"))])),
+  ])
+  cm_same(dup_top_a, dup_top_b, [], "top-level duplicate groupCollapsed first-key wins")
+}
+
+test "collapsed_moved matches reference on null-vs-missing, duplicate keys, nested values, and order" {
+  // Missing key and explicit Null are equivalent.
+  let a_null = base_codec::json_obj([
+    ("kept_null", base_codec::Json::Null),
+    ("same", base_codec::json_str("x")),
+    ("removed_null", base_codec::Json::Null),
+  ])
+  let b_null = base_codec::json_obj([
+    ("added_null", base_codec::Json::Null),
+    ("same", base_codec::json_str("x")),
+    ("kept_null", base_codec::Json::Null),
+  ])
+  cm_same(cm_prefs(a_null), cm_prefs(b_null), [], "missing vs explicit null keys")
+
+  // Duplicate keys in `before` and `after`: first key always wins.
+  let dup_a = base_codec::json_obj([
+    ("k_first_diff", base_codec::json_str("a1")),
+    ("k_first_same", base_codec::json_str("s")),
+    ("k_first_null", base_codec::Json::Null),
+    ("k_first_diff", base_codec::json_str("same_later")),
+    ("k_first_same", base_codec::json_str("ignored_diff")),
+    ("k_first_null", base_codec::json_str("ignored_non_null")),
+    ("only_a_null_first", base_codec::Json::Null),
+    ("only_a_null_first", base_codec::json_str("ignored")),
+    ("only_a_val_first", base_codec::json_str("v")),
+    ("only_a_val_first", base_codec::Json::Null),
+  ])
+  let dup_b = base_codec::json_obj([
+    ("only_b_null_first", base_codec::Json::Null),
+    ("only_b_null_first", base_codec::json_str("ignored")),
+    ("k_first_same", base_codec::json_str("s")),
+    ("k_first_same", base_codec::json_str("ignored_diff_b")),
+    ("k_first_diff", base_codec::json_str("same_later")),
+    ("k_first_diff", base_codec::json_str("a1")),
+    ("k_first_null", base_codec::Json::Null),
+    ("k_first_null", base_codec::json_str("ignored_b")),
+    ("only_b_val_first", base_codec::json_str("vb")),
+    ("only_b_val_first", base_codec::Json::Null),
+  ])
+  cm_same(cm_prefs(dup_a), cm_prefs(dup_b), ["k_first_diff", "only_a_val_first", "only_b_val_first"], "duplicate keys in both sides")
+
+  // Duplicate keys when the other side is non-Obj.
+  cm_same(cm_prefs(dup_a), cm_prefs(base_codec::Json::Null), ["k_first_diff", "k_first_same", "only_a_val_first"], "dup obj vs null")
+  cm_same(cm_prefs(base_codec::Json::Null), cm_prefs(dup_b), ["k_first_same", "k_first_diff", "only_b_val_first"], "null vs dup obj")
+
+  // Duplicate keys in `b` where first differs from `a` and second matches `a`.
+  let dup_b_first_wins = base_codec::json_obj([
+    ("k", base_codec::json_str("new")),
+    ("k", base_codec::json_str("old")),
+  ])
+  cm_same(cm_prefs(base_codec::json_obj([("k", base_codec::json_str("old"))])), cm_prefs(dup_b_first_wins), ["k"], "b duplicate first differs")
+
+  // Nested Obj/Arr equality and exact output order (changed keys from `a` first, then `b`-only keys).
+  let nested_same_1 = base_codec::json_obj([("x", base_codec::json_int(1)), ("y", base_codec::json_arr([base_codec::json_bool(true)]))])
+  let nested_same_2 = base_codec::json_obj([("x", base_codec::json_int(1)), ("y", base_codec::json_arr([base_codec::json_bool(true)]))])
+  let nested_diff = base_codec::json_obj([("x", base_codec::json_int(2)), ("y", base_codec::json_arr([base_codec::json_bool(true)]))])
+  let arr_same_1 = base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("z")])
+  let arr_same_2 = base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("z")])
+  let arr_diff = base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("w")])
+  let mix_a = base_codec::json_obj([
+    ("same_nested", nested_same_1),
+    ("del_1", base_codec::json_str("gone")),
+    ("mod_arr", arr_same_1),
+    ("same_arr", arr_same_1),
+    ("mod_nested", nested_same_1),
+    ("del_null", base_codec::Json::Null),
+    ("del_2", base_codec::json_int(7)),
+  ])
+  let mix_b = base_codec::json_obj([
+    ("add_2", base_codec::json_str("new2")),
+    ("same_arr", arr_same_2),
+    ("add_null", base_codec::Json::Null),
+    ("mod_nested", nested_diff),
+    ("mod_arr", arr_diff),
+    ("add_1", base_codec::json_bool(false)),
+    ("same_nested", nested_same_2),
+  ])
+  cm_same(cm_prefs(mix_a), cm_prefs(mix_b), ["del_1", "mod_arr", "mod_nested", "del_2", "add_2", "add_1"], "add/del/mod nested order")
+}
+
+test "collapsed_moved matches reference at W=500 for 0, 1, and 10 changed keys" {
+  let base_fields = cm_gc_fields(500, 0, "a")
+  let same_fields = cm_gc_fields(500, 0, "a")
+  let gc = base_codec::json_obj(base_fields)
+  let before = cm_prefs(gc)
+  let same_after = cm_prefs(base_codec::json_obj(same_fields))
+  cm_same(before, before, [], "W=500 same prefs ref")
+  cm_same(before, cm_prefs(gc), [], "W=500 same groupCollapsed ref")
+  cm_same(before, same_after, [], "W=500 no change (different refs)")
+
+  // Change 1 key (near the end)
+  let one_fields = cm_gc_fields(500, 0, "a")
+  one_fields[499] = ("ws-499", base_codec::json_str("p1\np2\nb"))
+  cm_same(before, cm_prefs(base_codec::json_obj(one_fields)), ["ws-499"], "W=500 1 changed")
+
+  // Change 10 keys (every 50th entry)
+  let ten_fields = cm_gc_fields(500, 50, "b")
+  let want_ten : Array[String] = []
+  for i in 0..<10 {
+    want_ten.push("ws-" + (i * 50).to_string())
+  }
+  cm_same(before, cm_prefs(base_codec::json_obj(ten_fields)), want_ten, "W=500 10 changed")
+
+  // Delete 5, modify 5, add 5 at W=500
+  let mix_b_fields : Array[(String, base_codec::Json)] = []
+  let want_mix : Array[String] = []
+  for i in 0..<500 {
+    if i >= 10 && i < 15 {
+      want_mix.push("ws-" + i.to_string())
+    } else if i >= 200 && i < 205 {
+      mix_b_fields.push(("ws-" + i.to_string(), base_codec::json_str("p1\np2\nmod")))
+      want_mix.push("ws-" + i.to_string())
+    } else {
+      mix_b_fields.push(("ws-" + i.to_string(), base_codec::json_str("p1\np2")))
+    }
+  }
+  for i in 0..<5 {
+    let k = "ws-new-" + i.to_string()
+    mix_b_fields.push((k, base_codec::json_str("added")))
+    want_mix.push(k)
+  }
+  cm_same(before, cm_prefs(base_codec::json_obj(mix_b_fields)), want_mix, "W=500 add/del/mod mix")
+}
+
+test "collapsed_moved matches reference on shared refs containing NaN" {
+  let nan = 0.0 / 0.0
+  let v_nan = base_codec::Json::Num(nan, "")
+  let v_obj_nan = base_codec::json_obj([("k", base_codec::Json::Num(nan, "")), ("ok", base_codec::json_int(1))])
+  let v_arr_nan = base_codec::json_arr([base_codec::json_str("x"), base_codec::Json::Num(nan, "")])
+  let v_ok = base_codec::json_str("p1\np2")
+  let gc_shared = base_codec::json_obj([
+    ("w_ok", v_ok),
+    ("w_nan", v_nan),
+    ("w_obj_nan", v_obj_nan),
+    ("w_arr_nan", v_arr_nan),
+  ])
+  let p_shared = cm_prefs(gc_shared)
+  let want = ["w_nan", "w_obj_nan", "w_arr_nan"]
+  // 1) Shared whole `prefs` reference.
+  cm_same(p_shared, p_shared, want, "shared prefs ref with NaN")
+  // 2) Different outer `prefs`, shared `groupCollapsed` reference.
+  let p_shared_gc = base_codec::json_obj([("appearance", base_codec::json_str("light")), ("groupCollapsed", gc_shared)])
+  cm_same(p_shared, p_shared_gc, want, "shared groupCollapsed ref with NaN")
+  // 3) Different `prefs` and `groupCollapsed` objects, shared workspace value references.
+  let gc_shared_vals = base_codec::json_obj([
+    ("w_ok", v_ok),
+    ("w_nan", v_nan),
+    ("w_obj_nan", v_obj_nan),
+    ("w_arr_nan", v_arr_nan),
+  ])
+  cm_same(p_shared, cm_prefs(gc_shared_vals), want, "shared workspace value refs with NaN")
+}

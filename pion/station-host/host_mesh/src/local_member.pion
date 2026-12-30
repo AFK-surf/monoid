@@ -133,13 +133,20 @@ fn Plane::local_stream_open(self : Plane, token : Int64, status : Int, headers :
   let a = match self.members.local.get(token) { Some(a) => a; None => return false }
   a.streaming = true
   let _ = a.reply.notes.send(LocalNote::Head(status, headers, false))
-  if !a.reply.part(first) { self.local_cut(token, a) }
+  if !a.reply.part(first) {
+    if a.reply.shut.load() == 0 { self.warn_stream_behind("local", a.reply.behind.load(), STREAM_BEHIND) }
+    self.local_cut(token, a)
+  }
   true
 }
 
 fn Plane::local_stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Bool {
   let a = match self.members.local.get(token) { Some(a) => a; None => return false }
-  if !a.reply.part(text) { self.local_cut(token, a); return true }
+  if !a.reply.part(text) {
+    if a.reply.shut.load() == 0 { self.warn_stream_behind("local", a.reply.behind.load(), STREAM_BEHIND) }
+    self.local_cut(token, a)
+    return true
+  }
   if end {
     let _ = self.members.local.remove(token)
     let _ = a.reply.notes.send(LocalNote::End)

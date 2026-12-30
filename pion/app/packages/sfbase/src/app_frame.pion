@@ -1034,6 +1034,12 @@ pub fn workspace_is_member(src : Source, id : String) -> Bool {
 }
 
 ///|
+/// Workspace `id` among the person's, every account's; None while not known, or no more theirs.
+pub fn workspace_among(src : Source, id : String) -> Option[Workspace] {
+  collections::arr_find_first(workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value).0, fn(w) { w.id == id })
+}
+
+///|
 /// The number last put on the app's icon (-1 none yet), as a signal: what said to put it there, from what it read, is
 /// built again as it is put (else what is kept of it says it again, the number put already).
 // kept across runs: put back as a run begins (app_frame_reset)

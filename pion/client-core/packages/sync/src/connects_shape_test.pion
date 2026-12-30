@@ -106,7 +106,7 @@ fn cst_full() -> core_bus::TypedConnect {
     id: "c1", name: "Bot", team: Some("Acme"), bot_image: Some("i"), enabled: true, kind: "slack", mode: "single-session", require_mention: true,
     bind: Some(core_bus::TypedConnectBind::{ runtime: "claude", model: Some("m"), effort: Some("high") }), worker_bind_on: Some(true),
     slack: Some(core_bus::TypedSlackTokens::{ app_token: "a", bot_token: "b" }),
-    feishu: Some(core_bus::TypedFeishuApp::{ app_id: "a", app_secret: "s", domain: "lark", threads: Some(true), direct_threads: Some(false), console: Some("c") }),
+    feishu: Some(core_bus::TypedFeishuApp::{ app_id: "a", app_secret: "s", domain: "lark", threads: Some(true), direct_threads: Some(false), shared: Some(true), console: Some("c") }),
     weixin: Some(core_bus::TypedWeixinConnect::{ bot_id: Some("b"), user_id: Some("u") }),
     telegram: Some(core_bus::TypedTelegramConnect::{ username: "u", bot_name: Some("n"), link: "l", users: core_bus::Rows::of([core_bus::TypedTelegramUser::{ id: "7", name: "Lin", by: Some("Lin") }]) }),
     group: Some(core_bus::TypedGroupConnect::{ server: "s", relays: core_bus::Rows::of(["r"]), joining: true }),
@@ -139,7 +139,7 @@ test "a connect's page and the list with every field said are sent whole" {
   let list = core_bus::TypedConnectsView::{
     items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true) }]),
     hub_can_manage: Some(true),
-    wait: Some(core_bus::TypedUsageWait::{ reading: true, text: Some("t"), failing: core_bus::Rows::of([core_bus::TypedUsageFailing::{ station: "s", text: "t", message: Some("m") }]), empty: false }),
+    wait: Some(core_bus::TypedUsageWait::{ reading: true, text: Some("t"), failing: core_bus::Rows::of([core_bus::TypedUsageFailing::{ station: "s", text: "t", message: Some("m") }]), empty: false, has_offline: Some(true) }),
     slack_apps: core_bus::Rows::of([core_bus::TypedWaitingSlackApp::{ station: "ws/st1", station_name: "Maple", app: core_bus::TypedMadeSlackApp::{ app_id: "a", name: "n", team: Some("t"), install: Some("i"), installed: true, installed_team: Some("t") } }]),
     no_profile: true, offered: core_bus::Rows::of([core_bus::TypedConnectPlatforms::{ station: "ws/st1", platforms: core_bus::Rows::of(["slack"]) }]),
   }

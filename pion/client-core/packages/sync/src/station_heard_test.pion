@@ -249,7 +249,12 @@ test "station_heard: a start reads the positions in the statement of the prefere
         heard_check(store::heard_read(db, ws, ws + "/s" + i.to_string()) == Some(want), ws + " " + i.to_string())
       }
     }
-    heard_check(sh.ran.length() == from + 1, "one statement: " + (sh.ran.length() - from).to_string())
+    if many {
+      heard_check(sh.ran.length() == from + 2, "split flat two statements: " + (sh.ran.length() - from).to_string())
+      heard_check(hb_count(sh, from, store::sql_pref_many_workspaces()) == 1 && hb_count(sh, from, store::STATION_HEARD_OF_WORKSPACES) == 1, "split flat heard queries")
+    } else {
+      heard_check(sh.ran.length() == from + 1, "one statement: " + (sh.ran.length() - from).to_string())
+    }
   }
   batch_ok(store::heard_put(db, "ws", "ws/s0", "a.50"))
   heard_check(store::heard_read(db, "ws", "ws/s0") == Some("a.50"), "a write since is read anew")

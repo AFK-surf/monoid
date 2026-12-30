@@ -48,6 +48,8 @@ jobs:
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
           MOVING: ${{ inputs.step == 'freeze' && '1' || '' }}
           FORWARD_TO: ${{ inputs.step == 'open' && 'https://app.monoid.build' || '' }}
           FORWARD_SECRET: ${{ inputs.step == 'open' && secrets.CLOUD_FORWARD_SECRET || '' }}
@@ -87,6 +89,8 @@ jobs:
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
         run: sh .github/deploy-enterprise.sh api
 
   copy:

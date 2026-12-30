@@ -1,5 +1,5 @@
 // Deterministic tests for `read_index_jobs_sidecar.pion`:
-// - Priority strictly between KEY_SEARCH_SIDECAR and KEY_HISTORY_PREFILTER.
+// - Priority strictly between KEY_SEARCH_SIDECAR and KEY_HISTORY_SIDECAR.
 // - Empty `jobs` startup guard creates neither epoch triggers nor `<data>/search-index/`.
 // - Zero hot-path trigger overhead on INSERT and non-searchable UPDATEs; non-tail DELETE is 0 bump;
 //   tail DELETE and searchable UPDATEs (name/command/cwd/port/rowid) bump epoch and rebuild.
@@ -73,24 +73,20 @@ test "read_index_jobs_sidecar: priority order, strict parsers, and empty startup
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
-  // Priority order: KEY_SEARCH_SIDECAR < KEY_JOBS_SEARCH_SIDECAR < KEY_HISTORY_PREFILTER.
+  // Priority order: KEY_SEARCH_SIDECAR < KEY_JOBS_SEARCH_SIDECAR.
   let keys = startup_preenqueue_keys()
   let mut sc_idx = -1
   let mut jsc_idx = -1
-  let mut pf_idx = -1
   for i in 0..<keys.length() {
     if keys[i] == KEY_SEARCH_SIDECAR { sc_idx = i }
     if keys[i] == KEY_JOBS_SEARCH_SIDECAR { jsc_idx = i }
-    if keys[i] == KEY_HISTORY_PREFILTER { pf_idx = i }
   }
-  debug_assert(sc_idx >= 0 && jsc_idx > sc_idx && pf_idx > jsc_idx, "priority order in startup_preenqueue_keys")
+  debug_assert(sc_idx >= 0 && jsc_idx > sc_idx, "priority order in startup_preenqueue_keys")
   b.finish_work(ReadIndexWork::JobEnds)
-  b.enqueue_keys([KEY_HISTORY_PREFILTER, KEY_JOBS_SEARCH_SIDECAR, KEY_SEARCH_SIDECAR])
+  b.enqueue_keys([KEY_JOBS_SEARCH_SIDECAR, KEY_SEARCH_SIDECAR])
   debug_assert(b.next_work() is ReadIndexWork::SearchSidecar, "SearchSidecar first")
   b.finish_work(ReadIndexWork::SearchSidecar)
   debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "JobsSearchSidecar second")
-  b.finish_work(ReadIndexWork::JobsSearchSidecar)
-  debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter third")
 
   // Strict filename/artifact parser never matches entries sidecar or traversal.
   debug_assert(builders_search::parse_jobs_sidecar_gen_filename("jobs-v1-1.db") == Some(1L), "valid gen 1")
@@ -252,14 +248,14 @@ test "read_index_jobs_sidecar: handover replace bumps epoch and SearchIndexTo 5-
   let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(ep1 == ep0 + 1L, "handover INSERT OR REPLACE INTO jobs bumps epoch")
 
-  // Verify SearchIndexTo 6-tuple enqueues KEY_JOBS_SEARCH_SIDECAR via take_search_asks().
+  // Verify SearchIndexTo 5-tuple enqueues KEY_JOBS_SEARCH_SIDECAR via take_search_asks().
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   b.finish_work(ReadIndexWork::JobEnds)
   register_search_index_enqueuer_for(b)
-  debug_assert(b.search_asks.try_send((false, false, false, true, false, false)), "send jobs_sidecar ask")
+  debug_assert(b.search_asks.try_send((false, false, false, true, false)), "send jobs_sidecar ask")
   b.take_search_asks()
-  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "6-tuple wakes JobsSearchSidecar")
+  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "5-tuple wakes JobsSearchSidecar")
   unregister_search_index_enqueuer_for(db_path)
 
   db.close()

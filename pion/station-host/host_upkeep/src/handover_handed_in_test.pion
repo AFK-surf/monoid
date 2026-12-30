@@ -1,0 +1,83 @@
+// A chat that a move without its files (host_sessions) brings to a station, or brought it to before, where a move with them is about.
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let HHI_CHAT : String = ",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\""
+
+// How `handoff` stands here, and what is kept of it.
+fn hhi_stands(dir : String, handoff : String) -> String {
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    Ok(match station_store::handed_in(db, handoff)? { Some(h) => h.state + ", " + base_codec::json_stringify(h.record); None => "nothing" })
+  })
+}
+
+test "a move with the files takes nothing of a chat that one without them has staged here" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("brought-staged")
+  let ins = hsa_ins(dir, [])
+  // (that one came once this one had begun, and before any of its rows)
+  hsa_ask(w, ins, "handover.begin", more=HHI_CHAT)
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','chat:c1','claude','cc','/r','t',1,1,'coming:w1')", [])?
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::handed_in_keep(t, "h-0", "chat:c1", station_store::HANDED_STAGED, record=base_codec::json_str("said")) })
+  })
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows", more=HSA_PAGE), key="chatHandingAlready")
+  let row = hsa_one(dir, "SELECT ws || ' ' || workspace AS v FROM sessions WHERE key='chat:c1'")
+  hsa_check(row == "\"coming:w1 /r\"" && hhi_stands(dir, "h-0") == "staged, \"said\"", "as it was: " + row + ", " + hhi_stands(dir, "h-0"))
+  // (it is called off: the chat is handed over again)
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("DELETE FROM sessions WHERE key='chat:c1'", [])?
+      station_store::handed_in_keep(t, "h-0", "chat:c1", station_store::HANDED_OVER)
+    })
+  })
+  hsa_ask(w, ins, "handover.begin", more=HHI_CHAT, id="h-2")
+  hsa_rows(w, ins, id="h-2")
+  hsa_ask(w, ins, "handover.show", id="h-2")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null" && hhi_stands(dir, "h-0") == "over, null", "brought by this one: " + hhi_stands(dir, "h-0"))
+  hsa_cleanup(dir)
+}
+
+test "a chat that goes on from here with its files is none of the move without them that brought it here" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("brought-on")
+  // (its last station had more to say of it. Chat c9 is another one)
+  let said = base_codec::json_obj([("lastRan", base_codec::json_str("st-0")), ("note", base_codec::json_str("said"))])
+  hsa_db(a, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for of in [("h-0", HTR_KEY), ("h-9", "chat:c9")] { station_store::handed_in_keep(t, of.0, of.1, station_store::HANDED_BEGAN, record=said)? }
+      Ok(())
+    })
+  })
+  let was = "began, " + base_codec::json_stringify(said)
+  // (what brought it is known still, but no more how it was as it came)
+  let stands = fn(at : String, want : String) -> Unit {
+    hsa_check(hhi_stands(a, "h-0") == want, at + ": " + hhi_stands(a, "h-0"))
+    hsa_check(hhi_stands(a, "h-9") == was, at + ", another chat's: " + hhi_stands(a, "h-9"))
+  }
+  // (what is said to it as its rows are sent goes along, and till the next station has it in sight this one may take it back)
+  let mut said_late = false
+  let mut shows = 0
+  let _ = htr_move(w, a, b, "h-1", asks=fn(req : base_codec::Json, put : () -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+    if jstr(req, "method") == "handover.show" {
+      shows += 1
+      if shows == 1 { stands("going", was) }
+    }
+    let answer = put()
+    if jstr(req, "method") == "handover.rows" && !said_late {
+      said_late = true
+      hsa_db(a, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] { db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,2,'1.2','message','person','lin@example.com','late','[]',1002)") })
+    }
+    answer
+  })
+  stands("gone", "whole, {\"note\":\"said\"}")
+  hsa_check(shows > 0 && said_late && hsa_one(b, "SELECT text AS v FROM entries WHERE n=2") == "\"late\"", "it goes along")
+  let _ = htr_move(w, b, a, "h-2")
+  hsa_check(hsa_one(a, "SELECT ws AS v FROM sessions WHERE key='chat:k1'") == "null", "back")
+  stands("back", "whole, {\"note\":\"said\"}")
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}

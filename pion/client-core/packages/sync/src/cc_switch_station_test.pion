@@ -74,10 +74,13 @@ test "switch_station: single-station stuck shown, unlocked/missing/offline hidde
   sws_must(shown.contains("\"reason\":\"rate_limit\""), "reason is rate_limit: " + shown)
   sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "best-fit peer target listed: " + shown)
 
-  // Unlocked (`stationAuto: true`) -> hidden.
-  let unlocked = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
-  sws_seed_chat(core, DL_ST, "k-sw", unlocked)
-  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked hides switchStation")
+  // Unlocked (`stationAuto: true`) on older station without `rateLimitActions` -> stays hidden.
+  let unlocked_rl = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked_rl)
+  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked rate_limit stays hidden on older station without rateLimitActions")
+  let unlocked_auth = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked_auth)
+  sws_must(!lt_page(core, 20, topic).contains("\"switchStation\""), "unlocked auth still hides switchStation")
 
   // Older station omitting `stationAuto` -> hidden.
   let legacy = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
@@ -652,4 +655,44 @@ test "switch_station: handoffStage projects onto ChatView, activating locks comp
     VolatileDiff::VolatileOnly(_, _) => sws_must(false, "handoffStage must be Durable, not VolatileOnly")
   }
   let _ = core.handle_wire("{\"id\":90,\"unsubscribe\":true}")
+}
+
+test "fb293_pr4: switchStation propagates handoffActiveJobs capability and session.handoff passes activeJobs" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let cap_feats = "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\",\"handoffActiveJobs\"]"
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]", features=cap_feats, peer_features=cap_feats)
+  let locked_stuck = "{\"key\":\"k-jobs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-jobs", locked_stuck)
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-jobs\"}"
+  let shown = lt_page(core, 101, topic)
+  sws_must(shown.contains("\"activeJobsHandoff\":true"), "source handoffActiveJobs propagates activeJobsHandoff:true: " + shown)
+  sws_must(shown.contains("\"handoffActiveJobs\":true"), "peer handoffActiveJobs propagates on target: " + shown)
+
+  // Mixed version: source has handoffActiveJobs, peer lacks it -> target omits/false handoffActiveJobs.
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Maple\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]}", confirmed=Some(2000L))
+  let mixed = lt_page(core, 102, topic)
+  sws_must(mixed.contains("\"activeJobsHandoff\":true"), "source still reports activeJobsHandoff:true: " + mixed)
+  sws_must(!mixed.contains("\"handoffActiveJobs\":true"), "old peer must not report handoffActiveJobs:true: " + mixed)
+
+  // ops_request session.handoff passes activeJobs="leave" and "move"
+  for mode in ["leave", "move"] {
+    let req = ops_request("session.handoff", base_codec::json_obj([
+      ("station", base_codec::json_str("ws/st1")),
+      ("key", base_codec::json_str("chat:1")),
+      ("to", base_codec::json_str("st2")),
+      ("unlockAuto", base_codec::json_bool(false)),
+      ("resumeUnanswered", base_codec::json_bool(true)),
+      ("activeJobs", base_codec::json_str(mode)),
+    ]))
+    match req {
+      OpResult::Ok(r) => {
+        let aj = match r.body { Some(b) => cj_string(b, "activeJobs"); None => None }
+        sws_must(aj == Some(mode), "session.handoff must forward activeJobs=" + mode)
+      }
+      _ => sws_must(false, "session.handoff with activeJobs=" + mode + " should succeed")
+    }
+  }
 }

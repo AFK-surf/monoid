@@ -1146,7 +1146,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   let steps = sess.telemetry.steps
   core.set_stream_parts(Some(sync::StreamParts::new(fn() -> Int64 { unsafe { pion_core_mono_us() } }, fn(name : String, from : Int64, to : Int64) -> Unit {
     steps.note_part("sse", name, from, to)
-  }, note_apply_kind=Some(fn(kind : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse_apply", kind, from, to) }))))
+  }, note_apply_kind=Some(fn(kind : String, from : Int64, to : Int64) -> Unit { steps.note_part("sse_apply", kind, from, to) }), open_waiting=Some(opening_waits))))
   core.set_focus_step_parts(Some(sync::FocusStepParts::new(fn() -> Int64 { unsafe { pion_core_mono_us() } }, fn(name : String, from : Int64, to : Int64) -> Unit {
     steps.note_part("focus", name, from, to)
   })))

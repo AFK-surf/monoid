@@ -428,10 +428,10 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   debug_assert(pending.length() == 1 && left_behind_delay(pending, 1000L) == 100L, "queued 100ms non-blocking poll")
   debug_assert(unfollowed.length() == 1 && unfollowed[0] == "j-p5000", "unfollow called")
   // Mid-grace tick: still alive, no SIGKILL and no premature reply.
-  tick_left_behind_jobs(db, pending, 1100L, fn(_) { true }, rec_sig)
+  tick_left_behind_jobs(db, pending, 1100L, fn(_, _) { true }, fn(_, g, s) { rec_sig(g, s) })
   debug_assert(signals.length() == 1 && pending.length() == 1 && done2 == 0, "no SIGKILL and done==0 before 5000ms grace expires")
   // Deadline reached: escalates to SIGKILL, forgets process record, and fires reply once.
-  tick_left_behind_jobs(db, pending, 6000L, fn(_) { true }, rec_sig)
+  tick_left_behind_jobs(db, pending, 6000L, fn(_, _) { true }, fn(_, g, s) { rec_sig(g, s) })
   debug_assert(
     signals.length() == 2 && signals[1].0 == 20004 && signals[1].1 == station_sys::SIG_KILL && pending.length() == 0 && done2 == 1,
     "SIGKILL escalation at grace deadline fires reply once",
@@ -445,7 +445,7 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   let port3 = make_end_left_behind_port(db, pending, now_fn, true, 5000L, rec_unf, fn(_) { None }, fn(_) { true }, rec_sig)
   port3(20005, "j-orphan", [], fn(res) { debug_assert(res.is_ok(), "ok3"); done3 = done3 + 1 })
   debug_assert(signals.length() == 3 && signals[2].0 == 20005 && signals[2].1 == station_sys::SIG_TERM && pending.length() == 1 && done3 == 0, "leader gone + live group gets SIGTERM with deferred reply")
-  tick_left_behind_jobs(db, pending, 2100L, fn(_) { false }, rec_sig)
+  tick_left_behind_jobs(db, pending, 2100L, fn(_, _) { false }, fn(_, g, s) { rec_sig(g, s) })
   debug_assert(signals.length() == 3 && pending.length() == 0 && done3 == 1, "group exited during grace -> no SIGKILL, reply fired once")
   debug_assert(db.first("SELECT 1 FROM processes WHERE pgid = 20005", []) is Ok(None), "20005 forgotten after exit")
 

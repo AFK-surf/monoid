@@ -27,17 +27,18 @@ function pionList(source: string, name: string): string[] {
   return [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
 }
 
-/// Made at the target from the hand-over's prepare and activate requests, not carried as rows.
-const CHAT_MADE = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"];
+/// Made at the target from the hand-over's prepare and activate requests, not carried as rows. Of its turns, only the one it
+/// stands by, and whether its person let that be (host_sessions handoff_stands_by.pion).
+const CHAT_MADE = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations", "turns", "cut_off_let_be"];
 
-/// A chat's own, not carried by a native handoff: what its runtime, turns and spending were on the station it leaves
+/// A chat's own, not carried by a native handoff: what its runtime and spending were on the station it leaves
 /// (the target begins it afresh and counts its own), files and marks of that station's disk, shares and cards answered
 /// there, the hand-over's own bookkeeping. Each is a choice: carrying one is adding it to HANDOFF_CHAT_ROW_TABLES.
 const CHAT_LEFT = [
-  "card_choices", "chat_shares", "cut_off_let_be", "deferred_files", "runtime_sessions",
-  "session_read_back", "turns", "usage", "usage_files", "session_usage", "widget_states", "user_folders",
+  "card_choices", "chat_shares", "deferred_files", "runtime_sessions",
+  "session_read_back", "usage", "usage_files", "session_usage", "widget_states", "user_folders",
   "transcript_lengths", "session_compactions", "comma_task_participants", "cap_admitted", "session_awake_deadlines",
-  "attachment_changes", "evicted_attachments", "downloaded_files", "moved_in_sessions", "handover_in", "kept_sends",
+  "attachment_changes", "evicted_attachments", "downloaded_files", "moved_in_sessions", "handover_in", "handed_in", "kept_sends",
   "card_outcomes",
   // (asks waiting on this station, by its cards, and what a turn there was given)
   "folder_organize_proposals", "job_asks", "pending_handed", "plugin_asks", "signin_asks",
@@ -71,7 +72,7 @@ const STATION_LOCAL = [
   "post_blocks_coverage", "post_blocks_meta", "post_blocks_replaced", "preset_projects", "processes",
   "profile_quota_hours", "profile_spent", "profile_status", "progress_last_post", "progress_prefs",
   "project_rename_events", "project_rename_op_keys", "relayed_to", "remote_run_by_job", "remote_run_by_time",
-  "remote_run_counts", "remote_run_lookup", "remote_run_progress", "remote_run_total", "remote_runs",
+  "remote_run_counts", "remote_run_lookup", "remote_run_progress", "remote_run_total", "remote_runs", "remote_schedule_runs",
   "replica_retire_old_gens", "reply_suggest_prefs", "rig_adds", "rig_grant_usage", "rig_outbox",
   "rig_person_chains", "rig_requests", "said_state_guard", "scheduling_policy", "session_awake_wait_meta", "session_binding_meta",
   "session_binding_replaced", "session_binding_rows", "session_chat_meta", "session_chat_rows",
@@ -94,7 +95,7 @@ const STATION_LOCAL = [
   "usage_contexts", "usage_minute_scope", "vault_audit", "vault_cross_listings", "vault_cross_use_lookup",
   "vault_grants", "vault_items", "vault_meta", "vault_mine_ended", "vault_pending_audit_v2", "vault_pending_backfill",
   "vault_pending_duplicates_v2", "vault_pending_lookup", "vault_pending_nul_audit_v3", "vault_pending_nul_v3",
-  "vault_pending_owner_v4", "vault_pending_session_v5", "vault_plain", "vault_plain_emails", "vault_plain_lasts", "vault_plain_owners", "vault_rebox_backfill",
+  "vault_pending_owner_v4", "vault_pending_session_v5", "vault_plain", "vault_plain_emails", "vault_plain_lasts", "vault_plain_owners", "vault_priors", "vault_rebox_backfill",
   "vault_rebox_lookup", "vault_renewals", "vault_request_emails", "vault_requests", "vault_resets", "vault_revocations",
   "vault_use_ambiguous_audit_v2", "vault_use_ambiguous_v2", "vault_use_backfill", "vault_use_backfill_all",
   "vault_use_lookup", "vaults",
@@ -107,6 +108,7 @@ const MADE_LATER: Record<string, string> = {
   archive_last_meta: "pion/station/packages/builders_stateful/src/archive_last.pion",
   cloud_evict_drain: "pion/station-main/packages/station_store/src/cloud_evict_drain.pion",
   copy_deletions: "pion/station-main/packages/station_store/src/core_ddl.pion",
+  handed_in: "pion/station-main/packages/station_store/src/handed_in.pion",
   kept_writes: "pion/station-main/packages/station_store/src/core_ddl.pion",
   reply_suggest_prefs: "pion/station-main/packages/station_store/src/core_ddl.pion",
   usage_compaction_backfill: "pion/station-main/packages/station_store/src/usage_compactions.pion",

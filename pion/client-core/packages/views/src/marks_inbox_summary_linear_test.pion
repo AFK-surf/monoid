@@ -1,0 +1,642 @@
+// Exact-order differential tests for `MarksMemo::summary_inbox_items` (`O(S + K)` linear path) against a verbatim
+// copy of the original `O(K * S)` reference implementation. Covers empty inputs, `fail:` vs legacy bare failure keys,
+// slash-bearing and nested-prefix station addresses, empty/root/long/>63-char/prefix-colliding addresses, adversarial
+// `chat:` keys that also match `by_failure`, long slash-heavy tails, `thread:`/negative/overflow threads, archive
+// overlays, `failsGone`, dedup order, `summary_rows_touched`, and deterministic randomized fuzzing across both sides
+// of the adaptive `fail_index` threshold.
+
+import "base_codec"
+import "store"
+
+fn misl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("marks_inbox_summary_linear_test failed: " + msg)
+  }
+}
+
+struct MislRefProbe {
+  memo : MarksMemo
+  fails_gone : Map[String, Bool]
+  seen_rows : Map[String, Bool]
+  seen_unsent : Map[String, Bool]
+  out : Array[MarksSummaryItem]
+}
+
+fn misl_ref_summary(
+  memo : MarksMemo,
+  ws : String,
+  prefs_opt : Option[base_codec::Json],
+  dismiss_keys : Array[String],
+  snooze_keys : Array[String],
+) -> Array[MarksSummaryItem] {
+  let out : Array[MarksSummaryItem] = []
+  let rank = match memo.station_rank.get(ws) {
+    Some(m) => m
+    None => return out
+  }
+  let addrs = rank.keys()
+  addrs.sort()
+  let probe = MislRefProbe::{
+    memo,
+    fails_gone: parse_fails_gone(prefs_opt, ws),
+    seen_rows: Map::new(),
+    seen_unsent: Map::new(),
+    out,
+  }
+  for k in dismiss_keys {
+    probe.ref_key(addrs, k, true)
+  }
+  for k in snooze_keys {
+    probe.ref_key(addrs, k, false)
+  }
+  out
+}
+
+fn MislRefProbe::ref_key(self : MislRefProbe, addrs : Array[String], k : String, dismissed : Bool) -> Unit {
+  let fk = if k.starts_with("fail:") { Some(k.slice(5, k.length())) } else { None }
+  let chat_rest = if k.starts_with("chat:") { Some(k.slice(5, k.length())) } else { None }
+  for st_addr in addrs {
+    let st_opt = self.memo.stations.get(st_addr)
+    match st_opt {
+      Some(st) => {
+        match fk {
+          Some(f) => match st.by_failure.get(f) {
+            Some(rows) => { for row in rows { self.ref_row(st_addr, row) } }
+            None => ()
+          }
+          None => ()
+        }
+        if dismissed {
+          match st.by_failure.get(k) {
+            Some(rows) => { for row in rows { self.ref_row(st_addr, row) } }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    let rest = match chat_rest {
+      Some(r) => r
+      None => continue
+    }
+    if !rest.starts_with(st_addr + "/") { continue }
+    let tail = rest.slice(st_addr.length() + 1, rest.length())
+    match st_opt {
+      Some(st) => {
+        match st.rows.get(tail) {
+          Some(row) => self.ref_row(st_addr, row)
+          None => ()
+        }
+        if tail.starts_with("thread:") {
+          match st.rows.get("") {
+            Some(row) => self.ref_row(st_addr, row)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    match self.memo.unsent_chats_by_station.get(st_addr) {
+      Some(us) => {
+        match us.by_chat_id.get(tail) {
+          Some(th) => self.ref_unsent(st_addr, th)
+          None => ()
+        }
+        if tail.starts_with("thread:") {
+          let digits = tail.slice(7, tail.length())
+          if digits.length() == 0 {
+            for th in us.by_thread.keys() {
+              if th < 0 { self.ref_unsent(st_addr, th) }
+            }
+          } else {
+            match marks_summary_thread_of(digits) {
+              Some(th) => self.ref_unsent(st_addr, th)
+              None => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn MislRefProbe::ref_row(self : MislRefProbe, st_addr : String, row : MarkedRow) -> Unit {
+  let seen_key = st_addr + "\u{0}" + row.id
+  if self.seen_rows.contains(seen_key) { return }
+  self.seen_rows.set(seen_key, true)
+  self.memo.summary_rows_touched += 1
+  let memo = self.memo
+  let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
+  if changing.being_archived(row.id, row.session, row.change_thread) { return }
+  let st_unsent = memo.outbox_by_station.get(st_addr).unwrap_or(memo.empty_unsent)
+  let st_active = memo.active_outbox_by_station.get(st_addr).unwrap_or(memo.empty_active_outbox)
+  let st_sent_in = memo.sent_in_by_station.get(st_addr).unwrap_or(memo.empty_sent_in)
+  let st_reach = memo.active_reach_by_station.get(st_addr).unwrap_or(memo.empty_reach)
+  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(self.memo, row, st_unsent, st_active, st_sent_in, changing, self.fails_gone, st_reach)
+  let (tone_opt, failure_opt) = row_effective_tone(row, unsent_opt.is_some(), has_active_outbox, settled, is_fg)
+  let tone = match tone_opt {
+    Some(t) => t
+    None => return
+  }
+  if !(tone == "alert" || tone == "wait" || (row.unread && tone == "done")) { return }
+  let failure = match failure_opt {
+    Some(fk) if tone == "alert" => fk
+    _ => ""
+  }
+  let dismiss_key = if failure.length() > 0 {
+    "fail:" + failure
+  } else if row.id.length() > 0 {
+    "chat:" + st_addr + "/" + row.id
+  } else {
+    "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
+  }
+  let seq : Option[Int64] = match marks_item_seq(tone, row) {
+    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    _ => None
+  }
+  self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
+}
+
+fn MislRefProbe::ref_unsent(self : MislRefProbe, st_addr : String, th : Int) -> Unit {
+  let seen_key = st_addr + "\u{0}" + th.to_string()
+  if self.seen_unsent.contains(seen_key) { return }
+  self.seen_unsent.set(seen_key, true)
+  let memo = self.memo
+  let st_unsent = memo.outbox_by_station.get(st_addr).unwrap_or(memo.empty_unsent)
+  if !st_unsent.contains(th) { return }
+  match memo.stations.get(st_addr) {
+    Some(st) => {
+      let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
+      match st.by_thread.get(th) {
+        Some(rows) => {
+          for row in rows {
+            if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let chat = match memo.unsent_chats_by_station.get(st_addr) {
+    Some(us) => match us.by_thread.get(th) {
+      Some(c) => c
+      None => return
+    }
+    None => return
+  }
+  let dismiss_key = if chat.id.length() > 0 {
+    "chat:" + st_addr + "/" + chat.id
+  } else {
+    "chat:" + st_addr + "/thread:" + (if th >= 0 { th.to_string() } else { "" })
+  }
+  self.out.push(MarksSummaryItem::{ kind: "alert", dismiss_key, failure: "", seq: None })
+}
+
+fn misl_fmt(items : Array[MarksSummaryItem]) -> String {
+  let parts : Array[String] = []
+  for it in items {
+    let seq = match it.seq { Some(n) => n.to_string(); None => "-" }
+    parts.push(it.kind + "|" + it.dismiss_key + "|" + it.failure + "|" + seq)
+  }
+  parts.join("\n")
+}
+
+fn misl_check(
+  memo : MarksMemo,
+  ws : String,
+  prefs_opt : Option[base_codec::Json],
+  dismiss_keys : Array[String],
+  snooze_keys : Array[String],
+  label : String,
+) -> Array[MarksSummaryItem] {
+  let r0 = memo.summary_rows_touched
+  let want = misl_ref_summary(memo, ws, prefs_opt, dismiss_keys, snooze_keys)
+  let want_touched = memo.summary_rows_touched - r0
+  let g0 = memo.summary_rows_touched
+  let got = memo.summary_inbox_items(ws, prefs_opt, dismiss_keys, snooze_keys)
+  let got_touched = memo.summary_rows_touched - g0
+  let ws_str = misl_fmt(want)
+  let gs_str = misl_fmt(got)
+  misl_must(got_touched == want_touched, label + ": touched got=" + got_touched.to_string() + " want=" + want_touched.to_string())
+  misl_must(gs_str == ws_str, label + ": mismatch\nwant:\n" + ws_str + "\ngot:\n" + gs_str)
+  got
+}
+
+fn misl_row(
+  id : String,
+  thread : Option[Int],
+  tone : Option[String],
+  failure : Option[String],
+  unread~ : Bool = false,
+  waits~ : Bool = false,
+  decision_seq~ : Option[Int] = None,
+  last_seq~ : Option[Int] = None,
+) -> MarkedRow {
+  MarkedRow::{
+    id,
+    session: id,
+    change_thread: thread,
+    title: "T-" + id,
+    at: 1000L,
+    wait_at: 1000L,
+    alert_at: 1000L,
+    thread,
+    ask_key: None,
+    decision_seq,
+    login: None,
+    quick: None,
+    last_seq,
+    waits,
+    system: false,
+    mine: true,
+    watch: false,
+    unread,
+    by_person: false,
+    tone,
+    fallback_tone: None,
+    failure,
+    what: Some(""),
+    said_raw: "",
+    said_parsed: None,
+    block: false,
+    muted: false,
+  }
+}
+
+fn misl_unsent_station() -> MarksUnsentStation {
+  MarksUnsentStation::{
+    outbox_gen: 0L,
+    changing_rev: 0,
+    chat_gen: 0L,
+    dirty_ids: Map::new(),
+    dirty_summary_threads: Map::new(),
+    raw_by_thread: Map::new(),
+    raw_by_chat_id: Map::new(),
+    raw_by_session: Map::new(),
+    by_thread: Map::new(),
+    tracked_threads: Map::new(),
+    by_chat_id: Map::new(),
+    rev: 0,
+  }
+}
+
+fn misl_add_unsent(memo : MarksMemo, st_addr : String, th : Int, chat_id : String) -> Unit {
+  let us = match memo.unsent_chats_by_station.get(st_addr) {
+    Some(x) => x
+    None => {
+      let x = misl_unsent_station()
+      memo.unsent_chats_by_station.set(st_addr, x)
+      x
+    }
+  }
+  us.by_thread.set(th, MarksUnsentChat::{ id: chat_id, title: "U-" + chat_id, at: 500L, mine: true, watch: false })
+  if chat_id.length() > 0 {
+    us.by_chat_id.set(chat_id, th)
+  }
+  let ob = match memo.outbox_by_station.get(st_addr) {
+    Some(m) => m
+    None => {
+      let m : Map[Int, base_codec::Json] = Map::new()
+      memo.outbox_by_station.set(st_addr, m)
+      m
+    }
+  }
+  ob.set(th, base_codec::json_str("unsent"))
+}
+
+fn misl_station(memo : MarksMemo, rank : Map[String, Int], addr : String, idx : Int) -> MarksStation {
+  rank.set(addr, idx)
+  let st = MarksStation::new()
+  memo.stations.set(addr, st)
+  st
+}
+
+fn misl_archive(memo : MarksMemo, st_addr : String, id : String) -> Unit {
+  let ch = match memo.changing_by_station.get(st_addr) {
+    Some(c) => c
+    None => {
+      let c = marks_changing_none()
+      memo.changing_by_station.set(st_addr, c)
+      c
+    }
+  }
+  ch.rev += 1
+  ch.by_id.set(id, ChatChangeOverlay::{ ..empty_change_overlay(), archive_override: Some(true) })
+}
+
+fn misl_prefs_fails_gone(ws : String, keys : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  base_codec::json_obj([("failsGone", base_codec::json_obj([(ws, base_codec::json_arr(arr))]))])
+}
+
+fn misl_lcg(state : Array[Int64]) -> Int {
+  let next = (state[0] * 6364136223846793005L + 1442695040888963407L) & 0x7FFFFFFFFFFFFFFFL
+  state[0] = next
+  ((next >> 33L) & 0x7FFFFFFFL).to_int()
+}
+
+test "summary_inbox_items linear: empty inputs, missing workspace, and empty stations" {
+  let memo = MarksMemo::new()
+  let prefs = Some(misl_prefs_fails_gone("ws", ["f1"]))
+  misl_must(memo.summary_inbox_items("ws", prefs, [], []).length() == 0, "empty keys missing ws")
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  misl_must(memo.summary_inbox_items("ws", prefs, ["chat:a/c1"], ["fail:f1"]).length() == 0, "empty rank")
+  rank.set("ghost", 0)
+  rank.set("empty", 1)
+  memo.stations.set("empty", MarksStation::new())
+  memo.unsent_chats_by_station.set("empty", misl_unsent_station())
+  let r0 = memo.summary_rows_touched
+  misl_must(memo.summary_inbox_items("ws", prefs, ["chat:ghost/c1", "chat:empty/c1", "fail:f1"], []).length() == 0, "empty stations")
+  misl_must(memo.summary_rows_touched == r0, "no rows touched")
+  let _ = misl_check(memo, "ws", prefs, [], [], "empty keys with rank")
+}
+
+test "summary_inbox_items linear: nested slashes, empty/root/prefix/long/unicode addresses, and bare vs fail: keys" {
+  let memo = MarksMemo::new()
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  let long_addr = "very-long-station-address-past-64-chars-0123456789abcdefghijklmnopqrstuvwxyz/sub"
+  let addrs = ["", "/", "a", "a/", "a/b", "a/b/c", "b", "chat:a", "fail:b", "中/站", "😀/st", long_addr]
+  for i, addr in addrs {
+    let st = misl_station(memo, rank, addr, i)
+    st.put_row(misl_row("c-" + i.to_string(), Some(10 + i), Some("done"), None, unread=true, last_seq=Some(10 + i)))
+    st.put_row(misl_row("b/c/d", Some(20 + i), Some("wait"), None, waits=true, decision_seq=Some(20 + i)))
+    st.put_row(misl_row("c/d", Some(30 + i), Some("alert"), Some("fk-" + i.to_string())))
+    st.put_row(misl_row("d", Some(40 + i), Some("done"), None, unread=true, last_seq=Some(40 + i)))
+    st.put_row(misl_row("x", Some(50 + i), Some("done"), None, unread=true, last_seq=Some(50 + i)))
+    // Quiet (unlisted) row and read-done row still increment summary_rows_touched.
+    st.put_row(misl_row("quiet", Some(60 + i), None, None))
+    st.put_row(misl_row("read", Some(70 + i), Some("done"), None, unread=false, last_seq=Some(70 + i)))
+    // Empty-id row reached via thread:*.
+    st.put_row(misl_row("", Some(80 + i), Some("wait"), None, waits=true, decision_seq=Some(80 + i)))
+    // Unsent chat with negative thread and normal thread, plus empty chat id.
+    misl_add_unsent(memo, addr, 5, "u5")
+    misl_add_unsent(memo, addr, -1, "")
+    misl_add_unsent(memo, addr, -2, "uneg")
+  }
+  // Nested row key shared across prefix chain plus row of same thread suppressed by non-archived row.
+  let st_a = memo.stations.get("a").unwrap_or(MarksStation::new())
+  st_a.put_row(misl_row("sup", Some(5), Some("done"), None, unread=true, last_seq=Some(55)))
+  // Archived row allows unsent chat on same thread to surface.
+  let st_ab = memo.stations.get("a/b").unwrap_or(MarksStation::new())
+  st_ab.put_row(misl_row("arch", Some(5), Some("done"), None, unread=true, last_seq=Some(66)))
+  misl_archive(memo, "a/b", "arch")
+  // Row with fail: prefix in by_failure and bare collision.
+  st_a.put_row(misl_row("ff1", Some(91), Some("alert"), Some("foo")))
+  st_ab.put_row(misl_row("ff2", Some(92), Some("alert"), Some("fail:foo")))
+  st_a.put_row(misl_row("ff3", Some(93), Some("alert"), Some("fail:foo")))
+  st_a.put_row(misl_row("ff4", Some(94), Some("alert"), Some("fk-gone")))
+  // Add an entry where a chat: key also exists verbatim in by_failure across multiple stations.
+  let collide_key = "chat:a/b/c/d"
+  for addr in ["", "a", "a/b", "b"] {
+    if let Some(st) = memo.stations.get(addr) {
+      let r = misl_row("col-" + addr, Some(99), Some("alert"), Some(collide_key))
+      st.put_row(r)
+    }
+  }
+  let mut slash_tail = "chat:a/"
+  for _ in 0..<200 { slash_tail = slash_tail + "x/" }
+  slash_tail = slash_tail + "x"
+  let dismiss = [
+    "chat:",
+    "chat:/",
+    "chat://x",
+    "chat:/c-0",
+    "chat:a//x",
+    "chat:a/b/c/d",
+    "chat:a/b/c/",
+    "chat:a/b/c/d",
+    "chat:a/quiet",
+    "chat:a/read",
+    "chat:a/u5",
+    "chat:a/b/u5",
+    "chat:a/thread:",
+    "chat:a/thread:5",
+    "chat:a/thread:05",
+    "chat:a/thread:2147483647",
+    "chat:a/thread:2147483648",
+    "chat:a/thread:-1",
+    "chat:a/thread:abc",
+    "chat:a/thread:12345678901",
+    "chat:chat:a/x",
+    "chat:fail:b/x",
+    "chat:中/站/x",
+    "chat:😀/st/x",
+    "chat:" + long_addr + "/x",
+    "chat:" + long_addr + "/thread:",
+    "fail:foo",
+    "fail:fk-2",
+    "fk-2",
+    "fk-gone",
+    slash_tail,
+    "bare-unknown",
+  ]
+  let snooze = [
+    "chat:a/b/c/d",
+    "fail:foo",
+    "fk-3",
+    "chat:a/thread:",
+    "chat:a/thread:5",
+    "chat:a/c-2",
+    "chat:a/b/arch",
+  ]
+  let prefs = Some(misl_prefs_fails_gone("ws", ["fk-gone"]))
+  // Run with fail_index path enabled (total_fail_entries < fail_stations * fail_probe_count).
+  let got_idx = misl_check(memo, "ws", prefs, dismiss, snooze, "edge-matrix-indexed")
+  misl_must(got_idx.length() > 15, "edge matrix found items: " + got_idx.length().to_string())
+  // Verify fail: comes strictly before chat: on station "a" when collide_key is dismissed.
+  let col_only = misl_check(memo, "ws", None, [collide_key], [], "collide-indexed")
+  let mut pos_fail_a = -1
+  let mut pos_chat_a = -1
+  for i, it in col_only {
+    if it.dismiss_key == "fail:" + collide_key && it.failure == collide_key && pos_fail_a < 0 {
+      pos_fail_a = i
+    }
+    if it.dismiss_key == "chat:a/b/c/d" {
+      pos_chat_a = i
+    }
+  }
+  misl_must(pos_fail_a >= 0 && pos_chat_a > pos_fail_a, "fail before chat order preserved")
+  // Force direct-scan fallback (use_fail_index == false) by adding many failures on one station.
+  for j in 0..<600 {
+    st_a.put_row(misl_row("bulk-" + j.to_string(), None, Some("alert"), Some("bf-" + j.to_string())))
+  }
+  let _ = misl_check(memo, "ws", prefs, dismiss, snooze, "edge-matrix-scan")
+  let _ = misl_check(memo, "ws", None, [collide_key], [], "collide-scan")
+  let _ = misl_check(memo, "ws", prefs, ["fail:foo"], [], "fail-two-scan")
+  let _ = misl_check(memo, "ws", prefs, [], ["fail:foo", "fk-3", collide_key], "snooze-only-scan")
+}
+
+test "summary_inbox_items linear: deterministic randomized differential check across threshold regimes" {
+  let state : Array[Int64] = [0x9E3779B97F4A7C15L]
+  let addr_pool = ["", "a", "a/b", "a/b/c", "b", "c/d", "chat:p", "fail:q", "st-1", "st-2", "ws/st-3", "ws/st-3/x"]
+  let fail_pool = ["f0", "f1", "f2", "fail:f0", "fail:f1", "chat:a/b/c", "chat:a/r0", "chat:st-1/r1"]
+  for trial in 0..<24 {
+    let memo = MarksMemo::new()
+    let rank : Map[String, Int] = Map::new()
+    memo.station_rank.set("ws", rank)
+    let scount = if trial < 4 { 2 } else { 4 + (misl_lcg(state) % (addr_pool.length() - 3)) }
+    let n_fails_per_st = match trial % 4 {
+      0 => 0
+      1 => 1
+      2 => 6
+      _ => 20
+    }
+    let used_addrs : Array[String] = []
+    for i in 0..<scount {
+      let addr = addr_pool[i]
+      used_addrs.push(addr)
+      let st = misl_station(memo, rank, addr, i)
+      let n_rows = 2 + (misl_lcg(state) % 4)
+      for r in 0..<n_rows {
+        let rid = if r == 0 && (misl_lcg(state) % 3 == 0) { "" } else { "r" + r.to_string() }
+        let kind = misl_lcg(state) % 4
+        let th : Option[Int] = Some((misl_lcg(state) % 6) - 1)
+        if kind == 0 {
+          let fk = if n_fails_per_st > 0 { Some(fail_pool[misl_lcg(state) % fail_pool.length()]) } else { None }
+          st.put_row(misl_row(rid, th, Some("alert"), fk))
+        } else if kind == 1 {
+          st.put_row(misl_row(rid, th, Some("wait"), None, waits=true, decision_seq=Some(misl_lcg(state) % 50)))
+        } else if kind == 2 {
+          st.put_row(misl_row(rid, th, Some("done"), None, unread=(misl_lcg(state) % 2 == 0), last_seq=Some(misl_lcg(state) % 50)))
+        } else {
+          st.put_row(misl_row(rid, th, None, None))
+        }
+      }
+      for f in 0..<n_fails_per_st {
+        let fk = if f < 2 { fail_pool[misl_lcg(state) % fail_pool.length()] } else { "df-" + i.to_string() + "-" + f.to_string() }
+        st.put_row(misl_row("fr-" + f.to_string(), Some(100 + f), Some("alert"), Some(fk)))
+      }
+      if misl_lcg(state) % 2 == 0 {
+        misl_add_unsent(memo, addr, -1, "")
+        misl_add_unsent(memo, addr, 2, "u2")
+      }
+      if misl_lcg(state) % 3 == 0 {
+        misl_archive(memo, addr, "r1")
+      }
+    }
+    let kcount = if trial < 4 { 3 } else { 1 + (misl_lcg(state) % 25) }
+    let dismiss : Array[String] = []
+    let snooze : Array[String] = []
+    for _ in 0..<kcount {
+      let pick = misl_lcg(state) % 6
+      let st_a = used_addrs[misl_lcg(state) % used_addrs.length()]
+      let key = match pick {
+        0 => "chat:" + st_a + "/r" + (misl_lcg(state) % 4).to_string()
+        1 => "chat:" + st_a + "/thread:" + (if misl_lcg(state) % 3 == 0 { "" } else { (misl_lcg(state) % 4).to_string() })
+        2 => "chat:" + st_a + "/u2"
+        3 => "fail:" + fail_pool[misl_lcg(state) % fail_pool.length()]
+        4 => fail_pool[misl_lcg(state) % fail_pool.length()]
+        _ => "chat:a/b/c"
+      }
+      if misl_lcg(state) % 2 == 0 { dismiss.push(key) } else { snooze.push(key) }
+    }
+    let prefs = if trial % 3 == 0 { Some(misl_prefs_fails_gone("ws", ["f1", "fail:f0"])) } else { None }
+    let _ = misl_check(memo, "ws", prefs, dismiss, snooze, "fuzz-" + trial.to_string())
+  }
+}
+
+test "summary_inbox_items linear: exact adaptive fail_index threshold boundary" {
+  let memo = MarksMemo::new()
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  for i in 0..<3 {
+    let st = misl_station(memo, rank, "s" + i.to_string(), i)
+    for j in 0..<4 {
+      st.put_row(misl_row("f" + j.to_string(), None, Some("alert"), Some("k-" + i.to_string() + "-" + j.to_string())))
+    }
+    st.put_row(misl_row("hit", None, Some("alert"), Some("chat:s1/hit")))
+  }
+  // total_fail_entries = 15 (3 stations * 5 unique failure keys each), fail_stations = 3.
+  // Pad with 7 missing `chat:` snooze keys so S * K >= 33 > 32 bypasses `key_small` without changing `fail_probe_count`.
+  // 4 probes => 15 >= 12 (scan), 5 probes => 15 >= 15 (scan), 6 probes => 15 < 18 (indexed).
+  let snooze_pad = [
+    "chat:s0/snooze-miss-0",
+    "chat:s0/snooze-miss-1",
+    "chat:s0/snooze-miss-2",
+    "chat:s0/snooze-miss-3",
+    "chat:s0/snooze-miss-4",
+    "chat:s0/snooze-miss-5",
+    "chat:s0/snooze-miss-6",
+  ]
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss"], snooze_pad, "threshold-below")
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2"], snooze_pad, "threshold-eq")
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2", "fail:k-0-1"], snooze_pad, "threshold-above")
+}
+
+test "summary_inbox_items linear: fail_station_count == 0 skips failure keys cleanly" {
+  let memo = MarksMemo::new()
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  for i in 0..<8 {
+    let st = misl_station(memo, rank, "s" + i.to_string(), i)
+    st.put_row(misl_row("c0", Some(i), Some("done"), None, unread=true, last_seq=Some(i)))
+    misl_must(st.by_failure.length() == 0, "station must have no failure entries")
+  }
+  // S = 8, K = 5 => S * K = 40 > 32 (indexed path with fail_station_count == 0).
+  let r0 = memo.summary_rows_touched
+  let fail_only = misl_check(
+    memo,
+    "ws",
+    None,
+    ["fail:missing-a", "bare-missing", "fail:missing-b"],
+    ["fail:missing-c", "bare-snooze"],
+    "no-fail-only-fail-keys",
+  )
+  misl_must(fail_only.length() == 0, "fail-only keys with fail_station_count == 0 must return empty")
+  misl_must(memo.summary_rows_touched == r0, "fail-only keys must touch zero rows")
+  let mixed = misl_check(
+    memo,
+    "ws",
+    None,
+    ["fail:missing-a", "chat:s1/c0", "bare-missing"],
+    ["fail:missing-b", "chat:s3/c0"],
+    "no-fail-mixed-keys",
+  )
+  misl_must(mixed.length() == 2, "mixed keys must still return matching chat items")
+}
+
+test "summary_inbox_items linear: chat-only dismiss fast path and small-input path" {
+  // Linear chat-only dismiss with a real `chat:`-prefixed failure key across stations (single and multi hit).
+  let memo = MarksMemo::new()
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  for i in 0..<8 {
+    let addr = "s" + i.to_string()
+    let st = misl_station(memo, rank, addr, i)
+    st.put_row(misl_row("c0", Some(i), Some("done"), None, unread=true, last_seq=Some(i)))
+    st.put_row(misl_row("f0", Some(100 + i), Some("alert"), Some(addr + "/f0@1")))
+  }
+  let chat_dismiss : Array[String] = []
+  for i in 0..<8 { chat_dismiss.push("chat:s" + i.to_string() + "/c0") }
+  chat_dismiss.push("chat:s2/miss")
+  let _ = misl_check(memo, "ws", None, chat_dismiss, [], "chat-only-no-chat-fail")
+  // Single `chat:`-prefixed failure hit.
+  if let Some(st1) = memo.stations.get("s1") {
+    st1.put_row(misl_row("cf1", Some(201), Some("alert"), Some("chat:s2/c0")))
+  }
+  let _ = misl_check(memo, "ws", None, chat_dismiss, [], "chat-only-one-chat-fail")
+  // Multi `chat:`-prefixed failure hit (same key on s0 and s3, colliding with chat:s2/c0).
+  if let Some(st0) = memo.stations.get("s0") {
+    st0.put_row(misl_row("cf0", Some(200), Some("alert"), Some("chat:s2/c0")))
+  }
+  if let Some(st3) = memo.stations.get("s3") {
+    st3.put_row(misl_row("cf3", Some(203), Some("alert"), Some("chat:s2/c0")))
+  }
+  let _ = misl_check(memo, "ws", None, chat_dismiss, [], "chat-only-multi-chat-fail")
+  // Small-input path (S * K <= 32) with empty addr, chat/fail collision, and legacy bare key.
+  let sm = MarksMemo::new()
+  let srank : Map[String, Int] = Map::new()
+  sm.station_rank.set("ws", srank)
+  let s_empty = misl_station(sm, srank, "", 0)
+  let s_a = misl_station(sm, srank, "a", 1)
+  s_empty.put_row(misl_row("x", Some(1), Some("done"), None, unread=true, last_seq=Some(1)))
+  s_a.put_row(misl_row("y", Some(2), Some("alert"), Some("chat:/x")))
+  s_a.put_row(misl_row("z", Some(3), Some("alert"), Some("fail:z")))
+  s_a.put_row(misl_row("z2", Some(4), Some("alert"), Some("z")))
+  let _ = misl_check(sm, "ws", None, ["chat:/x", "fail:z"], ["chat:a/y"], "small-path-edges")
+}

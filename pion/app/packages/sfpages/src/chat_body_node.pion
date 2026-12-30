@@ -2510,10 +2510,11 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         // (across the column's middle as it is drawn, on the page's way to another width: as a message of one's own
         // goes with the right edge (by - 2·across past where it is laid out) and the words at the left with the left
         // (no more than the column's own across), a fact goes half of the one, its middle with the drawn middle,
-        // never stepping where the column is laid out anew (sfbase's column_laid); its agent's row stands at the left
-        // with the words)
+        // never stepping where the column is laid out anew (sfbase's column_laid); its agent's row and openedChat
+        // cards stand full-width at the left with the words)
         p.offset_snapped(.By(fn() {
-          if sfbase::notice_stands(m()) { return (0.0, 0.0) }
+          let now = m()
+          if sfbase::notice_stands(now) || sfbase::notice_fold_kind(now) == 2 { return (0.0, 0.0) }
           let c = sfbase::column_laid(chat, p)
           (c.by / 2.0 - c.across, 0.0)
         }), loc="src/sfpages/chat_body_node.pion@stillfail")
@@ -2522,12 +2523,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       }
       KNoticeGroup => {
         picked_of_by(p, key)
-        p.offset_snapped(.By(fn() {
-          let c = sfbase::column_laid(chat, p)
-          (c.by / 2.0 - c.across, 0.0)
-        }), loc="src/sfpages/chat_body_node.pion@stillfail")
-        |> ignore
-        let empty_group = sfbase::NoticeGroupInfo::{ first_ts: "", first_seq: -1.0, last_seq: -1.0, last_notice_seq: -1.0, total: 0, count: 0, failed: false, last_said: false, items: [] }
+        let empty_group = sfbase::NoticeGroupInfo::{ first_ts: "", first_seq: -1.0, last_seq: -1.0, last_notice_seq: -1.0, total: 0, count: 0, failed: false, last_said: false, opened_chats: false, items: [] }
         let g0 = match signals::untracked(entry) {
           sfbase::Entry::NoticeGroup(g) => g
           _ => empty_group
@@ -2538,13 +2534,22 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
             _ => g0
           }
         }
+        p.offset_snapped(.By(fn() {
+          if g().opened_chats { return (0.0, 0.0) }
+          let c = sfbase::column_laid(chat, p)
+          (c.by / 2.0 - c.across, 0.0)
+        }), loc="src/sfpages/chat_body_node.pion@stillfail")
+        |> ignore
         let loader = fn() {
           match (rows.row)(key()) {
             Some(r) => r.group_loader
             Option::None => Option::None
           }
         }
-        notice_group_said_node(p, src, here, key, side, top, g, loader, keeps.opened, keeps.copied) |> ignore
+        notice_group_said_node(p, src, here, key, side, top, g, loader, keeps.opened, keeps.copied, flash_notice=fn(ts) {
+          let (gk, nts, at) = jump.flashed_notice.get()
+          if gk == key() && nts == ts { at } else { -1.0 }
+        }) |> ignore
       }
       KPerson =>
       person_said_node(p, src, here, key, side, top, m, found=found, found_at=found_at, lit=lit, share=message_share_of(src, here, m), stick_top?=stick_top) |> ignore

@@ -64,6 +64,8 @@ struct StreamHandoff {
   // monotonic request id & active `(req_id, live_epoch, heard_epoch, tr_fence, waiters)` for the in-flight read of the sessions list
   mut sessions_req_id : Int64
   mut sessions_active : Option[(Int64, Int64, Int, (Int64, Int64), Array[(Bool) -> Unit])]
+  // what each session has left to take, as events told it since that list was asked for (`note_left_told`)
+  sessions_left : Map[String, LeftTold]
   // per-list retry generation counters so link-recovery retries supersede older backoff timers
   mut threads_retry_gen : Int64
   mut sessions_retry_gen : Int64
@@ -111,6 +113,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     sessions_retryable: false,
     sessions_req_id: 0L,
     sessions_active: None,
+    sessions_left: Map::new(),
     threads_retry_gen: 0L,
     sessions_retry_gen: 0L,
     shared_retry_gen: 0L,

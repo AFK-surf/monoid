@@ -4,7 +4,7 @@
 // Invariants:
 // - Transcript profile home resolution and `locate::Finder` use `"/"` to stay byte-for-byte
 //   identical to `search.pion`'s history search path resolution.
-// - Strictly deletes only `history-v2-*` and legacy `history-v1-*` artifacts (never touches entries, jobs, or Bloom files).
+// - Strictly deletes only `history-v2-*` and legacy `history-v1-*` artifacts (retired Bloom/HBF cleanup lives in `read_index_history_legacy_cleanup.pion`).
 // - All build log fields are bounded zero-PII status codes and numeric counters.
 
 import "base_codec"
@@ -27,6 +27,10 @@ let HISTORY_SIDECAR_PERM_ERRORS_FILE : String = "history-perm-errors.json"
 let HISTORY_SIDECAR_PERM_ERRORS_MAX_BYTES : Int64 = 262144L
 let HISTORY_SIDECAR_COOLDOWN_CAP : Int = 256
 let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
+let HISTORY_SIDECAR_PERIODIC_SEAL_MS : Int64 = 30000L
+let HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_BUSY_MS : Int = 50
 
 fn history_sidecar_data_dir(db_path : String) -> String {
   if db_path == "" || db_path == ":memory:" {
@@ -254,16 +258,17 @@ fn history_resolve_profile_home(data : String, home : String) -> String {
   }
 }
 
-fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
+fn load_history_scan_profiles(data : String) -> (Array[(String, String)], Option[String]) {
   let out : Array[(String, String)] = []
   let cfg_path = data + "/config.json"
   let raw = match station_sys::read_file_strict_capped(cfg_path, 1048576L) {
     Ok(bytes) => bytes.to_string()
-    Err(_) => return out
+    Err(station_sys::StrictReadErr::NotFound) => return (out, None)
+    Err(_) => return (out, Some("config_read_error"))
   }
   let parsed = match base_codec::json_parse(raw) {
     Ok(v) => v
-    Err(_) => return out
+    Err(_) => return (out, Some("config_parse_error"))
   }
   match base_codec::json_get(parsed, "profiles") {
     Some(base_codec::Json::Arr(arr)) => {
@@ -279,9 +284,10 @@ fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
         out.push((id, history_resolve_profile_home(data, home)))
       }
     }
-    _ => ()
+    None | Some(base_codec::Json::Null) => ()
+    _ => return (out, Some("config_parse_error"))
   }
-  out
+  (out, None)
 }
 
 fn load_hot_sessions_ro(main_db : sql_db::Db) -> Result[Array[(String, String, String)], String] {
@@ -380,6 +386,17 @@ struct HistorySidecarWorkerState {
   mut active_is_new : Bool
   mut active_used_sync_off : Bool
   mut legacy_v1_cleaned_fid : String
+  // One-shot retired Bloom/HBF cleanup state (`read_index_history_legacy_cleanup.pion`).
+  mut legacy_active_dir : String
+  mut legacy_cleaned_dir : String
+  mut legacy_bloom_done : Bool
+  mut legacy_hbf_listed : Bool
+  mut legacy_hbf_should_rmdir : Bool
+  mut legacy_hbf_entries : Array[String]
+  mut legacy_hbf_idx : Int
+  mut legacy_removed_files : Int
+  mut legacy_removed_bytes : Int64
+  mut legacy_cleanup_us : Int64
   mut opened_resumed : Bool
   mut opened_had_seal : Bool
   mut dirty : Bool
@@ -397,6 +414,9 @@ struct HistorySidecarWorkerState {
   // Cached hot-session scan cursor (strictly read-only against `stillfail.db`).
   mut scan_initialized : Bool
   mut scan_done : Bool
+  mut startup_seal_checked : Bool
+  mut logged_scan_err : Bool
+  mut logged_cfg_err_sig : String
   mut scan_sessions : Array[(String, String, String)]
   mut scan_sess_idx : Int
   mut scan_paths : Array[(String, String)]
@@ -422,6 +442,9 @@ struct HistorySidecarWorkerState {
   mut cnt_blocks : Int64
   mut seal_count : Int
   mut skip_seal_count : Int
+  mut periodic_seal_count : Int
+  mut last_seal_ms : Int64
+  mut periodic_seal_cooldown_until_ms : Int64
   mut fsync_count : Int
   mut open_writer_count : Int
   mut open_reader_count : Int
@@ -439,6 +462,16 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     active_is_new: false,
     active_used_sync_off: false,
     legacy_v1_cleaned_fid: "",
+    legacy_active_dir: "",
+    legacy_cleaned_dir: "",
+    legacy_bloom_done: false,
+    legacy_hbf_listed: false,
+    legacy_hbf_should_rmdir: false,
+    legacy_hbf_entries: [],
+    legacy_hbf_idx: 0,
+    legacy_removed_files: 0,
+    legacy_removed_bytes: 0L,
+    legacy_cleanup_us: 0L,
     opened_resumed: false,
     opened_had_seal: false,
     dirty: false,
@@ -455,6 +488,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     backoff_until_ms: 0L,
     scan_initialized: false,
     scan_done: false,
+    startup_seal_checked: false,
+    logged_scan_err: false,
+    logged_cfg_err_sig: "",
     scan_sessions: [],
     scan_sess_idx: 0,
     scan_paths: [],
@@ -477,6 +513,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     cnt_blocks: 0L,
     seal_count: 0,
     skip_seal_count: 0,
+    periodic_seal_count: 0,
+    last_seal_ms: 0L,
+    periodic_seal_cooldown_until_ms: 0L,
     fsync_count: 0,
     open_writer_count: 0,
     open_reader_count: 0,
@@ -499,6 +538,8 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
   self.scan_initialized = false
   self.scan_done = false
+  self.startup_seal_checked = false
+  self.logged_scan_err = false
   self.scan_sessions = []
   self.scan_sess_idx = 0
   self.scan_paths = []
@@ -528,6 +569,8 @@ fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> 
   self.dirty = false
   self.need_prune_on_open = false
   self.build_start_us = 0L
+  self.last_seal_ms = 0L
+  self.periodic_seal_cooldown_until_ms = 0L
 }
 
 fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {

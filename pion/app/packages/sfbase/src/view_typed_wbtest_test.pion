@@ -151,3 +151,25 @@ test "chat_feedback_of decodes wire JSON (bus_supported==false path), reads nati
   if chat_feedback_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete chatFeedback accepted") }
   if chat_feedback_of(Option::None) is Some(_) || chat_feedback_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "profile_places_of reads native mark, last_said, and wire JSON (notReady and full page with labels and cursor)" {
+  let raw = "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"allowed\":true,\"acceptAutoChats\":false,\"tasksOnly\":false,\"labels\":{\"env\":\"prod\"}}],\"total\":2,\"cursor\":\"c1\"}"
+  guard profile_places_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profilePlaces not decoded") }
+  if a.v != 1 || a.state != "fresh" || a.total != Some(2) || a.cursor != Some("c1") { panic("top fields") }
+  guard a.items is Some(rows) && rows.items.length() == 1 else { panic("items") }
+  let r = rows.items[0]
+  if r.id != "st1" || r.name != "Willow" || !r.online || !r.allowed || r.accept_auto_chats || r.tasks_only { panic("row fields") }
+  let mark = codec::Json::String("profilePlaces mark 1")
+  guard core_bus::view_read("profilePlaces", raw) is Some(view) else { panic("profilePlaces view_read") }
+  guard dl_marked(mark, view, fn() { profile_places_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "profilePlaces", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = profile_places_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  let empty_nr = "{\"v\":1,\"state\":\"notReady\"}"
+  guard profile_places_of(Some(tt_codec(empty_nr))) is Some(nr) && nr.state == "notReady" && nr.items is None && nr.total is None && nr.cursor is None else { panic("notReady") }
+  if profile_places_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profilePlaces accepted") }
+  if profile_places_of(Option::None) is Some(_) || profile_places_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

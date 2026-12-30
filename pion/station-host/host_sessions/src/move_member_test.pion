@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 fn move_ask(inbox : host_mesh::PlaneInbox, token : Int64, path : String, method : String = "POST", body : String = "{}", idem : String = "") -> host_mesh::MemberAsk {
@@ -98,6 +99,49 @@ test "move-member: an admitted attachment write survives disconnect, settles onc
   debug_assert(send(4L).is_none() && move_answer(inbox,4L,200) == "{\"n\":1}","replayed")
   debug_assert(admit_member_write(w,db,owner,move_ask(inbox,5L,path,idem="new")).is_none(),"new send")
   moving_answer(inbox,5L)
+  db.close()
+}
+
+test "move-member: a message admitted before its chat went and written after is refused, and taken under its key once the chat is here" (w : World) {
+  station_sys::set_world(w)
+  let (dir,db,key,tid) = tc_chat([])
+  let owner = wt_test_owner(dir)
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/threads/" + tid.to_string() + "/messages"
+  let admitted = fn(t : Int64) -> host_mesh::MemberAsk {
+    match admit_member_write(w,db,owner,move_ask(inbox,t,path,body="{\"text\":\"hello\"}",idem="message")) { Some(a) => a; None => panic("admitted " + t.to_string()) }
+  }
+  let written = fn(a : host_mesh::MemberAsk) -> Unit {
+    let r = message(w,db,dir,tid.to_string(),a.body,"lin@example.com",receipt=a.send_receipt())
+    a.answer_projected(r.status,"application/json",r.body,once_compat_project)
+  }
+  let gone = fn(sql : String) -> Unit { debug_assert(db.run(sql,[base_codec::json_str(key)]).is_ok(),sql) }
+  let first = admitted(1L)
+  gone("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'B','ws1',1,9,1)")
+  written(first)
+  moving_answer(inbox,1L)
+  debug_assert(count_of(db,"SELECT COUNT(*) AS n FROM entries",[]) == 0,"not written")
+  gone("DELETE FROM handed_over WHERE session=?1")
+  written(admitted(2L))
+  let _ = move_answer(inbox,2L,200)
+  debug_assert(count_of(db,"SELECT COUNT(*) AS n FROM deliveries WHERE delivered_at IS NULL",[]) == 1,"written once")
+  db.close()
+}
+
+test "move-member: of the agents of a chat those that are here take what is said in it" (w : World) {
+  station_sys::set_world(w)
+  let (dir,db,key,tid) = tc_chat([])
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('other','chat','c2','claude','cc','/w','t2',1,1,'ws1')").is_ok() && station_store::join_thread(db,tid,"other","chat",1000L).is_ok(),"another agent")
+  let says = fn(goes : String, want : String) -> Unit {
+    if goes != "" { debug_assert(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'B','ws1',1,9,1)",[base_codec::json_str(goes)]).is_ok(),"goes") }
+    let r = message(w,db,dir,tid.to_string(),"{\"text\":\"hello\"}","lin@example.com")
+    let waits = fn(k : String) -> String { count_of(db,"SELECT COUNT(*) AS n FROM deliveries WHERE session=?1 AND delivered_at IS NULL",[base_codec::json_str(k)]).to_string() }
+    let got = r.status.to_string() + ": " + waits(key) + ", " + waits("other")
+    debug_assert(got == want,"gone " + goes + ": " + got)
+  }
+  says("","200: 1, 1")
+  says("other","200: 2, 1")
+  says(key,"409: 2, 1")
   db.close()
 }
 

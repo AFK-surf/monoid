@@ -503,6 +503,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     effort,
     fast: tv_bool(raw, "fast"),
     tui: tv_bool(raw, "tui"),
+    agy_file_input: match base_codec::json_get(raw, "agyFileInput") { Some(base_codec::Json::Bool(b)) => Some(b); _ => None },
     speed: tv_str(raw, "speed"),
     afresh: tv_bool(raw, "afresh"),
     context: tv_u32(raw, "context"),
@@ -597,7 +598,7 @@ fn agent_wait(raw : session_state::RawSession, lang : String) -> Option[core_bus
   let detail = tv_str(turn, "detail").unwrap_or("")
   let indeterminate = tv_str(turn, "outcome") == Some("failed") &&
   tv_str(turn, "declared") == Some("waiting") &&
-  (detail.starts_with("borrow_not_lent:") || detail.starts_with("network:") || detail.starts_with("overloaded:") || detail == "overloaded")
+  (detail.starts_with("borrow_not_lent:") || detail.starts_with("network:") || detail.starts_with("exited_retry:") || detail.starts_with("overloaded:") || detail == "overloaded")
   let since = if indeterminate {
     let about_ms = match base_codec::json_get(turn, "about") {
       Some(about) => match tv_str(about, "ts") { Some(ts) => parse_epoch_ts_ms(ts); None => None }

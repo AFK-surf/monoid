@@ -1714,9 +1714,9 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       Some(diag.unwrap_or(codec::Json::Null))
     }
     // (the workspace as a member sees it, where its plugins are shown so: plugins_fixture.pion)
-    "workspace" => fix_org_workspace(fixture_plugins_workspace(f.mode, value))
+    "workspace" => fix_org_workspace(f.mode, fixture_plugins_workspace(f.mode, value))
     // (an org's workspace holds no lock: the cloud refuses one, org_managed_no_lock)
-    "lock" => fix_org_lock(params, value)
+    "lock" => fix_org_lock(f.mode, params, value)
     _ => value
   }
   // (chat-plugin-unchecked: its station's plugins could not be read)
@@ -1850,6 +1850,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
     "pluginChats" => fixture_plugin_chats_topic(f.mode, params)
+    "chatListPluginData" => fixture_chat_list_plugin_data_topic(f.mode, params)
     "passwords" => {
       // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
       let signin_bitwarden = f.mode.starts_with("chat-signin-bitwarden")
@@ -3266,6 +3267,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       if fix_view_signin_call(if fix_builtin_asked(params) { fix_github_plugin } else { f.mode }, name, done) {
         return
       }
+      // a device its organization keeps out asked for, and asked again (device_fixture.pion)
+      if fix_device_call(f, name, params, done) {
+        return
+      }
       // chat-plugin's ask read and answered (plugin_fixture.pion)
       if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return
@@ -3367,11 +3372,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
         "session.reassign" => {
-          if f.mode == "chat-turn-limit" {
+          if f.mode == "chat-turn-limit" || f.mode == "chat-stuck-unified" || f.mode == "chat-stuck-unified-dialog" || f.mode == "chat-stuck-unified-remote-dialog" {
             f.step += 1
             f.changed()
           }
-          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True), ("action", codec::Json::String("switched"))]))))
         }
         "session.cancelRetry" => {
           if f.mode == "chat-overload" || f.mode == "chat-turn-network-wait" || f.mode == "chat-turn-quota" || f.mode == "chat-stuck" {

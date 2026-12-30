@@ -152,7 +152,9 @@ test "S3Client never retries cancel, non-transient HTTP, POST, DELETE, or condit
       if put_calls == 1 { Err("timeout") } else { Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) }) }
     },
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { pace_bytes = pace_bytes + n; 0.0 },
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { pace_bytes = pace_bytes + n; Ok(PaceTicket::none()) },
+      wait_ticket: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[RttSample] { [] },

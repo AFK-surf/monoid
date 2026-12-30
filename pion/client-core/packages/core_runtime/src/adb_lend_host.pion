@@ -60,7 +60,7 @@ fn wire_adb_lending(sess : RuntimeSession) -> Unit {
           // (the same lending offered anew: what it offers now, its tunnels as they are)
           // (a refusal said of the port offered before is said of none now: offered A, B, then A again, A is tried anew)
           let same_port = match (was.port, port) {
-            (Some(o), Some(n)) => base_codec::json_stringify(o) == base_codec::json_stringify(n)
+            (Some(o), Some(n)) => base_codec::json_stringify_equal(o, n)
             (None, None) => true
             _ => false
           }
@@ -234,7 +234,7 @@ fn adb_tunnels_changed(run : AdbLendRun) -> Unit {
     match base_codec::json_get(run.state, name) { Some(v) => fields.push((name, v)); None => () }
   }
   match (run.refused_port, run.port) {
-    (Some(r), Some(p)) if base_codec::json_stringify(r) == base_codec::json_stringify(p) => fields.push(("refusedPort", p))
+    (Some(r), Some(p)) if base_codec::json_stringify_equal(r, p) => fields.push(("refusedPort", p))
     _ => ()
   }
   (run.show)(base_codec::json_obj(fields))
@@ -356,7 +356,7 @@ fn adb_connect_reverse_k(run : AdbLendRun, stream : mesh::Inbound, resources : e
   }
   let same_port = fn() -> Bool {
     match run.port {
-      Some(p) => base_codec::json_stringify(p) == base_codec::json_stringify(port)
+      Some(p) => base_codec::json_stringify_equal(p, port)
       None => false
     }
   }

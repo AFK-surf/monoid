@@ -30,9 +30,16 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_sqlite3_open_v2(filename: *const c_char, db: *mut *mut sqlite3, flags: c_int, vfs: *const c_char) -> c_int {
     let rc = unsafe { ffi::sqlite3_open_v2(filename, db, flags, vfs) };
-    if rc == ffi::SQLITE_OK {
+    if rc == ffi::SQLITE_OK && !db.is_null() && unsafe { !(*db).is_null() } {
         let on: c_int = 1;
-        unsafe { ffi::sqlite3_db_config(*db, ffi::SQLITE_DBCONFIG_ENABLE_QPSG, on, std::ptr::null_mut::<c_int>()) };
+        let mut out: c_int = 0;
+        let qrc = unsafe { ffi::sqlite3_db_config(*db, ffi::SQLITE_DBCONFIG_ENABLE_QPSG, on, &mut out) };
+        if qrc != ffi::SQLITE_OK {
+            return qrc;
+        }
+        if out != on {
+            return ffi::SQLITE_ERROR;
+        }
     }
     rc
 }

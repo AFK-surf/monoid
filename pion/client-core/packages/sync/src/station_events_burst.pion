@@ -529,6 +529,7 @@ fn upsert_chat_change_in_burst(
   texts : Option[OpenedTexts] = None,
   diffs : Option[HotChatRows] = None,
   source : ChatWriteSource = ChatWriteSource::Unsaid,
+  ord_batch : Option[Array[(String, Double)]] = None,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -559,7 +560,7 @@ fn upsert_chat_change_in_burst(
   }
   let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
-  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source) {
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source, ord_batch=if texts.is_none() { ord_batch } else { None }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -582,6 +583,7 @@ fn finish_chat_change(
   hot : Option[HotChatRows],
   diffs : Option[HotChatRows],
   source : ChatWriteSource,
+  ord_batch : Option[Array[(String, Double)]] = None,
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -750,16 +752,23 @@ fn finish_chat_change(
     let mut chat_writes = 0
     match existing {
       Some(r) if r.ord != ord => {
-        match b.run_typed("UPDATE chat SET ord = ? WHERE station = ? AND archived = ? AND id = ?", params=[
-          sql::SqlParam::Double(ord),
-          sql::SqlParam::Text(station),
-          sql::SqlParam::Int(archived),
-          sql::SqlParam::Text(cid),
-        ]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(n) => {
-            changed = n > 0
+        match (ord_batch, hot, count_active) {
+          (Some(pending), None, false) => {
+            pending.push((cid, ord))
+            changed = true
             chat_writes = 1
+          }
+          _ => match b.run_typed(CHAT_ORD_UPDATE_ONE, params=[
+            sql::SqlParam::Double(ord),
+            sql::SqlParam::Text(station),
+            sql::SqlParam::Int(archived),
+            sql::SqlParam::Text(cid),
+          ]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(n) => {
+              changed = n > 0
+              chat_writes = 1
+            }
           }
         }
       }
@@ -1252,7 +1261,7 @@ fn StationEvents::put_summary_in_burst(
           VolatileDiff::VolatileOnly(usage, disk_diff) => {
             let prev_vol = store::session_volatile_get(b.db, self.station, key)
             if store::session_volatile_put(b.db, self.station, key, listed == 1, raw_json) {
-              let needs_touch = match prev_vol { Some(p) => summary_card_fields_differ(p, summary); None => disk_diff || self.volatile_keys.contains(key) }
+              let needs_touch = match prev_vol { Some(p) => summary_last_turn_differs(p, summary); None => disk_diff || self.volatile_keys.contains(key) }
               if disk_diff { self.volatile_keys.set(key, true) } else { self.volatile_keys.remove(key) }
               self.track_session(status)
               return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage, needs_touch))

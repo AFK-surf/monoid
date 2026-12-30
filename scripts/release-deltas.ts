@@ -14,7 +14,7 @@
 // A delta is not needed to update: the feed is whole without one, so nothing here fails a release. What goes wrong for
 // one delta or one feed is a warning (::warning:: under GitHub Actions) and that delta is left out; what was made is
 // said a line a feed (and in $GITHUB_STEP_SUMMARY), so that deltas no longer made are seen.
-//   node scripts/release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR]
+//   node scripts/release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--no-deltas]
 // --releases: where the releases are now (default https://app.still.fail/releases; a directory for tests and dev
 //   clouds): the feed published there is the build before, its own deltas' `from` the ones before that (newest first,
 //   --bases of them, 10 by default), each package fetched from there (one not there is passed over). A package of this
@@ -35,6 +35,8 @@
 // Run twice on the same directory, the second run changes nothing (a delta already made and in the feed is kept).
 // --platform P (repeatable or comma-separated): make only these station deltas in one worker pool.
 //   Write <feed>.deltas.<P>.json for each selected platform. The put job runs --merge to amend the feed.
+// --no-deltas: skip station delta generation while still verifying/copying immutable station archives, preserving
+//   `earlier`, and writing empty-delta fragments (or omitting `deltas` when amending the feed directly).
 //   node scripts/release-deltas.ts --merge DIR   each <feed>.deltas.<P>.json in DIR put in its feed there (`earlier`,
 //                                                P's deltas), the feed as one run of every platform would have amended
 //                                                it, and deleted; a platform with none keeps what the feed said
@@ -619,7 +621,7 @@ export function compileDeltaJava(work: string): string {
 
 export type Options = {
   releases: string; bases: number; jobs: number; deadline: number | null; into: string; javaClasses?: string;
-  platform?: string | null; platforms?: string[]; inProcess?: boolean;
+  platform?: string | null; platforms?: string[]; inProcess?: boolean; noDeltas?: boolean;
   // Before signing, the pack jobs supply the hashes and the plan supplies the build number.
   stationBuild?: number; channel?: "beta" | "stable"; expectSha256?: Record<string, string>;
 };
@@ -630,11 +632,9 @@ class Run {
   readonly lines: string[] = [];
   /** The station's feeds' `earlier`, by feed (stationTargets). */
   readonly earlier = new Map<string, Signed[]>();
+  private readonly failedPlatforms = new Map<string, Set<string>>();
   private readonly work = mkdtempSync(join(tmpdir(), "release-deltas-"));
-  readonly native = ensureNativeDeltaAsync(this.work).catch((e) => {
-    this.warn(`native delta compiler failed: ${why(e)}`);
-    return null;
-  });
+  readonly native: Promise<string | null>;
   private readonly abort = new AbortController();
   private readonly src: Source;
   private seq = 0;
@@ -649,6 +649,12 @@ class Run {
     this.dir = dir;
     this.o = o;
     this.platforms = [...new Set([...(o.platform ? [o.platform] : []), ...(o.platforms ?? [])])];
+    this.native = o.noDeltas
+      ? Promise.resolve(null)
+      : ensureNativeDeltaAsync(this.work).catch((e) => {
+          this.warn(`native delta compiler failed: ${why(e)}`);
+          return null;
+        });
     this.src = source(o.releases);
     // (from the start: what is fetched counts as well)
     this.timer = o.deadline === null ? null : setTimeout(() => {
@@ -785,6 +791,11 @@ class Run {
     const archive = (b: number, sha: string, p: string) => `station/archive/${channel}/${b}-${sha}-${p}${p.startsWith("win32") ? ".zip" : ".tar.gz"}`;
     const platforms = this.platforms.length ? this.platforms : STATION_PLATFORMS;
     const notes = new Map<string, { line: string; error?: string }>();
+    const markFailed = (platform: string) => {
+      let set = this.failedPlatforms.get(feedName);
+      if (!set) { set = new Set(); this.failedPlatforms.set(feedName, set); }
+      set.add(platform);
+    };
     const out = await Promise.all(platforms.map(async (platform): Promise<Target | null> => {
       const label = `${feedName.replace(/\.json$/, "")} ${platform}`;
       try {
@@ -792,13 +803,23 @@ class Run {
           sha256: this.o.expectSha256![platform],
           size: statSync(join(this.dir, inPlace(platform))).size,
         };
-        if (!it) return null;
+        if (!it) {
+          markFailed(platform);
+          return null;
+        }
+        if (this.o.noDeltas && !existsSync(join(this.dir, inPlace(platform)))) {
+          throw new Error(`${inPlace(platform)} is missing locally`);
+        }
         const pkg = await this.ours(inPlace(platform), { sha256: it.sha256, size: it.size });
         // its archive under a name of its own, for the releases after it (unless it is there already)
         const own = archive(build, it.sha256, platform);
-        if (!existsSync(join(this.o.into, own)) && !(await this.src.has(own, this.abort.signal))) {
+        if (this.o.noDeltas || (!existsSync(join(this.o.into, own)) && !(await this.src.has(own, this.abort.signal)))) {
           mkdirSync(dirname(join(this.o.into, own)), { recursive: true });
           copyFileSync(pkg, join(this.o.into, own));
+        }
+        if (this.o.noDeltas) {
+          notes.set(platform, { line: `${label} ${build}: skipped deltas (--no-deltas); package ${mb(it.size)}` });
+          return null;
         }
         const list: Base[] = [];
         const before = prevWords?.builds?.[platform];
@@ -826,6 +847,7 @@ class Run {
           entry: (b, f, sha, n) => ({ from: b.build, file: f, sha256: sha, size: n, base: b.sha256! }),
         };
       } catch (e) {
+        markFailed(platform);
         notes.set(platform, { line: `${label} ${build}: no deltas (${why(e)})`, error: `${label}: no deltas: ${why(e)}` });
         return null;
       }
@@ -1102,9 +1124,14 @@ class Run {
       const { earlier: _e, ...words } = rest;
       const earlier = this.earlier.get(feedName) ?? [];
       if (this.platforms.length) {
+        const failed = this.failedPlatforms.get(feedName);
         for (const platform of this.platforms) {
+          if (this.o.noDeltas && failed?.has(platform)) {
+            rmSync(join(this.o.into, fragmentName(feedName, platform)), { force: true });
+            continue;
+          }
           const mine = deltas[platform] ?? [];
-          if (earlier.length === 0 && mine.length === 0) continue;
+          if (earlier.length === 0 && mine.length === 0 && !this.o.noDeltas) continue;
           const to = join(this.o.into, fragmentName(feedName, platform));
           mkdirSync(dirname(to), { recursive: true });
           writeFileSync(`${to}.new`, `${JSON.stringify({ earlier, platform, deltas: mine } satisfies Fragment)}\n`);
@@ -1133,6 +1160,12 @@ class Run {
   say(t: Target) {
     const parts = t.bases.map((b) => `from ${b.build} ${t.outcome.get(b) ?? "not made"}`);
     this.lines.push(`${t.label} ${t.build}: ${parts.join(", ")}; package ${mb(t.packageSize)}`);
+  }
+
+  failedCount(): number {
+    let total = 0;
+    for (const set of this.failedPlatforms.values()) total += set.size;
+    return total;
   }
 
   done() {
@@ -1259,35 +1292,48 @@ function validStationOptions(o: Options) {
     platforms.length > 0 && platforms.every((p) => STATION_PLATFORMS.includes(p) && /^[0-9a-f]{64}$/.test(o.expectSha256?.[p] ?? ""));
 }
 
-export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: string[]; warnings: string[] }> {
+export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: string[]; warnings: string[]; failed: number }> {
   if (!validStationOptions(o)) throw new Error("invalid station build, channel or archive hashes");
   const run = new Run(dir, o);
   try {
+    if (o.noDeltas) {
+      for (const p of run.platforms.length ? run.platforms : STATION_PLATFORMS) {
+        rmSync(join(o.into, fragmentName("station.json", p)), { force: true });
+        rmSync(join(o.into, fragmentName("station-beta.json", p)), { force: true });
+      }
+    }
     const feeds: { name: string; feed: any; targets: Target[] }[] = [];
     const names = o.stationBuild === undefined
       ? feedsIn(dir).filter((n) => !run.platforms.length || n.startsWith("station"))
       : [o.channel === "beta" ? "station-beta.json" : "station.json"];
+    let stationFeeds = 0;
     for (const name of names) {
+      const isStation = name.startsWith("station");
+      if (isStation) stationFeeds++;
       try {
         const feed = o.stationBuild === undefined ? JSON.parse(readFileSync(join(dir, name), "utf8")) : {};
-        const targets = name.startsWith("station") ? await run.stationTargets(name, feed) : [await run.appTarget(name, feed)].filter((t): t is Target => t !== null);
+        const targets = isStation ? await run.stationTargets(name, feed) : [await run.appTarget(name, feed)].filter((t): t is Target => t !== null);
         feeds.push({ name, feed, targets });
       } catch (e) {
-        if (o.stationBuild !== undefined) throw e;
+        if (o.stationBuild !== undefined || (o.noDeltas && isStation)) throw e;
         run.warn(`${name}: no deltas: ${why(e)}`);
         run.lines.push(`${name.replace(/\/latest\.json$|\.json$/, "")}: no deltas (${why(e)})`);
       }
     }
+    if (o.noDeltas && stationFeeds === 0) throw new Error("no station feed found");
     await run.make(feeds.flatMap((f) => f.targets), await run.native);
     for (const f of feeds) {
-      try { run.amend(f.name, f.feed, f.targets); } catch (e) { run.warn(`${f.name}: not amended: ${why(e)}`); }
+      try { run.amend(f.name, f.feed, f.targets); } catch (e) {
+        if (o.noDeltas && f.name.startsWith("station")) throw e;
+        run.warn(`${f.name}: not amended: ${why(e)}`);
+      }
       for (const t of f.targets) run.say(t);
     }
   } finally {
     await run.native;
     run.done();
   }
-  return { lines: run.lines, warnings: run.warnings };
+  return { lines: run.lines, warnings: run.warnings, failed: run.failedCount() };
 }
 
 export function parsePlatforms(args: string[]): string[] | null {
@@ -1307,7 +1353,7 @@ export function parsePlatforms(args: string[]): string[] | null {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const usage = (): never => {
-    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P[,P] ...] [--station-build N --channel beta|stable --expect-sha256 P=HASH ...] | --merge DIR | --zst RAW OUT");
+    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P[,P] ...] [--no-deltas] [--station-build N --channel beta|stable --expect-sha256 P=HASH ...] | --merge DIR | --zst RAW OUT");
     process.exit(2);
   };
   if (args[0] === "--pair") {
@@ -1366,9 +1412,11 @@ if (import.meta.main) {
     expectSha256[platform] = hash;
   }
   const stationBuild = number("--station-build", null);
+  const noDeltas = args.includes("--no-deltas");
   const o: Options = {
     ...(stationBuild === null ? {} : { stationBuild }),
     ...(channel === "beta" || channel === "stable" ? { channel } : {}),
+    ...(noDeltas ? { noDeltas: true } : {}),
     expectSha256,
     releases: flag("--releases") ?? "https://app.still.fail/releases",
     bases: number("--bases", 10)!,
@@ -1379,11 +1427,12 @@ if (import.meta.main) {
   };
   if (!validStationOptions(o)) usage();
   mkdirSync(o.into, { recursive: true });
-  let result: { lines: string[]; warnings: string[] } = { lines: [], warnings: [] };
+  let result: { lines: string[]; warnings: string[]; failed: number } = { lines: [], warnings: [], failed: 0 };
   try {
     result = await releaseDeltas(dir, o);
+    if (o.noDeltas && result.failed > 0) process.exitCode = 1;
   } catch (e) {
-    if (o.stationBuild !== undefined) process.exitCode = 1;
+    if (o.stationBuild !== undefined || o.noDeltas) process.exitCode = 1;
     // (whatever it was: the feeds stay as they were, and the release goes on)
     console.error(`${process.env.GITHUB_ACTIONS ? "::warning::" : ""}release-deltas: no deltas: ${why(e)}`);
     result.lines.push(`no deltas: ${why(e)}`);

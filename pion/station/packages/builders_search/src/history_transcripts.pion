@@ -65,9 +65,10 @@ pub struct TranscriptCache {
   mark_disk_order : Array[String]
   pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
+  unpacked_cap : Int
 }
 
-pub fn TranscriptCache::new() -> TranscriptCache {
+pub fn TranscriptCache::new(unpacked_cap~ : Int = 201326592) -> TranscriptCache {
   TranscriptCache::{
     kept: Map::new(),
     kept_order: [],
@@ -76,6 +77,7 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     mark_disk_order: [],
     mark_disk_reads: 0,
     unpacked: None,
+    unpacked_cap: unpacked_cap,
   }
 }
 
@@ -1133,7 +1135,8 @@ struct TailRun {
   mut unread_at : Int64
 }
 
-fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
+fn TailRun::take(self : TailRun, piece : Bytes, client : builders_core::ShellClient) -> Result[Unit, String] {
+  client.going_sync()?
   let tail = self.tail
   tail.seen = seen_after(tail.seen, piece)
   let last = last_newline(piece)
@@ -1158,6 +1161,7 @@ fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
   let ends = lines_of(bytes, cut)
   let mut from = 0
   for ei in 0..<ends.length() {
+    client.going_sync()?
     let end = ends[ei]
     let line_end = if end > from && (bytes[end - 1].to_int() & 0xFF) == 10 { end - 1 } else { end }
     let entries : Array[Entry] = []
@@ -1264,7 +1268,7 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
     if self.begin(size) is Some(run) {
       let start = self.offset - delta.from
       self.offset = size
-      run.take(delta.bytes.slice(start.to_int(),delta.bytes.length()))?
+      run.take(delta.bytes.slice(start.to_int(),delta.bytes.length()), client)?
       run.end()
     }
     self.packed_stamp = Some(delta.stamp)
@@ -1289,16 +1293,57 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
       Ok(None) => {
-        match tr_bytes_of(client, disk, zstd=true) {
-          Ok(Some(b)) => {
-            whole = Some(b)
-            size = b.length().to_int64()
+        let mut run : Option[TailRun] = None
+        let start_offset = self.offset
+        match transcript_io::stream_zstd_file(
+          client,
+          disk,
+          start_offset,
+          None,
+          fn(piece : Bytes) -> Result[Bool, String] {
+            client.going_sync()?
+            let active = match run {
+              Some(r) => r
+              None => {
+                self.packed_stamp = None
+                self.began = Some(self.count)
+                let r = TailRun::{ tail: self, had: self.count, read: 0, unread_at: 0.to_int64() }
+                run = Some(r)
+                r
+              }
+            }
+            self.offset = self.offset + piece.length().to_int64()
+            match active.take(piece, client) {
+              Ok(_) => Ok(true)
+              Err(err) => {
+                if client.going_sync() is Err(e) { return Err(e) }
+                active.back()
+                Err(err)
+              }
+            }
+          },
+        ) {
+          Ok(Some(total)) => {
+            match run {
+              Some(r) => r.end()
+              None => {
+                if total < start_offset {
+                  self.anew = true
+                  self.packed_stamp = None
+                }
+              }
+            }
+            if !self.anew {
+              self.packed_stamp = Some(stamp)
+            }
+            return Ok(())
           }
           // (gone since it was looked at: nothing is known of it, which is no file of no bytes)
-          Ok(None) | Err(_) => { client.note_unread(); return Ok(()) }
+          Ok(None) => { client.going_sync()?; client.note_unread(); return Ok(()) }
+          Err(e) => return Err(e)
         }
       }
-      Err(_) => { client.note_unread(); return Ok(()) }
+      Err(_) => { client.going_sync()?; client.note_unread(); return Ok(()) }
     }
   }
   let all = match self.begin(size) {
@@ -1381,7 +1426,7 @@ fn Tail::read_on(
         client.going()?
         let e = if at + PIECE_SIZE < size { at + PIECE_SIZE } else { size }
         self.offset = e
-        match run.take(host_shim::slice_bytes_range(b, at.to_int(), e.to_int())) {
+        match run.take(host_shim::slice_bytes_range(b, at.to_int(), e.to_int()), client) {
           Ok(_) => ()
           Err(err) => return Err(err)
         }
@@ -1400,15 +1445,17 @@ fn Tail::read_on(
           fn(piece : Bytes) -> Result[Bool, String] {
             client.going()?
             self.offset = self.offset + piece.length().to_int64()
-            match run.take(piece) {
+            match run.take(piece, client) {
               Ok(_) => Ok(true)
               Err(err) => {
+                if client.going_sync() is Err(e) { return Err(e) }
                 run.back()
                 Err(err)
               }
             }
           },
         )
+        client.going_sync()?
         // (a file gone as it is read ends the segments early, with no error)
         if read.is_err() || self.offset < size {
           client.note_unread()
@@ -1435,12 +1482,12 @@ fn Tail::read_on(
                 break
               }
               self.offset = self.offset + piece.length().to_int64()
-              match run.take(piece) {
+              match run.take(piece, client) {
                 Ok(_) => ()
-                Err(_) => { client.note_unread(); all = false; break }
+                Err(_) => { client.going_sync()?; client.note_unread(); all = false; break }
               }
             }
-            _ => { client.note_unread(); all = false; break }
+            _ => { client.going_sync()?; client.note_unread(); all = false; break }
           }
         }
       }
@@ -1760,6 +1807,7 @@ fn marked_of(
   dir : Option[String],
   floor~ : Int64 = 0L,
 ) -> Result[Marked, String] {
+  client.going_sync()?
   let kept = cache.kept.get(path)
   cache.kept.remove(path)
   cache.remove_kept_order(path)
@@ -1805,6 +1853,7 @@ fn marked_of(
           now = Marked::{ state: tail.snapshot(), marks: tail.marks }
         }
       }
+      client.going_sync()?
       cache.touch_kept(path, now)
       let mut latest_disk = if disk_raced_ahead { on_disk() } else { disk_after }
       let mut changed = marked_differs(now, latest_disk)
@@ -1822,6 +1871,7 @@ fn marked_of(
           None => false
         }
         if !fresher {
+          client.going_sync()?
           let fpath = mark_file_of(sep, d, path)
           let text = sql_db::stringify_json(marked_json(now))
           match write_mark_file(client, fpath, text) {
@@ -1834,7 +1884,10 @@ fn marked_of(
         }
       }
     }
-    None => cache.touch_kept(path, now)
+    None => {
+      client.going_sync()?
+      cache.touch_kept(path, now)
+    }
   }
   Ok(now)
 }
@@ -1867,6 +1920,7 @@ pub fn chain_of(
   let mut chain_floor = floor
   if paths.length() > 1 {
     for i in 0..<paths.length() {
+      client.going_sync()?
       let (path, runtime) = paths[i]
       match cache.kept.get(path) {
         Some(h) if h.state.runtime.unwrap_or(runtime) == runtime && h.state.anew_at > chain_floor => chain_floor = h.state.anew_at
@@ -1882,6 +1936,7 @@ pub fn chain_of(
   }
   let out : Array[Marked] = []
   for i in 0..<paths.length() {
+    client.going_sync()?
     let (path, runtime) = paths[i]
     match marked_of(cache, client, sep, runtime, path, dir, floor=chain_floor) {
       Ok(m) => {
@@ -1946,6 +2001,9 @@ fn read_between(
   from : Double,
   to : Double,
 ) -> Array[Entry] {
+  if client.going_sync().is_err() {
+    return []
+  }
   let mut mark = Mark::{ offset: 0.to_int64(), index: 0, inner: [] }
   for i in 0..<m.marks.length() {
     let each = m.marks[i]
@@ -1981,6 +2039,7 @@ fn read_between(
     let mut at = 0
     for i in 0..<data.length() {
       if (data[i].to_int() & 0xFF) == 10 {
+        client.going_sync()?
         if !can_skip_record_bytes(runtime, data, at, i) {
           match handle_line(host_shim::slice_bytes_range(data, at, i)) {
             Ok(true) => ()
@@ -1997,6 +2056,9 @@ fn read_between(
     None => true
     Some(_) => false
   }
+  if client.going_sync().is_err() {
+    return out
+  }
   if runtime == "mar" && packed {
     let bytes = match cache.unpacked_of(path, m.state.packed_stamp, fn() { transcript_io::mar_segment(client,path) }) { Ok(b) => b; Err(_) => return out }
     if end <= bytes.length().to_int64() && mark.offset <= end { let _ = handle_lines(bytes.slice(mark.offset.to_int(),end.to_int())) }
@@ -2012,6 +2074,7 @@ fn read_between(
       Some(end),
       false,
       fn(piece : Bytes) -> Result[Bool, String] {
+        client.going_sync()?
         let joined = if carry.length() > 0 { bytes_concat([carry, piece]) } else { piece }
         match handle_lines(joined) {
           Ok(None) => Ok(false)
@@ -2025,14 +2088,52 @@ fn read_between(
     ) {
       Ok(true) => return out
       Ok(false) => {
-        let bytes = match cache.unpacked_of(path, m.state.packed_stamp, fn() {
-          match tr_bytes_of(client, disk, zstd=true) { Ok(Some(v)) => Ok(v); Ok(None) => Err("not there"); Err(e) => Err(e) }
-        }) { Ok(b) => b; Err(_) => Bytes::new(0) }
-        let blen = bytes.length().to_int64()
-        let a64 = if mark.offset < blen { mark.offset } else { blen }
-        let e64 = if end < blen { end } else { blen }
-        let b64 = if a64 > e64 { a64 } else { e64 }
-        let _ = handle_lines(host_shim::slice_bytes_range(bytes, a64.to_int(), b64.to_int()))
+        if client.going_sync().is_err() {
+          return out
+        }
+        match cache.unpacked_of(path, m.state.packed_stamp, fn() {
+          match transcript_io::unpack_zstd_stream(client, disk, max_bytes=cache.unpacked_cap) {
+            Ok(Some(v)) => Ok(v)
+            Ok(None) => Err("not there")
+            Err(e) => Err(e)
+          }
+        }) {
+          Ok(bytes) => {
+            if client.going_sync().is_err() {
+              return out
+            }
+            let blen = bytes.length().to_int64()
+            let a64 = if mark.offset < blen { mark.offset } else { blen }
+            let e64 = if end < blen { end } else { blen }
+            let b64 = if a64 > e64 { a64 } else { e64 }
+            let _ = handle_lines(host_shim::slice_bytes_range(bytes, a64.to_int(), b64.to_int()))
+          }
+          Err(e) if e == transcript_io::ZSTD_UNPACK_TOO_LARGE => {
+            if client.going_sync().is_err() {
+              return out
+            }
+            let mut stream_carry = Bytes::new(0)
+            let _ = transcript_io::stream_zstd_file(
+              client,
+              disk,
+              mark.offset,
+              Some(end),
+              fn(piece : Bytes) -> Result[Bool, String] {
+                client.going_sync()?
+                let joined = if stream_carry.length() > 0 { bytes_concat([stream_carry, piece]) } else { piece }
+                match handle_lines(joined) {
+                  Ok(None) => Ok(false)
+                  Ok(Some(left)) => {
+                    stream_carry = left
+                    Ok(true)
+                  }
+                  Err(err) => Err(err)
+                }
+              },
+            )
+          }
+          Err(_) => ()
+        }
       }
       Err(_) => ()
     }
@@ -2041,6 +2142,9 @@ fn read_between(
   let mut carry = Bytes::new(0)
   let mut at = mark.offset
   while at < end {
+    if client.going_sync().is_err() {
+      break
+    }
     let rem = end - at
     let n = if PIECE_READ < rem { PIECE_READ } else { rem }
     match tr_bytes_of(client, path, from=at, length=Some(n)) {
@@ -2076,6 +2180,9 @@ pub fn entries_of_checked(
   let mut consistent = true
   let mut first = 0.0
   for i in 0..<chain.length() {
+    if client.going_sync().is_err() {
+      return (out, false)
+    }
     let m = chain[i]
     let a = if from > first { from } else { first }
     let end_m = first + m.state.count.to_double()
@@ -2086,6 +2193,9 @@ pub fn entries_of_checked(
         None => runtime
       }
       let got = read_between(cache, client, rt, m, a - first, b - first)
+      if client.going_sync().is_err() {
+        return (out, false)
+      }
       for j in 0..<got.length() {
         let e = got[j]
         if in_brief {
@@ -2127,6 +2237,9 @@ pub fn entries_of_checked(
       }
     }
     first = first + m.state.count.to_double()
+  }
+  if client.going_sync().is_err() {
+    return (out, false)
   }
   (out, consistent)
 }
@@ -2222,6 +2335,7 @@ pub fn tail_read(
         None => false
       }
       if !disk_ahead {
+        client.going_sync()?
         let fpath = mark_file_of(sep, d, st.path)
         let text = sql_db::stringify_json(marked_json(now_m))
         match write_mark_file(client, fpath, text) {

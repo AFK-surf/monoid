@@ -360,3 +360,101 @@ test "a chat's feedback reports as sent are ChatFeedbackView: empty, replied, di
   sent(core_bus::TypedChatFeedbackView::{ reports: core_bus::Rows::of([rep]) }, "replied", true)
   sent(core_bus::TypedChatFeedbackView::{ reports: core_bus::Rows::of([core_bus::TypedChatFeedbackReport::{ ..rep, dismissed: true }]) }, "dismissed", false)
 }
+
+test "a watched chat as sent is ChatWatch: refused, empty, empty agents map, and full multi-agent projection" {
+  let sent = fn(v : core_bus::TypedChatWatchView, what : String, full : Bool) {
+    ans_is("ChatWatch", "chatWatch", core_bus::TypedView::ChatWatch(v), what, full=full)
+  }
+  let refused = chat_watch_refused()
+  sent(refused, "refused", false)
+  let (_, refused_wire) = core_bus::view_text(core_bus::TypedView::ChatWatch(refused))
+  if refused_wire.contains("\"agents\"") || refused_wire.contains("\"station\"") || refused_wire.contains("\"session\"") || refused_wire.contains("\"requestKind\"") || refused_wire.contains("\"requestAt\"") {
+    panic("refused chatWatch must omit optional fields: " + refused_wire)
+  }
+  sent(core_bus::TypedChatWatchView::empty(true, false, true), "empty authorized", false)
+  let empty_agents = core_bus::TypedChatWatchView::{
+    station: Some("ws1/st1"),
+    session: Some("chat-1"),
+    request_kind: Some(""),
+    request_at: Some(0L),
+    agents: Some(core_bus::TypedWords::{ items: ImmArray::new() }),
+    authorized: true,
+    exists: true,
+    preview: false,
+    title: "",
+    state: "idle",
+    tone: "done",
+    state_text: "",
+    activity: "",
+    last_text: "",
+    last_mine: false,
+    last_seq: 0L,
+    since: 0L,
+    offline: "",
+    reconnecting: "",
+  }
+  sent(empty_agents, "empty agents map", true)
+  let (_, empty_agents_wire) = core_bus::view_text(core_bus::TypedView::ChatWatch(empty_agents))
+  if !empty_agents_wire.contains("\"agents\":{}") {
+    panic("full chatWatch must keep empty agents object: " + empty_agents_wire)
+  }
+  let multi = core_bus::TypedChatWatchView::{
+    ..empty_agents,
+    request_kind: Some("approval"),
+    request_at: Some(1796000000000L),
+    agents: Some(core_bus::TypedWords::{ items: [("a1", "run"), ("a2", "wait")].take_imm() }),
+    preview: true,
+    title: "Deploy check",
+    state: "run",
+    tone: "busy",
+    state_text: "Running",
+    activity: "Tests",
+    last_text: "Started",
+    last_mine: true,
+    last_seq: 42L,
+    since: 1796000001000L,
+    offline: "",
+    reconnecting: "again",
+  }
+  sent(multi, "full multi-agent", true)
+}
+
+test "a profile's places as sent are ProfilePlacesView: notReady, full page with labels and cursor" {
+  let sent = fn(v : core_bus::TypedProfilePlacesView, what : String, full : Bool) {
+    ans_is("ProfilePlacesView", "profilePlaces", core_bus::TypedView::ProfilePlaces(v), what, full=full)
+  }
+  let not_ready = core_bus::TypedProfilePlacesView::{ v: 1, state: "notReady", items: None, total: None, cursor: None }
+  let nr_view = core_bus::TypedView::ProfilePlaces(not_ready)
+  let nr_text = core_bus::view_text(nr_view).1
+  if nr_text != "{\"v\":1,\"state\":\"notReady\"}" { panic("notReady wire mismatch: " + nr_text) }
+  let nr_shaped = present::as_shaped("ProfilePlacesView", cst_parse(nr_text))
+  if !base_codec::json_eq(nr_shaped, cst_parse("{\"v\":1,\"state\":\"notReady\",\"items\":[],\"total\":0}")) {
+    panic("notReady shaped mismatch: " + base_codec::json_stringify(nr_shaped))
+  }
+  guard core_bus::view_read("profilePlaces", nr_text) is Some(nr_back) && core_bus::typed_view_same(nr_back, nr_view) else {
+    panic("notReady does not read back as it was")
+  }
+  let row = core_bus::TypedProfilePlaceRow::{
+    id: "st1", name: "Willow", online: true, allowed: true,
+    accept_auto_chats: true, tasks_only: false,
+    unprotected: Some(true), too_old: Some(false), can_protect: Some(true),
+    labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "region", value: "tokyo" }])),
+    egress_group: Some("eg1"),
+  }
+  sent(core_bus::TypedProfilePlacesView::{
+    v: 1, state: "fresh", items: Some(core_bus::Rows::of([row])), total: Some(2), cursor: Some("1"),
+  }, "full", true)
+  let plain = core_bus::TypedProfilePlaceRow::{
+    id: "st2", name: "Maple", online: false, allowed: false,
+    accept_auto_chats: false, tasks_only: false,
+    unprotected: None, too_old: None, can_protect: None, labels: None, egress_group: None,
+  }
+  let plain_view = core_bus::TypedProfilePlacesView::{
+    v: 1, state: "fresh", items: Some(core_bus::Rows::of([plain])), total: Some(1), cursor: None,
+  }
+  sent(plain_view, "plain", false)
+  let plain_text = core_bus::view_text(core_bus::TypedView::ProfilePlaces(plain_view)).1
+  if plain_text != "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st2\",\"name\":\"Maple\",\"online\":false,\"allowed\":false,\"acceptAutoChats\":false,\"tasksOnly\":false}],\"total\":1}" {
+    panic("plain wire mismatch: " + plain_text)
+  }
+}

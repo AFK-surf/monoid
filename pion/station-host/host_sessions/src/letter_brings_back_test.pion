@@ -1,0 +1,169 @@
+// A letter to a chat that the station archived by itself brings the chat back, as a message does (store.ts `#bringBack`),
+// written here or on another station: its agent is given the letter, after those kept before it that nobody read, and
+// members' lists are told. An agent that is not given the letter stays away. A chat that a person archived takes none,
+// nor does a shared one that its agents left, and the sender is told so.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Session `key` and its chat archived by `by`, with a letter in thread `thread` that came since and that nobody read.
+fn lb_archived(db : sql_db::Db, thread : Int64, key : String, by : String) -> Unit {
+  let _ = da_ok(db.run("UPDATE sessions SET running=0",[]), "idle")
+  let _ = da_ok(station_store::archive_session(db, key, 100L, by=by), "archived")
+  let tid = sql_db::int64_to_json(thread)
+  let _ = da_ok(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,1,'l1','agent','x','the first letter',110,'{\"way\":\"in\",\"title\":\"x\"}')",[tid]), "a letter nobody read")
+  debug_assert(da_ok(station_store::deliver_letter_in_tx(db, thread, 1L, key, 110L), "waits"), "it waits")
+  debug_assert(lb_given(db) == "", "an archived chat is given nothing: " + lb_given(db))
+}
+
+// The letters that the next turn of each chat is given, each by its last line.
+fn lb_given(db : sql_db::Db) -> String {
+  let out : Array[String] = []
+  for b in da_ok(pending_batches(db, InboxNotices::new()), "what waits") {
+    for m in b.messages {
+      let lines = m.trim().split("\n")
+      out.push(text_column(b.session, "key") + ": " + lines[lines.length() - 2])
+    }
+  }
+  out.join(" | ")
+}
+
+// Whether session `key` and the chats it takes part in are out of the lists.
+fn lb_put_away(db : sql_db::Db, key : String) -> (Bool, Bool) {
+  match db.first("SELECT s.archived_at, (SELECT MAX(t.hidden_at) FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=s.key) hidden_at FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => (!(sql_db::row_val(r,"archived_at") is Null), !(sql_db::row_val(r,"hidden_at") is Null))
+    _ => panic("no session " + key)
+  }
+}
+
+test "a letter written here brings back a chat the station archived, not one a person did" (w : World) {
+  station_sys::set_world(w)
+  let db = da_store()
+  lb_archived(db, 2L, "b", station_store::AUTO)
+  let rows : Array[base_codec::Json] = []
+  match letter_here(db, "a", "b", "the second letter", 200L, base_codec::json_null(), on_rows=soe_sink(rows)) {
+    Ok(said) => debug_assert(said == "Sent to b.", said)
+    Err(e) => panic(e.message)
+  }
+  debug_assert(lb_put_away(db, "b") == (false, false), "b and its chat shown again")
+  debug_assert(lb_given(db) == "b: the first letter | b: the second letter", "both given, in order: " + lb_given(db))
+  let told = cct_seen(rows)
+  debug_assert(told.starts_with("{\"type\":\"thread\",\"id\":2} {\"type\":\"session\",\"key\":\"b\"} {\"type\":\"letters\",\"id\":2,"), "the lists told: " + told)
+  // One that nothing had archived is brought back by nothing.
+  rows.clear()
+  debug_assert(letter_here(db, "a", "b", "the third letter", 210L, base_codec::json_null(), on_rows=soe_sink(rows)).is_ok(), "a third")
+  debug_assert(!cct_seen(rows).contains("\"type\":\"thread\""), "no list told: " + cct_seen(rows))
+  db.close()
+  // Archived by hand: refused, and nothing kept or told.
+  let db = da_store()
+  lb_archived(db, 2L, "b", station_store::MANUAL)
+  rows.clear()
+  match letter_here(db, "a", "b", "the second letter", 200L, base_codec::json_null(), on_rows=soe_sink(rows)) {
+    Err(e) => debug_assert(e.message == ARCHIVED_BY_HAND_WORDS, e.message)
+    Ok(said) => panic("a chat archived by hand took a letter: " + said)
+  }
+  debug_assert(lb_put_away(db, "b") == (true, true) && lb_given(db) == "" && rows.length() == 0, "left as it was: " + cct_seen(rows))
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "no letter kept")
+  db.close()
+}
+
+test "a letter wakes none but the agents it is given to" (w : World) {
+  station_sys::set_world(w)
+  let db = da_store()
+  // `c` takes part in the sender's chat and left b's. The station archived it, with a letter in its own chat 3 that waits.
+  lb_join(db, "c", 2L, "ws1", None)
+  let _ = da_ok(leave_chat_at(db, "c", base_codec::json_obj([("to", base_codec::json_str("CHAT/2"))]), 20L), "c leaves b's chat")
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(3,'chat','CHAT','3',1,'c');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'c','ember',1),(3,'c','ember',1);",
+    ).is_ok(),
+    "the chats of c",
+  )
+  lb_archived(db, 3L, "c", station_store::AUTO)
+  let rows : Array[base_codec::Json] = []
+  debug_assert(letter_here(db, "a", "b", "the second letter", 200L, base_codec::json_null(), on_rows=soe_sink(rows)).is_ok(), "sent to b")
+  debug_assert(lb_put_away(db, "c") == (true, true) && lb_given(db) == "b: the second letter", "given to b alone: " + lb_given(db))
+  debug_assert(!cct_seen(rows).contains("\"key\":\"c\"") && !cct_seen(rows).contains("\"type\":\"thread\""), "no list told of c: " + cct_seen(rows))
+  db.close()
+}
+
+// Session `key` of workspace `ws` takes part in thread `thread`, archived by `by`.
+fn lb_join(db : sql_db::Db, key : String, thread : Int64, ws : String, by : Option[String]) -> Unit {
+  let k = base_codec::json_str(key)
+  let _ = da_ok(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w/'||?1,?1,1,1,?2)",[k,base_codec::json_str(ws)]), "session " + key)
+  let _ = da_ok(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",[sql_db::int64_to_json(thread),k]), key + " takes part")
+  match by { Some(who) => { let _ = da_ok(station_store::archive_session(db, key, 50L, by=who), key + " archived") }; None => () }
+}
+
+let LB_WS : String = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+
+// A letter from another station to `chat-target` of the station at `data`: the answer, then what the actor is told.
+// `only`: sent by a share, to the one chat it gives.
+fn lb_from_peer(w : World, data : String, only : Option[Int64]) -> (Result[Unit, String], String) {
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let req = host_mesh::PeerRequest::local(LB_WS, "st-peer", dhi_letter_body(LB_WS, "chat-target", "s-1", "the second letter"), host_mesh::PlaneInbox::new())
+  let answer = match letter_from_peer_local(w, data, LB_WS, req, only_thread=only, box=Some(box)) {
+    Answered(Ok(_)) => Ok(())
+    AnsweredRejected(e) => Err(e)
+    _ => panic("neither taken nor refused")
+  }
+  (answer, match box.try_recv() { Ok(Some(Request::SharesChanged(raw))) => raw; _ => "" })
+}
+
+test "a letter from another station brings back a chat the station archived, not one a person did" (w : World) {
+  station_sys::set_world(w)
+  for only in [("any", None), ("shared", Some(1L))] {
+    for by in [station_store::AUTO, station_store::MANUAL] {
+      let tag = only.0 + "-" + by
+      let data = dhi_dir("back-" + tag)
+      let db = dhi_init_db(data, LB_WS, "chat-target")
+      // Beside it, one that the letter is for too, and two that it is not for: one that a person archived, and one of
+      // another workspace.
+      lb_join(db, "beside", 1L, LB_WS, Some(station_store::AUTO))
+      lb_join(db, "by-hand", 1L, LB_WS, Some(station_store::MANUAL))
+      lb_join(db, "elsewhere", 1L, "01HBBBBBBBBBBBBBBBBBBBBBBB", Some(station_store::AUTO))
+      lb_archived(db, 1L, "chat-target", by)
+      let (answer, told) = lb_from_peer(w, data, only.1)
+      if by == station_store::AUTO {
+        match answer { Ok(_) => (); Err(e) => panic(tag + ": refused: " + e) }
+        debug_assert(lb_put_away(db, "chat-target") == (false, false) && lb_put_away(db, "beside") == (false, false), tag + ": shown again")
+        debug_assert(lb_given(db) == "chat-target: the first letter | chat-target: the second letter | beside: the second letter", tag + ": both given, in order: " + lb_given(db))
+        debug_assert(told.starts_with("[{\"type\":\"thread\",\"id\":1},{\"type\":\"session\",\"key\":\"beside\"},{\"type\":\"session\",\"key\":\"chat-target\"},{\"type\":\"letters\",\"id\":1,"), tag + ": the lists told: " + told)
+      } else {
+        debug_assert(answer == Err(ARCHIVED_BY_HAND_WORDS), tag + ": refused in the words for it")
+        debug_assert(lb_put_away(db, "chat-target") == (true, true) && lb_given(db) == "" && told == "", tag + ": left as it was: " + told)
+        debug_assert(lb_put_away(db, "beside").0 && br_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, tag + ": no letter kept")
+      }
+      debug_assert(lb_put_away(db, "by-hand").0 && lb_put_away(db, "elsewhere").0, tag + ": the two beside it stay away")
+      debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session IN ('by-hand','elsewhere')") == 0, tag + ": and are given nothing")
+      db.close()
+    }
+  }
+}
+
+test "a shared chat that its agents left takes no letter, and one of them left there takes it alone" (w : World) {
+  station_sys::set_world(w)
+  for how in [("live", false, false), ("archived", true, false), ("another-there", true, true)] {
+    let (tag, archived, another) = how
+    let data = dhi_dir("left-" + tag)
+    let db = dhi_init_db(data, LB_WS, "chat-target")
+    if another { lb_join(db, "there", 1L, LB_WS, None) }
+    let _ = da_ok(leave_chat_at(db, "chat-target", base_codec::json_obj([("to", base_codec::json_str("CHAT/ts-1"))]), 20L), "the shared agent leaves")
+    if archived { let _ = da_ok(station_store::archive_session(db, "chat-target", 100L, by=station_store::AUTO), "archived") }
+    let (answer, told) = lb_from_peer(w, data, Some(1L))
+    if another {
+      debug_assert(answer == Ok(()) && lb_given(db) == "there: the second letter", tag + ": given to the one there: " + lb_given(db))
+    } else {
+      debug_assert(answer == Err("no agent takes part in that chat"), tag + ": refused")
+      debug_assert(told == "" && br_count(db, "SELECT COUNT(*) AS n FROM letters") == 0, tag + ": nothing kept or told: " + told)
+    }
+    debug_assert(lb_put_away(db, "chat-target").0 == archived, tag + ": the one that left stays as it was")
+    db.close()
+  }
+}

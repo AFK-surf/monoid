@@ -1,6 +1,8 @@
 import "codec"
 import "collections"
+import "core"
 import "settings"
+import "sf"
 import "sfapp"
 import "sfbase"
 import "sfdesk"
@@ -36,7 +38,7 @@ fn pvw_tester(mode : String, w : Double, asked : Array[String], calls : Array[St
   }
   sfapp::new_run()
   sfbase::plugin_views_clear()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:31@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:31@stillfail")
   t.draw()
   sfapp::open_fixture_over(mode, src)
   t.draw()
@@ -775,4 +777,1019 @@ test "plugin views: on a wide frame the second page takes the list's place, a ro
   t.run_for(ui::move_most_ms)
   t.back()
   pvw_on_list(t, "the system's back")
+}
+
+let pvw_chat_list_plugin : String = "monoid.example.view-chat-list"
+
+fn pvw_chat_list() -> sfbase::PluginView {
+  sfbase::plugin_view_of("ws1", "st1", pvw_chat_list_plugin, "status_board")
+}
+
+/// On desktop (keyboard + mouse) an unfocused composer shows "按空格输入" when `composer.focus` (Space) is reachable,
+/// or "发消息" otherwise; either confirms the split pane composer is rendered.
+fn pvw_split_composer_shown(t : ui::Tester) -> Bool {
+  t.find("发消息") is Some(_) || t.find("按空格输入") is Some(_)
+}
+
+///|
+test "plugin views: chat_list renders full-width board, switches calendar/gantt, opens split chat, and audits clean" {
+  let asked : Array[String] = []
+  let calls : Array[String] = []
+  let (t, src) = pvw_tester("plugin-view-chat-list", 1280.0, asked, calls)
+  let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
+  if !sfdesk::rail_items(src, "ws1").contains(place) { panic("chat_list in rail: " + sfdesk::rail_items(src, "ws1").join(",")) }
+  if !sfdesk::place_bare(place) { panic("chat_list must be place_bare (full-width)") }
+  if !calls.contains("plugin.module") || !asked.contains("chatListPluginData") {
+    panic("asked/calls: " + asked.join(",") + " / " + calls.join(","))
+  }
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("chat_list not live: " + pvw_said(t))
+  }
+  for w in ["状态分栏", pvw_chat_list_plugin, "切回原生列表", "看板", "日历", "甘特", "进行中", "待处理"] {
+    if t.find(w) is Option::None { panic("board missing " + w + ": " + pvw_said(t)) }
+  }
+  if !(pvw_audit(t) == []) { panic("board audit: " + pvw_audit(t).join(" ; ")) }
+  // Switch grouping to station (verifies ui_patch triggers OP_UI_DATA re-render)
+  pvw_tap(t, "按机器")
+  t.run_for(ui::move_most_ms)
+  if sfbase::plugin_view_value(pvw_chat_list(), "groupBy") != codec::Json::String("station") {
+    panic("groupBy station: " + pvw_said(t))
+  }
+  if t.find("Willow") is Option::None || t.find("Maple") is Option::None {
+    panic("station columns missing: " + pvw_said(t))
+  }
+  pvw_tap(t, "按状态")
+  t.run_for(ui::move_most_ms)
+  // Click a card to open the right split chat pane (board_beside) on 1280px
+  pvw_tap(t, "首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages()[0] != sfbase::Page::Home {
+    panic("wide card click should open split pane, not navigate away")
+  }
+  if !pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Option::None {
+    panic("split chat content missing: " + pvw_said(t))
+  }
+  if !(pvw_audit(t) == []) { panic("split chat audit: " + pvw_audit(t).join(" ; ")) }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Some(_) {
+    panic("split chat did not close on Escape: " + pvw_said(t))
+  }
+  // Unauthorized chat.open via UiAction must be refused
+  let unauth_ev = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("open_chat")),
+    ("key", codec::Json::String("ws9/other/s-denied")),
+  ]))
+  sfbase::plugin_view_event(pvw_chat_list(), unauth_ev, 0)
+  t.run_for(ui::move_most_ms)
+  if !pvw_chat_list().refused.contains("chat.open: unauthorized") {
+    panic("expected unauthorized chat.open refusal: " + pvw_chat_list().refused.join(","))
+  }
+  // Switch to Calendar (7-column grid + chips)
+  pvw_tap(t, "日历")
+  t.run_for(ui::move_most_ms)
+  if sfbase::plugin_view_value(pvw_chat_list(), "mode") != codec::Json::String("calendar") {
+    panic("mode calendar: " + pvw_said(t))
+  }
+  if t.find("上一周") is Option::None || t.find("下一周") is Option::None {
+    panic("calendar controls missing: " + pvw_said(t))
+  }
+  if !(pvw_audit(t) == []) { panic("calendar audit: " + pvw_audit(t).join(" ; ")) }
+  // Switch to Gantt (scroll + range_bar + now line)
+  pvw_tap(t, "甘特")
+  t.run_for(ui::move_most_ms)
+  if sfbase::plugin_view_value(pvw_chat_list(), "mode") != codec::Json::String("gantt") {
+    panic("mode gantt: " + pvw_said(t))
+  }
+  if t.find("成员时间轴") is Option::None {
+    panic("gantt title missing: " + pvw_said(t))
+  }
+  if !(pvw_audit(t) == []) { panic("gantt audit: " + pvw_audit(t).join(" ; ")) }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list narrow 390 uses capsule tabs and mines-only hides others" {
+  let (t, _) = pvw_tester("plugin-view-chat-list-mine", 390.0, [], [])
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("narrow chat_list live: " + pvw_said(t))
+  }
+  if t.find("待处理") is Option::None || t.find("进行中") is Option::None {
+    panic("narrow capsule tabs missing: " + pvw_said(t))
+  }
+  // Mine-only fixture drops s-c3 (need_human, m:false) so unauthorized chat must never leak
+  if t.find("夜里的构建又失败了") is Some(_) {
+    panic("mine_only leaked another member's chat: " + pvw_said(t))
+  }
+  if !(pvw_audit(t) == []) { panic("narrow audit: " + pvw_audit(t).join(" ; ")) }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list fail-open recovery button returns to native chat list" {
+  let (t, src) = pvw_tester("plugin-view-chat-list", 1280.0, [], [])
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("chat_list live: " + pvw_said(t))
+  }
+  sfbase::plugin_view_stop(pvw_chat_list(), "away")
+  t.run_for(ui::move_most_ms)
+  if t.find("切回原生列表") is Option::None {
+    panic("fallback button missing: " + pvw_said(t))
+  }
+  pvw_tap(t, "切回原生列表")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages()[0] != sfbase::Page::Home {
+    panic("did not return to native chats: " + pvw_said(t))
+  }
+  ignore(src)
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list late async plugin.module subscribes and clears selection on Esc/stop" {
+  let asked : Array[String] = []
+  let pending : Array[() -> Unit] = []
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      asked.push(name)
+      (base.topic_read)(name, params)
+    },
+    read_bytes: fn(name, params, done) {
+      if name == "plugin.module" {
+        pending.push(fn() { (base.read_bytes)(name, params, done) })
+      } else {
+        (base.read_bytes)(name, params, done)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Deliver plugin.module AFTER initial frame rendered
+  if pending.length() == 0 {
+    panic("expected deferred plugin.module request")
+  }
+  (pending[0])()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !asked.contains("chatListPluginData") {
+    panic("late async module did not subscribe to chatListPluginData: " + asked.join(","))
+  }
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("late async chat_list not live: " + pvw_said(t))
+  }
+  // Open card in "进行中" -> split narrows left pane -> selected column preserved; Esc clears selected_chat
+  pvw_tap(t, "首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().selected_chat.untracked() == "" {
+    panic("selected_chat must be set when split opens")
+  }
+  if !pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Option::None {
+    panic("split pane missing: " + pvw_said(t))
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().selected_chat.untracked() != "" {
+    panic("Escape must clear selected_chat, got " + pvw_chat_list().selected_chat.untracked())
+  }
+  // Stopping plugin clears authorized_chats and callbacks
+  sfbase::plugin_view_stop(pvw_chat_list(), "disabled")
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().authorized_chats.length() != 0 {
+    panic("stop must clear authorized_chats")
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list hot-updates card titles when chats arrives late without re-calling Wasm" {
+  let chats_sig = signals::signal(Option::None)
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        sfbase::Topic::{ value: chats_sig.get(), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("首页的列表改成按天分组") is Some(_) {
+    panic("expected no card before chats arrives")
+  }
+  // Now deliver chats AFTER chatListPluginData
+  let seen_cp : Array[collections::OrderedMap[String, codec::Json]] = []
+  let cp_src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" && seen_cp.length() == 0 {
+        seen_cp.push(params)
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let initial_chats = (cp_src.topic_read)("chats", collections::ordered_map_from_array([
+    ("scope", codec::Json::String("ws1")),
+    ("mine", codec::Json::False),
+  ])).value
+  chats_sig.set(initial_chats)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("首页的列表改成按天分组") is Option::None {
+    panic("cards did not appear after late chats arrival: " + pvw_said(t))
+  }
+  // Rename row title inside chats and confirm card updates reactively
+  match initial_chats {
+    Some(j) => {
+      let renamed = j.stringify().replace("首页的列表改成按天分组", "The title was updated")
+      match codec::parse_json(renamed) {
+        Ok(rj) => {
+          chats_sig.set(Some(rj))
+          t.draw()
+          t.run_for(ui::move_most_ms)
+          if t.find("The title was updated") is Option::None {
+            panic("card title did not hot-update: " + pvw_said(t))
+          }
+        }
+        Err(_) => panic("failed to parse renamed chats")
+      }
+    }
+    Option::None => panic("missing fixture chats")
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list surfaces malformed data error instead of ignoring it" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chatListPluginData" {
+        sfbase::Topic::{ value: Some(codec::Json::String("view 999999")), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  match pvw_chat_list().state.untracked() {
+    sfbase::PluginViewState::Failed(_) => ()
+    _ => panic("expected Failed state on unresolved typed marker, got " + pvw_said(t))
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list renders cards from hostRows even when chats(all) misses them" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let raw_data = match codec::parse_json("{\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\"}],\"people\":[{\"id\":\"u1\",\"name\":\"Lin\"}],\"tags\":[\"rel\"],\"folders\":[],\"chats\":[{\"k\":\"ws1/st1/s-arc\",\"s\":0,\"st\":\"done\",\"p\":[0],\"t\":[0],\"ca\":1000,\"at\":5000,\"u\":false,\"m\":true,\"pin\":false}],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"snapVer\":3,\"startOffset\":0,\"hostRows\":[{\"key\":\"ws1/st1/s-arc\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"id\":\"arc\",\"session\":\"s-arc\",\"title\":\"Archived Beyond Window\",\"state\":\"done\",\"stateLead\":\"\",\"tone\":\"\",\"unread\":false,\"pinned\":false,\"archived\":true,\"tags\":[\"rel\"],\"peopleText\":\"Lin\",\"ago\":\"2h\",\"lastActiveAt\":5000,\"lastSeq\":5}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse hostRows fixture")
+  }
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
+      } else if name == "chatListPluginData" {
+        sfbase::Topic::{ value: Some(raw_data), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("Archived Beyond Window") is Option::None {
+    panic("hostRows card missing when chats(all) is empty: " + pvw_said(t))
+  }
+  if pvw_chat_list().authorized_chats.length() != 1 {
+    panic("authorized_chats should hold hostRows entry")
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list topic error clears stale cards and recovers cleanly" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let ok_data = (base.topic_read)("chatListPluginData", collections::ordered_map_from_array([
+    ("scope", codec::Json::String("ws1")),
+  ])).value
+  let data_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
+    value: Option::None,
+    error: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String("payload_too_large")),
+      ("message", codec::Json::String("payload_too_large")),
+    ]))),
+    version: 1,
+  })
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chatListPluginData" { data_sig.get() } else { (base.topic_read)(name, params) }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // 1. Initial frame error must be Failed with NO empty board columns
+  if !(pvw_chat_list().state.untracked() is sfbase::PluginViewState::Failed(_)) {
+    panic("expected Failed on initial topic error: " + pvw_said(t))
+  }
+  if t.find("进行中") is Some(_) {
+    panic("empty board must be hidden on topic error: " + pvw_said(t))
+  }
+  // 2. Recover to ok_data -> Live with cards
+  data_sig.set(sfbase::Topic::{ value: ok_data, error: Option::None, version: 2 })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("expected Live after topic recovery: " + pvw_said(t))
+  }
+  if t.find("首页的列表改成按天分组") is Option::None {
+    panic("cards missing after topic recovery: " + pvw_said(t))
+  }
+  pvw_tap(t, "首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().selected_chat.untracked() == "" {
+    panic("expected selected_chat set before error")
+  }
+  // 3. Error again -> clears old cards, selected_chat, and split pane
+  data_sig.set(sfbase::Topic::{
+    value: Option::None,
+    error: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String("payload_too_large")),
+      ("message", codec::Json::String("payload_too_large")),
+    ]))),
+    version: 3,
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(pvw_chat_list().state.untracked() is sfbase::PluginViewState::Failed(_)) {
+    panic("expected Failed after Live->Error")
+  }
+  if pvw_chat_list().authorized_chats.length() != 0 || pvw_chat_list().selected_chat.untracked() != "" {
+    panic("Live->Error must clear authorized_chats and selected_chat")
+  }
+  if t.find("首页的列表改成按天分组") is Some(_) {
+    panic("stale cards remained after Live->Error: " + pvw_said(t))
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list same-page installedEpoch reload preserves callbacks and re-pushes data" {
+  let run_case = fn(defer_mod : Bool) {
+    let base = sffixture::fixture("plugin-view-chat-list")
+    let plugin_json_base = (base.topic_read)("plugin", collections::ordered_map_from_array([
+      ("workspace", codec::Json::String("ws1")),
+      ("station", codec::Json::String("st1")),
+      ("id", codec::Json::String(pvw_chat_list_plugin)),
+    ])).value
+    let epoch_sig = signals::signal(9)
+    let pending : Array[() -> Unit] = []
+    let src : sfbase::Source = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "plugin" {
+          let ep = epoch_sig.get()
+          let v = match plugin_json_base {
+            Some(j) =>
+            match codec::parse_json(j.stringify().replace("\"installedEpoch\":1", "\"installedEpoch\":" + ep.to_string()).replace("\"installedEpoch\":9", "\"installedEpoch\":" + ep.to_string())) {
+              Ok(nj) => Some(nj)
+              Err(_) => Some(j)
+            }
+            Option::None => Option::None
+          }
+          sfbase::Topic::{ value: v, error: Option::None, version: ep }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      read_bytes: fn(name, params, done) {
+        if defer_mod && name == "plugin.module" && epoch_sig.untracked() == 10 {
+          pending.push(fn() { (base.read_bytes)(name, params, done) })
+        } else {
+          (base.read_bytes)(name, params, done)
+        }
+      },
+    }
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("plugin-view-chat-list", src)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("首页的列表改成按天分组") is Option::None {
+      panic("initial card missing before reload")
+    }
+    // Trigger same-page installedEpoch 9 -> 10 reload
+    epoch_sig.set(10)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if defer_mod {
+      if pending.length() == 0 {
+        panic("expected deferred reload module fetch")
+      }
+      (pending[0])()
+      t.draw()
+      t.run_for(ui::move_most_ms)
+    }
+    if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+      panic("reload not live (defer=" + defer_mod.to_string() + "): " + pvw_said(t))
+    }
+    if t.find("首页的列表改成按天分组") is Option::None {
+      panic("cards missing after epoch reload (defer=" + defer_mod.to_string() + "): " + pvw_said(t))
+    }
+    // Clicking card must stay in board and open right split pane (callbacks preserved!)
+    pvw_tap(t, "首页的列表改成按天分组")
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages()[0] != sfbase::Page::Home {
+      panic("reload click navigated away from board (defer=" + defer_mod.to_string() + ")")
+    }
+    if pvw_chat_list().selected_chat.untracked() == "" || !pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Option::None {
+      panic("reload click did not open split pane (defer=" + defer_mod.to_string() + "): " + pvw_said(t))
+    }
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if pvw_chat_list().selected_chat.untracked() != "" {
+      panic("Escape after reload did not clear selected_chat (defer=" + defer_mod.to_string() + ")")
+    }
+    sfbase::plugin_views_clear()
+  }
+  run_case(false)
+  run_case(true)
+}
+
+///|
+test "plugin views: chat_list recovery after plugin error/disable re-binds page callbacks (stillfail & comma, sync & async)" {
+  let run_case = fn(scenario : String, look : String, defer_mod : Bool) {
+    let base = sffixture::fixture("plugin-view-chat-list")
+    let plugin_ok = (base.topic_read)("plugin", collections::ordered_map_from_array([
+      ("workspace", codec::Json::String("ws1")),
+      ("station", codec::Json::String("st1")),
+      ("id", codec::Json::String(pvw_chat_list_plugin)),
+    ]))
+    let err_topic = sfbase::Topic::{
+      value: Option::None,
+      error: Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("code", codec::Json::String("away")),
+        ("message", codec::Json::String("plugin topic unavailable")),
+      ]))),
+      version: 2,
+    }
+    let disabled_topic = match plugin_ok.value {
+      Some(j) =>
+      match codec::parse_json(j.stringify().replace("\"enabled\":true", "\"enabled\":false")) {
+        Ok(dj) => sfbase::Topic::{ value: Some(dj), error: Option::None, version: 2 }
+        Err(_) => panic("failed to build disabled plugin topic")
+      }
+      Option::None => panic("missing plugin_ok value")
+    }
+    let plugin_sig : signals::Signal[sfbase::Topic] = signals::signal(if scenario == "initial_error" { err_topic } else { plugin_ok })
+    let pending : Array[() -> Unit] = []
+    let defer_now = signals::ref_new(scenario == "initial_error" && defer_mod)
+    let src : sfbase::Source = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "plugin" { plugin_sig.get() } else { (base.topic_read)(name, params) }
+      },
+      read_bytes: fn(name, params, done) {
+        if name == "plugin.module" && defer_now.v {
+          pending.push(fn() { (base.read_bytes)(name, params, done) })
+        } else {
+          (base.read_bytes)(name, params, done)
+        }
+      },
+    }
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", look), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("plugin-view-chat-list", src)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let tag = scenario + "/" + look + "/defer=" + defer_mod.to_string()
+    if scenario == "initial_error" {
+      let v = pvw_chat_list()
+      if v.on_chat_open is Some(_) || v.on_new_chat is Some(_) || v.on_split_clear is Some(_) {
+        panic("callbacks must be cleared while stopped on initial error (" + tag + ")")
+      }
+      if !(v.state.untracked() is sfbase::PluginViewState::Stopped(_)) {
+        panic("expected Stopped on initial error (" + tag + ")")
+      }
+      plugin_sig.set(sfbase::Topic::{ ..plugin_ok, version: 3 })
+    } else {
+      if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+        panic("expected initial Live (" + tag + "): " + pvw_said(t))
+      }
+      // Transition to error or disabled on the still-mounted page
+      plugin_sig.set(if scenario == "transient_error" { err_topic } else { disabled_topic })
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      let v = pvw_chat_list()
+      if !(v.state.untracked() is sfbase::PluginViewState::Stopped(_)) {
+        panic("expected Stopped during " + scenario + " (" + tag + ")")
+      }
+      if v.on_chat_open is Some(_) || v.on_new_chat is Some(_) || v.on_split_clear is Some(_) {
+        panic("callbacks must be cleared while stopped (" + tag + ")")
+      }
+      defer_now.v = defer_mod
+      plugin_sig.set(sfbase::Topic::{ ..plugin_ok, version: 3 })
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if defer_mod {
+      if pending.length() == 0 {
+        panic("expected deferred plugin.module fetch after recovery (" + tag + ")")
+      }
+      (pending[0])()
+      t.draw()
+      t.run_for(ui::move_most_ms)
+    }
+    if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+      panic("not Live after recovery (" + tag + "): " + pvw_said(t))
+    }
+    if t.find("首页的列表改成按天分组") is Option::None || t.find("整理发布清单") is Option::None {
+      panic("cards missing after recovery (" + tag + "): " + pvw_said(t))
+    }
+    // Verify split pane opens INSIDE the board, narrows the left card area, sets selected_chat, and clears on Esc
+    let before_x = match t.find("首页的列表改成按天分组") {
+      Some(pos) => pos.0
+      Option::None => panic("missing card before tap (" + tag + ")")
+    }
+    pvw_tap(t, "首页的列表改成按天分组")
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages()[0] != sfbase::Page::Home {
+      panic("recovery click navigated away from board (" + tag + ")")
+    }
+    if t.find("整理发布清单") is Option::None {
+      panic("board card disappeared after split opened (" + tag + ")")
+    }
+    let after_x = match t.find("首页的列表改成按天分组") {
+      Some(pos) => pos.0
+      Option::None => panic("selected card missing after split opened (" + tag + ")")
+    }
+    if !(after_x < before_x) {
+      panic("expected left card area narrowed by split pane (" + tag + "): before=" + before_x.to_string() + " after=" + after_x.to_string())
+    }
+    if pvw_chat_list().selected_chat.untracked() == "" {
+      panic("selected_chat empty after recovery click (" + tag + ")")
+    }
+    if !pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Option::None {
+      panic("split chat body missing after recovery click (" + tag + "): " + pvw_said(t))
+    }
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if pvw_chat_list().selected_chat.untracked() != "" {
+      panic("Escape did not clear selected_chat after recovery (" + tag + ")")
+    }
+    if pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Some(_) {
+      panic("Escape did not close split pane after recovery (" + tag + ")")
+    }
+    sfbase::plugin_views_clear()
+    sf::set_comma_look(false)
+  }
+  for scenario in ["initial_error", "transient_error", "disable_reenable"] {
+    for look in ["stillfail", "comma"] {
+      for defer_mod in [false, true] {
+        run_case(scenario, look, defer_mod)
+      }
+    }
+  }
+}
+
+///|
+test "plugin views: chat_list Failed retry button refreshes chatListPluginData and recovers Live" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let ok_data = (base.topic_read)("chatListPluginData", collections::ordered_map_from_array([
+    ("scope", codec::Json::String("ws1")),
+  ])).value
+  let err_topic = sfbase::Topic::{
+    value: Option::None,
+    error: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String("payload_too_large")),
+      ("message", codec::Json::String("payload_too_large")),
+    ]))),
+    version: 1,
+  }
+  let data_sig : signals::Signal[sfbase::Topic] = signals::signal(err_topic)
+  let refreshed : Array[String] = []
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chatListPluginData" { data_sig.get() } else { (base.topic_read)(name, params) }
+    },
+    refresh: fn(name, params) {
+      refreshed.push(name)
+      if name == "chatListPluginData" {
+        data_sig.set(sfbase::Topic::{ value: ok_data, error: Option::None, version: 2 })
+      }
+      (base.refresh)(name, params)
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(pvw_chat_list().state.untracked() is sfbase::PluginViewState::Failed(_)) {
+    panic("expected Failed on data topic error: " + pvw_said(t))
+  }
+  if t.find("重试") is Option::None {
+    panic("expected retry button on Failed state: " + pvw_said(t))
+  }
+  pvw_tap(t, "重试")
+  t.run_for(ui::move_most_ms)
+  if !refreshed.contains("chatListPluginData") {
+    panic("retry button did not refresh chatListPluginData: " + refreshed.join(","))
+  }
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("expected Live after clicking Retry: " + pvw_said(t))
+  }
+  if t.find("首页的列表改成按天分组") is Option::None {
+    panic("original cards missing after clicking Retry: " + pvw_said(t))
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat_list Retry over real core::Client wakes on first new-id response (stillfail & comma)" {
+  let run_case = fn(start_live : Bool, look : String) {
+    let tag = "start_live=" + start_live.to_string() + "/" + look
+    let base = sffixture::fixture("plugin-view-chat-list")
+    let ok_data = (base.topic_read)("chatListPluginData", collections::ordered_map_from_array([
+      ("scope", codec::Json::String("ws1")),
+    ])).value
+    let sent : Array[String] = []
+    let client = core::Client::new(fn(s) { sent.push(s) })
+    let src : sfbase::Source = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "chatListPluginData" {
+          let sub = client.follow_topic(name, params=params)
+          sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      waits: fn(name, params) {
+        if name == "chatListPluginData" { client.follow_topic(name, params=params).waiting } else { (base.waits)(name, params) }
+      },
+      refresh: fn(name, params) {
+        if name == "chatListPluginData" { client.refresh_topic(name, params=params) } else { (base.refresh)(name, params) }
+      },
+      leave: fn(name, params, reason) {
+        if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
+        if name == "chatListPluginData" { client.leave_topic(name, params=params) } else { (base.leave)(name, params, reason) }
+      },
+      release: fn(name, params) {
+        if name == "chatListPluginData" { client.release_topic(name, params=params) } else { (base.release)(name, params) }
+      },
+    }
+    let last_sub_id = fn() -> Int {
+      let mut found = 0
+      for msg in sent {
+        if msg.contains("\"topic\":\"chatListPluginData\"") {
+          match codec::parse_json(msg) {
+            Ok(codec::Json::Object(o)) =>
+            match collections::ordered_map_get_mapkey(o, "id") {
+              Some(codec::Json::Number(n, _)) => {
+                let id = n.to_int()
+                if id > found { found = id }
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      found
+    }
+    let ok_str = match ok_data {
+      Some(j) => j.stringify()
+      Option::None => panic("missing ok_data (" + tag + ")")
+    }
+    sfapp::new_run()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", look), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("plugin-view-chat-list", src)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let id1 = last_sub_id()
+    if id1 <= 0 {
+      panic("expected initial chatListPluginData subscribe (" + tag + "): " + sent.join(" | "))
+    }
+    if start_live {
+      if !client.receive("{\"id\":\{id1},\"value\":" + ok_str + "}") { panic("deliver initial ok (" + tag + ")") }
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+        panic("expected initial Live (" + tag + "): " + pvw_said(t))
+      }
+      if t.find("首页的列表改成按天分组") is Option::None {
+        panic("initial card missing (" + tag + ")")
+      }
+    }
+    // Deliver error on id1 -> enters Failed with Retry button
+    if !client.receive("{\"id\":\{id1},\"error\":{\"code\":\"payload_too_large\",\"message\":\"payload_too_large\"}}") {
+      panic("deliver error on id1 (" + tag + ")")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(pvw_chat_list().state.untracked() is sfbase::PluginViewState::Failed(_)) {
+      panic("expected Failed after error on id1 (" + tag + ")")
+    }
+    if t.find("重试") is Option::None {
+      panic("expected Retry button (" + tag + "): " + pvw_said(t))
+    }
+    pvw_tap(t, "重试")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let id2 = last_sub_id()
+    if !(id2 > id1) {
+      panic("expected new subscribe id after Retry (" + tag + "): id1=" + id1.to_string() + " id2=" + id2.to_string())
+    }
+    // Late delivery on old id1 must be ignored
+    if !client.receive("{\"id\":\{id1},\"value\":" + ok_str + "}") {
+      panic("deliver stale id1 JSON (" + tag + ")")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(pvw_chat_list().state.untracked() is sfbase::PluginViewState::Failed(_)) {
+      panic("stale id1 delivery must leave Failed (" + tag + ")")
+    }
+    // First valid delivery on new id2 must IMMEDIATELY wake and recover Live
+    if !client.receive("{\"id\":\{id2},\"value\":" + ok_str + "}") {
+      panic("deliver ok on id2 (" + tag + ")")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+      panic("first id2 response did not recover Live (" + tag + "): " + pvw_said(t))
+    }
+    if t.find("首页的列表改成按天分组") is Option::None {
+      panic("cards missing after id2 recovery (" + tag + "): " + pvw_said(t))
+    }
+    pvw_tap(t, "首页的列表改成按天分组")
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != sfbase::Page::Place("plugin:" + pvw_chat_list_plugin + "/status_board") {
+      panic("card click after Retry left plugin page (" + tag + ")")
+    }
+    if pvw_chat_list().selected_chat.untracked() == "" || !pvw_split_composer_shown(t) || t.find("好的，我来处理。") is Option::None {
+      panic("split pane missing after Retry card click (" + tag + "): " + pvw_said(t))
+    }
+    sfbase::plugin_views_clear()
+    sf::set_comma_look(false)
+  }
+  for start_live in [false, true] {
+    for look in ["stillfail", "comma"] {
+      run_case(start_live, look)
+    }
+  }
+}
+
+///|
+test "plugin views: re-entering a Stopped chat_list does not pre-bind callbacks until Live" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let plugin_ok = (base.topic_read)("plugin", collections::ordered_map_from_array([
+    ("workspace", codec::Json::String("ws1")),
+    ("station", codec::Json::String("st1")),
+    ("id", codec::Json::String(pvw_chat_list_plugin)),
+  ]))
+  let disabled_topic = match plugin_ok.value {
+    Some(j) =>
+    match codec::parse_json(j.stringify().replace("\"enabled\":true", "\"enabled\":false")) {
+      Ok(dj) => sfbase::Topic::{ value: Some(dj), error: Option::None, version: 2 }
+      Err(_) => panic("failed to parse disabled plugin")
+    }
+    Option::None => panic("missing plugin_ok")
+  }
+  let plugin_sig : signals::Signal[sfbase::Topic] = signals::signal(disabled_topic)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "plugin" { plugin_sig.get() } else { (base.topic_read)(name, params) }
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-chat-list", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
+  let v0 = pvw_chat_list()
+  if !(v0.state.untracked() is sfbase::PluginViewState::Stopped(_)) {
+    panic("expected initially Stopped")
+  }
+  // Leave to native chats and re-enter the same Stopped chat_list page
+  sfbase::go_place("chats") |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place(place) |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v1 = pvw_chat_list()
+  if v1.on_chat_open is Some(_) || v1.on_new_chat is Some(_) || v1.on_split_clear is Some(_) {
+    panic("callbacks must remain None while re-entering a Stopped chat_list")
+  }
+  // Re-enable -> callbacks bind on Live and clicking a card opens split pane in Home
+  plugin_sig.set(sfbase::Topic::{ ..plugin_ok, version: 3 })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if v1.state.untracked() != sfbase::PluginViewState::Live {
+    panic("expected Live after re-enable: " + pvw_said(t))
+  }
+  if v1.on_chat_open is Option::None || v1.on_new_chat is Option::None || v1.on_split_clear is Option::None {
+    panic("callbacks must bind once Live after re-enable")
+  }
+  pvw_tap(t, "首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != sfbase::Page::Place(place) || pvw_chat_list().selected_chat.untracked() == "" || !pvw_split_composer_shown(t) {
+    panic("split pane failed after re-enable: on_place=" + (sfbase::app.nav.top() == sfbase::Page::Place(place)).to_string() + " sel=" + pvw_chat_list().selected_chat.untracked() + " comp=" + pvw_split_composer_shown(t).to_string() + " | " + pvw_said(t))
+  }
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: chat.new prefill syncs IME buffer and applies station, folder, and tags on wide and narrow screens" {
+  for w in [1280.0, 390.0] {
+    let tag = "w=" + w.to_int().to_string()
+    let base = sffixture::fixture("newchat")
+    let sent_calls : Array[(String, String)] = []
+    let row_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let src : sfbase::Source = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "chatRow" {
+          sfbase::Topic::{ value: row_sig.get(), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      call: fn(name, params, reply) {
+        sent_calls.push((name, params.stringify()))
+        if name == "chat.classify" {
+          reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+          return
+        }
+        (base.call)(name, params, fn(res) {
+          reply(res)
+          if name == "newChat.create" {
+            let st = settings::text(Some(params), "station")
+            row_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([
+              ("station", codec::Json::String(st)),
+              ("thread", codec::Json::Number(42.0, Option::None)),
+            ]))))
+          }
+        })
+      },
+    }
+    sfapp::new_run()
+    sfbase::folders_reset()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("newchat", src)
+    t.draw()
+    sfbase::set_new_chat_prefill(sfbase::PluginNewChatPrefill::{
+      station: "ws1/st2",
+      title: "",
+      prompt: "Review sample",
+      folder: "pf-release",
+      tags: ["release-acceptance"],
+    })
+    sfbase::open_page(sfbase::Page::NewChat)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("#release-acceptance") is Option::None {
+      panic("prefill tag capsule missing (" + tag + "): " + pvw_said(t))
+    }
+    if !collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.pick" && c.1.contains("\"station\":\"ws1/st2\"") }) {
+      panic("prefill station pick missing (" + tag + ")")
+    }
+    if collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.create" || c.0 == "chat.send" }) {
+      panic("prefill must not auto-send (" + tag + ")")
+    }
+    // Verify both w.text and w.field (IME buffer) already hold the prefilled prompt
+    let dw = sfbase::writing(src, "new:ws1")
+    if dw.text.untracked() != "Review sample" || dw.field.text() != "Review sample" {
+      panic("prefill prompt not synced to draft/IME (" + tag + "): w.text=[" + dw.text.untracked() + "] w.field=[" + dw.field.text() + "]")
+    }
+    // Click visible composer field, type more text, and verify IME preserves the prefilled prompt
+    let composer_hit = match t.find("按空格输入") {
+      Some(p) => Some(p)
+      Option::None =>
+      match t.find("发消息") {
+        Some(p) => Some(p)
+        Option::None => t.find("做任何事")
+      }
+    }
+    match composer_hit {
+      Some((x, y)) => t.tap(x, y)
+      Option::None => panic("composer field not found (" + tag + "): " + pvw_said(t))
+    }
+    t.draw()
+    t.type_text(" test note")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.create" || c.0 == "chat.send" }) {
+      panic("typing must not auto-send (" + tag + ")")
+    }
+    if !(pvw_audit(t) == []) {
+      panic("prefill layout audit (" + tag + "): " + pvw_audit(t).join(" ; "))
+    }
+    // Send (Enter on desktop, Send button on mobile)
+    if w > 1000.0 {
+      t.key(ui::key_enter)
+    } else {
+      t.click(.Button, label=sf::t("web-main.composer.send"))
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let mut create_body = ""
+    let mut send_body = ""
+    let mut classify_body = ""
+    for c in sent_calls {
+      if c.0 == "newChat.create" { create_body = c.1 }
+      if c.0 == "chat.send" { send_body = c.1 }
+      if c.0 == "chat.classify" { classify_body = c.1 }
+    }
+    if create_body == "" || !create_body.contains("\"folder\":\"pf-release\"") || !create_body.contains("\"tags\":[\"release-acceptance\"]") {
+      panic("newChat.create missing folder/tags (" + tag + "): " + create_body)
+    }
+    if send_body == "" || !send_body.contains("Review sample test note") {
+      panic("chat.send lost prefill prompt (" + tag + "): send=" + send_body + " field=[" + dw.field.text() + "] text=[" + dw.text.untracked() + "]")
+    }
+    if classify_body == "" || !classify_body.contains("\"release-acceptance\"") || !classify_body.contains("\"thread\":42") {
+      panic("chat.classify did not apply tags (" + tag + "): " + classify_body)
+    }
+    sfbase::folders_reset()
+    sfbase::plugin_views_clear()
+  }
+  // Tags-only prefill (no folder) on already-mounted wide NewChat shows reactively and removes on tap
+  let base = sffixture::fixture("newchat")
+  sfapp::new_run()
+  sfbase::folders_reset()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("newchat", base)
+  t.draw()
+  sfbase::set_new_chat_prefill(sfbase::PluginNewChatPrefill::{
+    station: "",
+    title: "",
+    prompt: "",
+    folder: "",
+    tags: ["only-tag"],
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("#only-tag") is Option::None {
+    panic("tags-only prefill capsule did not appear reactively: " + pvw_said(t))
+  }
+  pvw_tap(t, "#only-tag")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("#only-tag") is Some(_) || sfbase::new_chat_tags("ws1").length() != 0 {
+    panic("clicking #only-tag capsule did not remove tag reactively: " + pvw_said(t))
+  }
+  sfbase::folders_reset()
+  sfbase::plugin_views_clear()
 }

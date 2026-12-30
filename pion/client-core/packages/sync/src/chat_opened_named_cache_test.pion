@@ -608,7 +608,7 @@ test "T4: archive_page_put on station A preserves station B opened_meta, opened_
   let (k0, c0) = onc_check(s, db, all, core.opened_meta, "t4 warm")
   onc_must(k0 == 0 && c0 == 0, "t4 warm 0 SQL")
   // Warm job_chats_memo and queue a real opened_pack pending entry for ws/b.
-  let _ = core.job_chats_memo.guard_.settle(db)
+  core.job_chats_memo.sync(db)
   let items_b : Array[base_codec::Json] = []
   for i in 0..<32 {
     items_b.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("sb-" + i.to_string()))]))
@@ -665,11 +665,11 @@ test "T5: fail-closed matrix on external SQL, flush rollback, non-contiguous com
   onc_flush(db, p)
   // 3) Non-contiguous committed_opened -> returns (-1, -1, []) so cache_advance fails closed.
   let r1 = RowTold::{
-    opened: Some(OpenedWrites::{ before: 10L, statements: 1, rows: [], kept_id: false, kept_sess: None }),
+    opened: Some(OpenedWrites::{ before: 10L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true }),
     id: "sub-0", before: None, after: None, counts: None,
   }
   let r2 = RowTold::{
-    opened: Some(OpenedWrites::{ before: 12L, statements: 1, rows: [], kept_id: false, kept_sess: None }),
+    opened: Some(OpenedWrites::{ before: 12L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true }),
     id: "sub-1", before: None, after: None, counts: None,
   }
   let (nb, na, nr) = committed_opened([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
@@ -805,12 +805,12 @@ test "opened named log keeps the new owner when the previous owner writes or dro
   for drop in [false, true] {
     let a = store::ChatNamed::{ id: "a", marked: false, json: None, title: Some("old"), thread: None, archived: false, mine: false, creator: None }
     let b = store::ChatNamed::{ ..a, id: "b", title: Some("new") }
-    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)], kept_id: true, kept_sess: Some("k") })
-    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)], kept_id: false, kept_sess: Some("k") })
+    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)], kept_id: true, kept_sess: Some("k"), db: None, pre: None, valid: true })
+    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)], kept_id: false, kept_sess: Some("k"), db: None, pre: None, valid: true })
     if drop {
       log.note_drop("a", None, None)
     } else {
-      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [], kept_id: false, kept_sess: None })
+      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [], kept_id: false, kept_sess: None, db: None, pre: None, valid: true })
     }
     let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
     onc_must(kept.length() == 1 && kept[0].0 == "k" && kept[0].1.id == "b" && kept[0].1.title == Some("new"), "lost replacement")

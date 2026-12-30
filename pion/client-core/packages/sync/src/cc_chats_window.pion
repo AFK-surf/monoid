@@ -114,16 +114,13 @@ fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
 }
 
 fn cw_true(t : protocol::Topic, k : String) -> Bool {
-  match t.param(k) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  t.param_bool(k).unwrap_or(false)
 }
 
 fn cw_str_or_null(t : protocol::Topic, k : String) -> base_codec::Json {
-  match t.param(k) {
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    _ => base_codec::json_null()
+  match t.param_str(k) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
   }
 }
 
@@ -142,10 +139,7 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     base_codec::json_bool(cw_true(list, "unclassified")),
     cw_str_or_null(list, "tag"),
     base_codec::json_str(
-      match list.param("groupBy") {
-        Some(base_codec::Json::Str("arc")) => "arc"
-        _ => "time"
-      },
+      if list.param_str("groupBy") == Some("arc") { "arc" } else { "time" },
     ),
   ]))
 }
@@ -215,10 +209,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   }
   self.chats_windows.scopes.set(
     key,
-    match list.param("scope") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    },
+    list.param_str("scope").unwrap_or(""),
   )
   // A first subscription reads the stored size. A queued refresh would read the same page again.
   if !self.chats_window_held(key) {
@@ -283,7 +274,7 @@ fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_
   // (only a list shown or already kept: a read nothing holds keeps no window, and one never told never pins the untold)
   let kept = self.chats_windows.rows.contains(key) || self.chats_windows.bases.contains(key)
   if !kept && !for_sub && !self.chats_window_held(key) { return }
-  self.chats_windows.scopes.set(key, match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => ws_scope })
+  self.chats_windows.scopes.set(key, topic.param_str("scope").unwrap_or(ws_scope))
   // (a make that read nothing, a kept answer, says no rows: what was made before stands)
   if pg.first_made > 0 { self.chats_windows.made.set(key, pg.first_made) }
   // (every group collapsed at or since the window was told: opening one again after collapsing it adds nothing more)
@@ -424,25 +415,53 @@ pub fn ClientCore::take_grouped_chats_except(
   Some(grouped_lists(remaining))
 }
 
+/// The workspaces whose collapsed groups `fs` says are non-null, in first-key order (`collapsed_moved` against non-`Obj`).
+fn collapsed_moved_one(fs : Array[(String, base_codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for f in fs {
+    let (ws, v) = f
+    if seen.contains(ws) { continue }
+    seen.set(ws, true)
+    if !base_codec::json_eq(v, base_codec::Json::Null) { out.push(ws) }
+  }
+  out
+}
+
 /// The workspaces whose collapsed groups `after` says otherwise than `before` (`groupCollapsed` of two prefs).
 fn collapsed_moved(before : base_codec::Json, after : base_codec::Json) -> Array[String] {
   let a = base_codec::json_get(before, "groupCollapsed").unwrap_or(base_codec::Json::Null)
   let b = base_codec::json_get(after, "groupCollapsed").unwrap_or(base_codec::Json::Null)
-  let out : Array[String] = []
-  for m in [a, b] {
-    match m {
-      base_codec::Json::Obj(fs) => {
-        for f in fs {
-          let (ws, _) = f
-          if !out.contains(ws) && !base_codec::json_eq(base_codec::json_get(a, ws).unwrap_or(base_codec::Json::Null), base_codec::json_get(b, ws).unwrap_or(base_codec::Json::Null)) {
-            out.push(ws)
-          }
-        }
+  match (a, b) {
+    (base_codec::Json::Obj(afs), base_codec::Json::Obj(bfs)) => {
+      if afs.length() == 0 { return collapsed_moved_one(bfs) }
+      if bfs.length() == 0 { return collapsed_moved_one(afs) }
+      let out : Array[String] = []
+      let b_map : Map[String, base_codec::Json] = Map::new()
+      for f in bfs {
+        let (ws, v) = f
+        if !b_map.contains(ws) { b_map.set(ws, v) }
       }
-      _ => ()
+      let seen : Map[String, Bool] = Map::new()
+      for f in afs {
+        let (ws, va) = f
+        if seen.contains(ws) { continue }
+        seen.set(ws, true)
+        let vb = b_map.get(ws).unwrap_or(base_codec::Json::Null)
+        if !base_codec::json_eq(va, vb) { out.push(ws) }
+      }
+      for f in bfs {
+        let (ws, vb) = f
+        if seen.contains(ws) { continue }
+        seen.set(ws, true)
+        if !base_codec::json_eq(base_codec::Json::Null, vb) { out.push(ws) }
+      }
+      out
     }
+    (base_codec::Json::Obj(fs), _) => collapsed_moved_one(fs)
+    (_, base_codec::Json::Obj(fs)) => collapsed_moved_one(fs)
+    _ => []
   }
-  out
 }
 
 let INBOX_STATE_PREF : String = "inboxState"

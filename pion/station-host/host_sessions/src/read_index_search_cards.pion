@@ -55,7 +55,6 @@ fn ReadIndexBuilder::enqueue_search_indexes(
   sidecar_pending~ : Bool = false,
   jobs_sidecar_pending~ : Bool = false,
   history_sidecar_pending~ : Bool = false,
-  history_prefilter_pending~ : Bool = false,
 ) -> Unit {
   let keys : Array[String] = []
   if scope_pending { keys.push(KEY_SEARCH_SCOPE) }
@@ -63,7 +62,6 @@ fn ReadIndexBuilder::enqueue_search_indexes(
   if sidecar_pending { keys.push(KEY_SEARCH_SIDECAR) }
   if jobs_sidecar_pending { keys.push(KEY_JOBS_SEARCH_SIDECAR) }
   if history_sidecar_pending { keys.push(KEY_HISTORY_SIDECAR) }
-  if history_prefilter_pending { keys.push(KEY_HISTORY_PREFILTER) }
   if keys.length() > 0 {
     self.enqueue_keys(keys)
   }
@@ -83,8 +81,8 @@ fn register_search_index_enqueuer_for(builder : ReadIndexBuilder) -> Unit {
 fn ReadIndexBuilder::take_search_asks(self : ReadIndexBuilder) -> Unit {
   while true {
     match self.search_asks.try_recv() {
-      Ok(Some((scope_pending, list_pending, sidecar_pending, jobs_sidecar_pending, history_sidecar_pending, history_prefilter_pending))) => {
-        self.enqueue_search_indexes(scope_pending, list_pending, sidecar_pending~, jobs_sidecar_pending~, history_sidecar_pending~, history_prefilter_pending~)
+      Ok(Some((scope_pending, list_pending, sidecar_pending, jobs_sidecar_pending, history_sidecar_pending))) => {
+        self.enqueue_search_indexes(scope_pending, list_pending, sidecar_pending~, jobs_sidecar_pending~, history_sidecar_pending~)
       }
       _ => break
     }

@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "station_common"
 
 /// The names each object's SFB1 frames are bound to (cloud-archive.ts `#ctx`): a transcript piece, a sent file, the
@@ -208,7 +209,7 @@ pub fn cloud_target_scope(t : NormalizedS3Target) -> String {
   } else {
     t.endpoint + "\n" + t.bucket + "\n" + t.prefix
   }
-  let h = crypto::sha256_hex(raw.to_bytes())
+  let h = host_shim::sha256_hex(raw.to_bytes())
   t.id + ":" + h.slice(0, 16)
 }
 

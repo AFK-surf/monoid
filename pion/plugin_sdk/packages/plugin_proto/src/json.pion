@@ -42,6 +42,8 @@ struct JsonParser {
   sound : Bool
   keeps : Bool
   mut keep_at : Int // the depth whose lists are kept as text (below 0: none)
+  bound_key : String
+  bound_max : Int // < 0: no top-level array element limit
   /// The short strings made last, by their bits, and each itself (jp_word).
   words : Array[Int64]
   word_texts : Array[String]
@@ -55,7 +57,7 @@ struct JsonParser {
 // skip. So what is run for each string, each value or each few bytes is small, and what is rare is a function of its own.
 
 fn jp_new(src : String, max_nodes : Int, memo : Option[JsonMemo], keeps : Bool, sound : Bool) -> JsonParser {
-  JsonParser::{ src, at: ptr_addr(unsafe { str_data_ptr(src) }), n: src.length(), pos: 0, err: "", nodes: 0, max_nodes, memo, sound, keeps, keep_at: -1, words: [], word_texts: [], scratch: Bytes::new(0), out: 0L }
+  JsonParser::{ src, at: ptr_addr(unsafe { str_data_ptr(src) }), n: src.length(), pos: 0, err: "", nodes: 0, max_nodes, memo, sound, keeps, keep_at: -1, bound_key: "", bound_max: -1, words: [], word_texts: [], scratch: Bytes::new(0), out: 0L }
 }
 
 fn byte_at(p : JsonParser, i : Int) -> Int {
@@ -629,89 +631,130 @@ fn copy_over(from : Int64, to : Int64, n : Int) -> Unit {
   }
 }
 
-fn is_digit(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-/// The byte at `p.pos`; -1 at the end.
-fn jp_digit(p : JsonParser) -> Int {
-  if p.pos < p.n { byte_at(p, p.pos) } else { -1 }
-}
-
 fn jp_number(p : JsonParser) -> Json {
   let start = p.pos
-  let n = p.src.length()
+  let at = p.at
+  let n = p.n
+  let mut pos = start
   let mut neg = false
-  if jp_digit(p) == 45 {
+  let mut c = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+  if c == 45 {
     neg = true
-    p.pos = p.pos + 1
+    pos = pos + 1
+    if pos >= n {
+      jp_fail(p, "bad number")
+      return Json::Null
+    }
+    c = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
   }
-  let int_start = p.pos
-  if jp_digit(p) == 48 {
-    p.pos = p.pos + 1
-  } else if is_digit(jp_digit(p)) {
-    while p.pos < n && is_digit(jp_digit(p)) {
-      p.pos = p.pos + 1
+  let int_start = pos
+  let mut v = 0L
+  let mut digits = 0
+  if c == 48 {
+    pos = pos + 1
+  } else if c >= 49 && c <= 57 {
+    while pos < n && digits < 18 {
+      let b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+      if b < 48 || b > 57 {
+        break
+      }
+      v = v * 10L + (b - 48).to_int64()
+      pos = pos + 1
+      digits = digits + 1
     }
   } else {
     jp_fail(p, "bad number")
     return Json::Null
   }
-  let int_end = p.pos
+  let tail = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
+  if tail == 46 || tail == 101 || tail == 69 || (c != 48 && tail >= 48 && tail <= 57) {
+    return jp_number_tail(p, start, int_start, neg, v, pos, c, tail)
+  }
+  p.pos = pos
+  if neg {
+    if v == 0L { Json::Num(p.src.slice(start, pos)) } else { Json::Int(0L - v) }
+  } else {
+    Json::Int(v)
+  }
+}
+
+/// Cold tail for fractions, exponents, and 19+ digit integers (called only by `jp_number`).
+fn jp_number_tail(p : JsonParser, start : Int, int_start : Int, neg : Bool, v : Int64, pos0 : Int, c : Int, tail0 : Int) -> Json {
+  let at = p.at
+  let n = p.n
+  let mut pos = pos0
+  let mut tail = tail0
   let mut integral = true
-  if jp_digit(p) == 46 {
+  let mut overflow = false
+  if c != 48 && tail >= 48 && tail <= 57 {
+    overflow = true
+    while pos < n {
+      let b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+      if b < 48 || b > 57 {
+        break
+      }
+      pos = pos + 1
+    }
+    tail = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
+  }
+  let int_end = pos
+  if tail == 46 {
     integral = false
-    p.pos = p.pos + 1
-    if !is_digit(jp_digit(p)) {
+    pos = pos + 1
+    let fd = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
+    if fd < 48 || fd > 57 {
+      p.pos = pos
       jp_fail(p, "bad fraction")
       return Json::Null
     }
-    while p.pos < n && is_digit(jp_digit(p)) {
-      p.pos = p.pos + 1
+    while pos < n {
+      let b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+      if b < 48 || b > 57 {
+        break
+      }
+      pos = pos + 1
     }
+    tail = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
   }
-  if jp_digit(p) == 101 || jp_digit(p) == 69 {
+  if tail == 101 || tail == 69 {
     integral = false
-    p.pos = p.pos + 1
-    if jp_digit(p) == 43 || jp_digit(p) == 45 {
-      p.pos = p.pos + 1
+    pos = pos + 1
+    let mut ec = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
+    if ec == 43 || ec == 45 {
+      pos = pos + 1
+      ec = if pos < n { unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) } } else { -1 }
     }
-    if !is_digit(jp_digit(p)) {
+    if ec < 48 || ec > 57 {
+      p.pos = pos
       jp_fail(p, "bad exponent")
       return Json::Null
     }
-    while p.pos < n && is_digit(jp_digit(p)) {
-      p.pos = p.pos + 1
+    while pos < n {
+      let b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+      if b < 48 || b > 57 {
+        break
+      }
+      pos = pos + 1
     }
   }
-  if integral && int_end - int_start <= 19 {
-    // Accumulate negatively so INT64_MIN fits; any overflow keeps the exact text instead.
+  p.pos = pos
+  if integral && overflow && int_end - int_start == 19 {
+    // Check exact 19-digit Int64 fit (including INT64_MIN) using negative accumulation.
+    let d19 = (unsafe { ptr_read_u8(ptr_null(), at + (int_end - 1).to_int64()) } - 48).to_int64()
     let limit = if neg { -9223372036854775807L - 1L } else { -9223372036854775807L }
-    let mut v = 0L
-    for i in int_start..<int_end {
-      let d = ((p.src.code_unit_at(i) & 0xFF) - 48).to_int64()
-      if v < limit / 10L {
-        return Json::Num(p.src.slice(start, p.pos))
+    let nv = 0L - v
+    if nv >= limit / 10L {
+      let scaled = nv * 10L
+      if scaled >= limit + d19 {
+        return if neg { Json::Int(scaled - d19) } else { Json::Int(0L - (scaled - d19)) }
       }
-      v = v * 10L
-      if v < limit + d {
-        return Json::Num(p.src.slice(start, p.pos))
-      }
-      v = v - d
     }
-    if neg {
-      if v == 0L {
-        return Json::Num(p.src.slice(start, p.pos))
-      }
-      return Json::Int(v)
-    }
-    return Json::Int(0L - v)
   }
-  Json::Num(p.src.slice(start, p.pos))
+  Json::Num(p.src.slice(start, pos))
 }
 
 /// Objects with at most this many keys are checked for a repeated key by a scan, not a map (never quadratic).
-let SMALL_OBJECT : Int = 8
+let SMALL_OBJECT : Int = 16
 
 fn has_key(fields : Array[(String, Json)], key : String) -> Bool {
   for f in fields {
@@ -758,7 +801,7 @@ fn key_bit(key : String) -> Int64 {
 /// The object at `p.pos` (its `{`).
 fn jp_object(p : JsonParser, depth : Int) -> Json {
   p.pos = p.pos + 1
-  let fields : Array[(String, Json)] = Array::with_capacity(8)
+  let fields : Array[(String, Json)] = Array::with_capacity(12)
   if jp_next(p) == 125 {
     p.pos = p.pos + 1
     return Json::Obj(fields)
@@ -781,7 +824,12 @@ fn jp_object(p : JsonParser, depth : Int) -> Json {
     if p.keeps {
       jp_keep_at(p, depth, key)
     }
-    fields.push((key, jp_value(p, depth + 1)))
+    let val_j = if depth == 0 && p.bound_max >= 0 && key == p.bound_key && jp_next(p) == 91 {
+      jp_list_bounded(p, p.bound_max)
+    } else {
+      jp_value(p, depth + 1)
+    }
+    fields.push((key, val_j))
     let d = jp_next(p)
     if d != 44 {
       return if d == 125 { jp_shut(p, Json::Obj(fields)) } else { jp_bad(p, "expected ',' or '}'") }
@@ -812,11 +860,35 @@ let KEEP_IN_EVENT : Int = -2
 
 fn jp_list(p : JsonParser, depth : Int) -> Json {
   p.pos = p.pos + 1
-  let items : Array[Json] = Array::with_capacity(4)
+  let items : Array[Json] = Array::with_capacity(6)
   if jp_next(p) == 93 {
     return jp_shut(p, Json::Arr(items))
   }
+  let fast = p.max_nodes < 0 && depth < JSON_MAX_DEPTH
+  let at = p.at
+  let n = p.n
   while true {
+    if fast && p.pos + 1 < n {
+      let c = unsafe { ptr_read_u8(ptr_null(), at + p.pos.to_int64()) }
+      if c >= 48 && c <= 57 {
+        let mut pos = p.pos + 1
+        let mut v = c - 48
+        let mut b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+        if c != 48 && b >= 48 && b <= 57 && pos + 1 < n {
+          v = v * 10 + (b - 48)
+          pos = pos + 1
+          b = unsafe { ptr_read_u8(ptr_null(), at + pos.to_int64()) }
+        }
+        if b == 44 || b == 93 {
+          items.push(Json::Int(v.to_int64()))
+          p.pos = pos + 1
+          if b == 93 {
+            return Json::Arr(items)
+          }
+          continue
+        }
+      }
+    }
     items.push(jp_value(p, depth + 1))
     let d = jp_next(p)
     if d != 44 {
@@ -825,6 +897,60 @@ fn jp_list(p : JsonParser, depth : Int) -> Json {
     p.pos = p.pos + 1
   }
   Json::Null
+}
+
+/// Scans the array at `p.pos` with zero AST allocation using `jp_pass` / `jp_pass_string` and
+/// aborts immediately with `array_too_large` once element `max_len + 1` starts (trailing `, ]`
+/// at `max_len` stays a syntax error). Valid arrays rewind and parse strictly via `jp_list`.
+fn jp_list_bounded(p : JsonParser, max_len : Int) -> Json {
+  let start = p.pos
+  p.pos = p.pos + 1
+  if jp_next(p) == 93 {
+    return jp_shut(p, Json::Arr([]))
+  }
+  let mut count = 0
+  while true {
+    if count >= max_len {
+      if jp_next(p) == 93 {
+        return jp_bad(p, "unexpected character")
+      }
+      jp_fail(p, "array_too_large")
+      return Json::Null
+    }
+    let c = jp_next(p)
+    if c == 123 || c == 91 {
+      jp_pass(p)
+    } else if c == 34 {
+      p.pos = p.pos + 1
+      jp_pass_string(p)
+    } else if c == -1 {
+      return jp_bad(p, "unterminated list")
+    } else if c == 44 || c == 93 {
+      return jp_bad(p, "unexpected character")
+    } else {
+      while p.pos < p.n {
+        let b = byte_at(p, p.pos)
+        if b == 44 || b == 93 || b == 32 || b == 9 || b == 10 || b == 13 {
+          break
+        }
+        p.pos = p.pos + 1
+      }
+    }
+    if p.err.length() > 0 {
+      return Json::Null
+    }
+    count += 1
+    let d = jp_next(p)
+    if d == 93 {
+      break
+    }
+    if d != 44 {
+      return jp_bad(p, "expected ',' or ']'")
+    }
+    p.pos = p.pos + 1
+  }
+  p.pos = start
+  jp_list(p, 1)
 }
 
 /// The list at `p.pos` as its text, where it is long enough to be worth it.
@@ -899,7 +1025,17 @@ fn jp_other(p : JsonParser, depth : Int, c : Int) -> Json {
 }
 
 fn jp_atom(p : JsonParser, c : Int) -> Json {
-  if c == 45 || is_digit(c) {
+  if c >= 48 && c <= 57 {
+    if p.pos + 1 < p.n {
+      let nx = unsafe { ptr_read_u8(ptr_null(), p.at + (p.pos + 1).to_int64()) }
+      if nx == 44 || nx == 93 || nx == 125 {
+        p.pos = p.pos + 1
+        return Json::Int((c - 48).to_int64())
+      }
+    }
+    return jp_number(p)
+  }
+  if c == 45 {
     return jp_number(p)
   }
   if c == 116 && jp_lit(p, "true") {
@@ -1116,6 +1252,19 @@ pub fn parse_json(text : String) -> Result[Json, String] {
   parse_json_limited(text, -1)
 }
 
+/// Parses exactly one JSON document, aborting with `"array_too_large ..."` if the top-level
+/// array field `key` exceeds `max_len` elements. When `keeps` is true, long lists under `state`
+/// or `view` stay as `Json::Kept` text (matching `parse_json_kept`).
+pub fn parse_json_bounded_array_kept(text : String, key : String, max_len : Int, keeps : Bool) -> Result[Json, String] {
+  parse_run(JsonParser::{ ..jp_new(text, -1, None, keeps, false), bound_key: key, bound_max: max_len })
+}
+
+/// Parses exactly one JSON document, aborting with `"array_too_large ..."` if the top-level
+/// array field `key` exceeds `max_len` elements.
+pub fn parse_json_bounded_array(text : String, key : String, max_len : Int) -> Result[Json, String] {
+  parse_json_bounded_array_kept(text, key, max_len, false)
+}
+
 /// Parses exactly one JSON document of at most `max_nodes` values (`-1`: unbounded).
 pub fn parse_json_limited(text : String, max_nodes : Int) -> Result[Json, String] {
   parse_with(text, max_nodes, None)
@@ -1131,7 +1280,10 @@ fn parse_with(text : String, max_nodes : Int, memo : Option[JsonMemo]) -> Result
 }
 
 fn parse_as(text : String, max_nodes : Int, memo : Option[JsonMemo], keeps : Bool, sound : Bool) -> Result[Json, String] {
-  let p = jp_new(text, max_nodes, memo, keeps, sound)
+  parse_run(jp_new(text, max_nodes, memo, keeps, sound))
+}
+
+fn parse_run(p : JsonParser) -> Result[Json, String] {
   if p.n >= WORDS_MIN_BYTES {
     for _ in 0..<64 {
       p.words.push(0L)

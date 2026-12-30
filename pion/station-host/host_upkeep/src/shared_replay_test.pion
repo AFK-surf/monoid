@@ -500,7 +500,7 @@ test "Replica preview restore scrubs unauthorized and empty attachment paths fro
 
 test "Replica replay drops only the departed workspace preview after cold eviction" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let root = rig.root
   let (_,_,wa) = rig.add_archived("sa",1L,1000L,"sid-a")

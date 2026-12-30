@@ -53,7 +53,7 @@ test "a start its station tries again by itself waits, never failed; one given u
   let held = fn(turn : String) -> RawSession {
     ss_raw("{\"key\":\"h\",\"process\":\"cold\",\"startFailed\":true,\"pending\":1,\"lastTurn\":{" + turn + ",\"startedAt\":1,\"endedAt\":2}}")
   }
-  let details = ["network: the model service could not be reached", "overloaded: 529", "borrow_not_lent: its station did not answer"]
+  let details = ["network: the model service could not be reached", "overloaded: 529", "borrow_not_lent: its station did not answer", "exited_retry: launch-socket: control socket disconnected"]
   for d in details {
     for said in ["declared", "ending"] {
       let s = held("\"outcome\":\"failed\",\"detail\":\"" + d + "\",\"" + said + "\":\"waiting\"")

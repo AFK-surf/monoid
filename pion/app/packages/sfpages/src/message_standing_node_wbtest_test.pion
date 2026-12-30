@@ -33,9 +33,9 @@ fn st_install(state : String, title : String, action : String, percent~ : Int = 
 ///|
 /// Where the fixture's agent may go on: Maple with quota left there, and Birch too where `two`.
 fn st_switch(two~ : Bool = false) -> core_bus::TypedChatSwitchStation {
-  let maple = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st2", name: "Maple", fit: "ready", profile: Some("Maple 团队号"), left: Some(84L) }
-  let birch = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st3", name: "Birch", fit: "ready", profile: Some("Willow 个人号"), left: Some(40L) }
-  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }), handoff_skip_reason: None, reset_at: None, reset_at_source: None, retry_at: None, active_jobs: None }
+  let maple = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st2", name: "Maple", fit: "ready", profile: Some("Maple 团队号"), left: Some(84L), handoff_active_jobs: None }
+  let birch = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st3", name: "Birch", fit: "ready", profile: Some("Willow 个人号"), left: Some(40L), handoff_active_jobs: None }
+  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }), handoff_skip_reason: None, reset_at: None, reset_at_source: None, retry_at: None, active_jobs: None, active_jobs_handoff: None, local_accounts: None, own_recovered: None, profile_pinned: None, station_auto: None, about_thread: None, about_seq: None }
 }
 
 ///|
@@ -52,6 +52,7 @@ fn st_line(s : Standing) -> String {
     .Retries(at) => " (retries \{at.to_int()})"
     .GoesOn(at) => " (goes on \{at.to_int()})"
     .Refills(at) => " (refills \{at.to_int()})"
+    .RetriesAndRefills(rt, rs) => " (retries \{rt.to_int()} / refills \{rs.to_int()})"
   }
   let goes = if s.goes == "" { "" } else { ", " + s.goes }
   let note = if s.note == "" { "" } else { " / " + s.note.split("\n").join(" / ") }
@@ -103,7 +104,7 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), Option::None, "stopped: Codex 太旧了 [重试] 软件设置"),
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置")), Option::None, "stopped: Codex 太旧了 [软件设置]"),
     // (another station is the way on wherever there is one; 忽略 where nothing else puts it away)
-    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (goes on 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
+    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (refills 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
     (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [在其他 station 继续] 继续 忽略"),
     // (nobody stands there any more, something still to do about it)
     (nt_msg(words="Codex 太旧了", failed=true, software=st_software("update", "更新")), Option::None, "stopped: Codex 太旧了 [更新]"),
@@ -124,6 +125,36 @@ test "each notice's row says how its agent stands and offers one way on where a 
   // (and a chat whose agent may go on elsewhere where no notice says why)
   let alone = st_line(standing_of(Option::None, Some(st_switch()), nt_view()))
   if alone != "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
+  // FB-293 PR 3: single-layer station button, active_jobs skip note, 0-target no empty button, and strict resetAt vs retryAt clock
+  let sw_unified = core_bus::TypedChatSwitchStation::{
+    ..st_switch(two=true),
+    handoff_skip_reason: Some("active_jobs"),
+    active_jobs: Some(core_bus::TypedTurnActiveJobs::{ total: 2L, running_jobs: 2L, port_services: 0L, running_schedules: 0L, paused_schedules: 0L }),
+    reset_at: Some(9000000L),
+    retry_at: Option::None,
+  }
+  let unified_line = st_line(standing_of(Option::None, Some(sw_unified), nt_view()))
+  if !unified_line.contains("(refills 9000000)") || !unified_line.contains("有 2 个后台任务，未自动切换") || !unified_line.contains("[在其他 station 继续]") {
+    wrong.push("unified_line: " + unified_line)
+  }
+  let sw_single = core_bus::TypedChatSwitchStation::{
+    ..st_switch(),
+    handoff_skip_reason: Some("pinned"),
+  }
+  let single_line = st_line(standing_of(Option::None, Some(sw_single), nt_view()))
+  if !single_line.contains("[去 Maple 接着做]") || !single_line.contains("已固定当前账号，未自动切换") {
+    wrong.push("single_line: " + single_line)
+  }
+  let sw_no_target = core_bus::TypedChatSwitchStation::{
+    ..st_switch(),
+    targets: core_bus::Rows::of([]),
+    handoff_skip_reason: Some("single_station"),
+    reset_at: Some(9000000L),
+  }
+  let no_target_line = st_line(standing_of(Option::None, Some(sw_no_target), nt_view()))
+  if no_target_line.contains("[") || !no_target_line.contains("(refills 9000000)") || !no_target_line.contains("已固定在当前 station，未自动切换") {
+    wrong.push("no_target_line: " + no_target_line)
+  }
   if !wrong.is_empty() { panic(wrong.join("\n")) }
 }
 
@@ -531,6 +562,20 @@ test "a runtime the station lacks is installed from its row, one that needs it m
     let asked = nt_new(760.0, nt_src(doing=fn() { Some(nt_doing("software.update")) }), m)
     if st_button(asked, label) != "busy" { panic(label + " asked, " + st_button(asked, label)) }
   }
+}
+
+///|
+test "Set proxy asks the station page to show the editor without changing settings before it mounts" {
+  let calls : Array[(String, codec::Json)] = []
+  let proxy = nt_new(390.0, nt_src(calls=calls), fn() {
+    nt_msg(words="Region unavailable", failed=true, state="stopped", proxy_action="Set proxy")
+  }, platform=2)
+  proxy.click(.Button, label="Set proxy")
+  proxy.frame()
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Station("ws1/st1")) { panic("Set proxy did not open the chat station") }
+  if station_proxy_target.get() != Some(("ws1/st1", sfbase::app.nav.top_stay())) { panic("missing proxy destination") }
+  if settings::station_parts.get("ws1/st1") == Some("settings") || station_env_open.contains("ws1/st1") { panic("station settings changed before the page opened") }
+  if calls.length() != 0 { panic("asked for " + calls[0].0) }
 }
 
 ///|

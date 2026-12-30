@@ -139,6 +139,7 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
     compact_session: Some("sess-5"),
     link_at: Some(1767605400100L),
     profile_action: Some("switch"),
+    proxy_action: Some("Set proxy"),
     software: Some(core_bus::TypedNoticeSoftware::{
       runtime: "claude",
       kind: "update",
@@ -275,12 +276,14 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
       core_bus::TypedLinkedChat::{
         href: "/c/2",
         title: "Subchat",
+        untitled: None,
         archived: Some(false),
         note: Some("active"),
         thread: Some(2L),
         agents: Some(core_bus::Rows::of([
           core_bus::TypedLinkedAgent::{ runtime: "claude", maker: Some("anthropic") },
         ])),
+        status: None,
       },
     ])),
     notice: Some(notice_full),
@@ -380,6 +383,7 @@ test "typed_msg_json: md and words edge cases including null handling and invali
     compact_session: None,
     link_at: None,
     profile_action: None,
+    proxy_action: None,
     software: None,
     detail: None,
     lines: None,

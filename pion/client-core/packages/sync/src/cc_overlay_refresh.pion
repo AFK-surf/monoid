@@ -54,8 +54,8 @@ fn ClientCore::overlay_stable(self : ClientCore, st : String) -> Bool {
   let frame = self.frame_touched
   let ws = self.membership.station_workspace(st)
   ws != "" && st.starts_with(ws + "/") && st.length() > ws.length() + 1 && self.can_read_station(st) &&
-  !self.membership.has_pending_auth_confirm(ws) && (frame.overlay_moved < 0L ||
-    (frame.overlay_moved == self.db.table_generation("moved") && frame.overlay_auth == self.auth.aggregate_auth_gen()))
+  !self.membership.has_pending_auth_confirm(ws) && (!frame.overlay_armed ||
+    (frame.overlay_db is Some(prev) && physical_equal(prev, self.db) && frame.overlay_moved.is_current(self.db) && frame.overlay_auth == self.auth.aggregate_auth_gen()))
 }
 
 fn ClientCore::overlay_station(self : ClientCore, t : ChatTally, st : String) -> Unit {

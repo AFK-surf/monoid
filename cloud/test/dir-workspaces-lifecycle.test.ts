@@ -57,6 +57,8 @@ function makeUnitHarness() {
       spies.left.push({ station, home });
     },
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: () => null,
@@ -67,6 +69,11 @@ function makeUnitHarness() {
     revoke: () => {},
     forgetMailRetry: () => {},
     wakePersonLocks: () => {},
+    activePaidPlan: () => null,
+    hasActiveSubscription: () => false,
+    hasBlockingSubscriptionAnyEnv: () => false,
+    hasUnexpiredPendingCheckoutAnyEnv: () => false,
+    isCreatingManaged: () => false,
   } as unknown as DirectoryHost;
 
   const workspaces = new DirectoryWorkspaces(db, host);

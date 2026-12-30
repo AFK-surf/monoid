@@ -600,13 +600,13 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
     _ => None
   }
-  let egress_route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let (egress_route, egress_ls_res) = host_upkeep::pool_egress_resolve_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
   match egress_route {
     host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
     _ => ()
   }
   let egress_cgroup = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
-  let egress_launch_socket = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
+  let egress_launch_socket = egress_ls_res?
   let egress_tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   let sdk_dir = match runtime {

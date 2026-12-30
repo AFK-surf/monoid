@@ -252,7 +252,7 @@ test "R16-1: sourced_made and auto_pool_made stay strictly bounded over 10000 ro
   let _ = core.choose_models_of_keyed("wsB/s2", raw1, "wsB", Some(false))
   let _ = core.choose_sourced_options("wsA/s1", "wsA", false, opts1, raw1, empty_st)
   let _ = core.choose_sourced_options("wsB/s2", "wsB", false, opts1, raw1, empty_st)
-  let dummy_src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: raw1, options: opts1, ix: choose_ov_index(raw1) }
+  let dummy_src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: raw1, served: raw1, now: 960000L, lang: core.lang, options: opts1, ix: choose_ov_index(raw1), caps: None, lazy_accounts: Map::new() }
   core.choose_auto_pool_cache_put("wsA\u{1}wsA/s1\u{2}0", 16L, [raw1], ["wsA/s1\u{1}wsA\u{1}-"], [raw1], false, empty_st, opts1, [dummy_src], Map::new())
   core.choose_auto_pool_cache_put("wsB\u{1}wsB/s2\u{2}0", 16L, [raw1], ["wsB/s2\u{1}wsB\u{1}-"], [raw1], false, empty_st, opts1, [dummy_src], Map::new())
   core.choose.drop_workspace("wsA", ["wsA/s1"])
@@ -581,7 +581,7 @@ test "R16-4: byte-for-byte SHA-256 parity for single-pass sourced_options and au
     ],
   ]
   // a station that names no runtime missing keeps the product's order, the reference's
-  let src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: ov, options: [], ix: choose_ov_index(ov) }
+  let src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: ov, served: ov, now: 960000L, lang: "en", options: [], ix: choose_ov_index(ov), caps: None, lazy_accounts: Map::new() }
   for i in 0..<groups.length() {
     let pairs : Array[(AutoSource, base_codec::Json)] = []
     for o in groups[i] { pairs.push((src, o)) }

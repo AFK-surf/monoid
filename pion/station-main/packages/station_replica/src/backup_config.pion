@@ -4,6 +4,7 @@
 // 1:1 aligned with `station/src/replica/backup-config.ts`.
 
 import "base_codec"
+import "host_shim"
 import "station_common"
 import "crypto"
 
@@ -310,7 +311,7 @@ pub fn key_fingerprint(encryption_key : String) -> String {
     return ""
   }
   match crypto::hex_to_bytes(encryption_key) {
-    Some(raw) => crypto::sha256_hex(raw).slice(0, 8)
+    Some(raw) => host_shim::sha256_hex(raw).slice(0, 8)
     None => ""
   }
 }

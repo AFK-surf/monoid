@@ -1256,8 +1256,8 @@ fn sample_word_grams(words : Array[String]) -> (Array[Array[Int]], Array[Int]) {
   (per_word, unique_all)
 }
 
-/// Select up to `SIDECAR_QUERY_INTERSECT_LIMIT` rarest grams, ensuring each eligible word
-/// contributes at least its rarest gram first before filling remaining slots by global rarity.
+/// Select up to `SIDECAR_QUERY_INTERSECT_LIMIT` rarest grams, prioritizing the rarest gram from up
+/// to `SIDECAR_QUERY_INTERSECT_LIMIT` rarest eligible words before filling remaining slots by global rarity.
 fn choose_intersect_grams(per_word : Array[Array[Int]], sizes : Map[Int, Int64]) -> Array[Int] {
   let size_of = fn(g : Int) -> Int64 {
     match sizes.get(g) {
@@ -1265,8 +1265,8 @@ fn choose_intersect_grams(per_word : Array[Array[Int]], sizes : Map[Int, Int64])
       None => 0L
     }
   }
-  let picked : Array[Int] = []
-  let picked_set : Map[Int, Bool] = Map::new()
+  let word_bests : Array[Int] = []
+  let best_set : Map[Int, Bool] = Map::new()
   for wi in 0..<per_word.length() {
     let gs = per_word[wi]
     if gs.length() == 0 { continue }
@@ -1280,15 +1280,26 @@ fn choose_intersect_grams(per_word : Array[Array[Int]], sizes : Map[Int, Int64])
         best_sz = sz
       }
     }
-    match picked_set.get(best_g) {
+    match best_set.get(best_g) {
       Some(_) => ()
       None => {
-        if picked.length() < SIDECAR_QUERY_INTERSECT_LIMIT {
-          picked_set.set(best_g, true)
-          picked.push(best_g)
-        }
+        best_set.set(best_g, true)
+        word_bests.push(best_g)
       }
     }
+  }
+  sort_by(word_bests, fn(a : Int, b : Int) -> Int {
+    let sa = size_of(a)
+    let sb = size_of(b)
+    if sa < sb { -1 } else if sa > sb { 1 } else { a - b }
+  })
+  let picked : Array[Int] = []
+  let picked_set : Map[Int, Bool] = Map::new()
+  for i in 0..<word_bests.length() {
+    if picked.length() >= SIDECAR_QUERY_INTERSECT_LIMIT { break }
+    let g = word_bests[i]
+    picked_set.set(g, true)
+    picked.push(g)
   }
   if picked.length() < SIDECAR_QUERY_INTERSECT_LIMIT {
     let rest : Array[Int] = []

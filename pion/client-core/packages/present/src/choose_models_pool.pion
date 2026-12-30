@@ -1,0 +1,528 @@
+// Auto-pool station model projection and single-(model, runtime) lazy account builder.
+// Shares `station_models_build` with `choose_models.pion` so non-`accounts` fields stay byte-for-byte identical.
+
+import "base_codec"
+import "i18n"
+
+fn append_source_fields(
+  fields : Array[(String, base_codec::Json)],
+  local : Bool,
+  lent : Option[base_codec::Json],
+  station_map : Option[Map[String, ChooseStation]],
+  stations : Array[ChooseStation],
+  lang : String,
+) -> (Option[Map[String, ChooseStation]], Bool) {
+  if local || lent.is_none() {
+    fields.push(("availability", base_codec::json_str("here")))
+    return (station_map, false)
+  }
+  let map = match station_map {
+    Some(m) => m
+    None => {
+      let m : Map[String, ChooseStation] = Map::new()
+      for s in 0..<stations.length() {
+        m.set(stations[s].id, stations[s])
+      }
+      m
+    }
+  }
+  let mark = lender_mark(lent.unwrap_or(base_codec::Json::Null), map, lang)
+  let name = cj_string(mark, "name").unwrap_or("")
+  fields.push(("availability", base_codec::json_str("borrowed")))
+  fields.push(("from", base_codec::json_str(name)))
+  fields.push(("fromStation", mark))
+  fields.push(("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))
+  (Some(map), true)
+}
+
+fn acp_default_with_source(
+  p : base_codec::Json,
+  now : Int64,
+  lang : String,
+  include_accounts : Bool,
+  any_lent : Bool,
+  by_id : Map[String, base_codec::Json],
+  station_map : Option[Map[String, ChooseStation]],
+  stations : Array[ChooseStation],
+) -> (base_codec::Json, Option[Map[String, ChooseStation]], Bool) {
+  let base = acp_default_option(p, now, lang, include_accounts)
+  if !any_lent {
+    return (cj_with(base, "availability", base_codec::json_str("here")), station_map, false)
+  }
+  let share = cj_at(by_id.get(cj_string(p, "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
+  let local = cj_string(share, "role") != Some("user")
+  let lent = if local { None } else { Some(share) }
+  let fs = cj_fields(base).copy()
+  let (next_map, used) = append_source_fields(fs, local, lent, station_map, stations, lang)
+  (base_codec::json_obj(fs), next_map, used)
+}
+
+/// Read-only fast/Ultrafast profile capability maps borrowed from `sync`'s `ChooseOvIndex`
+/// so `station_models_sourced_caps` builds `AutoSourceCaps` in the same pass as thin options.
+pub struct SourceCapIndex {
+  pub fast_said : Map[String, Bool]
+  pub fast_on : Map[String, Bool]
+  pub mar_fast : Map[String, Bool]
+  pub uf_listed : Map[String, Map[String, Bool]]
+  pub uf_default : Map[String, Bool]
+}
+
+/// Compact per-station capability summary for thin auto-pool options (avoids rebuilding `accounts`).
+pub struct AutoSourceCaps {
+  pub fast_keys : Map[String, Bool]
+  pub plan_mask : Map[String, Int]
+  pub uf_models : Map[String, Bool]
+  pub uf_default_models : Map[String, Bool]
+}
+
+fn empty_auto_source_caps() -> AutoSourceCaps {
+  AutoSourceCaps::{ fast_keys: Map::new(), plan_mask: Map::new(), uf_models: Map::new(), uf_default_models: Map::new() }
+}
+
+fn station_models_build(
+  overview : base_codec::Json,
+  now : Int64,
+  lang : String,
+  include_accounts : Bool,
+  sort : Bool,
+  stations : Option[Array[ChooseStation]],
+  cap_index : Option[SourceCapIndex] = None,
+  source_overview : Option[base_codec::Json] = None,
+) -> (Array[base_codec::Json], Bool, Option[AutoSourceCaps]) {
+  let track_source = stations.is_some()
+  let source_stations = stations.unwrap_or([])
+  let mut any_lent = false
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  if track_source {
+    let all = all_profiles_of(source_overview.unwrap_or(overview))
+    for q in 0..<all.length() {
+      if !cj_false(all[q], "enabled") && cj_string(cj_at(all[q], "share"), "role") == Some("user") {
+        any_lent = true
+        break
+      }
+    }
+    if any_lent {
+      // (`byId`: the last enabled profile of that id wins, as a Map built of them does)
+      for q in 0..<all.length() {
+        if !cj_false(all[q], "enabled") {
+          by_id.set(cj_string(all[q], "id").unwrap_or(""), all[q])
+        }
+      }
+    }
+  }
+  let mut station_map : Option[Map[String, ChooseStation]] = None
+  let mut used_stations = false
+  let here_val = base_codec::json_str("here")
+  let caps_out = if cap_index.is_some() { Some(empty_auto_source_caps()) } else { None }
+
+  let keys : Array[String] = []
+  let on : Map[String, ModelGather[ModelAccount]] = Map::new()
+  let acp_defaults : Array[base_codec::Json] = []
+  let keys_of : Map[String, String] = Map::new()
+  let words : Map[String, Array[String]] = Map::new()
+  let profiles : Array[ModelAccount] = []
+  let fallback_efforts : Map[String, base_codec::Json] = Map::new()
+  for p in available_profiles_of(overview) {
+    let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
+    if rts.length() == 0 {
+      continue
+    }
+    let ms = ch_strings(cj_arr(p, "models"))
+    if ch_has(rts, "acp") && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
+      if track_source {
+        let (opt, next_map, used) = acp_default_with_source(p, now, lang, include_accounts, any_lent, by_id, station_map, source_stations)
+        station_map = next_map
+        if used { used_stations = true }
+        acp_defaults.push(opt)
+      } else {
+        acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
+      }
+    }
+    if ms.is_empty() { continue }
+    let def_eff = if include_accounts && rts.length() == 1 {
+      let rt0 = rts[0]
+      let ej = match fallback_efforts.get(rt0) {
+        Some(x) => x
+        None => {
+          let x = ch_str_arr(reasoning_fallback(rt0))
+          fallback_efforts.set(rt0, x)
+          x
+        }
+      }
+      Some(ej)
+    } else {
+      None
+    }
+    profiles.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff, ui_fields=include_accounts))
+  }
+  // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
+  let seen_at : Map[String, Int] = Map::new()
+  let sorted_profiles = ps_stable_sort(profiles, model_account_order)
+  for pi in 0..<sorted_profiles.length() {
+    let account = sorted_profiles[pi]
+    let rts = account.rts
+    let ms = account.models
+    let (cap_id, cap_has_codex, cap_uf_keys, cap_uf_def) = match cap_index {
+      Some(ci) => {
+        let id = cj_string(account.profile, "id").unwrap_or("")
+        let has_codex = ch_has(rts, "codex")
+        let uf_keys = if has_codex && id.length() > 0 { ci.uf_listed.get(id) } else { None }
+        let uf_def = has_codex && id.length() > 0 && ci.uf_default.contains(id)
+        (id, has_codex, uf_keys, uf_def)
+      }
+      None => ("", false, None, false)
+    }
+    let _ = cap_has_codex
+    for j in 0..<ms.length() {
+      let m = ms[j]
+      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
+      let entry = match on.get(k) {
+        Some(e) => e
+        None => {
+          let e : ModelGather[ModelAccount] = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
+          on.set(k, e)
+          keys.push(k)
+          e
+        }
+      }
+      for r in 0..<rts.length() {
+        if !ch_has(entry.runtimes, rts[r]) {
+          entry.runtimes.push(rts[r])
+        }
+      }
+      if !ch_has(entry.ids, m) {
+        entry.ids.push(m)
+      }
+      if seen_at.get(k) != Some(pi) {
+        seen_at.set(k, pi)
+        match (cap_index, caps_out) {
+          (Some(ci), Some(caps)) => {
+            for r in 0..<rts.length() {
+              let rt = rts[r]
+              let ck = k + "\u{1}" + rt
+              let takes = cap_id.length() > 0 && (if rt == "mar" { ci.mar_fast.contains(cap_id) } else { ci.fast_said.contains(cap_id) })
+              if takes { caps.fast_keys.set(ck, true) }
+              let bit = if takes && ci.fast_on.contains(cap_id) { 1 } else { 2 }
+              caps.plan_mask.set(ck, caps.plan_mask.get(ck).unwrap_or(0) | bit)
+            }
+            if cap_uf_def { caps.uf_default_models.set(k, true) }
+            match cap_uf_keys {
+              Some(ks) if ks.contains(k) => caps.uf_models.set(k, true)
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        if !(entry.backs.length() > 0 && entry.backs[0].is_none()) {
+          let back = account.allowance(m, keys_of, words, now, lang, false).0
+          if back.is_none() {
+            if entry.backs.length() == 0 { entry.backs.push(None) } else { entry.backs[0] = None }
+          } else {
+            entry.backs.push(back)
+          }
+        }
+        for r in 0..<rts.length() {
+          let mut found = false
+          for q in 0..<entry.by_runtime.length() {
+            if entry.by_runtime[q].0 == rts[r] {
+              entry.by_runtime[q].1.push(account)
+              found = true
+              break
+            }
+          }
+          if !found {
+            entry.by_runtime.push((rts[r], [account]))
+          }
+        }
+      }
+    }
+  }
+  let uninstalled = uninstalled_runtimes(overview)
+  let makers = model_metadata(cj_at(overview, "modelMakers"))
+  let windows = model_metadata(cj_at(cj_at(overview, "contextCaps"), "windows"))
+  // Lending sorts the union by model key. Keep the stable inner order
+  // for ACP buckets, noncanonical keys and fusion's lead~side ties.
+  let mut ordered_here = sort
+  if !sort {
+    for k in keys {
+      if model_key(k) != k || k.starts_with("acp\u{0}") || split_devin_fusion(mn_split(k, 91)[0]).is_some() {
+        ordered_here = true
+        break
+      }
+    }
+  }
+  let ordered = if ordered_here {
+    let sk = keys.copy()
+    sk.sort()
+    sort_model_order(sk, lang)
+  } else {
+    keys
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<ordered.length() {
+    let key = ordered[i]
+    let g = match on.get(key) {
+      Some(e) => e
+      None => continue
+    }
+    let (m, spelled) = if g.ids.length() == 1 { (g.ids[0], g.ids) } else { spellings(key, g.ids) }
+    let window = context_window(windows, spelled)
+    // (the runtimes by their best profile's rank, then as they are offered; one not installed here after every one that
+    // is, so a chat naming none starts on one that can run)
+    let rts : Array[String] = if g.runtimes.length() <= 1 { g.runtimes } else {
+      let rts0 = sorted_set(g.runtimes)
+      let sorted_rts : Array[String] = []
+      let ranks : Map[String, ModelAccount] = Map::new()
+      for a in 0..<rts0.length() {
+        let r = rts0[a]
+        let best = gather_profiles_of(g, r)[0]
+        ranks.set(r, best)
+        let mut pos = sorted_rts.length()
+        let cur_rt_pos = profile_runtime_pos(best.profile, r)
+        while pos > 0 {
+          let prev = sorted_rts[pos - 1]
+          let prev_best = ranks.get(prev).unwrap_or(best)
+          let order = model_account_order(prev_best, best)
+          let gone = uninstalled.has(prev)
+          let rt_pos_diff = profile_runtime_pos(prev_best.profile, prev) - cur_rt_pos
+          let after = if gone != uninstalled.has(r) { gone } else { (if order != 0 { order } else if rt_pos_diff != 0 { rt_pos_diff } else { runtime_rank(prev) - runtime_rank(r) }) > 0 }
+          if after { pos -= 1 } else { break }
+        }
+        sorted_rts.push(r)
+        let mut q = sorted_rts.length() - 1
+        while q > pos { sorted_rts[q] = sorted_rts[q - 1]; q -= 1 }
+        sorted_rts[pos] = r
+      }
+      sorted_rts
+    }
+    let mut all_back = true
+    let mut spent_min = CH_FOREVER * 10.0
+    for b in 0..<g.backs.length() {
+      match g.backs[b] {
+        Some(at) => if at < spent_min { spent_min = at }
+        None => all_back = false
+      }
+    }
+    let efforts : Array[(String, base_codec::Json)] = []
+    let contexts : Array[(String, base_codec::Json)] = []
+    let accounts : Array[(String, base_codec::Json)] = []
+    let by_runtime : Array[(String, Array[base_codec::Json])] = []
+    let mut mar_fast = false
+    for a in 0..<rts.length() {
+      let r = rts[a]
+      let offered : Array[base_codec::Json] = []
+      let lines : Array[base_codec::Json] = []
+      let reported : Array[Array[String]] = []
+      for account in gather_profiles_of(g, r) {
+        offered.push(account.profile)
+        if r == "mar" && account.mar_fast { mar_fast = true }
+        let rep = profile_levels(account.profile, r, Some(m), account.catalog, index=Some(account.efforts))
+        match rep {
+          Some(xs) => reported.push(xs)
+          None => ()
+        }
+        if include_accounts {
+          let line = account.allowance(m, keys_of, words, now, lang, true).1
+          match rep {
+            Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
+            None =>
+            if account.default_efforts.is_some() {
+              lines.push(line)
+            } else {
+              let ej = match fallback_efforts.get(r) {
+                Some(x) => x
+                None => {
+                  let x = ch_str_arr(reasoning_fallback(r))
+                  fallback_efforts.set(r, x)
+                  x
+                }
+              }
+              lines.push(cj_with(line, "efforts", ej))
+            }
+          }
+        }
+      }
+      by_runtime.push((r, offered))
+      efforts.push((r, ch_str_arr(reasoning_common(reported, r))))
+      let steps = context_steps(overview, r, window, offered)
+      let cs : Array[base_codec::Json] = []
+      for s in 0..<steps.length() {
+        cs.push(cj_opt_num(Some(steps[s])))
+      }
+      contexts.push((r, base_codec::json_arr(cs)))
+      accounts.push((r, base_codec::json_arr(lines)))
+    }
+    let is_acp_only = rts.length() == 1 && rts[0] == "acp"
+    // On a canonical id without a context suffix the name lookup also
+    // tells us whether series_of can find a family.
+    let (name, unnamed) = if is_acp_only {
+      (acp_model_name(m, by_runtime[0].1), false)
+    } else if key == m && !m.contains("[") {
+      match base_codec::named_model_with(m, SIDE_EFFORTS, fn(e : String) -> Option[String] { side_effort_name(e, lang) }) {
+        Some(n) => (n, false)
+        None => (m.trim(), true)
+      }
+    } else {
+      (model_name(m, lang), false)
+    }
+    let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
+    if !is_acp_only {
+      let short = model_short_name(m, lang, known_name=Some(name))
+      if short != name { fields.push(("shortName", base_codec::json_str(short))) }
+    }
+    fields.push(("ids", ch_str_arr(spelled)))
+    fields.push(("runtimes", ch_str_arr(rts)))
+    push_maker_family(fields, m, offered_maker(m, made_by(makers, spelled), by_runtime), lang, unnamed=unnamed)
+    fields.push(("efforts", base_codec::json_obj(efforts)))
+    fields.push(("contexts", base_codec::json_obj(contexts)))
+    match window {
+      Some(w) => fields.push(("contextWindow", cj_opt_num(Some(w))))
+      None => ()
+    }
+    push_context_bounds(fields, overview, rts, window)
+    push_context_defaults(fields, overview, window, by_runtime)
+    fields.push(("accounts", base_codec::json_obj(accounts)))
+    if mar_fast { fields.push(("marFast", base_codec::json_bool(true))) }
+    fields.push(("spent", if all_back && g.backs.length() > 0 { spent_view(spent_min, now, lang) } else if all_back { spent_view(CH_FOREVER, now, lang) } else { base_codec::Json::Null }))
+    if track_source {
+      if !any_lent {
+        fields.push(("availability", here_val))
+      } else {
+        let mut local = false
+        let mut lent : Option[base_codec::Json] = None
+        for a in 0..<by_runtime.length() {
+          let offered = by_runtime[a].1
+          for b in 0..<offered.length() {
+            let share = cj_at(by_id.get(cj_string(offered[b], "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
+            if cj_string(share, "role") != Some("user") { local = true; break }
+            if lent.is_none() { lent = Some(share) }
+          }
+          if local { break }
+        }
+        let (next_map, used) = append_source_fields(fields, local, lent, station_map, source_stations, lang)
+        station_map = next_map
+        if used { used_stations = true }
+      }
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  for i in 0..<acp_defaults.length() {
+    out.push(acp_defaults[i])
+  }
+  (out, used_stations, caps_out)
+}
+
+/// Thin station model options for the automatic pool, with `availability` / borrowed source metadata
+/// computed directly from profile `share` records instead of building per-model `accounts` UI lines.
+pub fn station_models_sourced(
+  overview : base_codec::Json,
+  now : Int64,
+  lang : String,
+  stations : Array[ChooseStation],
+  source_overview : Option[base_codec::Json] = None,
+) -> (Array[base_codec::Json], Bool) {
+  let (out, used, _) = station_models_build(overview, now, lang, false, true, Some(stations), source_overview=source_overview)
+  (out, used)
+}
+
+/// Thin station model options plus fused `AutoSourceCaps` built in the same single pass.
+pub fn station_models_sourced_caps(
+  overview : base_codec::Json,
+  now : Int64,
+  lang : String,
+  stations : Array[ChooseStation],
+  cap_index : SourceCapIndex,
+  source_overview : Option[base_codec::Json] = None,
+) -> (Array[base_codec::Json], Bool, AutoSourceCaps) {
+  let (out, used, caps) = station_models_build(overview, now, lang, false, true, Some(stations), cap_index=Some(cap_index), source_overview=source_overview)
+  (out, used, caps.unwrap_or(empty_auto_source_caps()))
+}
+
+/// Lazily build `accounts[rt]` for a single unmerged station model option `o`, matching
+/// `station_models(..., include_accounts=true)` ordering, deduplication, quota lines, and efforts.
+pub fn station_option_accounts(
+  overview : base_codec::Json,
+  o : base_codec::Json,
+  rt : String,
+  now : Int64,
+  lang : String,
+) -> Array[base_codec::Json] {
+  if cj_true(o, "acpDefault") {
+    if rt != "acp" { return [] }
+    let pid = cj_string(o, "acpProfile").unwrap_or("")
+    for p in available_profiles_of(overview) {
+      let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
+      let ms = ch_strings(cj_arr(p, "models"))
+      if ch_has(rts, "acp") && (ms.is_empty() || qoder_profile_edition(p).is_some()) && cj_string(p, "id").unwrap_or("") == pid {
+        return profile_lines([p], "acp", None, None, now, lang)
+      }
+    }
+    return []
+  }
+  let opt_rts = ch_strings(cj_arr(o, "runtimes"))
+  if !ch_has(opt_rts, rt) { return [] }
+  let m = cj_string(o, "model").unwrap_or("")
+  let is_acp_only = opt_rts.length() == 1 && opt_rts[0] == "acp"
+  let keys_of : Map[String, String] = Map::new()
+  let opt_key = if is_acp_only { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
+  let fallback_ej = ch_str_arr(reasoning_fallback(rt))
+  let avail = available_profiles_of(overview)
+  let gather_for = fn(target_key : String) -> (Array[ModelAccount], Option[String]) {
+    let out : Array[ModelAccount] = []
+    let mut first_spelling : Option[String] = None
+    for p in avail {
+      let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
+      if rts.length() == 0 || !ch_has(rts, rt) { continue }
+      let ms = ch_strings(cj_arr(p, "models"))
+      if ms.is_empty() { continue }
+      let p_is_acp_only = rts.length() == 1 && rts[0] == "acp"
+      let mut hit = false
+      for j in 0..<ms.length() {
+        let k = if p_is_acp_only { "acp\u{0}" + ms[j] } else { catalog_key(keys_of, ms[j]) }
+        if k == target_key {
+          if first_spelling.is_none() { first_spelling = Some(ms[j]) }
+          hit = true
+          break
+        }
+      }
+      if hit {
+        let def_eff = if rts.length() == 1 { Some(fallback_ej) } else { None }
+        out.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
+      }
+    }
+    (out, first_spelling)
+  }
+  let (matched0, _) = gather_for(opt_key)
+  let (matched, m_eff) = if matched0.is_empty() && !is_acp_only && rt == "devin" {
+    match split_devin_fusion(opt_key) {
+      Some((_, lead_key, side)) => match devin_fusion_sides_for(lead_key) {
+        Some(sides) if ch_has(sides, side) => {
+          let (lm, sp) = gather_for(lead_key)
+          (lm, sp.unwrap_or(lead_key))
+        }
+        _ => (matched0, m)
+      }
+      None => (matched0, m)
+    }
+  } else {
+    (matched0, m)
+  }
+  if matched.is_empty() { return [] }
+  let words : Map[String, Array[String]] = Map::new()
+  let sorted_matched = ps_stable_sort(matched, model_account_order)
+  let lines : Array[base_codec::Json] = []
+  for account in sorted_matched {
+    let rep = profile_levels(account.profile, rt, Some(m_eff), account.catalog, index=Some(account.efforts))
+    let line = account.allowance(m_eff, keys_of, words, now, lang, true).1
+    match rep {
+      Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
+      None =>
+      if account.default_efforts.is_some() {
+        lines.push(line)
+      } else {
+        lines.push(cj_with(line, "efforts", fallback_ej))
+      }
+    }
+  }
+  lines
+}

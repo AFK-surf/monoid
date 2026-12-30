@@ -23,7 +23,12 @@ fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_dri
     TurnFailKind::Exited => station_drivers::FailureReason::Exited
     TurnFailKind::OpenTimeout | TurnFailKind::Silent => station_drivers::FailureReason::Network
     TurnFailKind::RuntimeMissing(_) | TurnFailKind::Unanswered => station_drivers::FailureReason::Other
-    TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+    TurnFailKind::AgyTransient400 => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+    TurnFailKind::Model | TurnFailKind::Other => if is_launch_socket_unavailable_error(error_msg) {
+      station_drivers::FailureReason::Exited
+    } else {
+      station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+    }
   }
 }
 
@@ -31,7 +36,7 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent | TurnFailKind::AgyTransient400 => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
@@ -189,6 +194,7 @@ struct ConfigureEffect {
 
 fn session_configured_log(key : String, eff : ConfigureEffect) -> Option[(String, Array[(String, base_codec::Json)])] {
   if eff.afresh_only {
+    if eff.afresh.is_none() { return None }
     let afresh_val = match eff.afresh {
       Some(Bool(b)) => base_codec::json_bool(b)
       _ => base_codec::json_str("station's")
@@ -510,15 +516,18 @@ fn after_session_configured_with(
   let declared = text_column(last, "declared")
   let is_overloaded_retry = detail.starts_with("overloaded") && declared == "waiting"
   let is_borrow_retry = detail.starts_with("borrow_not_lent:") && declared == "waiting"
+  let is_exited_retry = detail.starts_with("exited_retry:") && declared == "waiting"
   let is_network_retry = (detail.starts_with("network:") || is_borrow_retry) && declared == "waiting"
   let is_rate_limit = detail.starts_with("rate_limit")
   let is_borrow_failed = detail.starts_with("borrow_not_lent:") || is_share_not_lent_error(detail)
-  if (is_rate_limit || is_overloaded_retry || is_network_retry || is_borrow_failed) && !held_unanswered(owner, key) {
+  if (is_rate_limit || is_overloaded_retry || is_exited_retry || is_network_retry || is_borrow_failed) && !held_unanswered(owner, key) {
     clear_failed_input(owner, key)
   }
-  if !is_rate_limit && !is_overloaded_retry && !is_network_retry && !(is_borrow_failed && can_give(db, owner, key)) { return }
+  if !is_rate_limit && !is_overloaded_retry && !is_exited_retry && !is_network_retry && !(is_borrow_failed && can_give(db, owner, key)) { return }
   let words = if is_overloaded_retry {
     station_drivers::GO_ON_AFTER_OVERLOADED
+  } else if is_exited_retry {
+    station_drivers::GO_ON_AFTER_EXITED
   } else if is_network_retry {
     station_drivers::GO_ON_AFTER_NETWORK
   } else {

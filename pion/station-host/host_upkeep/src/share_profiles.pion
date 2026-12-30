@@ -1,8 +1,8 @@
+import "host_shim"
 import "station_jobs"
 import "host_native"
 import "host_runtime"
 import "base_codec"
-import "crypto"
 import "js_json"
 import "station_common"
 import "station_drivers"
@@ -32,7 +32,7 @@ fn policy_capable(request : base_codec::Json) -> Bool { json_strings(jget(reques
 fn policy_fingerprint(profile : base_codec::Json) -> String {
   if jstr(profile, "modelPolicy") != "allowlist" { return "" }
   let allowed = base_codec::json_get(profile, "allowedModels").unwrap_or(base_codec::json_arr([]))
-  crypto::sha256_hex(base_codec::json_stringify(allowed).to_bytes())
+  host_shim::sha256_hex(base_codec::json_stringify(allowed).to_bytes())
 }
 
 fn policy_allows_request(profile : base_codec::Json, request : base_codec::Json) -> Bool {
@@ -615,7 +615,7 @@ fn check_models_hash(check : base_codec::Json) -> String {
     if !empty { fields.push((key, value)) }
   }
   if fields.length() == 0 { return "" }
-  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+  host_shim::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
 }
 
 // What a shared profile is, hashed: changed, its version is raised and its borrowers told (index.ts `profileHash`).
@@ -623,7 +623,7 @@ fn profile_hash(w : Option[World], data : String, p : base_codec::Json, workspac
   let fields = obj_fields(share_portable(p))
   base_codec::json_obj_set(fields,"workspaces",station_common::json_str_arr(workspaces))
   if jstr(p,"runtime") == "codex" && subscription(p) {
-    match sh_read(w,codex_file(w,data,p)) { Ok(t) => base_codec::json_obj_set(fields,"login",base_codec::json_str(crypto::sha256_hex(t.to_bytes()))); Err(_) => () }
+    match sh_read(w,codex_file(w,data,p)) { Ok(t) => base_codec::json_obj_set(fields,"login",base_codec::json_str(host_shim::sha256_hex(t.to_bytes()))); Err(_) => () }
   }
-  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+  host_shim::sha256_hex(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
 }

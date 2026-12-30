@@ -193,17 +193,9 @@ pub fn delete_migrated_legacy_profile_paces(db : sql::Sql, ws : String) -> sql::
     sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(Some(_)) => ()
   }
-  let before_gen = db.table_generation("station")
-  match db.run_typed("DELETE " + LEGACY_PACE_MIGRATED, params=range) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => {
-      station_brief_cache_preserved(db, before_gen)
-      station_usage_cache_preserved(db, before_gen)
-      station_last_seen_cache_preserved(db, before_gen)
-      station_overview_row_preserved(db, before_gen)
-      sql::SqlResult::Ok(n)
-    }
-  }
+  station_write_preserving_all(db, fn() -> sql::SqlResult[Int] {
+    db.run_typed("DELETE " + LEGACY_PACE_MIGRATED, params=range)
+  })
 }
 
 pub fn put_profile_pace(
@@ -337,16 +329,12 @@ pub fn put_profile_pace_split_in_burst(
   }
   if !drop_legacy { return sql::SqlResult::Ok(()) }
   // Remove legacy hot-table row once migrated to dedicated `profile_pace`.
-  let before_gen = db.table_generation("station")
-  match b.run_typed("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", params=[addr]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+  match station_write_preserving_all(db, fn() -> sql::SqlResult[Int] {
+    b.run_typed("DELETE FROM station WHERE address = ? AND kind = 'memory\nprofilePace'", params=[addr])
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
-  station_brief_cache_preserved(db, before_gen)
-  station_usage_cache_preserved(db, before_gen)
-  station_last_seen_cache_preserved(db, before_gen)
-  station_overview_row_preserved(db, before_gen)
-  sql::SqlResult::Ok(())
 }
 
 /// `profile_pace_part` and its triggers made where they are not known to stand, in the burst that writes to it.

@@ -71,14 +71,8 @@ fn ClientCore::vault_verified_roots(self : ClientCore, ws : String, sub : String
   out
 }
 
-/// The lock a version `bv` from before the replacement was signed under (`resolveVerifiedPrevLock`): the lock that
-/// took it here, else a prior root of these words that takes it, else one whose device as it is now signed it; with
-/// the lock its items are read by.
-fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(String, vault::LockView)], bv : base_codec::Json) -> Option[(vault::LockView, vault::LockView)] {
-  match self.vault_took_as(ws, bv) {
-    Some(l) => if self.vault_trusted(l, bv) { return Some((l, l)) }
-    None => ()
-  }
+/// The lock of a prior root in `roots` that accepts `bv` (excluding current-lock `vault_took_as` matches).
+fn ClientCore::vault_prev_root_lock(self : ClientCore, roots : Array[(String, vault::LockView)], bv : base_codec::Json) -> Option[(vault::LockView, vault::LockView)] {
   let fv = codec_to_form(bv)
   for x in roots {
     if self.vault_trusted(x.1, bv) {
@@ -90,6 +84,17 @@ fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(St
     }
   }
   None
+}
+
+/// The lock a version `bv` from before the replacement was signed under (`resolveVerifiedPrevLock`): the lock that
+/// took it here, else a prior root of these words that takes it, else one whose device as it is now signed it; with
+/// the lock its items are read by.
+fn ClientCore::vault_prev_lock(self : ClientCore, ws : String, roots : Array[(String, vault::LockView)], bv : base_codec::Json) -> Option[(vault::LockView, vault::LockView)] {
+  match self.vault_took_as(ws, bv) {
+    Some(l) => if self.vault_trusted(l, bv) { return Some((l, l)) }
+    None => ()
+  }
+  self.vault_prev_root_lock(roots, bv)
 }
 
 /// Whether `v` is to be re-anchored on the root pinned (`isUntrustedReanchorTarget`): outside safe mode, a root pinned,
@@ -140,106 +145,73 @@ fn ClientCore::vault_rec_fence(self : ClientCore, r : VaultRecovering, cap : Vau
   None
 }
 
+/// Workspace-scoped recovery fence (guards `vault.lock`, account, root, and pending confirmation without tying to one vault).
+fn ClientCore::vault_rec_ws_fence(self : ClientCore, r : VaultRecovering) -> Option[protocol::CoreError] {
+  let ws_cap = self.vault_start_ws(r.start, r.ws)
+  if !self.vault_ws_cap_ok(ws_cap, r.epoch) || self.membership.effective_sub() != r.sub || self.vault_person_root(r.ws, r.sub) != r.root {
+    return Some(self.vault_stale())
+  }
+  if self.workspace_cloud_confirm_pending(r.ws) { return Some(ClientCore::pending_confirm_err()) }
+  None
+}
+
+/// Record `recoveredByWords[id] = true` on `ws` when a vault is recovered on this device via 24 words.
+fn ClientCore::vault_mark_recovered_by_words(self : ClientCore, ws : String, id : String) -> Bool {
+  let already = match self.vault_held(ws) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("recoveredByWords", id) {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    Err(_) => return false
+  }
+  let wrote = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    if !already {
+      h.set_in("recoveredByWords", id, Some(base_codec::json_bool(true)))
+    }
+    self.vault_flush_save_failed_into(ws, h)
+  })
+  wrote || already
+}
+
+/// Full recovery fence checking account/root/capability plus that `v` still holds the current non-deleted record
+/// (and, when `require_cached` is true, that `key` remains cached in `self.vault.keys`).
+fn ClientCore::vault_rec_vault_fence(self : ClientCore, r : VaultRecovering, v : base_codec::Json, key : Bytes, v_cap : VaultCapability, require_cached~ : Bool = true) -> Option[protocol::CoreError] {
+  match self.vault_rec_fence(r, v_cap) {
+    Some(e) => Some(e)
+    None =>
+    if require_cached {
+      if self.vault_key_current_ok(r.ws, v, key) { None } else { Some(self.vault_stale()) }
+    } else {
+      let id = vj_text(v, "id")
+      let cur_ok = match self.vault_held(r.ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+          Some(cur) => !vj_true(cur, "deleted") && vj_num(cur, "epoch") == vj_num(v, "epoch") && vault_same_key_records(cur, v, self.device_id)
+          None => false
+        }
+        Err(_) => false
+      }
+      if cur_ok { None } else { Some(self.vault_stale()) }
+    }
+  }
+}
+
 /// Whether a step's failure ends the recovery (what it was asked under moved, or what came could not be written down
 /// here), never one counted to go on with.
 fn vault_rec_ended(e : protocol::CoreError) -> Bool {
   e.code == "auth_stale" || e.code == "auth_confirm_pending" || e.code == "storage"
 }
 
-/// `vault_id`'s items read of every station holding it and every other online one, one after the other
-/// (`readAllVaultItems`): with `require_primary`, a failure of the first fails it; else that is `(false, 0)`. How many
-/// of the others failed with anything but not holding the vault. What it was asked under moving fails it, whichever.
-fn ClientCore::vault_read_all_items_k(self : ClientCore, ws : String, vault_id : String, require_primary : Bool, k : (Result[(Bool, Int), protocol::CoreError]) -> Unit) -> Unit {
-  let hosts = self.vault_write_hosts(ws, vault_id)
-  if hosts.length() == 0 {
-    k(Ok((true, 0)))
-    return
-  }
-  let primary = hosts[0]
-  self.vault_read_items_r_k(ws + "/" + primary, vault_id, fn(first : Result[Unit, protocol::CoreError]) -> Unit {
-    match first {
-      Err(e) => {
-        k(if require_primary || vault_rec_ended(e) { Err(e) } else { Ok((false, 0)) })
-        return
-      }
-      Ok(_) => ()
-    }
-    let online : Array[String] = []
-    match self.vault_ws_view(ws) {
-      Some(view) => {
-        for st in vj_arr(base_codec::json_get(view, "stations")) {
-          match base_codec::json_get(st, "online") {
-            Some(base_codec::Json::Bool(true)) => match vj_field(st, "id") { Some(s) => online.push(s); None => () }
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-    let extra : Array[String] = []
-    for i in 1..<hosts.length() {
-      if hosts[i] != primary && !extra.contains(hosts[i]) {
-        extra.push(hosts[i])
-      }
-    }
-    for s in online {
-      if s != primary && !extra.contains(s) {
-        extra.push(s)
-      }
-    }
-    self.vault_read_others_k(ws, vault_id, extra, online, 0, 0, fn(failed : Result[Int, protocol::CoreError]) -> Unit {
-      match failed {
-        Ok(n) => k(Ok((true, n)))
-        Err(e) => k(Err(e))
-      }
-    })
-  })
-}
-
-fn ClientCore::vault_read_others_k(
-  self : ClientCore,
-  ws : String,
-  vault_id : String,
-  ids : Array[String],
-  online : Array[String],
-  i : Int,
-  failed : Int,
-  k : (Result[Int, protocol::CoreError]) -> Unit,
-) -> Unit {
-  if i >= ids.length() {
-    k(Ok(failed))
-    return
-  }
-  let s = ids[i]
-  if !self.stars_reached(ws + "/" + s) && !online.contains(s) {
-    self.vault_read_others_k(ws, vault_id, ids, online, i + 1, failed, k)
-    return
-  }
-  self.vault_read_items_r_k(ws + "/" + s, vault_id, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-    let more = match r {
-      Err(e) => {
-        if vault_rec_ended(e) {
-          k(Err(e))
-          return
-        }
-        if e.code != "vault_unknown" { 1 } else { 0 }
-      }
-      Ok(_) => 0
-    }
-    self.vault_read_others_k(ws, vault_id, ids, online, i + 1, failed + more, k)
-  })
-}
-
 /// Vault `id` kept as to be gone on with, or not (`recordIncompleteFlag`): only while what the recovery began under
 /// stands, and a write not taken a failure, never a vault left to finish said finished.
-fn ClientCore::vault_incomplete_flag(self : ClientCore, r : VaultRecovering, cap : VaultCapability, id : String, incomplete : Bool) -> Option[protocol::CoreError] {
-  match self.vault_rec_fence(r, cap) {
+fn ClientCore::vault_incomplete_flag(self : ClientCore, r : VaultRecovering, fence : () -> Option[protocol::CoreError], id : String, incomplete : Bool) -> Option[protocol::CoreError] {
+  match fence() {
     Some(e) => return Some(e)
     None => ()
   }
   let wrote = self.vault_change(r.ws, fn(h : VaultHeldEdit) -> Unit {
     if incomplete {
       h.set_in("incompleteReanchor", id, Some(base_codec::json_bool(true)))
+      self.vault_flush_save_failed_into(r.ws, h)
     } else if h.get_in("incompleteReanchor", id).is_some() {
       h.set_in("incompleteReanchor", id, None)
     }
@@ -247,8 +219,9 @@ fn ClientCore::vault_incomplete_flag(self : ClientCore, r : VaultRecovering, cap
   if wrote { None } else { Some(self.vault_unwritten()) }
 }
 
-/// What a re-anchoring left of `v` gone on with (`hasResumableReanchor`'s branch): its items read of every station,
-/// those from before written again under its key; `then` where nothing is left, else counted to finish and `next`.
+/// What a re-anchoring left of `v` gone on with (`hasResumableReanchor`'s branch): reuses `pre_read` when supplied
+/// (avoiding duplicate `/vault/items` reads), writes earlier items again under its key, updates `incompleteReanchor`,
+/// and always calls `then()` on success so ordinary migration and word pinning still run.
 fn ClientCore::vault_resume_reanchor_k(
   self : ClientCore,
   r : VaultRecovering,
@@ -256,9 +229,10 @@ fn ClientCore::vault_resume_reanchor_k(
   key : Bytes,
   cap : VaultCapability,
   fence : () -> Option[protocol::CoreError],
-  next : () -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   then : () -> Unit,
+  pre_read~ : Option[(Int, Bool)] = None,
+  retried_ids~ : Option[Map[String, Bool]] = None,
 ) -> Unit {
   match self.vault_resumable(r, v) {
     Ok(false) => {
@@ -272,14 +246,7 @@ fn ClientCore::vault_resume_reanchor_k(
     }
   }
   let id = vj_text(v, "id")
-  self.vault_read_all_items_k(r.ws, id, false, fn(read : Result[(Bool, Int), protocol::CoreError]) -> Unit {
-    let (ok, failed) = match read {
-      Ok(x) => x
-      Err(e) => {
-        k(Err(e))
-        return
-      }
-    }
+  let after_read = fn(ok : Bool, failed : Int, all_read_ok : Bool, from_pre : Bool) -> Unit {
     match fence() {
       Some(e) => {
         k(Err(e))
@@ -302,7 +269,7 @@ fn ClientCore::vault_resume_reanchor_k(
         }
       }
       r.incomplete += if n > 1 { n } else { 1 }
-      next()
+      then()
       return
     }
     self.vault_migrate_earlier_k(r, v, key, [], cap, fence, vj_num(v, "epoch"), fn(m : Result[(Int, Int), protocol::CoreError]) -> Unit {
@@ -310,7 +277,7 @@ fn ClientCore::vault_resume_reanchor_k(
         Err(e) => k(Err(e))
         Ok((retry, unrec)) => {
           let total = retry + failed
-          match self.vault_incomplete_flag(r, cap, id, total > 0) {
+          match self.vault_incomplete_flag(r, fence, id, total > 0) {
             Some(e) => {
               k(Err(e))
               return
@@ -318,16 +285,22 @@ fn ClientCore::vault_resume_reanchor_k(
             None => ()
           }
           r.unrecoverable += unrec
-          if total > 0 {
-            r.incomplete += total
-            next()
-          } else {
-            then()
-          }
+          r.incomplete += if from_pre { retry } else { total }
+          then()
         }
       }
+    }, all_read_ok=all_read_ok, retried_ids=retried_ids)
+  }
+  match pre_read {
+    Some((missed_n, all_read_ok)) => after_read(true, missed_n, all_read_ok, true)
+    None =>
+    self.vault_read_all_items_k(r.ws, id, false, fn(read : Result[(Bool, Int), protocol::CoreError]) -> Unit {
+      match read {
+        Ok((ok, failed)) => after_read(ok, failed, ok && failed == 0, false)
+        Err(e) => k(Err(e))
+      }
     })
-  })
+  }
 }
 
 // ── a vault re-anchored on the root pinned ──
@@ -345,10 +318,20 @@ let VAULT_SUCCESSION_REFUSED : Int = 2
 /// of theirs first, the others after, none it says already, within what it may say. `k(true)` to go on, `k(false)`
 /// where the lock pins other words (counted unverified, and so is every vault after it this recovery); a failure fails
 /// the recovery. Said once taken (`VAULT_SUCCESSION_SAID`), never before.
-fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering, k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering, v_cap : VaultCapability, k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+  if self.vault_rec_fence(r, v_cap) is Some(e) { k(Err(e)); return }
+  let said : Array[String] = []
+  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub, self.verified_person_crypto()) {
+    Some(p) => { for s in vault_fold_succeeds(p, r.tag) { if !said.contains(s.root) { said.push(s.root) } } }
+    None => ()
+  }
   if r.succession == VAULT_SUCCESSION_SAID {
-    k(Ok(true))
-    return
+    let mut all_said = said.length() >= VAULT_SUCCEEDS_MOST
+    if !all_said {
+      all_said = true
+      for a in r.roots { if !said.contains(a.0) { all_said = false; break } }
+    }
+    if all_said { k(Ok(true)); return }
   }
   if r.succession == VAULT_SUCCESSION_REFUSED {
     k(Ok(false))
@@ -385,17 +368,6 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
     }
     Err(_) => ()
   }
-  let said : Array[String] = []
-  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub, self.verified_person_crypto()) {
-    Some(p) => {
-      for s in vault_fold_succeeds(p, r.tag) {
-        if !said.contains(s.root) {
-          said.push(s.root)
-        }
-      }
-    }
-    None => ()
-  }
   let budget = if VAULT_SUCCEEDS_MOST - said.length() > 0 { VAULT_SUCCEEDS_MOST - said.length() } else { 0 }
   let ordered : Array[String] = []
   for x in direct {
@@ -408,12 +380,9 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
       ordered.push(a.0)
     }
   }
-  let stands = fn() -> Bool { self.account_epoch == r.epoch && self.membership.effective_sub() == r.sub && self.vault_person_root(r.ws, r.sub) == r.root }
+  let stands = fn() -> Bool { self.vault_rec_fence(r, v_cap).is_none() }
   let brought = fn() -> Unit {
-    if !stands() {
-      k(Err(self.vault_stale()))
-      return
-    }
+    if self.vault_rec_fence(r, v_cap) is Some(e) { k(Err(e)); return }
     self.vault_person_push_k(fn() -> Unit { k(Ok(true)) })
   }
   if ordered.length() == 0 {
@@ -537,11 +506,13 @@ fn ClientCore::vault_reanchor_k(
   next : () -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
+  let id = vj_text(v, "id")
   let prev = match self.vault_prev_lock(r.ws, r.roots, v) {
     Some(p) => p
     None => {
       vault_core::zero_bytes(key)
-      r.unverified += 1
+      r.done_ids.remove(id)
+      r.unverified_ids.set(id, true)
       next()
       return
     }
@@ -550,7 +521,7 @@ fn ClientCore::vault_reanchor_k(
     vault_core::zero_bytes(key)
     k(Err(e))
   }
-  self.vault_record_succession_k(r, fn(said : Result[Bool, protocol::CoreError]) -> Unit {
+  self.vault_record_succession_k(r, v_cap, fn(said : Result[Bool, protocol::CoreError]) -> Unit {
     match said {
       Err(e) => {
         fail(e)
@@ -564,17 +535,16 @@ fn ClientCore::vault_reanchor_k(
       }
       Ok(true) => ()
     }
-    let id = vj_text(v, "id")
-    let host = self.vault_host_of(r.ws, id)
     // (every station holding it read before anything of it moves: a failure of its own station fails it)
-    self.vault_read_all_items_k(r.ws, id, true, fn(read : Result[(Bool, Int), protocol::CoreError]) -> Unit {
-      let failed = match read {
-        Ok((_, n)) => n
+    self.vault_read_all_items_sids_k(r.ws, id, true, fn(read : Result[(Bool, Array[String]), protocol::CoreError]) -> Unit {
+      let failed_sids = match read {
+        Ok((_, xs)) => xs
         Err(e) => {
           fail(e)
           return
         }
       }
+      let host = self.vault_host_of(r.ws, id)
       self.vault_reanchor_cert_k(r, fn(c : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         let cert = match c {
           Ok(x) => x
@@ -592,7 +562,7 @@ fn ClientCore::vault_reanchor_k(
         }
         match self.vault_reanchored_next(r, v, key, cert) {
           Err(e) => fail(e)
-          Ok((signed, new_key, next_epoch)) => self.vault_reanchor_put_k(r, v, key, new_key, signed, next_epoch, host, failed, prev.1, v_cap, next, k)
+          Ok((signed, new_key, next_epoch)) => self.vault_reanchor_put_k(r, v, key, new_key, signed, next_epoch, host, failed_sids, prev.1, v_cap, next, k)
         }
       })
     })
@@ -602,7 +572,11 @@ fn ClientCore::vault_reanchor_k(
 /// The next version of `v` re-anchored (`signedNext`) and its key, of the epoch after.
 fn ClientCore::vault_reanchored_next(self : ClientCore, r : VaultRecovering, v : base_codec::Json, key : Bytes, cert : base_codec::Json) -> Result[(base_codec::Json, Bytes, Int64), protocol::CoreError] {
   let id = vj_text(v, "id")
-  let next_epoch = vj_num(v, "epoch") + 1L
+  let prev_epoch = vj_num(v, "epoch")
+  if prev_epoch >= VAULT_MAX_SAFE_INT {
+    return Err(vault_err("vault_invalid", "vault epoch overflow"))
+  }
+  let next_epoch = prev_epoch + 1L
   let new_key = match vault_core::recovery_next_key(r.entropy, key, r.ws, id, next_epoch) {
     Ok(x) => x
     Err(e) => return Err(vault_err("vault_invalid", e))
@@ -693,7 +667,7 @@ fn ClientCore::vault_reanchor_put_k(
   signed : base_codec::Json,
   next_epoch : Int64,
   host : String,
-  failed : Int,
+  failed_sids : Array[String],
   item_lock : vault::LockView,
   v_cap : VaultCapability,
   next : () -> Unit,
@@ -705,6 +679,19 @@ fn ClientCore::vault_reanchor_put_k(
     vault_core::zero_bytes(key)
     vault_core::zero_bytes(new_key)
     k(Err(e))
+  }
+  let same_src = fn() -> Bool {
+    match self.vault_held(r.ws) {
+      Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+        Some(cur) => vj_sig(cur) == vj_sig(v) && vj_num(cur, "seq") == vj_num(v, "seq")
+        None => false
+      }
+      Err(_) => false
+    }
+  }
+  if !same_src() {
+    fail(self.vault_stale())
+    return
   }
   let wrote = self.vault_change(r.ws, fn(h : VaultHeldEdit) -> Unit {
     for field in ["before", "reanchorBefore"] {
@@ -742,11 +729,20 @@ fn ClientCore::vault_reanchor_put_k(
       }
       None => ()
     }
+    if !same_src() {
+      fail(self.vault_stale())
+      return
+    }
     let alone = self.vault_station_ids(r.ws).length() == 0
-    let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
+    let fence = fn() -> Option[protocol::CoreError] {
+      match self.vault_rec_fence(r, v_cap) {
+        Some(e) => Some(e)
+        None => if same_src() || self.vault_held_is_sig(r.ws, id, vj_sig(signed)) { None } else { Some(self.vault_stale()) }
+      }
+    }
     self.vault_put_vault_k(r.ws, signed, host, v_cap, alone, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
-        Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
+        Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed_sids, item_lock, v_cap, next, k)
         Err(e) => {
           if e.code == "vault_invalid" && self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone", "station.refused.vault.personalLockRetired"]) {
             // (the station has not the root pinned yet: said once the others are gone over)
@@ -781,7 +777,7 @@ fn ClientCore::vault_reanchor_put_k(
             match taken {
               Some((c, ck)) => {
                 vault_core::zero_bytes(new_key)
-                self.vault_reanchored_k(r, v, key, c, ck, failed, item_lock, v_cap, next, k)
+                self.vault_reanchored_k(r, v, key, c, ck, failed_sids, item_lock, v_cap, next, k)
               }
               None => fail(e)
             }
@@ -801,7 +797,7 @@ fn ClientCore::vault_reanchored_k(
   key : Bytes,
   committed : base_codec::Json,
   ckey : Bytes,
-  failed : Int,
+  failed_sids : Array[String],
   item_lock : vault::LockView,
   v_cap : VaultCapability,
   next : () -> Unit,
@@ -821,7 +817,7 @@ fn ClientCore::vault_reanchored_k(
   }
   let old_kept = vault_bytes_copy(key)
   let new_kept = vault_bytes_copy(ckey)
-  let kept_old = self.vault_keep_key(r.ws, v, old_kept, v_cap)
+  let kept_old = self.vault_keep_key(r.ws, v, old_kept, v_cap, allow_history=true)
   let kept_new = self.vault_keep_key(r.ws, committed, new_kept, v_cap)
   if !kept_old || !kept_new {
     if !kept_old {
@@ -834,7 +830,7 @@ fn ClientCore::vault_reanchored_k(
     return
   }
   let cert = match r.cert { Some(c) => c; None => base_codec::json_null() }
-  let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
+  let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_vault_fence(r, committed, new_kept, v_cap, require_cached=false) }
   let may = fn() -> Bool { fence().is_none() }
   // (one made here for it: a refusal said, left to publish on the next try; this device's own, published as ever)
   let made = !r.cert_published
@@ -855,14 +851,38 @@ fn ClientCore::vault_reanchored_k(
     }
     r.cert_published = true
     let id = vj_text(committed, "id")
+    if !self.vault_mark_recovered_by_words(r.ws, id) {
+      k(Err(self.vault_unwritten()))
+      return
+    }
     self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(vj_text(v, "id")))
+    let h_pre = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let sf_pre = self.vault_ws_save_failed_count(r.ws, h_pre)
+    let all_read_ok = failed_sids.length() == 0 && r.init_missed_sids.length() == 0 && sf_pre == 0
     let old = [(vj_num(v, "epoch"), v, key, item_lock)]
     self.vault_migrate_earlier_k(r, committed, ckey, old, v_cap, fence, vj_num(committed, "epoch"), fn(m : Result[(Int, Int), protocol::CoreError]) -> Unit {
       match m {
         Err(e) => k(Err(e))
         Ok((retry, unrec)) => {
-          let total = retry + failed
-          match self.vault_incomplete_flag(r, v_cap, id, total > 0) {
+          let h_post = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+          let missed_sids : Map[String, Bool] = Map::new()
+          for sid in failed_sids {
+            if self.vault_recover_station_expected(r.ws, sid, h_post) || self.vault_station_save_failed(r.ws, sid, h_post) {
+              missed_sids.set(sid, true)
+            }
+          }
+          for sid in r.init_missed_sids {
+            if self.vault_recover_station_expected(r.ws, sid, h_post) {
+              missed_sids.set(sid, true)
+            }
+          }
+          for sid in self.vault_station_ids(r.ws) {
+            if self.vault_station_save_failed(r.ws, sid, h_post) {
+              missed_sids.set(sid, true)
+            }
+          }
+          let total = retry + missed_sids.length()
+          match self.vault_incomplete_flag(r, fence, id, total > 0) {
             Some(e) => {
               k(Err(e))
               return
@@ -878,7 +898,7 @@ fn ClientCore::vault_reanchored_k(
           next()
         }
       }
-    })
+    }, all_read_ok=all_read_ok)
   })
 }
 
@@ -905,8 +925,24 @@ struct VaultMigrating {
   /// The keys opened here, wiped as it ends.
   opened : Array[Bytes]
   pending : Array[base_codec::Json]
+  all_read_ok : Bool
+  retried_ids : Map[String, Bool]
+  seen_prior_sigs : Map[String, Bool]
   mut retry : Int
   mut unrec : Int
+}
+
+/// Whether `h` now holds any candidate prior record for `(id, ep)` whose non-empty signature was not in `seen_sigs`.
+fn vault_epoch_has_new_prior(h : VaultHeldEdit, id : String, ep : Int64, seen_sigs : Map[String, Bool]) -> Bool {
+  for p in vault_all_prior_candidates(h, id) {
+    if vj_num(p, "epoch") == ep {
+      let sig = vj_sig(p)
+      if sig.length() > 0 && !seen_sigs.contains(sig) {
+        return true
+      }
+    }
+  }
+  false
 }
 
 /// `committed`'s items from before its lock was replaced (of an epoch before `max_epoch` and no later than the latest
@@ -924,6 +960,8 @@ fn ClientCore::vault_migrate_earlier_k(
   fence : () -> Option[protocol::CoreError],
   max_epoch : Int64,
   k : (Result[(Int, Int), protocol::CoreError]) -> Unit,
+  all_read_ok~ : Bool = true,
+  retried_ids~ : Option[Map[String, Bool]] = None,
 ) -> Unit {
   let ws = r.ws
   let id = vj_text(committed, "id")
@@ -942,9 +980,19 @@ fn ClientCore::vault_migrate_earlier_k(
       return
     }
   }
-  let has_epoch = fn(e : Int64) -> Bool {
+  let seen_prior_sigs : Map[String, Bool] = Map::new()
+  for p in vault_all_prior_candidates(h, id) {
+    let sig = vj_sig(p)
+    if sig.length() > 0 { seen_prior_sigs.set(sig, true) }
+  }
+  for f in vj_fields(h.get_in("reanchorBefore", id)) {
+    let sig = vj_sig(f.1)
+    if sig.length() > 0 { seen_prior_sigs.set(sig, true) }
+  }
+  let has_sig = fn(sig : String) -> Bool {
+    if sig.length() == 0 { return false }
     for x in old {
-      if x.0 == e {
+      if vj_sig(x.1) == sig {
         return true
       }
     }
@@ -975,7 +1023,7 @@ fn ClientCore::vault_migrate_earlier_k(
         if persisted && e > max_re {
           max_re = e
         }
-        if has_epoch(e) {
+        if has_sig(vj_sig(f.1)) {
           continue
         }
         match self.vault_prev_lock(ws, r.roots, f.1) {
@@ -1010,17 +1058,40 @@ fn ClientCore::vault_migrate_earlier_k(
     done(Err(vault_err("storage", "could not persist pre-replace vault envelope")))
     return
   }
+  // Scan `priors` and `before` candidates alongside `vault_pre_replace` before checking `max_re < 0L`.
+  let extra_cands : Array[(Int64, base_codec::Json, vault::LockView)] = []
+  let collect_extra = fn(cand : base_codec::Json) -> Unit {
+    let e = vj_num(cand, "epoch")
+    if e >= max_epoch || has_sig(vj_sig(cand)) || vj_field(cand, "recovery").is_none() {
+      return
+    }
+    match self.vault_prev_root_lock(r.roots, cand) {
+      Some(pv) => {
+        if e > max_re {
+          max_re = e
+        }
+        extra_cands.push((e, cand, pv.1))
+      }
+      None => {
+        let ordinary = if self.vault_trusted(r.lock, cand) { Some(r.lock) } else { self.vault_took_as(ws, cand) }
+        match ordinary {
+          Some(pl) => extra_cands.push((e, cand, pl))
+          None => ()
+        }
+      }
+    }
+  }
+  for p in vault_priors_of(h, id) { collect_extra(p) }
+  for f in vj_fields(h.get_in("before", id)) { collect_extra(f.1) }
   if max_re < 0L {
     done(Ok((0, 0)))
     return
   }
-  for f in vj_fields(h.get_in("before", id)) {
-    let e = vj_num(f.1, "epoch")
-    if e >= max_epoch || e > max_re || has_epoch(e) || vj_field(f.1, "recovery").is_none() {
-      continue
-    }
-    match self.vault_prev_lock(ws, r.roots, f.1) {
-      Some(p) => match open(f.1) { Some(bk) => old.push((e, f.1, bk, p.1)); None => () }
+  // Open all candidate priors per epoch (dedup by `sig`, not `epoch`) from `priors` and `before`.
+  for xc in extra_cands {
+    if xc.0 > max_re || has_sig(vj_sig(xc.1)) { continue }
+    match open(xc.1) {
+      Some(bk) => old.push((xc.0, xc.1, bk, xc.2))
       None => ()
     }
   }
@@ -1039,7 +1110,11 @@ fn ClientCore::vault_migrate_earlier_k(
       pending.push(it.1)
     }
   }
-  let m = VaultMigrating::{ r, committed, key, cap, fence, old, opened, pending, retry: 0, unrec: 0 }
+  let retried_out = match retried_ids {
+    Some(xs) => xs
+    None => Map::new()
+  }
+  let m = VaultMigrating::{ r, committed, key, cap, fence, old, opened, pending, all_read_ok, retried_ids: retried_out, seen_prior_sigs, retry: 0, unrec: 0 }
   self.vault_migrate_item_k(m, 0, fn(res : Result[Unit, protocol::CoreError]) -> Unit {
     match res {
       Ok(_) => done(Ok((m.retry, m.unrec)))
@@ -1048,36 +1123,47 @@ fn ClientCore::vault_migrate_earlier_k(
   })
 }
 
-/// Item `it` of a vault being re-anchored marked never to be written again (`unrecoverableReanchor[vault][id] =
-/// version`).
-/// Only while what the recovery began under stands; a write not taken fails it (never one counted lost but asked
-/// again).
-fn ClientCore::vault_mark_lost(self : ClientCore, m : VaultMigrating, it : base_codec::Json) -> Option[protocol::CoreError] {
+/// Item `it` of a vault being re-anchored marked never to be written again (`unrecoverableReanchor[vault][id]` keeps
+/// the numeric version for rollback compatibility while `unrecoverableSigs[vault][id]` scopes it to `vj_sig(it)`).
+/// Only while what the recovery began under stands; returns `Ok(false)` without marking if a new prior for `it`'s
+/// epoch or a station save failure appeared meanwhile.
+fn ClientCore::vault_mark_lost(self : ClientCore, m : VaultMigrating, it : base_codec::Json) -> Result[Bool, protocol::CoreError] {
   match m.fence() {
-    Some(e) => return Some(e)
+    Some(e) => return Err(e)
     None => ()
   }
   let id = vj_text(m.committed, "id")
+  let iid = vj_text(it, "id")
+  let ie = vj_num(it, "epoch")
+  let sig = vj_sig(it)
+  let skipped = [false]
   let wrote = self.vault_change(m.r.ws, fn(h : VaultHeldEdit) -> Unit {
+    if vault_epoch_has_new_prior(h, id, ie, m.seen_prior_sigs) || self.vault_ws_save_failed_count(m.r.ws, Some(h)) > 0 {
+      skipped[0] = true
+      return
+    }
     let fs = vj_fields(h.get_in("unrecoverableReanchor", id)).copy()
-    base_codec::json_obj_set(fs, vj_text(it, "id"), base_codec::json_int64(vj_num(it, "version")))
+    base_codec::json_obj_set(fs, iid, base_codec::json_int64(vj_num(it, "version")))
     h.set_in("unrecoverableReanchor", id, Some(base_codec::json_obj(fs)))
+    if sig.length() > 0 {
+      let ss = vj_fields(h.get_in("unrecoverableSigs", id)).copy()
+      base_codec::json_obj_set(ss, iid, base_codec::json_str(sig))
+      h.set_in("unrecoverableSigs", id, Some(base_codec::json_obj(ss)))
+    }
   })
+  if skipped[0] {
+    return Ok(false)
+  }
   if !wrote {
-    return Some(self.vault_unwritten())
+    return Err(self.vault_unwritten())
   }
   m.unrec += 1
-  None
+  Ok(true)
 }
 
 /// The `i`-th item from before written again, one after the other.
 fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : Int, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  if i >= m.pending.length() {
-    k(Ok(()))
-    return
-  }
-  let next = fn() -> Unit { self.vault_migrate_item_k(m, i + 1, k) }
-  // (each item only while what the recovery began under stands, the key it is written under among it)
+  // (each item and the final return only while what the recovery began under stands, the key it is written under among it)
   match m.fence() {
     Some(e) => {
       k(Err(e))
@@ -1085,53 +1171,109 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
     }
     None => ()
   }
+  if i >= m.pending.length() {
+    k(Ok(()))
+    return
+  }
+  let next = fn() -> Unit { self.vault_migrate_item_k(m, i + 1, k) }
+  let bump_retry = fn(item_id : String) -> Unit {
+    m.retry += 1
+    m.retried_ids.set(item_id, true)
+  }
   let lost = fn(it : base_codec::Json) -> Unit {
     match self.vault_mark_lost(m, it) {
-      Some(e) => k(Err(e))
-      None => next()
+      Err(e) => k(Err(e))
+      Ok(true) => next()
+      Ok(false) => {
+        bump_retry(vj_text(it, "id"))
+        next()
+      }
     }
   }
   let ws = m.r.ws
   let it = m.pending[i]
   let cid = vj_text(m.committed, "id")
   let iid = vj_text(it, "id")
-  let mut src : Option[(Int64, base_codec::Json, Bytes, vault::LockView)] = None
-  for x in m.old {
-    if x.0 == vj_num(it, "epoch") {
-      src = Some(x)
+  let com_ep = vj_num(m.committed, "epoch")
+  // Confirm the local item still matches the queued source before signing or uploading.
+  match self.vault_items(ws, cid) {
+    Ok(all) =>
+    match base_codec::json_obj_get(all, iid) {
+      Some(cur_it) if vault_same_item(cur_it, it) => ()
+      Some(cur_it) if vj_true(cur_it, "deleted") => {
+        next()
+        return
+      }
+      Some(cur_it) => {
+        let cur_ep = vj_num(cur_it, "epoch")
+        let cur_ok = cur_ep > com_ep || (cur_ep == com_ep && vault_decrypt_ok(m.key, vj_text(cur_it, "ct"), vault_core::item_context(ws, cid, iid, vj_num(cur_it, "version"), cur_ep)))
+        if !cur_ok {
+          bump_retry(iid)
+        }
+        next()
+        return
+      }
+      None => {
+        bump_retry(iid)
+        next()
+        return
+      }
     }
-  }
-  let (_, sv, skey, slock) = match src {
-    Some(x) => x
-    None => {
-      // (its version from before not here yet: gone on with later, never marked lost)
-      m.retry += 1
+    Err(_) => {
+      bump_retry(iid)
       next()
       return
     }
   }
-  match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, self.vault_verify_crypto()) {
-    Some(why) => {
-      let mut teammate = false
-      for mm in vault_members(sv) {
-        if mm != m.r.sub && m.r.lock.members.contains(mm) {
-          teammate = true
+  let srcs : Array[(Int64, base_codec::Json, Bytes, vault::LockView)] = []
+  for x in m.old {
+    if x.0 == vj_num(it, "epoch") {
+      srcs.push(x)
+    }
+  }
+  if srcs.length() == 0 {
+    // (its version from before not here yet: gone on with later, never marked lost)
+    bump_retry(iid)
+    next()
+    return
+  }
+  let ctx = vault_core::item_context(ws, cid, iid, vj_num(it, "version"), vj_num(it, "epoch"))
+  let mut plain_opt : Option[Bytes] = None
+  let mut saw_retry = false
+  for s in srcs {
+    let (_, sv, skey, slock) = s
+    match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, self.vault_verify_crypto()) {
+      Some(why) => {
+        let mut teammate = false
+        for mm in vault_members(sv) {
+          if mm != m.r.sub && m.r.lock.members.contains(mm) {
+            teammate = true
+          }
+        }
+        if why == VAULT_ITEM_SIGNER_UNKNOWN && teammate {
+          saw_retry = true
         }
       }
-      if why == VAULT_ITEM_SIGNER_UNKNOWN && teammate {
-        m.retry += 1
+      None =>
+      match vault_core::decrypt(skey, vj_text(it, "ct"), ctx) {
+        Ok(p) => {
+          plain_opt = Some(p)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let plain = match plain_opt {
+    Some(p) => p
+    None => {
+      // All available candidates failed verify/decrypt: mark lost only after a complete read and no pending teammate lock.
+      if saw_retry || !m.all_read_ok {
+        bump_retry(iid)
         next()
       } else {
         lost(it)
       }
-      return
-    }
-    None => ()
-  }
-  let plain = match vault_core::decrypt(skey, vj_text(it, "ct"), vault_core::item_context(ws, cid, iid, vj_num(it, "version"), vj_num(it, "epoch"))) {
-    Ok(p) => p
-    Err(_) => {
-      lost(it)
       return
     }
   }
@@ -1168,6 +1310,9 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
     }
   }
   let strict = self.vault_station_ids(ws).length() > 0
+  let orig_sig = vj_sig(it)
+  let prev_sig : Option[String] = if orig_sig.length() > 0 { Some(orig_sig) } else { None }
+  let preferred_st = self.vault_prefer_station_for_sig(ws, cid, iid, orig_sig)
   self.vault_put_item_k(ws, signed, m.committed, m.cap, strict, fence=m.fence, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let e = match p {
       Ok(_) => {
@@ -1189,11 +1334,11 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
     }
     let host = self.vault_host_of(ws, cid)
     if e.code != "vault_conflict" || host.length() == 0 {
-      m.retry += 1
+      bump_retry(iid)
       next()
       return
     }
-    self.vault_read_items_r_k(ws + "/" + host, cid, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.vault_read_items_r_k(ws + "/" + host, cid, fn(read_r : Result[Unit, protocol::CoreError]) -> Unit {
       match m.fence() {
         Some(x) => {
           k(Err(x))
@@ -1201,10 +1346,18 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
         }
         None => ()
       }
+      match read_r {
+        Err(_) => {
+          bump_retry(iid)
+          next()
+          return
+        }
+        Ok(_) => ()
+      }
       let h = match self.vault_held(ws) {
         Ok(x) => VaultHeldEdit::of(x)
         Err(_) => {
-          m.retry += 1
+          bump_retry(iid)
           next()
           return
         }
@@ -1213,15 +1366,28 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
       let held = match self.vault_items(ws, cid) {
         Ok(xs) => xs
         Err(_) => {
-          m.retry += 1
+          bump_retry(iid)
           next()
           return
         }
       }
       match base_codec::json_obj_get(held, iid) {
-        Some(cur) => if self.vault_fits(ws).item(h, cur) && (vj_true(cur, "deleted") || vj_num(cur, "epoch") >= vj_num(m.committed, "epoch")) {
-          next()
-          return
+        Some(cur) => {
+          if self.vault_fits(ws).item(h, cur) {
+            let cur_ep = vj_num(cur, "epoch")
+            let com_ep = vj_num(m.committed, "epoch")
+            let cur_ok = vj_true(cur, "deleted") || cur_ep > com_ep ||
+            (cur_ep == com_ep && vault_decrypt_ok(m.key, vj_text(cur, "ct"), vault_core::item_context(ws, cid, iid, vj_num(cur, "version"), cur_ep)))
+            if cur_ok {
+              next()
+              return
+            }
+          }
+          if !vault_same_item(cur, it) {
+            bump_retry(iid)
+            next()
+            return
+          }
         }
         None => ()
       }
@@ -1231,7 +1397,7 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
         None => false
       }
       if there {
-        m.retry += 1
+        bump_retry(iid)
         next()
         return
       }
@@ -1243,13 +1409,13 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
               k(Err(e))
               return
             }
-            m.retry += 1
+            bump_retry(iid)
           }
         }
         next()
-      }, copy=true, fence=m.fence)
+      }, copy=true, at=Some(host), prev_sig=Some("none"), fence=m.fence)
     })
-  })
+  }, prefer=preferred_st, prev_sig=prev_sig)
 }
 
 /// Save every newly verified predecessor as one vault preference and confirm that the recorded signatures match.

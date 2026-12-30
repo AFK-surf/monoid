@@ -296,7 +296,7 @@ test "s3_wave10h2: step_present contention and sweep fail closed with 0 locked S
     Retry(false) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Retry(false)")
     RetryKeepPacks => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got RetryKeepPacks")
     Committed(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Committed")
-    Stepped => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
+    Stepped(_) => panic("deleted c:<cas_h> must trigger Retry(true) in live_commit_pass, got Stepped")
   }
 
   // (b2) Replacing c:<cas_h> with an invalid object value also fails closed (Ok(None)).

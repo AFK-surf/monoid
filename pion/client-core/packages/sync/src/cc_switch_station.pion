@@ -156,8 +156,10 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
     None => cj_string(row, "model").unwrap_or("")
   }
   let mut at : Option[Double] = None
+  let mut own_is_billed = false
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
+      own_is_billed = account_rules::profile_is_billed_per_use(p)
       at = account_rules::quota_refill_at(present::profile_quota(p), model, now_ms)
     }
   }
@@ -172,7 +174,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
   }
   for p in profiles {
     let id = cj_string(p, "id").unwrap_or("")
-    if id == own || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
+    if id == own || (!own_is_billed && account_rules::profile_is_billed_per_use(p)) || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
     match (account_rules::quota_refill_at(present::profile_quota(p), model, now_ms), at) {
@@ -184,8 +186,20 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
 }
 
 /// The chat page `out`, the notice the agent `session` is stuck at saying when its quota is given again
-/// (`TypedNoticeStanding.at`).
-fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -> core_bus::TypedChatView {
+/// (`TypedNoticeStanding.at`) and syncing late quota refill time to `out.switch_station.reset_at`.
+fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64, now_ms : Int64) -> core_bus::TypedChatView {
+  let mut sw_changed = false
+  let next_sw = match out.switch_station {
+    Some(sw) if sw.session == session && (
+      sw.reset_at is None ||
+      sw.reset_at.unwrap_or(0L) <= now_ms ||
+      (sw.reset_at.unwrap_or(0L) > at && sw.reset_at_source != Some("upstream"))
+    ) => {
+      sw_changed = true
+      Some(core_bus::TypedChatSwitchStation::{ ..sw, reset_at: Some(at), reset_at_source: Some("quota") })
+    }
+    other => other
+  }
   let msgs = out.messages.items
   let mut i = msgs.length()
   while i > 0 {
@@ -196,10 +210,13 @@ fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -
         let next = msgs.to_array()
         let said = core_bus::TypedNoticeStanding::{ ..standing, at: Some(at) }
         next[i] = core_bus::TypedChatMessage::{ ..msgs[i], notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(said) }) }
-        return core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next) }
+        return core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next), switch_station: next_sw }
       }
       _ => ()
     }
+  }
+  if sw_changed {
+    return core_bus::TypedChatView::{ ..out, switch_station: next_sw }
   }
   out
 }
@@ -386,6 +403,8 @@ fn ClientCore::switch_station_apply(
   row_agents : Array[base_codec::Json],
   host : TopicHost,
   auth_actions~ : Bool = false,
+  rate_limit_actions~ : Bool = false,
+  active_jobs_handoff~ : Bool = false,
 ) -> (core_bus::TypedChatView, Option[core_bus::TypedChatSwitchStation]) {
   if out.archived || out.offline || out.moving.is_some() {
     return (out, None)
@@ -398,6 +417,7 @@ fn ClientCore::switch_station_apply(
   let mut sess_key = ""
   let mut own_profile = ""
   let mut profile_pinned = false
+  let mut matched_st_auto : Option[Bool] = None
   let mut kept : Array[String] = []
   let mut runtime = ""
   let mut model = ""
@@ -415,6 +435,9 @@ fn ClientCore::switch_station_apply(
     let k2 = present::ch_strings(present::cj_arr(b, "profiles"))
     if k2.length() > 0 { return k2 }
     present::ch_strings(present::cj_arr(c, "profiles"))
+  }
+  let is_rate_limit_reason = fn(r : String) -> Bool {
+    r == "rate_limit" || r == "limit"
   }
   let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String, base_codec::Json, base_codec::Json)] {
     let mut rt = rt_in
@@ -473,10 +496,20 @@ fn ClientCore::switch_station_apply(
         Some(b) => Some(b)
         None => switch_opt_bool(row_j, "stationAuto")
       }
-      if st_auto == Some(true) {
-        continue
-      }
       let r_turn = switch_obj_or_none(row_j, "lastTurn")
+      if st_auto == Some(true) {
+        // Only relax `stationAuto == true` when station supports `rateLimitActions` and turn failed with rate_limit/limit.
+        if !rate_limit_actions {
+          continue
+        }
+        match r_turn {
+          Some(lt) => match account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")) {
+            Some(r) if is_rate_limit_reason(r) => ()
+            _ => continue
+          }
+          None => continue
+        }
+      }
       // When `stationAuto` is absent on both `out.agents` and `row_agents`, only touch SQLite
       // if `lastTurn` is already a stuck local-account failure (zero extra reads on healthy chats).
       let mut fb_src : Option[base_codec::Json] = None
@@ -498,7 +531,7 @@ fn ClientCore::switch_station_apply(
           None => continue
         }
       }
-      if st_auto != Some(false) {
+      if st_auto.is_none() {
         continue
       }
       // Native check: sess.connect -> r.connect -> fb_src.connect;
@@ -532,6 +565,9 @@ fn ClientCore::switch_station_apply(
       let md0 = match sess.model { Some(m) if m != "" => m; _ => cj_string(row_j, "model").unwrap_or("") }
       match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
         Some((r, at, rt, md, about, lt_j)) => {
+          if st_auto == Some(true) && (!rate_limit_actions || !is_rate_limit_reason(r)) {
+            continue
+          }
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = a_key
           own_profile = first_non_empty([
@@ -540,6 +576,7 @@ fn ClientCore::switch_station_apply(
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
           profile_pinned = sess.profile_pinned == Some(true) || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          matched_st_auto = st_auto
           kept = first_kept(match sess.profiles { Some(ps) => ps.items.to_array(); None => [] }, row_j, fb_j)
           reason = r
           last_turn_at = at
@@ -560,10 +597,19 @@ fn ClientCore::switch_station_apply(
         continue
       }
       let mut st_auto = switch_opt_bool(r, "stationAuto")
-      if st_auto == Some(true) {
-        continue
-      }
       let r_turn = switch_obj_or_none(r, "lastTurn")
+      if st_auto == Some(true) {
+        if !rate_limit_actions {
+          continue
+        }
+        match r_turn {
+          Some(lt) => match account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")) {
+            Some(rs) if is_rate_limit_reason(rs) => ()
+            _ => continue
+          }
+          None => continue
+        }
+      }
       let mut fb_src : Option[base_codec::Json] = None
       if st_auto.is_none() {
         match r_turn {
@@ -583,7 +629,7 @@ fn ClientCore::switch_station_apply(
           None => continue
         }
       }
-      if st_auto != Some(false) {
+      if st_auto.is_none() {
         continue
       }
       let fb_conn = match fb_src {
@@ -606,6 +652,9 @@ fn ClientCore::switch_station_apply(
       let md0 = cj_string(r, "model").unwrap_or("")
       match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
         Some((rs, at, rt, md, about, lt_j)) => {
+          if st_auto == Some(true) && (!rate_limit_actions || !is_rate_limit_reason(rs)) {
+            continue
+          }
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = r_key
           own_profile = first_non_empty([
@@ -613,6 +662,7 @@ fn ClientCore::switch_station_apply(
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
           profile_pinned = present::cj_true(r, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          matched_st_auto = st_auto
           kept = first_kept([], r, fb_j)
           reason = rs
           last_turn_at = at
@@ -636,12 +686,48 @@ fn ClientCore::switch_station_apply(
   let ws = choose_scope_of(station)
   let here_id = present::choose_station_id(station)
   let now_ms = host.now_ms.to_double()
-  // Do not suggest another station when this station already has a freshly verified usable account for the session.
+  let is_rl = is_rate_limit_reason(reason)
+  let local_accounts_arr : Array[core_bus::TypedChatSwitchLocalAccount] = []
+  let mut own_recovered : Option[Bool] = None
+  // Do not suggest another station when this station already has a freshly verified usable account for the session,
+  // unless `rateLimitActions` is advertised on a rate_limit/limit failure (unified local + remote switch entry).
+  // Fail-closed billing scope: only a session whose own profile is explicitly billed-per-use may expand to metered keys.
   self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
-  match self.choose_readable_profiles(station) {
+  let mut own_is_billed = false
+  let local_profiles_opt = self.choose_readable_profiles(station)
+  if own_profile != "" {
+    match local_profiles_opt {
+      Some(local_profiles) => {
+        for p in local_profiles {
+          if cj_string(p, "id") == Some(own_profile) {
+            own_is_billed = account_rules::profile_is_billed_per_use(p)
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let subscription_only = !own_is_billed
+  match local_profiles_opt {
     Some(local_profiles) => {
-      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
-      if usable.own_ok || usable.other_ok {
+      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses, subscription_only~)
+      if is_rl && rate_limit_actions {
+        if usable.own_ok && own_profile != "" {
+          own_recovered = Some(true)
+        }
+        let cands = account_rules::local_switch_candidates(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, now_ms, present::profile_quota, present::team_refuses)
+        for c in cands {
+          local_accounts_arr.push(core_bus::TypedChatSwitchLocalAccount::{
+            id: c.id,
+            name: c.name,
+            fit: c.fit,
+            left: match c.left { Some(l) => Some(l.to_int64()); None => None },
+            pinned_blocked: if c.pinned_blocked { Some(true) } else { None },
+            list_blocked: if c.list_blocked { Some(true) } else { None },
+          })
+        }
+      } else if usable.own_ok || usable.other_ok {
         let next_out = if reason == "auth" && auth_actions {
           mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok, self.lang)
         } else {
@@ -652,7 +738,7 @@ fn ClientCore::switch_station_apply(
     }
     None => ()
   }
-  let ranked : Array[(String, String, account_rules::SwitchFit)] = []
+  let ranked : Array[(String, String, account_rules::SwitchFit, Bool)] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")
     if id == "" || id == here_id {
@@ -672,13 +758,14 @@ fn ClientCore::switch_station_apply(
     if !self.station_switches_chats_cached(addr) {
       continue
     }
+    let target_active_jobs = self.station_handoffs_active_jobs_of(addr)
     let name = cj_string(s, "name").unwrap_or(id)
     let fit = match self.choose_readable_profiles(addr) {
-      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws) {
+      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws, subscription_only~) {
         Some(f) => f
         None => {
           // (offered as its quota is given again)
-          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws) {
+          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws, subscription_only~) {
             Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
             None => ()
           }
@@ -687,13 +774,46 @@ fn ClientCore::switch_station_apply(
       }
       None => continue
     }
-    ranked.push((name, id, fit))
+    ranked.push((name, id, fit, target_active_jobs))
   }
-  if ranked.length() == 0 {
+  let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+    match present::cj_num(j, k) {
+      Some(n) => Some(n.to_int64())
+      None => None
+    }
+  }
+  let has_local = is_rl && rate_limit_actions && (local_accounts_arr.length() > 0 || own_recovered == Some(true))
+  let has_skip_or_clock = is_rl && rate_limit_actions && (
+    cj_string(last_turn_json, "handoffSkipReason").unwrap_or("") != "" ||
+    opt_i64(last_turn_json, "resetAt") is Some(_) ||
+    opt_i64(last_turn_json, "retryAt") is Some(_)
+  )
+  if ranked.length() == 0 && !has_local && !has_skip_or_clock {
     return (out, None)
   }
-  // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
-  let before = fn(a : (String, String, account_rules::SwitchFit), b : (String, String, account_rules::SwitchFit)) -> Bool {
+  let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
+    Some(aj) => match (opt_i64(aj, "total"), opt_i64(aj, "runningJobs"), opt_i64(aj, "portServices"), opt_i64(aj, "runningSchedules"), opt_i64(aj, "pausedSchedules")) {
+      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
+        total,
+        running_jobs,
+        port_services,
+        running_schedules,
+        paused_schedules,
+      })
+      _ => None
+    }
+    None => None
+  }
+  let prefer_active_jobs = match aj_opt {
+    Some(aj) => aj.total > 0L && active_jobs_handoff
+    None => false
+  }
+  // Stable insertion sort: when active jobs are present and supported, capable targets come before older disabled ones;
+  // then the best fit, then the most quota left (known before unknown), then by name.
+  let before = fn(a : (String, String, account_rules::SwitchFit, Bool), b : (String, String, account_rules::SwitchFit, Bool)) -> Bool {
+    if prefer_active_jobs && a.3 != b.3 {
+      return a.3
+    }
     if a.2.rank != b.2.rank {
       return a.2.rank < b.2.rank
     }
@@ -717,26 +837,14 @@ fn ClientCore::switch_station_apply(
       fit: t.2.fit,
       profile: if t.2.profile != "" { Some(t.2.profile) } else { None },
       left: match t.2.left { Some(l) => Some(l.to_int64()); None => None },
+      handoff_active_jobs: if t.3 { Some(true) } else { None },
     })
   }
-  let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+  let pos_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
     match present::cj_num(j, k) {
-      Some(n) => Some(n.to_int64())
-      None => None
-    }
-  }
-  let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
-    Some(aj) => match (opt_i64(aj, "total"), opt_i64(aj, "runningJobs"), opt_i64(aj, "portServices"), opt_i64(aj, "runningSchedules"), opt_i64(aj, "pausedSchedules")) {
-      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
-        total,
-        running_jobs,
-        port_services,
-        running_schedules,
-        paused_schedules,
-      })
+      Some(n) if n > 0.0 => Some(n.to_int64())
       _ => None
     }
-    None => None
   }
   (
     out,
@@ -750,6 +858,13 @@ fn ClientCore::switch_station_apply(
       reset_at_source: cj_string(last_turn_json, "resetAtSource"),
       retry_at: opt_i64(last_turn_json, "retryAt"),
       active_jobs: aj_opt,
+      active_jobs_handoff: if active_jobs_handoff { Some(true) } else { None },
+      local_accounts: if is_rl && rate_limit_actions && local_accounts_arr.length() > 0 { Some(core_bus::Rows::of(local_accounts_arr)) } else { None },
+      own_recovered: if is_rl && rate_limit_actions { own_recovered } else { None },
+      profile_pinned: if is_rl && rate_limit_actions && profile_pinned { Some(true) } else { None },
+      station_auto: if is_rl && rate_limit_actions { matched_st_auto } else { None },
+      about_thread: if is_rl && rate_limit_actions { pos_i64(last_turn_about, "thread") } else { None },
+      about_seq: if is_rl && rate_limit_actions { pos_i64(last_turn_about, "seq") } else { None },
     }),
   )
 }
@@ -783,6 +898,21 @@ fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -
       v
     }
     sql::SqlResult::Ok(None) => store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Read whether peer station `addr` advertises `handoffActiveJobs` (from `station_part.chat` or overview).
+fn ClientCore::station_handoffs_active_jobs_of(self : ClientCore, addr : String) -> Bool {
+  if !self.can_read_station(addr) {
+    return false
+  }
+  if !self.db.verified_tables.contains("station_part") {
+    return store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+  }
+  match store::station_view_part_text_result(self.db, addr, "chat") {
+    sql::SqlResult::Ok(Some(text)) => store::station_handoffs_active_jobs(store::station_part_parsed(text))
+    sql::SqlResult::Ok(None) => store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
     sql::SqlResult::Err(_) => false
   }
 }

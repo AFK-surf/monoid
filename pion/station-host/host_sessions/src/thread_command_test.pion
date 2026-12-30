@@ -493,3 +493,171 @@ test "thread commands leave model requests to the agent" {
   tc_must(thread_command("@Bot -compact") is Some(Compact),"compact")
   tc_must(thread_command("@Bot -clear") is Some(Clear),"clear")
 }
+
+test "a thread's command changed on its platform before it is done is what it says by then, and one asked for after it waits its turn" (w : World) {
+  station_sys::set_world(w)
+  // (what was said, what the first of it was changed to; whether that is given to the agent ("given"), is a command, done
+  // ("done"), or waits for room on its account ("waits"); whether the context is cleared. "": not changed, but the store is
+  // not read as the command is to be done)
+  for c in [
+    (["-clear"], "keep my notes", "given", false),
+    (["-clear"], "-stop", "done", false),
+    (["-stop"], "-clear", "done", true),
+    (["-clear"], " -CLEAR", "done", true),
+    (["-clear"], "", "done", true),
+    (["-compact", "-clear"], "keep my notes", "given", false),
+    (["-compact", "-clear"], "keep my notes", "waits", false),
+  ] {
+    let (said, now, then, cleared) = c
+    let at = said.join(", ") + " to \"" + now + "\", " + then + ": "
+    let (dir, engine, db) = hcr_station("command-changed")
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = hcr_process(dir, clock, launches)
+      for i in 0..<said.length() { tc_say(db, "chat", 1L, 9 + i, said[i]) }
+      sched_must(deliver_pending(w, s, engine, db, owner).is_ok() && owner.rooms.thread_command_waits("chat"), at + "asked for")
+      if now == "" { cl_unread(db, "entries") } else { sched_must(insert_edit_entry_in_tx(db, 1L, 9L, "person", "lin@example.com", now, base_codec::json_null(), base_codec::json_null(), 31L).is_ok(), at + "changed") }
+      if then == "waits" { hcr_counted(w, s, engine, db, owner, clock, 10) }
+      cr_commands(w, s, engine, db, owner, dir)
+      if now == "" {
+        sched_must(has_pending_delivery(db, "chat") && !owner.rooms.has_pending_thread_commands(), at + "not done, nor lost")
+        cl_read(db, "entries")
+      }
+      if then == "waits" { cr_rounds(w, s, engine, db, owner, clock, true, true) } else { let _ = os_alone(w, s, engine, db, owner, clock, dir, 1000L) }
+      let went = bpr_launched(launched)
+      let stands = cr_stands(db, owner) + ", " + hcr_told(db) + ", " + went.join("|")
+      sched_must(if then == "given" { went.length() == 1 && went[0].contains(now) } else { went.length() == 0 && has_pending_delivery(db, "chat") == (then == "waits") }, at + "given: " + stands)
+      sched_must((sql_db::row_val(ma_row(db, "SELECT runtime_session_id r FROM sessions WHERE key='chat'"), "r") is Null) == cleared, at + "cleared: " + stands)
+    })
+    engine.close()
+  }
+}
+
+// `said` said in `chat`, which is looked at: what its agent is given, whether its context is cleared, whether anything waits
+// there still and what it is told. `change`: then, before what was asked for is done, the message that many after the first is
+// changed on its platform into that; `again`: and the chat looked at once more.
+fn tc_came(w : World, pool : CrPool, said : Array[String], change~ : Option[(Int, String)] = None, again~ : Bool = false) -> String {
+  let (dir, engine, db) = cr_pool_use(pool, true)
+  let clock = ActorClock::new(HCR_NOW, 100L)
+  let mut came = ""
+  hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+    let owner = hcr_process(dir, clock, launches)
+    let look = fn(s : Scope) -> Unit { sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at") }
+    hcr_counted(w, s, engine, db, owner, clock, 9)
+    for i in 0..<said.length() { tc_say(db, "chat", 1L, 9 + i, said[i]) }
+    look(s)
+    if let Some((i, now)) = change {
+      sched_must(owner.rooms.thread_command_waits("chat"), "asked for")
+      sched_must(insert_edit_entry_in_tx(db, 1L, 9L + i.to_int64(), "person", "lin@example.com", now, base_codec::json_null(), base_codec::json_null(), 1020L).is_ok(), "changed")
+      if again { look(s) }
+    }
+    nn_alone(w, s, engine, db, owner, clock, dir, ms=10000L)
+    let cleared = sql_db::row_val(ma_row(db, "SELECT runtime_session_id r FROM sessions WHERE key='chat'"), "r") is Null
+    // (but for when: each round of the actor is a millisecond here)
+    let given : Array[String] = []
+    for prompt in bpr_launched(launched) { given.push(if prompt.contains("<message") { prompt.slice(prompt.index_of("<message"), prompt.length()) } else { prompt }) }
+    came = "given " + given.join("|") + ", cleared " + cleared.to_string() + ", " + cr_stands(db, owner) + ", waits " + has_pending_delivery(db, "chat").to_string() + ", told " + hcr_told(db)
+  })
+  came
+}
+
+test "a thread's messages changed on their platform once a command of them was asked for come to what they say by then" (w : World) {
+  station_sys::set_world(w)
+  let pool = cr_pool_new("changed")
+  let texts = ["go on", "-stop", "-compact", "-clear"]
+  let came : Map[String, String] = Map::new()
+  let first = fn(said : Array[String]) -> String {
+    let named = said.join(", ")
+    if !came.contains(named) { came.set(named, tc_came(w, pool, said)) }
+    came[named]
+  }
+  // (nothing of them is given with the first look: they begin with a command, or a `-stop` lets go of what came before it)
+  let all : Array[Array[String]] = [["-stop"], ["-compact"], ["-clear"], ["go on", "-stop"]]
+  for a in ["-stop", "-compact", "-clear"] { for b in texts { all.push([a, b]) } }
+  // (with the last of them changed, the one before it waits for the first words' turn)
+  for b in ["-compact", "-clear"] { all.push(["go on", b, "-stop"]) }
+  for said in all { for i in 0..<said.length() { for now in texts { if now != said[i] {
+    let changed : Array[String] = []
+    for j in 0..<said.length() { changed.push(if j == i { now } else { said[j] }) }
+    for again in [false, true] {
+      let got = tc_came(w, pool, said, change=Some((i, now)), again~)
+      sched_must(got == first(changed), said.join(", ") + " to " + changed.join(", ") + (if again { ", looked at again" } else { "" }) + ": " + got + "; said so at first: " + first(changed))
+    }
+  } } } }
+  cr_pool_close(pool)
+}
+
+test "commands two chats asked for with one look are each done in their own chat, one a round" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = hcr_station("two-chats")
+  hcr_beside(db, dir)
+  let clock = ActorClock::new(HCR_NOW, 100L)
+  hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+    let owner = hcr_process(dir, clock, launches)
+    tc_say(db, "chat", 1L, 9, "-clear")
+    tc_say(db, "b", 2L, 10, "-stop")
+    sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at")
+    let begun : Array[String] = []
+    while owner.rooms.take_pending_thread_command() is Some((key, _, _, _)) {
+      begun.push(key)
+      run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key)
+      for c in [("chat", 9), ("b", 10)] { sched_must(tc_delivered(db, c.0, c.1) == has_name(begun, c.0), begun.join(", ") + " done: " + c.0) }
+    }
+    let cleared = ma_rows(db, "SELECT key FROM sessions WHERE runtime_session_id IS NULL")
+    sched_must(begun.length() == 2 && cleared.length() == 1 && text_column(cleared[0], "key") == "chat", "one cleared, the other's wait stopped")
+    sched_must(is_waiting_in_db(db, "b") is Ok(false) && bpr_launched(launched).length() == 0, "none begun")
+  })
+  engine.close()
+}
+
+test "a thread's command is done once, whatever its turn was given and has yet to read was changed into on its platform" (w : World) {
+  station_sys::set_world(w)
+  for now in ["", "go on", "-stop", "-compact", "-clear"] { for said in ["-stop", "-compact", "-clear"] {
+    let at = "\"" + now + "\", then " + said + ": "
+    let (dir, db, owner, run) = ws_written(w, "changed" + now.replace(" ", "") + said)
+    let engine = r2_test_engine(dir, owner.events)
+    hcr_run(w, fn(s : Scope, _launches : Channel[ActorRunnerRequest], _launched : Channel[String]) -> Unit {
+      if now != "" { sched_must(insert_edit_entry_in_tx(db, 1L, 100L, "person", "lin@example.com", now, base_codec::json_null(), base_codec::json_null(), 2120L).is_ok(), at + "changed") }
+      dreg_insert_incoming(db, WS_KEY, false, 102, said, 2140L)
+      owner.inbox_changed = true
+      let mut done = 0
+      for _ in 0..<8 {
+        if owner.inbox_changed { sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), at + "looked at") }
+        if owner.rooms.take_pending_thread_command() is Some((key, _, _, n)) {
+          sched_must(n == 102L, at + "what its turn has is left alone")
+          done += 1
+          run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key)
+        }
+      }
+      sched_must(done == 1 && !owner.inbox_changed && host_runtime::cancelled(run.stop) == (said == "-stop"), at + "done " + done.to_string() + " times")
+      sched_must(int_column(ma_row(db, "SELECT count(*) n FROM deliveries WHERE n=102 AND delivered_at IS NOT NULL"), "n") == 1L, at + "taken")
+    })
+    engine.close()
+    ws_close(dir, db)
+  } }
+}
+
+test "a thread's -clear or -compact waits while its chat is handed to another station, asked for before that or not, and is done once that is over; -stop is done at once" (w : World) {
+  station_sys::set_world(w)
+  // (`held`: behind a message whose start failed; `late`: the hand-over begins once the command was asked for)
+  for held in [false, true] { for cmd in ["-stop", "-compact", "-clear"] { for late in [false, true] {
+    let at = cmd + (if held { ", behind what is held" } else { "" }) + (if late { ", asked for before" } else { "" }) + ": "
+    let (dir, engine, db) = hcr_station("handed-over" + cmd)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], _launched : Channel[String]) -> Unit {
+      let owner = hcr_process(dir, clock, launches)
+      if held { hcr_says(db, "go on"); tc_hold(db, owner, "chat", false) }
+      tc_say(db, "chat", 1L, 10, cmd)
+      if late { sched_must(deliver_pending(w, s, engine, db, owner).is_ok() && owner.rooms.thread_command_waits("chat"), at + "asked for") }
+      owner.failover.handoff_in_flight.set("chat", 42L)
+      owner.inbox_changed = true
+      let did = os_alone(w, s, engine, db, owner, clock, dir, 1000L)
+      sched_must(tc_delivered(db, "chat", 10) == (cmd == "-stop"), at + "while it is handed over, asked " + did.to_string() + " times")
+      let _ = owner.failover.handoff_in_flight.remove("chat")
+      owner.inbox_changed = true
+      let _ = os_alone(w, s, engine, db, owner, clock, dir, 1000L)
+      sched_must(tc_delivered(db, "chat", 10), at + "once that is over")
+    })
+    engine.close()
+  } } }
+}

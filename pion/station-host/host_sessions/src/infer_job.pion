@@ -67,13 +67,18 @@ fn InferJob::rows(self : InferJob, db : sql_db::Db) -> Array[Map[String,base_cod
   out
 }
 
+fn infer_msg_text(m : base_codec::Json) -> String {
+  let t = field(m, "text")
+  if t.trim() != "" { t } else { field(m, "agyText") }
+}
+
 // The chat's latest messages as the reader gives them (`latestMessages`), people's and agents' with words alone.
 fn InferJob::said(self : InferJob, w : World, db : sql_db::Db, limit : Int) -> Array[base_codec::Json] {
   let r = answer_read(w,pool_read_conn(db),self.data,Map::new(),"en","latestMessages",[("thread",sql_db::int64_to_json(self.thread)),("limit",base_codec::json_int(limit))])
   let out : Array[base_codec::Json] = []
   if r.status != 200 { return out }
   match base_codec::json_parse(r.body) {
-    Ok(Arr(xs)) => { for m in xs { let k = field(m,"authorKind"); if (k == "person" || k == "agent") && field(m,"text").trim() != "" { out.push(m) } } }
+    Ok(Arr(xs)) => { for m in xs { let k = field(m,"authorKind"); if (k == "person" || k == "agent") && infer_msg_text(m).trim() != "" { out.push(m) } } }
     _ => ()
   }
   out
@@ -85,9 +90,14 @@ fn InferJob::title(self : InferJob, w : World, db : sql_db::Db) -> Result[String
   let c = match title_candidate(w,db,self.data,cfg,self.rows(db)) { Some(c) => c; None => return Err(if self.members.length() == 0 { "noAgent" } else { "unsupported" }) }
   let deadline = clock_monotonic_us() + TITLE_TIMEOUT_US
   let conversation : Array[base_codec::Json] = []
-  for m in self.said(w,db,40) { conversation.push(base_codec::json_obj([("role",base_codec::json_str(field(m,"authorKind"))),("text",base_codec::json_str(head_chars(field(m,"text"),800)))])) }
+  for m in self.said(w,db,40) { conversation.push(base_codec::json_obj([("role",base_codec::json_str(field(m,"authorKind"))),("text",base_codec::json_str(head_chars(infer_msg_text(m),800)))])) }
   if conversation.length() == 0 { return Err("empty") }
-  let first = match db.first("SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?1",[sql_db::int64_to_json(self.thread)]) {
+  let first_sql = if db.has_column("merged","agy_text") is Ok(true) {
+    "SELECT substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?1"
+  } else {
+    "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?1"
+  }
+  let first = match db.first(first_sql,[sql_db::int64_to_json(self.thread)]) {
     Ok(Some(r)) => match sql_db::row_val(r,"t") { Str(t) => base_codec::json_str(head_chars(t,800)); _ => base_codec::json_null() }
     _ => base_codec::json_null()
   }
@@ -147,6 +157,9 @@ fn run_intent_candidates(
       Err(a) => a
     }
     on_fail(c, outcome)
+    if station_drivers::provider_account_restricted(outcome.message) || ["refused", "blocked", "denied"].contains(outcome.reason) {
+      return Err("failed")
+    }
     if c.chosen { continue }
     if outcome.timeout { return Err("timeout") }
     if !outcome.retryable { return Err("failed") }
@@ -169,7 +182,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
   let mut i = said.length() - 1
   while i >= 0 {
     let m = said[i]
-    let entry = base_codec::json_obj([("role",base_codec::json_str(field(m,"authorKind"))),("author",prop(m,"author")),("ts",prop(m,"ts")),("text",base_codec::json_str(head_chars(field(m,"text"),1200)))])
+    let entry = base_codec::json_obj([("role",base_codec::json_str(field(m,"authorKind"))),("author",prop(m,"author")),("ts",prop(m,"ts")),("text",base_codec::json_str(head_chars(infer_msg_text(m),1200)))])
     let size = base_codec::json_stringify(entry).to_bytes().length()
     if bytes + size > 32000 && kept.length() > 0 { break }
     bytes += size

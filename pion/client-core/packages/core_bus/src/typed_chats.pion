@@ -19,6 +19,7 @@ pub enum TypedView {
   VaultUses(TypedVaultUsesView)
   LinkRooms(TypedLinkRoomsView)
   PluginChats(TypedPluginChatsView)
+  ChatListPluginData(TypedChatListPluginDataView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -40,6 +41,7 @@ pub enum TypedView {
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
   ProfilesOverview(TypedProfilesOverviewView)
+  ProfilePlaces(TypedProfilePlacesView)
   ModelCache(TypedModelCacheView)
   Fleet(TypedFleetView)
   StationUpdates(TypedStationUpdates)
@@ -66,6 +68,7 @@ pub enum TypedView {
   PreviewLoad(TypedPreviewLoadView)
   Joinable(TypedJoinableView)
   ChatFeedback(TypedChatFeedbackView)
+  ChatWatch(TypedChatWatchView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -531,6 +534,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
     (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
+    (TypedView::ChatListPluginData(x), TypedView::ChatListPluginData(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
@@ -552,6 +556,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Connects(x), TypedView::Connects(y)) => x == y
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y
     (TypedView::ProfilesOverview(x), TypedView::ProfilesOverview(y)) => x == y
+    (TypedView::ProfilePlaces(x), TypedView::ProfilePlaces(y)) => typed_profile_places_same(x, y)
     (TypedView::ModelCache(x), TypedView::ModelCache(y)) => x == y
     (TypedView::Fleet(x), TypedView::Fleet(y)) => x == y
     (TypedView::StationUpdates(x), TypedView::StationUpdates(y)) => x == y
@@ -578,6 +583,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
     (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
     (TypedView::ChatFeedback(x), TypedView::ChatFeedback(y)) => x == y
+    (TypedView::ChatWatch(x), TypedView::ChatWatch(y)) => x == y
     _ => false
   }
 }

@@ -77,6 +77,7 @@ let MOVED_SAYS_MOST : Int = 50000
 // own words, and the message that would move it is mostly the plugin's own sentence about one more.
 fn hold_call(owner : TurnOwner, session : String, place : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
   let q = match owner.active.get(session) { Some(r) => r.queue; _ => return }
+  owner.called(q)
   let name = if name == "station_tool" { field(args, "name").trim() } else { name }
   if station_scope(place) && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
   if plugin_tools_of(owner) is Some(t) && t.bound.is_tool(session, name) { return }

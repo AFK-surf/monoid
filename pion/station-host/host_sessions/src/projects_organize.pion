@@ -123,7 +123,7 @@ fn sanitize_plan(raw : String, input : OrganizeInput) -> Option[OrganizePlan] {
   for c in input.chats { asked.push(c.station + "\u{0}" + c.thread.to_string()) }
   let seen : Array[String] = []
   let moves : Array[OrganizeMove] = []
-  let move_items = match prop(o, "moves") { Arr(xs) => xs; _ => [] }
+  let move_items = match prop(o, "moves") { Arr(xs) => xs; _ => return None }
   for m in move_items {
     match m { Obj(_) => (); _ => continue }
     let station = match prop(m, "station") { Str(s) => s; _ => continue }
@@ -135,6 +135,7 @@ fn sanitize_plan(raw : String, input : OrganizeInput) -> Option[OrganizePlan] {
     seen.push(key)
     moves.push(OrganizeMove::{ station, thread, project })
   }
+  if move_items.length() > 0 && moves.length() == 0 { return None }
   let used : Array[String] = []
   for m in moves { if !used.contains(m.project) { used.push(m.project) } }
   let kept : Array[OrganizeFolder] = []

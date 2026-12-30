@@ -197,6 +197,25 @@ pub fn station_retries_waiting(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "retryWaiting")
 }
 
+/// Whether `session.reassign` accepts `rate_limit:` failures with `(thread, seq)` race checks and atomic
+/// `unpin`/`profile`/`profiles` updates; older stations ignore `rate_limit:` or unknown fields, so clients expose
+/// the unified local-switch entry only where this is listed.
+pub fn station_acts_on_rate_limit(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "rateLimitActions")
+}
+
+/// Whether `POST /sessions` and `POST /sessions/:key/settings` honor per-session `agyFileInput` (`true`, `false`, or
+/// `null`); older stations ignore the field silently, so clients hide the model-panel toggle without it.
+pub fn station_has_agy_file_input(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "sessionAgyFileInput")
+}
+
+/// Whether `POST /sessions/:key/handoff` accepts `activeJobs` (`"leave"` | `"move"`) for chats with active
+/// background jobs; older stations refuse active jobs with 409, so clients keep the locked notice without this.
+pub fn station_handoffs_active_jobs(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "handoffActiveJobs")
+}
+
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).
 pub fn station_feature_ids(registry : Array[FeatureSpec] = features()) -> Array[String] {
   let out : Array[String] = []

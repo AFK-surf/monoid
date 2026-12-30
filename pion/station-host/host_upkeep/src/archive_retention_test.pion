@@ -21,7 +21,7 @@ fn arw_owner(asked : Array[String], pack : Bool) -> SessionMaintenance {
 
 test "archive retention: the patrol asks for the policy each round, leaves out a round without one, and skips expired chats" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let now = clock_now_ms(w)
   let _ = rig.add_archived("expired", 1L, now - 3L * CLOUD_DAY_MS, "rt-expired")
   let _ = rig.add_archived("recent", 2L, now - 3600000L, "rt-recent")
@@ -52,7 +52,7 @@ test "archive retention: the patrol asks for the policy each round, leaves out a
 
 test "archive retention: a pack cut short by a stop is taken up by the next process, and nothing before it is done again" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let now = 100L * CLOUD_DAY_MS
   let _ = rig.add_archived("s0", 1L, now - 2L * CLOUD_DAY_MS, "rt-0")
   let _ = rig.add_archived("s1", 2L, now - 3000L, "rt-1")
@@ -82,7 +82,7 @@ test "archive retention: a pack cut short by a stop is taken up by the next proc
 
 test "archive retention: an expired chat never packed is still uploaded, and its transcript stays until the upload is whole" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (tr, _, ws) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let now = 1000L + 16L * CLOUD_DAY_MS
   rig.now_ref[0] = now
@@ -114,7 +114,7 @@ test "archive retention: an expired chat never packed is still uploaded, and its
 
 test "archive retention: with no policy the idle, segment and cloud work of a round goes on, and nothing is packed" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let now = clock_now_ms(w)
   let _ = rig.add_archived("recent", 1L, now - 3600000L, "rt-recent")
   let idle = rig.root + "/sessions/chat/idle/workspace"

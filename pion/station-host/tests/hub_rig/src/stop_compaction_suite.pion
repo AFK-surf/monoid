@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_sessions"
+
+// A `-compact` and, after it, a `-stop` that wait as a turn ends (host_sessions own_start.pion `stop_yet_to_do`): its chat
+// is told with that end that it stopped. The compaction begins and that `-stop` ends it, which says nothing more, unless a
+// person stops the chat once more before it ends.
+fn suite_stop_compaction(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    for again in [false, true] {
+      let at = if again { "stopped again" } else { "stopped once" }
+      let (key, tid) = rig.open_chat(runtime="claude", title=at)
+      let thread = base_codec::json_str(tid)
+      let count = fn(sql : String) -> Int64 {
+        let db = rig.db()
+        let n = wave3_i64(db, sql, [thread])
+        db.close()
+        n
+      }
+      // (the actor takes one command a round: bounded by its rounds, never by a clock)
+      let comes = fn(what : String, came : () -> Bool) -> Unit {
+        for _i in 0..<50 { if came() { return }; rig.list_barrier() }
+        panic(at + ": " + what)
+      }
+      rig_assert(rig.send_message(tid, "begin").status == 200, "begin " + at)
+      let turn = rig.wait_turn()
+      turn.set_runtime_id("claude-" + at)
+      turn.mark_written()
+      rig.list_barrier()
+      // (told to no actor: what it reads as the turn ends)
+      let db = rig.db()
+      for text in ["-compact", "-stop"] {
+        let put = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT ?1,MAX(n)+1,'message','1700000001.'||(MAX(n)+1),'person','lin@example.com',?2,1700000001000 FROM entries WHERE thread=?1", [thread, base_codec::json_str(text)])
+        rig_assert(put.is_ok() && db.run("INSERT INTO deliveries(thread,n,session) SELECT ?1,MAX(n),?2 FROM entries WHERE thread=?1", [thread, base_codec::json_str(key)]).is_ok(), "put " + text)
+      }
+      db.close()
+      turn.fail_typed(host_sessions::TurnFailKind::Network, "API Error: Can't reach the API server (EAI_AGAIN)")
+      let compaction = rig.wait_turn()
+      rig_assert(compaction.key == key && compaction.compact, at + ": the compaction begins")
+      comes("stopped by that -stop", fn() -> Bool { compaction.is_stopped() })
+      let waits = "SELECT COUNT(*) AS n FROM deliveries WHERE thread=?1 AND delivered_at IS NULL"
+      if again {
+        rig_assert(rig.send_message(tid, "-stop").status == 200, "stop " + at)
+        comes("that -stop done", fn() -> Bool { count(waits) == 0L })
+      }
+      compaction.fail("agent stopped")
+      rig.wait_idle(key)
+      let told = count("SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice.stopped\"%'")
+      rig_assert(told == (if again { 2L } else { 1L }) && count(waits) == 0L, at + ": told " + told.to_string() + " times")
+      rig_assert(rig.try_wait_turn(timeout_ms=80L).is_none(), at + ": nothing begins after")
+    }
+    rig.close()
+  })
+}

@@ -49,23 +49,54 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
   }
 }
 
+struct PrefsReadGuard {
+  db : sql::Sql
+  guard_ : store::DbGuard
+}
+
+fn prefs_read_guard_matches(g : PrefsReadGuard, db : sql::Sql) -> Bool {
+  physical_equal(g.db, db) && g.guard_.is_current(db)
+}
+
+fn prefs_read_guard(db : sql::Sql) -> Option[PrefsReadGuard] {
+  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
+  match guard_.settle(db) {
+    store::DbSettle::Kept | store::DbSettle::Reset => Some(PrefsReadGuard::{ db, guard_ })
+    store::DbSettle::Unusable => None
+  }
+}
+
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
 /// `existing_db_prefs`: what the caller read of SQLite's prefs this turn (`store::get_device_prefs`, no override
-/// held) and the `account_doc` generation it read at, taken for SQLite's prefs as nothing has written the table since.
+/// held) and the `account_doc` guard it captured, taken for SQLite's prefs as the same writable handle still holds
+/// with no rollback or table write since.
 fn ClientCore::commit_prefs_doc(
   self : ClientCore,
   next_prefs : base_codec::Json,
   ws_explicit : Bool = false,
   defer_commit : Bool = false,
-  existing_db_prefs : Option[(base_codec::Json, Int64)] = None,
+  existing_db_prefs : Option[(base_codec::Json, PrefsReadGuard)] = None,
 ) -> Result[base_codec::Json, String] {
+  let mut cached_db = existing_db_prefs
   // (before anything is written, the device's record first of all)
   let read_db = fn() -> sql::SqlResult[base_codec::Json] {
-    match existing_db_prefs {
-      Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
-      _ => store::get_device_prefs(self.db)
+    match cached_db {
+      Some((j, g)) if prefs_read_guard_matches(g, self.db) => sql::SqlResult::Ok(j)
+      _ => match store::get_device_prefs(self.db) {
+        sql::SqlResult::Ok(j) => {
+          cached_db = match prefs_read_guard(self.db) {
+            Some(g) => Some((j, g))
+            None => None
+          }
+          sql::SqlResult::Ok(j)
+        }
+        sql::SqlResult::Err(e) => {
+          cached_db = None
+          sql::SqlResult::Err(e)
+        }
+      }
     }
   }
   let unsettled = if self.reports_unsettled() { Some(read_db()) } else { None }
@@ -109,7 +140,7 @@ fn ClientCore::commit_prefs_doc(
     self.prefs_override = Some(next_prefs)
     return Ok(next_prefs)
   }
-  let cur_db = match unsettled { Some(own) => own; None => read_db() }
+  let cur_db = read_db()
   let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
       Some(base_codec::Json::Str(s)) => s
@@ -226,17 +257,17 @@ fn ClientCore::patch_prefs_doc(
   }
 }
 
-/// `current_prefs_doc`, and where SQLite was read for it (no override held), the `account_doc` generation it was read at.
-fn ClientCore::prefs_read_now(self : ClientCore) -> sql::SqlResult[(base_codec::Json, Option[Int64])] {
+/// `current_prefs_doc`, and where SQLite was read for it (no override held), the `account_doc` guard it captured.
+fn ClientCore::prefs_read_now(self : ClientCore) -> sql::SqlResult[(base_codec::Json, Option[PrefsReadGuard])] {
   let from_db = self.prefs_override.is_none()
   match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => sql::SqlResult::Ok((j, if from_db { Some(self.db.table_generation("account_doc")) } else { None }))
+    sql::SqlResult::Ok(j) => sql::SqlResult::Ok((j, if from_db { prefs_read_guard(self.db) } else { None }))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
 /// What `prefs_read_now` read of SQLite, for `commit_prefs_doc`'s `existing_db_prefs`.
-fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) -> Option[(base_codec::Json, Int64)] {
+fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[PrefsReadGuard])]) -> Option[(base_codec::Json, PrefsReadGuard)] {
   match read {
     sql::SqlResult::Ok((j, Some(g))) => Some((j, g))
     _ => None
@@ -484,10 +515,13 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   ]), None))
 }
 
-/// Update the host's offset used to project days and usage windows.
+/// Update the timezone for open chats, day labels and usage windows.
 pub fn ClientCore::set_utc_offset(self : ClientCore, offset : Int) -> Unit {
   if self.utc_offset_min == offset { return }
   self.utc_offset_min = offset
+  // The runtime and the standalone core each own their chat subscriptions.
+  self.device_touch("chat")
+  self.push_topic_changes("chat")
   self.queue_view_refresh(fn(_t) { true })
   self.archive_topics_moved(protocol::Topic::{ name: "fleet", params: [] })
 }
@@ -588,24 +622,13 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if locale.length() > 0 {
     self.device_locale = locale
   }
-  let cur_prefs_opt = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => Some(j)
-    sql::SqlResult::Err(_) => None
-  }
-  let eff_lang = match cur_prefs_opt {
-    Some(cur_prefs) => match proto_str(cur_prefs, "language") {
-      Some(l) => store::from_locale_lang(l)
-      None => if locale.length() > 0 {
-        store::from_locale_lang(locale)
-      } else {
-        self.lang
-      }
-    }
-    None => if locale.length() > 0 {
-      store::from_locale_lang(locale)
-    } else {
-      self.lang
-    }
+  let read = self.prefs_read_now()
+  let eff_lang = match (match read {
+    sql::SqlResult::Ok((p, _)) => proto_str(p, "language")
+    _ => None
+  }) {
+    Some(l) => store::from_locale_lang(l)
+    None => if locale.length() > 0 { store::from_locale_lang(locale) } else { self.lang }
   }
   // (what the device says as it starts: its rows worded after the first views, never at once)
   self.set_row_language(eff_lang, reword=false)
@@ -645,20 +668,19 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     told_fields.push(("client", base_codec::json_str(client_name)))
   }
   let told_obj = base_codec::json_obj(told_fields)
-  match cur_prefs_opt {
-    Some(cur_prefs) => {
-      let next_prefs = j_set_field(
-        j_set_field(cur_prefs, "device", told_obj),
+  match read {
+    sql::SqlResult::Ok((cur, _)) => {
+      let next = j_set_field(
+        j_set_field(cur, "device", told_obj),
         "lang",
         base_codec::json_str(eff_lang),
       )
       self.pending_device_meta = None
-      match self.commit_prefs_doc(next_prefs) {
-        Ok(_) => ()
-        Err(_) => { self.pending_device_meta = Some((told_obj, eff_lang)) }
+      if self.commit_prefs_doc(next, defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) is Err(_) {
+        self.pending_device_meta = Some((told_obj, eff_lang))
       }
     }
-    None => { self.pending_device_meta = Some((told_obj, eff_lang)) }
+    _ => { self.pending_device_meta = Some((told_obj, eff_lang)) }
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)
@@ -672,7 +694,6 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   }
   self.device_touch("prefs")
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-  self.router.handle(req)
 }
 
 /// `notify.permission`.

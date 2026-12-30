@@ -27,6 +27,7 @@ struct OpenedKeptEntry {
   mut opened_gen : Int64
   mut chat_gen : Int64
   moved_gen : Int64
+  mut linked_meta_gen : Int64
   mut workspace_gen : Int64
   mut dirty : Bool
   dep_stations : Map[String, Bool]
@@ -542,7 +543,7 @@ fn ClientCore::opened_entry_valid(
   workspace_gen : Int64,
   check_opened_gen : Bool = true,
 ) -> Bool {
-  if entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen { return false }
+  if entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen || entry.linked_meta_gen != self.linked_meta_gen_now() { return false }
   if check_opened_gen && entry.opened_gen != self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db) { return false }
   for auth in entry.dep_station_auth {
     let (at, was_read, was_chats, was_ws) = auth
@@ -811,8 +812,19 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
 
 fn ClientCore::opened_draw_hit(self : ClientCore, entry : OpenedKeptEntry, draw : Option[DrawReads], gen : Int64, old : Int64 = -1L, pairs : Array[(String, String)] = [], patch : Option[Map[String, store::ChatNamed]] = None) -> Unit {
   match draw {
-    Some(d) if entry.from_pack => clear_pack_draw(d)
+    Some(d) if entry.from_pack =>
+    if patch.is_some() || d.opened_cache_id != 0L || d.opened_chat_gen != -1L || d.opened_missing_id != entry.id || d.opened_missing_gen != entry.chat_gen {
+      clear_pack_draw(d)
+      fill_pack_opened_missing(entry, d)
+      d.opened_missing_id = entry.id
+      d.opened_missing_gen = entry.chat_gen
+    }
     Some(d) => {
+      if d.opened_missing_id != -1L || d.opened_missing.length() > 0 {
+        d.opened_missing.clear()
+        d.opened_missing_id = -1L
+        d.opened_missing_gen = -1L
+      }
       if d.opened_cache_id == old && d.opened_chat_gen == gen && patch is Some(fresh) {
         for pair in pairs {
           let tk = pair.0 + "\u{1}" + pair.1
@@ -863,12 +875,14 @@ fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : Opene
       let tk = pair.0 + "\u{1}" + pair.1
       entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
     }
+    let lm_fb = self.linked_meta_named_fallback(dirty_pairs, fresh, failed=Some(patch_failed))
+    if patch_failed[0] { return entry.items }
     let ctx = present::OpenedItemCtx::of(lang)
     for idx in dirty_indices {
       let (o, at, session) = entry.asked[idx]
       let tk = at + "\u{1}" + session
-      let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-      let f = kept.opened_found_of(tk, hit)
+      let hit = if self.can_read_station(at) { match fresh.get(tk) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, tk) } } else { None }
+      let f = self.hydrate_opened_found(at, kept.opened_found_of(tk, hit))
       let place = entry.places.get(at).unwrap_or(None)
       let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
       entry.items_by_idx[idx] = shaped
@@ -1121,35 +1135,62 @@ fn ClientCore::chat_opened_cached(
                 let tk = pair.0 + "\u{1}" + pair.1
                 entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
               }
+              let dirty_at : Map[Int, Bool] = Map::new()
+              for idx in dirty_indices {
+                dirty_at.set(idx, true)
+              }
+              let lm_ask : Array[(String, String)] = []
+              let lm_seen : Map[String, Bool] = Map::new()
+              for pair in query_pairs {
+                let tk = pair.0 + "\u{1}" + pair.1
+                if !fresh.contains(tk) && !lm_seen.contains(tk) {
+                  lm_seen.set(tk, true)
+                  lm_ask.push(pair)
+                }
+              }
+              for idx in meta_changed {
+                if dirty_at.contains(idx) { continue }
+                let (_, at, session) = entry.asked[idx]
+                let tk = at + "\u{1}" + session
+                if self.can_read_station(at) && entry.dep_targets.get(tk).unwrap_or(None).is_none() && !lm_seen.contains(tk) {
+                  lm_seen.set(tk, true)
+                  lm_ask.push((at, session))
+                }
+              }
+              let lm_fb = self.linked_meta_named_fallback(lm_ask, Map::new(), failed=Some(patch_failed))
+              if patch_failed[0] {
+                return entry.items
+              }
               let ctx = present::OpenedItemCtx::of(lang)
               for idx in dirty_indices {
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
-                let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-                let f = kept.opened_found_of(tk, hit)
+                let hit = if self.can_read_station(at) { match fresh.get(tk) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, tk) } } else { None }
+                let f = self.hydrate_opened_found(at, kept.opened_found_of(tk, hit))
                 let place = entry.places.get(at).unwrap_or(None)
                 let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
               // (an item whose title or `led` alone changed: made again of its target and place held, no statement)
-              let dirty_at : Map[Int, Bool] = Map::new()
-              for idx in dirty_indices {
-                dirty_at.set(idx, true)
-              }
               for idx in meta_changed {
                 if dirty_at.contains(idx) { continue }
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
-                let hit = if self.can_read_station(at) { entry.dep_targets.get(tk).unwrap_or(None) } else { None }
-                let (shaped, rank) = kept.shaped_item(tk, o, at, session, kept.opened_found_of(tk, hit), entry.places.get(at).unwrap_or(None), ctx)
+                let hit = if self.can_read_station(at) {
+                  match entry.dep_targets.get(tk).unwrap_or(None) {
+                    Some(n) => Some(n)
+                    None => linked_meta_hit(lm_fb, tk)
+                  }
+                } else { None }
+                let (shaped, rank) = kept.shaped_item(tk, o, at, session, self.hydrate_opened_found(at, kept.opened_found_of(tk, hit)), entry.places.get(at).unwrap_or(None), ctx)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
               for item in resolved_tail {
                 let (o, at, session) = item
                 let tk = at + "\u{1}" + session
-                let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
+                let hit = if self.can_read_station(at) { match fresh.get(tk) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, tk) } } else { None }
                 let f = kept.opened_found_of(tk, hit)
                 let place = entry.places.get(at).unwrap_or(None)
                 let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
@@ -1234,6 +1275,7 @@ fn ClientCore::chat_opened_cached(
       raw_prefix: raw_sigs,
       opened_gen: self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db), chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
+      linked_meta_gen: self.linked_meta_gen_now(),
       workspace_gen: cur_ws_gen,
       dirty: false,
       dep_stations: deps.dep_stations,
@@ -1392,6 +1434,7 @@ pub fn ClientCore::chat_opened_entries(
     }
     None => ()
   }
+  let lm_fb = self.linked_meta_named_fallback(targets, found, failed=failed_opt)
   // (the stations each workspace has, asked once, of a workspace this account may read)
   let stations_in : Map[String, Array[base_codec::Json]] = Map::new()
   let place_cache : Map[String, Option[present::OpenedPlace]] = Map::new()
@@ -1425,12 +1468,12 @@ pub fn ClientCore::chat_opened_entries(
   for idx in 0..<asked.length() {
     let (o, at, session) = asked[idx]
     let tk = at + "\u{1}" + session
-    let hit = found.get(tk)
+    let hit = match found.get(tk) { Some(n) => Some(n); None => linked_meta_hit(lm_fb, tk) }
     match (found_ids, hit) {
       (Some(ids), Some(n)) if n.id.length() > 0 && n.id != session => ids.push((at, n.id))
       _ => ()
     }
-    let f = self.opened_kept.opened_found_of(tk, hit)
+    let f = self.hydrate_opened_found(at, self.opened_kept.opened_found_of(tk, hit))
     match deps {
       Some(d) => {
         let (item, rank) = self.opened_kept.shaped_item(tk, o, at, session, f, place_of(at), ctx)

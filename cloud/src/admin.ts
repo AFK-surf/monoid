@@ -78,11 +78,12 @@ const RE_FEEDBACK_ITEM = /^\/v1\/admin\/feedback\/[A-Za-z0-9_-]{1,32}$/;
 const RE_FEEDBACK_MUTATE = /^\/v1\/admin\/feedback\/[0-9A-Z]{26}\/(status|reply)$/;
 const RE_INVITE_REVOKE = /^\/v1\/admin\/invite-codes\/[A-Za-z0-9-]{1,32}\/revoke$/;
 const RE_USER_FLAG = /^\/v1\/admin\/users\/[A-Za-z0-9_-]{1,128}\/(beta|may-create)$/;
+const RE_USER_BILLING_ENV = /^\/v1\/admin\/users\/[A-Za-z0-9_-]{1,128}\/billing-env$/;
 const RE_USER_BLOCK = /^\/v1\/admin\/users\/[A-Za-z0-9_-]{1,128}\/block$/;
 const RE_WS_PROVISION_KEYS = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys$/;
 const RE_WS_PROVISION = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(limits|added\/remove|enrollments|provision-keys)$/;
 const RE_WS_PROVISION_REVOKE = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
-const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub|ui-config)$/;
+const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub|l4es|ui-config)$/;
 const RE_KEYS_REVOKE = /^\/v1\/admin\/keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
 const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
 /** One user's page (its sub, or `email:<address>` URL-encoded: an email given rights, up to 64@190 characters each
@@ -134,7 +135,8 @@ export function adminRouteScope(method: string, path: string): AdminRouteScope |
     path === "/v1/admin/pending/remove" ||
     path === "/v1/admin/invite-codes" ||
     RE_INVITE_REVOKE.test(path) ||
-    RE_USER_FLAG.test(path)
+    RE_USER_FLAG.test(path) ||
+    RE_USER_BILLING_ENV.test(path)
   ) {
     return { required: "users", allow: ["users"] };
   }
@@ -228,6 +230,7 @@ export function adminRouteTemplate(path: string): string {
   if (RE_INVITE_REVOKE.test(path)) return "/v1/admin/invite-codes/:code/revoke";
   if (path.startsWith("/v1/admin/invite-codes/")) return "/v1/admin/invite-codes/:code";
   if (RE_USER_FLAG.test(path)) return path.endsWith("/beta") ? "/v1/admin/users/:sub/beta" : "/v1/admin/users/:sub/may-create";
+  if (RE_USER_BILLING_ENV.test(path)) return "/v1/admin/users/:sub/billing-env";
   if (RE_USER_BLOCK.test(path)) return "/v1/admin/users/:sub/block";
   if (RE_USER_ITEM.test(path) || path.startsWith("/v1/admin/users/")) return "/v1/admin/users/:sub";
   if (RE_WS_PROVISION_KEYS.test(path)) return "/v1/admin/workspaces/:id/provision-keys";
@@ -240,6 +243,7 @@ export function adminRouteTemplate(path: string): string {
   if (RE_WS_ADMIN.test(path)) {
     if (path.endsWith("/owners")) return "/v1/admin/workspaces/:id/owners";
     if (path.endsWith("/delete")) return "/v1/admin/workspaces/:id/delete";
+    if (path.endsWith("/l4es")) return "/v1/admin/workspaces/:id/l4es";
     if (path.endsWith("/ui-config")) return "/v1/admin/workspaces/:id/ui-config";
     return "/v1/admin/workspaces/:id/hub";
   }

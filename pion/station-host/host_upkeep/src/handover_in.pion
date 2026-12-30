@@ -1,8 +1,8 @@
 import "host_native"
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "job_runs"
 import "sql_db"
 import "station_common"
@@ -572,7 +572,7 @@ fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : O
     }
     None => {
       let bytes = raw.unwrap_or("")
-      if crypto::sha256_hex(bytes.to_bytes()) != name { return Err(CHANGED_THERE) }
+      if host_shim::sha256_hex(bytes.to_bytes()) != name { return Err(CHANGED_THERE) }
       write_private(to,bytes)?
     }
   }
@@ -612,7 +612,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   if pages.length() == 0 || all > HANDOVER_ROWS_MOST { return Err(bad) }
   let page = jstr(request,"page")
   let keys = strs(jget(meta,"keys"))
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = store_of_pages(self.data)?
   let mut needs_held = false
   for p in pages { if p.0 == "turns" || p.0 == "deliveries" || p.0 == "letter_deliveries" { needs_held = true; break } }
   if needs_held { let _ = station_store::ensure_held_columns(db) }
@@ -627,7 +627,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     if shown {
       if saved is None && node is None { return Err(why_in(self.lang,"shownAlready",[])) }
       for p in pages { if !AFTER_SHOWN.contains(p.0) { return Err(why_in(self.lang,"shownAlready",[])) } }
-    }
+    } else { none_staged(self.lang,t,keys)? }
     // (a page asked again, its answer lost: not taken twice)
     if page != "" && jstr(note,"page") == page { return Ok(()) }
     let mut state = match (saved,node) {
@@ -712,9 +712,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
         Some(row) => match sql_db::row_val(row, "home") { Str(h) => h; _ => "" }
         None => ""
       }
-    } else {
-      ""
-    }
+    } else { "" }
     let stored_ws = if persisted_home != "" {
       if ws == persisted_home { base_codec::json_null() } else { base_codec::json_str(ws) }
     } else if allow_unseeded_null && ws == home {

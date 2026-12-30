@@ -327,8 +327,20 @@ test "overview profile split: duplicate ids, volatile revert, burst rollback, an
   collide_ps[7] = present::cj_with(opr_profile(7, 33, vol_ts, vol_ts, borrowed=false, detail="collided"), "id", base_codec::json_str("p-12"))
   let at_c = o1.sh.ran.length()
   owf_whole(o1.core, och_fields(collide_ps, och_counts(3, 1, 0)))
-  ops_must(pcs_asked(o1.sh, at_c, o1.sh.ran.length(), "UPDATE station_profile ") == 7, "dup collision flushes all 7 changed slots")
+  ops_must(pcs_asked(o1.sh, at_c, o1.sh.ran.length(), "UPDATE station_profile ") == 2, "dup collision flushes 6 same_pid (batch) + 1 diff_pid")
+  ops_must(ocs_batch_ords(o1.sh, at_c, store::sql_station_profile_batch_set_json(), 0) == [[10, 11, 12, 13, 14, 15]], "dup collision same_pid batch ords")
+  let mut diff_c = 0
+  for idx in at_c..<o1.sh.ran.length() {
+    if o1.sh.ran[idx] == "UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?" {
+      diff_c += 1
+      ops_must(o1.sh.ran_params[idx].length() == 4 && base_codec::json_eq(o1.sh.ran_params[idx][3], base_codec::json_int(7)), "dup collision diff_pid ord 7")
+    }
+  }
+  ops_must(diff_c == 1, "dup collision one single-row diff_pid update")
   ops_must(!o1.core.overview_readings.has_station_profiles(o1.core.db.id, st), "dup collision leaves no overlay")
+  for idx in [7, 10, 11, 12, 13, 14, 15] {
+    ops_must(opr_slot(o1.core, idx) == base_codec::json_stringify(collide_ps[idx]), "dup collision persisted slot " + idx.to_string())
+  }
   ops_must(opr_slot(o1.core, 7).contains("\"id\":\"p-12\"") && opr_slot(o1.core, 12).contains("\"usedPercent\":67"), "dup collision persisted both slots")
   o1.sh.dispose()
 
@@ -344,8 +356,12 @@ test "overview profile split: duplicate ids, volatile revert, burst rollback, an
   dup_next[7] = opr_profile(7, 35, vol_ts, vol_ts, borrowed=false, detail="ws-dup-struct")
   let at_d = o2.sh.ran.length()
   owf_whole(o2.core, och_fields(dup_next, och_counts(3, 1, 0)))
-  ops_must(pcs_asked(o2.sh, at_d, o2.sh.ran.length(), "UPDATE station_profile ") == 4, "ws dup id flushes all 4 changed slots")
+  ops_must(pcs_asked(o2.sh, at_d, o2.sh.ran.length(), "UPDATE station_profile ") == 1, "ws dup id flushes all 4 changed slots in one batch")
+  ops_must(ocs_batch_ords(o2.sh, at_d, store::sql_station_profile_batch_set_json(), 0) == [[2, 3, 4, 7]], "ws dup id same_pid batch ords")
   ops_must(!o2.core.overview_readings.has_station_profiles(o2.core.db.id, st), "ws dup id leaves no overlay")
+  for idx in [2, 3, 4, 7] {
+    ops_must(opr_slot(o2.core, idx) == base_codec::json_stringify(dup_next[idx]), "ws dup id persisted slot " + idx.to_string())
+  }
   ops_must(opr_slot(o2.core, 0).contains("\"usedPercent\":1") && opr_slot(o2.core, 1).contains("\"usedPercent\":44"), "ws dup slots preserved")
   o2.sh.dispose()
 

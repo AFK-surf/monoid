@@ -260,6 +260,21 @@ pub fn Effects::ui_embed_file(self : Effects, station : String, root : String, p
   self.items.push(proto::Effect::UiEmbed("file", station, path, root))
 }
 
+/// Request a permission-gated host action (`chat.open`, `chat.archive`, `chat.new`, `chat.pin`, `chat.mark_read`, `chat.set_tags`) from a view.
+/// Non-object payloads are normalized to `{}` so the wire decoder (`effect_of_json`) never rejects them.
+pub fn Effects::ui_action(self : Effects, action : String, payload : proto::Json) -> Unit {
+  let obj_payload = match payload {
+    proto::Json::Obj(_) => payload
+    _ => proto::obj([])
+  }
+  self.items.push(proto::Effect::UiAction(action, obj_payload))
+}
+
+/// Request a bounded refresh of the `views.chat_list` `OP_UI_DATA` window (allowed in `OP_UI_INIT` and `OP_UI_EVENT`).
+pub fn Effects::ui_query(self : Effects, query : proto::Json) -> Unit {
+  self.items.push(proto::Effect::UiQuery(query))
+}
+
 pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::UiStationRpc(id, op, payload))

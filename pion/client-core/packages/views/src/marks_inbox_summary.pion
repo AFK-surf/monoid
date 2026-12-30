@@ -15,6 +15,37 @@ pub struct MarksSummaryItem {
   pub seq : Option[Int64]
 }
 
+/// Prefetched non-empty station entry built once per `summary_inbox_items` call on the indexed path.
+struct MarksSummaryStation {
+  addr : String
+  st : Option[MarksStation]
+  unsent : Option[MarksUnsentStation]
+}
+
+/// Intrusive chained hash index for failure lookup, built by iterating sorted `stations` in reverse `addr` order so
+/// every bucket chain yields hits for the same failure key in strictly ascending `addr` order.
+/// Uses exact-sized `Array`s (`pionc` ignores `Map::with_capacity` for `String` keys) with zero wrapper objects and
+/// zero sorting RC churn.
+struct MarksSummaryFailIndex {
+  keys : Array[String]
+  st_idx : Array[Int]
+  rows : Array[Array[MarkedRow]]
+  next : Array[Int]
+  buckets : Array[Int]
+  mask : Int
+}
+
+/// Precomputed station and failure index kept separate from `MarksSummaryProbe` so the small-input path pays no extra
+/// struct size or empty container allocations.
+struct MarksSummaryIndex {
+  stations : Array[MarksSummaryStation]
+  min_addr_len : Int
+  max_addr_len : Int
+  len_mask : Int64
+  fail_index : Option[MarksSummaryFailIndex]
+  has_chat_fail : Bool
+}
+
 /// The items of workspace `ws`, as its marks were last made, that `dismiss_keys` (each dismissed, its own key or a
 /// failure's as an older app kept it) or `snooze_keys` (each snoozed) may name: every item either names is among them,
 /// each once, whatever else; a key naming none finds none. `prefs_opt` is what the marks were made with.
@@ -26,117 +57,641 @@ pub fn MarksMemo::summary_inbox_items(
   snooze_keys : Array[String],
 ) -> Array[MarksSummaryItem] {
   let out : Array[MarksSummaryItem] = []
+  let key_count = dismiss_keys.length() + snooze_keys.length()
+  if key_count == 0 { return out }
   let rank = match self.station_rank.get(ws) {
     Some(m) => m
     None => return out
   }
-  let addrs = rank.keys()
-  addrs.sort()
+  let rank_len = rank.length()
+  if rank_len == 0 { return out }
   let probe = MarksSummaryProbe::{
     memo: self,
-    fails_gone: parse_fails_gone(prefs_opt, ws),
-    seen_rows: Map::new(),
-    seen_unsent: Map::new(),
+    ws,
+    prefs_opt,
+    fails_gone: None,
+    seen_rows: None,
+    seen_unsent: None,
     out,
   }
+  // Direct zero-index fast path when S * K is tiny: skips `stations`, `fail_index`, and `st.by_failure.keys()`.
+  if rank_len.to_int64() * key_count.to_int64() <= 32L {
+    let addrs = rank.keys()
+    addrs.sort()
+    for k in dismiss_keys {
+      probe.key_small(addrs, k, true)
+    }
+    for k in snooze_keys {
+      probe.key_small(addrs, k, false)
+    }
+    return out
+  }
+  let stations : Array[MarksSummaryStation] = Array::with_capacity(rank_len)
+  let mut min_addr_len = 0
+  let mut max_addr_len = 0
+  let mut len_mask : Int64 = 0L
+  let mut fail_station_count = 0
+  let mut total_fail_entries = 0
+  for st_addr in rank.keys() {
+    let st_opt = match self.stations.get(st_addr) {
+      Some(st) if st.rows.length() > 0 || st.by_failure.length() > 0 || st.by_thread.length() > 0 => Some(st)
+      _ => None
+    }
+    let us_opt = match self.unsent_chats_by_station.get(st_addr) {
+      Some(us) if us.by_chat_id.length() > 0 || us.by_thread.length() > 0 => Some(us)
+      _ => None
+    }
+    if st_opt.is_none() && us_opt.is_none() { continue }
+    let alen = st_addr.length()
+    if stations.length() == 0 {
+      min_addr_len = alen
+      max_addr_len = alen
+    } else {
+      if alen < min_addr_len { min_addr_len = alen }
+      if alen > max_addr_len { max_addr_len = alen }
+    }
+    if alen < 63 {
+      len_mask = len_mask | (1L << alen.to_int64())
+    }
+    if let Some(st) = st_opt {
+      let flen = st.by_failure.length()
+      if flen > 0 {
+        fail_station_count += 1
+        total_fail_entries += flen
+      }
+    }
+    stations.push(MarksSummaryStation::{ addr: st_addr, st: st_opt, unsent: us_opt })
+  }
+  if stations.length() == 0 { return out }
+  marks_summary_sort_stations(stations)
+  let mut fail_index : Option[MarksSummaryFailIndex] = None
+  let mut has_chat_fail = false
+  if fail_station_count > 0 {
+    let mut non_chat_fail_probes = 0
+    let mut chat_dismiss_count = 0
+    for k in dismiss_keys {
+      if k.starts_with("chat:") { chat_dismiss_count += 1 } else { non_chat_fail_probes += 1 }
+    }
+    for k in snooze_keys {
+      if k.starts_with("fail:") { non_chat_fail_probes += 1 }
+    }
+    let fail_probe_count = non_chat_fail_probes + chat_dismiss_count
+    if non_chat_fail_probes == 0 && chat_dismiss_count > 0 {
+      // Only `chat:` keys are dismissed; skip allocating a failure index unless some failure key starts with `"chat:"`.
+      let mut chat_fail_count = 0
+      for entry in stations {
+        if let Some(st) = entry.st {
+          for fk in st.by_failure.keys() {
+            if fk.starts_with("chat:") { chat_fail_count += 1 }
+          }
+        }
+      }
+      if chat_fail_count > 0 {
+        let idx = marks_summary_build_fail_index(stations, chat_fail_count, true)
+        fail_index = Some(idx.0)
+        has_chat_fail = true
+      }
+    } else if fail_probe_count > 0 {
+      if total_fail_entries.to_int64() < fail_station_count.to_int64() * fail_probe_count.to_int64() {
+        let (fidx, saw_chat) = marks_summary_build_fail_index(stations, total_fail_entries, false)
+        fail_index = Some(fidx)
+        has_chat_fail = saw_chat
+      } else {
+        // Direct scan fallback does not inspect failure keys upfront, so keep collision merge enabled.
+        has_chat_fail = true
+      }
+    }
+  }
+  let idx = MarksSummaryIndex::{
+    stations,
+    min_addr_len,
+    max_addr_len,
+    len_mask,
+    fail_index,
+    has_chat_fail,
+  }
+  if fail_station_count == 0 {
+    for k in dismiss_keys {
+      if k.starts_with("chat:") { probe.chat_only(idx, k) }
+    }
+    for k in snooze_keys {
+      if k.starts_with("chat:") { probe.chat_only(idx, k) }
+    }
+    return out
+  }
   for k in dismiss_keys {
-    probe.key(addrs, k, true)
+    probe.key(idx, k, true)
   }
   for k in snooze_keys {
-    probe.key(addrs, k, false)
+    probe.key(idx, k, false)
   }
   out
 }
 
-/// What one search of `summary_inbox_items` carries: the items found, and the rows and unsent chats already said.
+/// Compare UTF-8 byte slice `k[lo..hi]` against `addr`, matching `pion_str_cmp` with 0 allocations.
+fn marks_summary_cmp_slice(k : String, lo : Int, hi : Int, addr : String) -> Int {
+  let a_len = hi - lo
+  let b_len = addr.length()
+  let min_len = if a_len < b_len { a_len } else { b_len }
+  let mut i = 0
+  while i < min_len {
+    let ua = k.code_unit_at(lo + i)
+    let ub = addr.code_unit_at(i)
+    if ua != ub { return if ua < ub { -1 } else { 1 } }
+    i += 1
+  }
+  if a_len < b_len { -1 } else if a_len > b_len { 1 } else { 0 }
+}
+
+/// Binary-search sorted `stations` for `k[lo..hi]` with 0 string allocations; returns index or `-1`.
+fn marks_summary_find_station_idx(stations : Array[MarksSummaryStation], k : String, lo : Int, hi : Int) -> Int {
+  let mut l = 0
+  let mut r = stations.length()
+  while l < r {
+    let m = l + (r - l) / 2
+    let cmp = marks_summary_cmp_slice(k, lo, hi, stations[m].addr)
+    if cmp == 0 { return m }
+    if cmp < 0 { r = m } else { l = m + 1 }
+  }
+  -1
+}
+
+/// In-place heapsort of `stations` by `addr` (zero allocations, worst-case `O(S log S)`).
+fn marks_summary_sort_stations(xs : Array[MarksSummaryStation]) -> Unit {
+  let n = xs.length()
+  if n <= 1 { return }
+  let mut start = n / 2
+  while start > 0 {
+    start -= 1
+    marks_summary_sift_stations(xs, start, n)
+  }
+  let mut end = n
+  while end > 1 {
+    end -= 1
+    let tmp = xs[0]
+    xs[0] = xs[end]
+    xs[end] = tmp
+    marks_summary_sift_stations(xs, 0, end)
+  }
+}
+
+fn marks_summary_sift_stations(xs : Array[MarksSummaryStation], root_in : Int, end : Int) -> Unit {
+  let mut root = root_in
+  while true {
+    let left = root * 2 + 1
+    if left >= end { break }
+    let mut best = left
+    let right = left + 1
+    if right < end && xs[best].addr < xs[right].addr {
+      best = right
+    }
+    if !(xs[root].addr < xs[best].addr) { break }
+    let tmp = xs[root]
+    xs[root] = xs[best]
+    xs[best] = tmp
+    root = best
+  }
+}
+
+/// 32-bit FNV-1a over UTF-8 bytes with final xor-shift. Intermediate values stay `< 7.2e16 < Int64::MAX` (no overflow).
+fn marks_summary_hash(s : String) -> Int {
+  let mut h : Int64 = 2166136261L
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    h = ((h ^ s.code_unit_at(i).to_int64()) * 16777619L) & 0xFFFFFFFFL
+    i += 1
+  }
+  (h ^ (h >> 16)).to_int()
+}
+
+fn marks_summary_next_pow2(n : Int) -> Int {
+  let mut cap = 16
+  while cap < n && cap < 1048576 {
+    cap = cap * 2
+  }
+  cap
+}
+
+/// Build intrusive chained hash over `stations` (iterated in reverse `addr` order so head-insert leaves every key's
+/// chain in strictly ascending `st_idx` / `addr` order).
+fn marks_summary_build_fail_index(
+  stations : Array[MarksSummaryStation],
+  cap : Int,
+  chat_only : Bool,
+) -> (MarksSummaryFailIndex, Bool) {
+  let nbuckets = marks_summary_next_pow2(cap)
+  let mask = nbuckets - 1
+  let keys : Array[String] = Array::with_capacity(cap)
+  let st_idx : Array[Int] = Array::with_capacity(cap)
+  let rows_arr : Array[Array[MarkedRow]] = Array::with_capacity(cap)
+  let next : Array[Int] = Array::with_capacity(cap)
+  let buckets : Array[Int] = Array::with_capacity(nbuckets)
+  let mut bi = 0
+  while bi < nbuckets {
+    buckets.push(-1)
+    bi += 1
+  }
+  let mut saw_chat = false
+  let mut si = stations.length()
+  while si > 0 {
+    si -= 1
+    let entry = stations[si]
+    if let Some(st) = entry.st {
+      if st.by_failure.length() == 0 { continue }
+      for fk in st.by_failure.keys() {
+        let is_chat = fk.starts_with("chat:")
+        if chat_only && !is_chat { continue }
+        if is_chat { saw_chat = true }
+        if let Some(rows) = st.by_failure.get(fk) {
+          let h = marks_summary_hash(fk) & mask
+          let id = keys.length()
+          keys.push(fk)
+          st_idx.push(si)
+          rows_arr.push(rows)
+          next.push(buckets[h])
+          buckets[h] = id
+        }
+      }
+    }
+  }
+  (MarksSummaryFailIndex::{ keys, st_idx, rows: rows_arr, next, buckets, mask }, saw_chat)
+}
+
+fn MarksSummaryFailIndex::first_match(self : MarksSummaryFailIndex, target : String, start : Int) -> Int {
+  let mut i = start
+  while i >= 0 {
+    if self.keys[i] == target { return i }
+    i = self.next[i]
+  }
+  -1
+}
+
+fn MarksSummaryFailIndex::head_match(self : MarksSummaryFailIndex, target : String) -> Int {
+  let h = marks_summary_hash(target) & self.mask
+  self.first_match(target, self.buckets[h])
+}
+
+/// True when `k` (already known to start with `"chat:"`) has `st_addr + "/"` immediately after `"chat:"`, with 0 allocations.
+fn marks_summary_chat_prefix_eq(k : String, st_addr : String) -> Bool {
+  let alen = st_addr.length()
+  let slash_at = 5 + alen
+  if k.length() <= slash_at || k.code_unit_at(slash_at) != 47 { return false }
+  for i in 0..<alen {
+    if k.code_unit_at(5 + i) != st_addr.code_unit_at(i) { return false }
+  }
+  true
+}
+
+/// What one search of `summary_inbox_items` carries: lazy `fails_gone`/dedup sets, and the items found in baseline order.
+/// Kept compact (7 fields) so the small-input fast path stays in the baseline slab size class.
 struct MarksSummaryProbe {
   memo : MarksMemo
-  fails_gone : Map[String, Bool]
-  seen_rows : Map[String, Bool]
-  seen_unsent : Map[String, Bool]
+  ws : String
+  prefs_opt : Option[base_codec::Json]
+  mut fails_gone : Option[Map[String, Bool]]
+  mut seen_rows : Option[Map[String, Bool]]
+  mut seen_unsent : Option[Map[String, Bool]]
   out : Array[MarksSummaryItem]
+}
+
+fn MarksSummaryProbe::get_fails_gone(self : MarksSummaryProbe) -> Map[String, Bool] {
+  match self.fails_gone {
+    Some(fg) => fg
+    None => {
+      let fg = parse_fails_gone(self.prefs_opt, self.ws)
+      self.fails_gone = Some(fg)
+      fg
+    }
+  }
+}
+
+fn MarksSummaryProbe::mark_seen_row(self : MarksSummaryProbe, seen_key : String) -> Bool {
+  match self.seen_rows {
+    Some(m) => {
+      if m.contains(seen_key) { return false }
+      m.set(seen_key, true)
+      true
+    }
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      m.set(seen_key, true)
+      self.seen_rows = Some(m)
+      true
+    }
+  }
+}
+
+fn MarksSummaryProbe::mark_seen_unsent(self : MarksSummaryProbe, seen_key : String) -> Bool {
+  match self.seen_unsent {
+    Some(m) => {
+      if m.contains(seen_key) { return false }
+      m.set(seen_key, true)
+      true
+    }
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      m.set(seen_key, true)
+      self.seen_unsent = Some(m)
+      true
+    }
+  }
+}
+
+fn MarksSummaryProbe::emit_rows(
+  self : MarksSummaryProbe,
+  st_addr : String,
+  st_opt : Option[MarksStation],
+  us_opt : Option[MarksUnsentStation],
+  rows : Array[MarkedRow],
+) -> Unit {
+  for row in rows {
+    self.row(st_addr, st_opt, us_opt, row)
+  }
+}
+
+fn MarksSummaryProbe::emit_station_fail(self : MarksSummaryProbe, entry : MarksSummaryStation, fk : String) -> Unit {
+  if let Some(st) = entry.st {
+    if let Some(rows) = st.by_failure.get(fk) {
+      self.emit_rows(entry.addr, entry.st, entry.unsent, rows)
+    }
+  }
+}
+
+fn MarksSummaryProbe::emit_fail_chain(
+  self : MarksSummaryProbe,
+  stations : Array[MarksSummaryStation],
+  fidx : MarksSummaryFailIndex,
+  target : String,
+  start : Int,
+) -> Unit {
+  let mut i = start
+  while i >= 0 {
+    let entry = stations[fidx.st_idx[i]]
+    self.emit_rows(entry.addr, entry.st, entry.unsent, fidx.rows[i])
+    i = fidx.first_match(target, fidx.next[i])
+  }
+}
+
+/// Small-input direct scan over sorted `addrs`: zero index arrays/maps, zero `st_addr + "/"` allocations, lazy
+/// `fails_gone` and dedup sets.
+fn MarksSummaryProbe::key_small(self : MarksSummaryProbe, addrs : Array[String], k : String, dismissed : Bool) -> Unit {
+  let is_chat = k.starts_with("chat:")
+  let fk = if !is_chat && k.starts_with("fail:") { Some(k.slice(5, k.length())) } else { None }
+  for st_addr in addrs {
+    let st_opt = self.memo.stations.get(st_addr)
+    let us_opt = self.memo.unsent_chats_by_station.get(st_addr)
+    if let Some(st) = st_opt {
+      if st.by_failure.length() > 0 {
+        if let Some(f) = fk {
+          if let Some(rows) = st.by_failure.get(f) {
+            self.emit_rows(st_addr, st_opt, us_opt, rows)
+          }
+        }
+        if dismissed {
+          if let Some(rows) = st.by_failure.get(k) {
+            self.emit_rows(st_addr, st_opt, us_opt, rows)
+          }
+        }
+      }
+    }
+    if !is_chat || !marks_summary_chat_prefix_eq(k, st_addr) { continue }
+    let tail = k.slice(5 + st_addr.length() + 1, k.length())
+    self.chat_at(st_addr, st_opt, us_opt, tail)
+  }
 }
 
 /// Every row or unsent chat of the workspace's stations `k` may name: a failure's (`fail:<key>`, or the bare key a
 /// dismissal kept), a chat's by its id (`chat:<station>/<id>`) or by its thread (`chat:<station>/thread:<n>`).
-fn MarksSummaryProbe::key(self : MarksSummaryProbe, addrs : Array[String], k : String, dismissed : Bool) -> Unit {
-  let fk = if k.starts_with("fail:") { Some(k.slice(5, k.length())) } else { None }
-  let chat_rest = if k.starts_with("chat:") { Some(k.slice(5, k.length())) } else { None }
-  for st_addr in addrs {
-    let st_opt = self.memo.stations.get(st_addr)
-    match st_opt {
-      Some(st) => {
-        match fk {
-          Some(f) => match st.by_failure.get(f) {
-            Some(rows) => { for row in rows { self.row(st_addr, row) } }
-            None => ()
+fn MarksSummaryProbe::key(self : MarksSummaryProbe, idx : MarksSummaryIndex, k : String, dismissed : Bool) -> Unit {
+  if k.starts_with("chat:") {
+    if dismissed && idx.has_chat_fail {
+      self.chat_with_fail(idx, k)
+    } else {
+      self.chat_only(idx, k)
+    }
+    return
+  }
+  if k.starts_with("fail:") {
+    let fk = k.slice(5, k.length())
+    if dismissed {
+      self.fail_two(idx, fk, k)
+    } else {
+      self.fail_one(idx, fk)
+    }
+  } else if dismissed {
+    self.fail_one(idx, k)
+  }
+}
+
+/// Match `chat:<rest>` by scanning `/` positions directly in `k` within `[5 + min_addr_len, min(5 + max_addr_len, klen - 1)]`:
+/// any two distinct station prefixes of `rest` have the shorter strictly before the longer in lexicographic order.
+fn MarksSummaryProbe::chat_only(self : MarksSummaryProbe, idx : MarksSummaryIndex, k : String) -> Unit {
+  let klen = k.length()
+  if klen <= 5 { return }
+  let mut max_pos = klen - 1
+  let lim = 5 + idx.max_addr_len
+  if lim < max_pos { max_pos = lim }
+  let mut pos = 5 + idx.min_addr_len
+  while pos <= max_pos {
+    let alen = pos - 5
+    if k.code_unit_at(pos) == 47 && (alen >= 63 || (idx.len_mask & (1L << alen.to_int64())) != 0L) {
+      let si = marks_summary_find_station_idx(idx.stations, k, 5, pos)
+      if si >= 0 {
+        let entry = idx.stations[si]
+        self.chat_at(entry.addr, entry.st, entry.unsent, k.slice(pos + 1, klen))
+      }
+    }
+    pos += 1
+  }
+}
+
+fn MarksSummaryProbe::chat_with_fail(self : MarksSummaryProbe, idx : MarksSummaryIndex, k : String) -> Unit {
+  match idx.fail_index {
+    Some(fidx) => {
+      let first = fidx.head_match(k)
+      if first >= 0 {
+        self.chat_merge_chain(idx, fidx, k, first)
+      } else {
+        self.chat_only(idx, k)
+      }
+    }
+    None => self.chat_merge_stations(idx, k)
+  }
+}
+
+/// Merge bare failure hits in `fidx`'s chain for a dismissed `chat:` key with its chat hits in exact sorted-`addr`
+/// order (failure before chat on the same station).
+fn MarksSummaryProbe::chat_merge_chain(
+  self : MarksSummaryProbe,
+  idx : MarksSummaryIndex,
+  fidx : MarksSummaryFailIndex,
+  k : String,
+  first : Int,
+) -> Unit {
+  let klen = k.length()
+  let mut fi = first
+  if klen > 5 {
+    let mut max_pos = klen - 1
+    let lim = 5 + idx.max_addr_len
+    if lim < max_pos { max_pos = lim }
+    let mut pos = 5 + idx.min_addr_len
+    while pos <= max_pos {
+      let alen = pos - 5
+      if k.code_unit_at(pos) == 47 && (alen >= 63 || (idx.len_mask & (1L << alen.to_int64())) != 0L) {
+        let si = marks_summary_find_station_idx(idx.stations, k, 5, pos)
+        if si >= 0 {
+          while fi >= 0 && fidx.st_idx[fi] <= si {
+            let fe = idx.stations[fidx.st_idx[fi]]
+            self.emit_rows(fe.addr, fe.st, fe.unsent, fidx.rows[fi])
+            fi = fidx.first_match(k, fidx.next[fi])
           }
-          None => ()
-        }
-        // (a failure dismissed as an older app kept it: its key alone)
-        if dismissed {
-          match st.by_failure.get(k) {
-            Some(rows) => { for row in rows { self.row(st_addr, row) } }
-            None => ()
-          }
+          let entry = idx.stations[si]
+          self.chat_at(entry.addr, entry.st, entry.unsent, k.slice(pos + 1, klen))
         }
       }
-      None => ()
+      pos += 1
     }
-    let rest = match chat_rest {
-      Some(r) => r
-      None => continue
-    }
-    // (a station's address may itself say `/`: the key is of this station only where the rest follows it whole)
-    if !rest.starts_with(st_addr + "/") { continue }
-    let tail = rest.slice(st_addr.length() + 1, rest.length())
-    match st_opt {
-      Some(st) => {
-        match st.rows.get(tail) {
-          Some(row) => self.row(st_addr, row)
-          None => ()
-        }
-        // (a row of no id is named by its thread)
-        if tail.starts_with("thread:") {
-          match st.rows.get("") {
-            Some(row) => self.row(st_addr, row)
-            None => ()
+  }
+  self.emit_fail_chain(idx.stations, fidx, k, fi)
+}
+
+fn MarksSummaryProbe::chat_merge_stations(self : MarksSummaryProbe, idx : MarksSummaryIndex, k : String) -> Unit {
+  let klen = k.length()
+  let slen = idx.stations.length()
+  let mut fi = 0
+  if klen > 5 {
+    let mut max_pos = klen - 1
+    let lim = 5 + idx.max_addr_len
+    if lim < max_pos { max_pos = lim }
+    let mut pos = 5 + idx.min_addr_len
+    while pos <= max_pos {
+      let alen = pos - 5
+      if k.code_unit_at(pos) == 47 && (alen >= 63 || (idx.len_mask & (1L << alen.to_int64())) != 0L) {
+        let si = marks_summary_find_station_idx(idx.stations, k, 5, pos)
+        if si >= 0 {
+          while fi <= si && fi < slen {
+            self.emit_station_fail(idx.stations[fi], k)
+            fi += 1
           }
+          let entry = idx.stations[si]
+          self.chat_at(entry.addr, entry.st, entry.unsent, k.slice(pos + 1, klen))
         }
       }
-      None => ()
+      pos += 1
     }
-    match self.memo.unsent_chats_by_station.get(st_addr) {
-      Some(us) => {
-        match us.by_chat_id.get(tail) {
-          Some(th) => self.unsent(st_addr, th)
-          None => ()
-        }
-        if tail.starts_with("thread:") {
-          let digits = tail.slice(7, tail.length())
-          if digits.length() == 0 {
-            // (a chat of no id and no thread of its own: a thread below 0, said as none)
-            for th in us.by_thread.keys() {
-              if th < 0 { self.unsent(st_addr, th) }
-            }
-          } else {
-            match marks_summary_thread_of(digits) {
-              Some(th) => self.unsent(st_addr, th)
-              None => ()
-            }
-          }
+  }
+  while fi < slen {
+    self.emit_station_fail(idx.stations[fi], k)
+    fi += 1
+  }
+}
+
+fn MarksSummaryProbe::fail_one(self : MarksSummaryProbe, idx : MarksSummaryIndex, fk : String) -> Unit {
+  match idx.fail_index {
+    Some(fidx) => {
+      let first = fidx.head_match(fk)
+      if first >= 0 { self.emit_fail_chain(idx.stations, fidx, fk, first) }
+    }
+    None => {
+      for entry in idx.stations {
+        self.emit_station_fail(entry, fk)
+      }
+    }
+  }
+}
+
+fn MarksSummaryProbe::fail_two(self : MarksSummaryProbe, idx : MarksSummaryIndex, fk : String, k : String) -> Unit {
+  match idx.fail_index {
+    Some(fidx) => {
+      let mut ia = fidx.head_match(fk)
+      let mut ib = fidx.head_match(k)
+      if ia < 0 {
+        if ib >= 0 { self.emit_fail_chain(idx.stations, fidx, k, ib) }
+        return
+      }
+      if ib < 0 {
+        self.emit_fail_chain(idx.stations, fidx, fk, ia)
+        return
+      }
+      while ia >= 0 && ib >= 0 {
+        let sa = fidx.st_idx[ia]
+        let sb = fidx.st_idx[ib]
+        if sa < sb {
+          let ea = idx.stations[sa]
+          self.emit_rows(ea.addr, ea.st, ea.unsent, fidx.rows[ia])
+          ia = fidx.first_match(fk, fidx.next[ia])
+        } else if sb < sa {
+          let eb = idx.stations[sb]
+          self.emit_rows(eb.addr, eb.st, eb.unsent, fidx.rows[ib])
+          ib = fidx.first_match(k, fidx.next[ib])
+        } else {
+          let ea = idx.stations[sa]
+          self.emit_rows(ea.addr, ea.st, ea.unsent, fidx.rows[ia])
+          self.emit_rows(ea.addr, ea.st, ea.unsent, fidx.rows[ib])
+          ia = fidx.first_match(fk, fidx.next[ia])
+          ib = fidx.first_match(k, fidx.next[ib])
         }
       }
-      None => ()
+      if ia >= 0 { self.emit_fail_chain(idx.stations, fidx, fk, ia) }
+      if ib >= 0 { self.emit_fail_chain(idx.stations, fidx, k, ib) }
+    }
+    None => {
+      for entry in idx.stations {
+        self.emit_station_fail(entry, fk)
+        self.emit_station_fail(entry, k)
+      }
+    }
+  }
+}
+
+fn MarksSummaryProbe::chat_at(
+  self : MarksSummaryProbe,
+  st_addr : String,
+  st_opt : Option[MarksStation],
+  us_opt : Option[MarksUnsentStation],
+  tail : String,
+) -> Unit {
+  let is_thread = tail.starts_with("thread:")
+  if let Some(st) = st_opt {
+    if let Some(row) = st.rows.get(tail) {
+      self.row(st_addr, st_opt, us_opt, row)
+    }
+    // (a row of no id is named by its thread)
+    if is_thread {
+      if let Some(row) = st.rows.get("") {
+        self.row(st_addr, st_opt, us_opt, row)
+      }
+    }
+  }
+  if let Some(us) = us_opt {
+    if let Some(th) = us.by_chat_id.get(tail) {
+      self.unsent(st_addr, st_opt, us_opt, th)
+    }
+    if is_thread {
+      let digits = tail.slice(7, tail.length())
+      if digits.length() == 0 {
+        // (a chat of no id and no thread of its own: a thread below 0, said as none)
+        for th in us.by_thread.keys() {
+          if th < 0 { self.unsent(st_addr, st_opt, us_opt, th) }
+        }
+      } else if let Some(th) = marks_summary_thread_of(digits) {
+        self.unsent(st_addr, st_opt, us_opt, th)
+      }
     }
   }
 }
 
 /// A row of station `st_addr` said as the full list says it, where it lists it, once.
-fn MarksSummaryProbe::row(self : MarksSummaryProbe, st_addr : String, row : MarkedRow) -> Unit {
+fn MarksSummaryProbe::row(
+  self : MarksSummaryProbe,
+  st_addr : String,
+  _st_opt : Option[MarksStation],
+  _us_opt : Option[MarksUnsentStation],
+  row : MarkedRow,
+) -> Unit {
   let seen_key = st_addr + "\u{0}" + row.id
-  if self.seen_rows.contains(seen_key) { return }
-  self.seen_rows.set(seen_key, true)
+  if !self.mark_seen_row(seen_key) { return }
   self.memo.summary_rows_touched += 1
   let memo = self.memo
   let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
@@ -145,7 +700,7 @@ fn MarksSummaryProbe::row(self : MarksSummaryProbe, st_addr : String, row : Mark
   let st_active = memo.active_outbox_by_station.get(st_addr).unwrap_or(memo.empty_active_outbox)
   let st_sent_in = memo.sent_in_by_station.get(st_addr).unwrap_or(memo.empty_sent_in)
   let st_reach = memo.active_reach_by_station.get(st_addr).unwrap_or(memo.empty_reach)
-  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(self.memo, row, st_unsent, st_active, st_sent_in, changing, self.fails_gone, st_reach)
+  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(memo, row, st_unsent, st_active, st_sent_in, changing, self.get_fails_gone(), st_reach)
   let (tone_opt, failure_opt) = row_effective_tone(row, unsent_opt.is_some(), has_active_outbox, settled, is_fg)
   let tone = match tone_opt {
     Some(t) => t
@@ -170,30 +725,29 @@ fn MarksSummaryProbe::row(self : MarksSummaryProbe, st_addr : String, row : Mark
   self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
 }
 
-/// Station `st_addr`'s chat of thread `th` whose message did not go, said as the full list says it where it lists it
-/// (no row of it listed there, its chat as its record is now), once.
-fn MarksSummaryProbe::unsent(self : MarksSummaryProbe, st_addr : String, th : Int) -> Unit {
+/// Station `st_addr`'s chat of thread `th` whose message did not go, said as the full list says it where it lists
+/// it (no row of it listed there, its chat as its record is now), once.
+fn MarksSummaryProbe::unsent(
+  self : MarksSummaryProbe,
+  st_addr : String,
+  st_opt : Option[MarksStation],
+  us_opt : Option[MarksUnsentStation],
+  th : Int,
+) -> Unit {
   let seen_key = st_addr + "\u{0}" + th.to_string()
-  if self.seen_unsent.contains(seen_key) { return }
-  self.seen_unsent.set(seen_key, true)
+  if !self.mark_seen_unsent(seen_key) { return }
   let memo = self.memo
   let st_unsent = memo.outbox_by_station.get(st_addr).unwrap_or(memo.empty_unsent)
   if !st_unsent.contains(th) { return }
-  match memo.stations.get(st_addr) {
-    Some(st) => {
-      let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
-      match st.by_thread.get(th) {
-        Some(rows) => {
-          for row in rows {
-            if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
-          }
-        }
-        None => ()
+  if let Some(st) = st_opt {
+    let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
+    if let Some(rows) = st.by_thread.get(th) {
+      for row in rows {
+        if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
       }
     }
-    None => ()
   }
-  let chat = match memo.unsent_chats_by_station.get(st_addr) {
+  let chat = match us_opt {
     Some(us) => match us.by_thread.get(th) {
       Some(c) => c
       None => return

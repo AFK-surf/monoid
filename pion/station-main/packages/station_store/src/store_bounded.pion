@@ -125,6 +125,8 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   db.has_schema("index", "jobs_schedule_due")? &&
   db.has_schema("index", "jobs_schedule_paused")? &&
   db.has_schema("table", "move_job_stops")? &&
+  db.has_schema("table", "remote_schedule_runs")? &&
+  db.has_schema("index", "remote_schedule_runs_pending")? &&
   db.has_schema("table", "job_checks")? &&
   db.has_schema("index", "job_checks_due")? &&
   job_runs::job_checks_stop_current(db)? &&
@@ -170,71 +172,70 @@ pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db
   Ok(())
 }
 
-/// Existing v13 stores opened on the fast path gain `entries.from_bot` and a matching `merged`
-/// view (preserving `legacy_edit_meta` when `entries_edits` is absent). Read-only once current.
-pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+fn ensure_entries_optional_columns(db : sql_db::Db, tx_name : String) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "entries")? {
     return Ok(())
   }
   let has_view = db.has_schema("view", "merged")?
-  let cols = if has_view {
-    db.has_columns([("entries", "from_bot"), ("merged", "from_bot")])?
+  let need = if has_view {
+    match db.has_columns([("entries", "from_bot"), ("entries", "agy_text"), ("merged", "from_bot"), ("merged", "agy_text")]) {
+      Ok(cols) => cols.length() < 4 || !cols[0] || !cols[1] || !cols[2] || !cols[3]
+      Err(_) => true
+    }
   } else {
-    db.has_columns([("entries", "from_bot")])?
+    let cols = db.has_columns([("entries", "from_bot"), ("entries", "agy_text")])?
+    cols.length() < 2 || !cols[0] || !cols[1]
   }
-  let has_col = cols[0]
-  let view_missing_col = has_view && !cols[1]
-  if has_col && !view_missing_col {
+  if !need {
     return Ok(())
   }
-  with_write_tx(db, "st_entries_from_bot", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    if !has_column(t, "entries", "from_bot")? {
-      match t.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER") {
-        Ok(_) => ()
-        Err(e) if e.message.contains("duplicate column name") => ()
-        Err(e) => return Err(e)
+  with_write_tx(db, tx_name, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for pair in [("from_bot", "INTEGER"), ("agy_text", "TEXT")] {
+      if !has_column(t, "entries", pair.0)? {
+        match t.exec("ALTER TABLE entries ADD COLUMN " + pair.0 + " " + pair.1) {
+          Ok(_) => ()
+          Err(e) if e.message.contains("duplicate column name") => ()
+          Err(e) => return Err(e)
+        }
       }
     }
-    if t.has_schema("view", "merged")? && !has_column(t, "merged", "from_bot")? {
-      rebuild_merged_view_in_tx(t)?
+    if t.has_schema("view", "merged")? {
+      let view_ok = match (has_column(t, "merged", "from_bot"), has_column(t, "merged", "agy_text")) {
+        (Ok(true), Ok(true)) => true
+        _ => false
+      }
+      if !view_ok {
+        rebuild_merged_view_in_tx(t)?
+      }
     }
     Ok(())
   })
 }
 
-/// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
-/// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
+/// Existing v13 stores opened on the fast path gain `entries.from_bot` and `entries.agy_text` and a matching
+/// `merged` view (preserving `legacy_edit_meta` when `entries_edits` is absent). Read-only once current.
+pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  ensure_entries_optional_columns(db, "st_entries_from_bot")
+}
+
+/// O(1) column migration, on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`), for
+/// what is known of the order in a turn: what its agent said and read, and where it posted (`turns.state_seq`, `end_seq`, `read_seq`,
+/// `posted`, which tells too whether the station that notes this began it and ended it), how often it was heard (`progress_seq`), which
+/// turn a message was given to and after what (`deliveries.turn`, `turn_seq`; a letter alike, `letter_deliveries`), and whether a person
+/// let the turn be (`turns.let_be`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let has_turns = match db.has_schema("table", "turns") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if !has_turns {
-    return Ok(())
-  }
-  let rows = match db.all("SELECT name FROM pragma_table_info('turns') WHERE name IN ('state_seq', 'progress_seq')", []) {
-    Ok(rs) => rs
-    Err(e) => return Err(e)
-  }
-  let mut has_state_seq = false
-  let mut has_progress_seq = false
-  for i in 0..<rows.length() {
-    let name = row_str(rows[i], "name", "")
-    if name == "state_seq" { has_state_seq = true }
-    if name == "progress_seq" { has_progress_seq = true }
-  }
-  if !has_state_seq {
-    match db.exec("ALTER TABLE turns ADD COLUMN state_seq INTEGER") {
-      Ok(_) => ()
-      Err(e) if e.message.contains("duplicate column name") => ()
-      Err(e) => return Err(e)
-    }
-  }
-  if !has_progress_seq {
-    match db.exec("ALTER TABLE turns ADD COLUMN progress_seq INTEGER") {
-      Ok(_) => ()
-      Err(e) if e.message.contains("duplicate column name") => ()
-      Err(e) => return Err(e)
+  let turns = ["state_seq INTEGER", "progress_seq INTEGER", "end_seq INTEGER", "let_be INTEGER", "read_seq INTEGER", "posted TEXT"]
+  let given = ["turn TEXT", "turn_seq INTEGER"]
+  for its in [("turns", turns), ("deliveries", given), ("letter_deliveries", given)] {
+    if !db.has_schema("table", its.0)? { continue }
+    let have = table_columns(db, its.0)?
+    for column in its.1 {
+      if have.contains(column.slice(0, column.index_of(" "))) { continue }
+      match db.exec("ALTER TABLE " + its.0 + " ADD COLUMN " + column) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
     }
   }
   Ok(())

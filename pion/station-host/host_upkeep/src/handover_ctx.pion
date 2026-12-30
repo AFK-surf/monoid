@@ -233,12 +233,22 @@ fn HandIns::forget_ended(self : HandIns, w : World, id : String) -> Unit {
   if let Err(e) = r { io_eprintln(w,"handover: " + id + " could not remove the import record: " + e.message) }
 }
 
+// The store that takes in the pages of a chat's rows, each on the disk before it is answered: the sender lets the chat go from where
+// it was by the count of what came here, and a power cut must not take back a page of it.
+fn store_of_pages(data : String) -> Result[sql_db::Db,String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  match db.set_synchronous_full(drive=true) {
+    Ok(_) => Ok(db)
+    Err(e) => { db.close(); Err(e.message) }
+  }
+}
+
 enum DropPlan { Unplace, SkipFiles, KeepShown }
 
 // Check the marker and the live keys under the same write lock as the undo.
 fn drop_unshown(db : sql_db::Db, id : String, keys : Array[String]) -> Result[DropPlan,sql_db::SqlError] {
   // A power loss after file removal must not bring the imported rows back.
-  db.set_synchronous_full()?
+  db.set_synchronous_full(drive=true)?
   db.tx(fn(t : sql_db::Db) -> Result[DropPlan,sql_db::SqlError] {
     let note = import_note(t,id)?
     let live = match live_of(t,keys) { Ok(here) => here; Err(e) => return Err(sql_db::sql_error(1,e)) }

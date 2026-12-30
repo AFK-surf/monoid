@@ -467,3 +467,100 @@ test "entry.person defers under WAL backpressure and resumes once drained" {
   sql::register_native_driver(None)
   for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
 }
+
+test "entry.person and md.copy yield during foreground active window and resume on quiet or hidden" {
+  let cases = [
+    ("entry.person", MaintJob::EntryPerson),
+    ("md.copy", MaintJob::MdCopy),
+  ]
+  for c in cases {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = mt_core(rt, sh)
+    core.maint.pending = []
+    core.maint.begun = true
+    core.maint_add(maint_task(c.0, c.1))
+    let since = rt.now()
+    let fg = maint_quiet_of(since, false, false)
+    let wait_start = core.maint_turn(since, Some(fg), true)
+    ep_must(wait_start == Some(store::MAINT_IDLE_MS) && core.maint_last_step_name() == "", c.0 + " yields at foreground start")
+    let wait_mid = core.maint_turn(since + 713L, Some(fg), true)
+    ep_must(wait_mid == Some(store::MAINT_IDLE_MS - 713L) && core.maint_last_step_name() == "", c.0 + " yields mid foreground window")
+    let wait_edge = core.maint_turn(since + store::MAINT_IDLE_MS - 1L, Some(fg), true)
+    ep_must(wait_edge == Some(1L) && core.maint_last_step_name() == "", c.0 + " yields 1ms before idle")
+    // Non-bulk work still runs while bulk job waits for foreground quiet.
+    core.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
+    let _ = core.maint_turn(since + 1000L, Some(fg), true)
+    ep_must(core.maint_last_step_name() == "usage.rollup", "usage.rollup runs while " + c.0 + " yields")
+    // Once foreground quiet expires, the job runs.
+    let _ = core.maint_turn(since + store::MAINT_IDLE_MS, Some(fg), true)
+    ep_must(core.maint_last_step_name() == c.0, c.0 + " runs once foreground quiet expires")
+    sh.dispose()
+
+    // Hidden app runs both entry.person and md.copy immediately without waiting for MAINT_IDLE_MS.
+    let rt_h = effect::Runtime::new()
+    let sh_h = sqlite_shell::SqliteShell::new(rt_h)
+    let core_h = mt_core(rt_h, sh_h)
+    core_h.maint.pending = []
+    core_h.maint.begun = true
+    core_h.maint_add(maint_task(c.0, c.1))
+    let now_h = rt_h.now()
+    let _ = core_h.maint_turn(now_h, Some(maint_quiet_of(now_h, true, false)), true)
+    ep_must(core_h.maint_last_step_name() == c.0, c.0 + " runs immediately when hidden")
+    sh_h.dispose()
+  }
+}
+
+test "room.keep evicts over-room cache during continuous foreground activity while keeping WAL backpressure" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_past_room(rt, sh)
+  core.maint.begun = true
+  let mut prev_bytes = store::transcripts_used(core.db).unwrap_or(0L)
+  ep_must(prev_bytes > 1L, "over-room bytes before eviction")
+  let mut now = rt.now()
+  let mut steps = 0
+  let mut keep_steps = 0
+  while core.maint.keep.is_some() && steps < RK_ROWS {
+    // Advance foreground activity every 20 s so now - since stays < MAINT_IDLE_MS (30 s).
+    let fg = maint_quiet_of(now, false, false)
+    let _ = core.maint_turn(now + 19000L, Some(fg), true)
+    let stepped = core.maint_last_step_name()
+    if stepped == "log.bytes:again" || stepped == "log.bytes" {
+      now += 20000L
+      steps += 1
+      continue
+    }
+    ep_must(stepped == "room.keep", "room.keep runs despite active foreground, got " + stepped)
+    let cur_bytes = store::transcripts_used(core.db).unwrap_or(0L)
+    ep_must(cur_bytes < prev_bytes, "room.keep reduces over-room bytes each step: " + cur_bytes.to_string() + " < " + prev_bytes.to_string())
+    prev_bytes = cur_bytes
+    keep_steps += 1
+    now += 20000L
+    steps += 1
+  }
+  ep_must(keep_steps > 1 && core.maint.keep.is_none() && prev_bytes == 0L, "room.keep completed eviction under continuous foreground activity")
+  sh.dispose()
+
+  // room.keep still defers under WAL backpressure even in an active foreground window.
+  let rt2 = effect::Runtime::new()
+  let path = w198_tmpdir() + "/rk-wbp-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let owed : Array[Int] = [2500]
+  let kicks : Array[Int] = [0]
+  let fg_seen : Array[Bool] = []
+  let (core2, drv) = wbp_core(rt2, path, owed, kicks, fg_seen, fn() -> Unit {})
+  core2.maint.pending = []
+  core2.maint.begun = true
+  core2.maint_add(maint_task("room.keep", MaintJob::Keep))
+  let t0 = rt2.now()
+  let fg2 = maint_quiet_of(t0, false, false)
+  let delay = core2.maint_turn(t0 + 1000L, Some(fg2), true)
+  ep_must(delay == Some(200L) && kicks[0] == 1 && core2.maint_last_step_name() == "", "room.keep defers on WAL backpressure in active foreground")
+  owed[0] = 0
+  let _ = core2.maint_turn(t0 + 1020L, Some(fg2), true)
+  ep_must(core2.maint_last_step_name() == "room.keep", "room.keep resumes immediately in active foreground once WAL drains")
+  core2.db.close()
+  w198_drv_close(drv)
+  sql::register_native_driver(None)
+  for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
+}

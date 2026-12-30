@@ -1352,7 +1352,7 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
 ///|
 fn pane_gate_kind(src : sfbase::Source, w : sfbase::Workspace) -> sfbase::PaneGate {
   let place = lit_place()
-  if place == "settings" || (place == "attention" && sfbase::inbox_on(src)) {
+  if place == "settings" || (place == "attention" && sfbase::inbox_on(src) && !sfbase::workspace_device_out(w.id)) {
     .None
   } else {
     sfbase::workspace_gate(src, w)

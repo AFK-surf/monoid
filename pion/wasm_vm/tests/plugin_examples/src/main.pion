@@ -76,16 +76,23 @@ fn Guest::init(self : Guest, config : String) -> String {
   out
 }
 
-fn Guest::invoke(self : Guest, op : Int, req : String) -> String {
+fn Guest::invoke_try(self : Guest, op : Int, req : String) -> Result[String, String] {
   self.inst.set_fuel(self.fuel)
   self.invokes += 1
   let p = self.give(req)
   let out = match self.inst.call("monoid_plugin_invoke", [op.to_int64(), p, req.to_bytes().length().to_int64()]) {
-    Ok(r) => self.answer(r[0])
-    Err(t) => panic("monoid_plugin_invoke \{op}: " + t.to_string())
+    Ok(r) => Ok(self.answer(r[0]))
+    Err(t) => Err(t.to_string())
   }
   self.spent()
   out
+}
+
+fn Guest::invoke(self : Guest, op : Int, req : String) -> String {
+  match self.invoke_try(op, req) {
+    Ok(s) => s
+    Err(t) => panic("monoid_plugin_invoke \{op}: " + t)
+  }
 }
 
 ///| Loads `<wasm-dir>/<name>.wasm` under its manifest's limits. Of the `monoid` host
@@ -548,6 +555,431 @@ fn Run::runtime_http_sse(self : Run) -> Unit {
   self.said(name, g)
 }
 
+fn bench_dict_json(n : Int, distinct_stations : Int, distinct_people : Int, distinct_tags : Int, base_ms : Int64) -> String {
+  let states = ["need_human", "working", "waiting", "watching", "done"]
+  let sb = StringBuilder::new()
+  sb.write_string("\"stations\":[")
+  for i in 0..<distinct_stations {
+    if i > 0 { sb.write_string(",") }
+    let sname = if i == 1 || i == 2 { "DevBox" } else { "S" + i.to_string() }
+    sb.write_string("{\"id\":\"st_")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"name\":\"")
+    sb.write_string(sname)
+    sb.write_string("\"}")
+  }
+  sb.write_string("],\"people\":[")
+  for i in 0..<distinct_people {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"id\":\"p")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"name\":\"P")
+    sb.write_string(i.to_string())
+    sb.write_string("\"}")
+  }
+  sb.write_string("],\"tags\":[")
+  for i in 0..<distinct_tags {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"t")
+    sb.write_string(i.to_string())
+    sb.write_string("\"")
+  }
+  sb.write_string("],\"chats\":[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    let ca = base_ms + (i % 7).to_int64() * 86400000L
+    let at = ca + 3600000L
+    sb.write_string("{\"k\":\"c")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"s\":")
+    sb.write_string((i % distinct_stations).to_string())
+    sb.write_string(",\"st\":\"")
+    sb.write_string(states[i % 5])
+    sb.write_string("\",\"p\":[")
+    sb.write_string((i % distinct_people).to_string())
+    sb.write_string("],\"t\":[")
+    sb.write_string((i % distinct_tags).to_string())
+    if distinct_tags > 1 {
+      sb.write_string(",")
+      sb.write_string(((i + 1) % distinct_tags).to_string())
+    }
+    sb.write_string("],\"ca\":")
+    sb.write_string(ca.to_string())
+    sb.write_string(",\"at\":")
+    sb.write_string(at.to_string())
+    sb.write_string(",\"u\":")
+    sb.write_string(if i % 2 == 0 { "true" } else { "false" })
+    sb.write_string(",\"m\":")
+    sb.write_string(if i % 3 == 0 { "true" } else { "false" })
+    sb.write_string(",\"pin\":false}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+/// Builds a worst-case normalized `OP_UI_DATA` payload with multi-byte CJK, UTF-16 escaped
+/// surrogate pairs (`\uD83C\uDF0F`), escaped `/`, and full `u/m/pin` fields packed up to 16 KiB.
+fn bench_surrogate_window_req(mode : String, group_by : String, base_ms : Int64) -> String {
+  let states = ["need_human", "working", "waiting", "watching", "done"]
+  let prefix = StringBuilder::new()
+  prefix.write_string("{\"rev\":9,\"stations\":[")
+  for s in 0..<20 {
+    if s > 0 { prefix.write_string(",") }
+    prefix.write_string("{\"id\":\"s")
+    prefix.write_string(s.to_string())
+    prefix.write_string("\",\"name\":\"节点\\/\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F")
+    prefix.write_string(s.to_string())
+    prefix.write_string("\"}")
+  }
+  prefix.write_string("],\"people\":[")
+  for p in 0..<4 {
+    if p > 0 { prefix.write_string(",") }
+    prefix.write_string("{\"id\":\"p")
+    prefix.write_string(p.to_string())
+    prefix.write_string("\",\"name\":\"人\\/\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F")
+    prefix.write_string(p.to_string())
+    prefix.write_string("\"}")
+  }
+  prefix.write_string("],\"tags\":[\"标签\\/\\uD83C\\uDF0F0\",\"标签\\/\\uD83C\\uDF0F1\",\"标签\\/\\uD83C\\uDF0F2\"],\"chats\":[")
+  let suffix = "],\"state\":{\"mode\":\"" + mode + "\",\"groupBy\":\"" + group_by + "\",\"weekStartMs\":" + base_ms.to_string() + "},\"page\":{\"total\":500,\"truncated\":true},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}"
+  let p_str = prefix.to_string()
+  let max_body = proto::CHAT_LIST_WINDOW_MAX_BYTES - p_str.length() - suffix.length()
+  let sb = StringBuilder::new()
+  sb.write_string(p_str)
+  let mut used = 0
+  let mut i = 0
+  while i < proto::CHAT_LIST_WINDOW_MAX_CHATS {
+    let ca = base_ms + (i % 7).to_int64() * 86400000L
+    let item = (if i > 0 { "," } else { "" }) +
+    "{\"k\":\"k\\/" + i.to_string() +
+    "\",\"s\":" + (i % 20).to_string() +
+    ",\"st\":\"" + states[i % 5] +
+    "\",\"p\":[" + (i % 4).to_string() +
+    "],\"t\":[" + (i % 3).to_string() +
+    "],\"ca\":" + ca.to_string() +
+    ",\"at\":" + (ca + 1000L).to_string() +
+    ",\"u\":true,\"m\":false,\"pin\":false}"
+    if used + item.length() > max_body {
+      break
+    }
+    sb.write_string(item)
+    used += item.length()
+    i += 1
+  }
+  sb.write_string(suffix)
+  sb.to_string()
+}
+
+/// Builds a full 10-field, 20-station, `n_tags`-tag, 6-tags-per-chat window packed right up to 16 KiB.
+fn bench_multitag_16k_req(mode : String, group_by : String, n_tags : Int, n_people : Int, people_per_chat : Int, zero_ts : Bool, base_ms : Int64) -> String {
+  let states = ["need_human", "working", "waiting", "watching", "done"]
+  let prefix = StringBuilder::new()
+  prefix.write_string("{\"rev\":12,\"stations\":[")
+  for s in 0..<20 {
+    if s > 0 { prefix.write_string(",") }
+    prefix.write_string("{\"id\":\"s")
+    prefix.write_string(s.to_string())
+    prefix.write_string("\",\"name\":\"Station")
+    prefix.write_string(s.to_string())
+    prefix.write_string("\"}")
+  }
+  prefix.write_string("],\"people\":[")
+  for p in 0..<n_people {
+    if p > 0 { prefix.write_string(",") }
+    prefix.write_string("{\"id\":\"p")
+    prefix.write_string(p.to_string())
+    prefix.write_string("\",\"name\":\"P")
+    prefix.write_string(p.to_string())
+    prefix.write_string("\"}")
+  }
+  prefix.write_string("],\"tags\":[")
+  for t in 0..<n_tags {
+    if t > 0 { prefix.write_string(",") }
+    prefix.write_string("\"tag")
+    prefix.write_string(t.to_string())
+    prefix.write_string("\"")
+  }
+  prefix.write_string("],\"chats\":[")
+  let suffix = "],\"state\":{\"mode\":\"" + mode + "\",\"groupBy\":\"" + group_by + "\"},\"page\":{\"total\":500,\"truncated\":true},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}"
+  let p_str = prefix.to_string()
+  let max_body = proto::CHAT_LIST_WINDOW_MAX_BYTES - p_str.length() - suffix.length()
+  let sb = StringBuilder::new()
+  sb.write_string(p_str)
+  let mut used = 0
+  let mut i = 0
+  while i < proto::CHAT_LIST_WINDOW_MAX_CHATS {
+    let ca = if zero_ts { 0L } else { base_ms + (i % 7).to_int64() * 86400000L }
+    let at = if zero_ts { 0L } else { ca + 1000L }
+    let psb = StringBuilder::new()
+    for j in 0..<people_per_chat {
+      if j > 0 { psb.write_string(",") }
+      psb.write_string(((i + j) % n_people).to_string())
+    }
+    let tsb = StringBuilder::new()
+    for j in 0..<6 {
+      if j > 0 { tsb.write_string(",") }
+      tsb.write_string(((i + j) % n_tags).to_string())
+    }
+    let item = (if i > 0 { "," } else { "" }) +
+    "{\"k\":\"c" + i.to_string() +
+    "\",\"s\":" + (i % 20).to_string() +
+    ",\"st\":\"" + states[i % 5] +
+    "\",\"p\":[" + psb.to_string() +
+    "],\"t\":[" + tsb.to_string() +
+    "],\"ca\":" + ca.to_string() +
+    ",\"at\":" + at.to_string() +
+    ",\"u\":true,\"m\":false,\"pin\":false}"
+    if used + item.length() > max_body {
+      break
+    }
+    sb.write_string(item)
+    used += item.length()
+    i += 1
+  }
+  sb.write_string(suffix)
+  sb.to_string()
+}
+
+fn bench_short_chats_req(n : Int, mode : String, group_by : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"rev\":1,\"chats\":[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"k\":\"c\"}")
+  }
+  sb.write_string("],\"state\":{\"mode\":\"")
+  sb.write_string(mode)
+  sb.write_string("\",\"groupBy\":\"")
+  sb.write_string(group_by)
+  sb.write_string("\"},\"nowMs\":1}")
+  sb.to_string()
+}
+
+fn ui_effects_of_result(raw : String) -> (Option[proto::Json], Int, Int, Int) {
+  let mut tree : Option[proto::Json] = None
+  let mut tree_count = 0
+  let mut patch_count = 0
+  let mut query_count = 0
+  match proto::parse_result(raw) {
+    Ok(proto::InvokeResult::Pending(fxs, _)) => {
+      for fx in fxs {
+        match fx {
+          proto::Effect::UiSetTree(t) => {
+            tree = Some(t)
+            tree_count += 1
+          }
+          proto::Effect::UiPatchState(_) => patch_count += 1
+          proto::Effect::UiQuery(_) => query_count += 1
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  (tree, tree_count, patch_count, query_count)
+}
+
+fn tree_columns(tree : proto::Json) -> Array[proto::Json] {
+  let children = proto::jarr(tree, "children")
+  if children.length() < 2 {
+    return []
+  }
+  proto::jarr(children[1], "columns")
+}
+
+fn column_keys(col : proto::Json) -> Array[proto::Json] {
+  let children = proto::jarr(col, "children")
+  if children.length() == 0 {
+    return []
+  }
+  proto::jarr(children[0], "keys")
+}
+
+fn Run::view_chat_list(self : Run) -> Unit {
+  let name = "view_chat_list_demo"
+  let text = self.manifest(name)
+  let manifest = match proto::parse_manifest(text) {
+    Ok(m) => m
+    Err(_) => panic(name + ": manifest.json is not valid")
+  }
+  let base_ms = 1704067200000L // 2024-01-01T00:00:00Z (Monday)
+  let mut total_invokes = 0
+  let mut peak_fuel = 0L
+  let mut max_mem_pages = 0L
+  let mut total_logs = 0
+  let record = fn(label : String, g : Guest) -> Unit {
+    let used = g.fuel - g.inst.fuel_remaining()
+    io_println(self.world, "  fuel\t\{name}\t\{label}\t\{used}")
+    if used > peak_fuel {
+      peak_fuel = used
+    }
+  }
+  let track = fn(g : Guest) -> Unit {
+    total_invokes += g.invokes
+    if g.fuel_most > peak_fuel {
+      peak_fuel = g.fuel_most
+    }
+    let pages = g.inst.memory_size() / 65536L
+    if pages > max_mem_pages {
+      max_mem_pages = pages
+    }
+    total_logs += g.logs.length()
+  }
+
+  // Scenario 1: board (state / station / person / tag) + calendar (UiQuery) + gantt (scroll + range_bar)
+  let g1 = self.load(name, manifest)
+  let r0 = g1.invoke(proto::OP_UI_INIT, "{\"state\":{\"mode\":\"board\",\"groupBy\":\"station\"},\"hostApi\":\"v1alpha1\",\"capabilities\":[\"ui.tree\",\"ui.patch_state\",\"ui.query\"],\"nowMs\":" + base_ms.to_string() + "}")
+  let (_, t0n, p0n, _) = ui_effects_of_result(r0)
+  self.ck(t0n == 1 && p0n == 1 && r0.contains("\"groupBy\":\"station\""), name + ": init emits tree + preserves state")
+  let d16 = bench_dict_json(16, 4, 3, 3, base_ms)
+  let r1 = g1.invoke(proto::OP_UI_DATA, "{\"rev\":1," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"station\"},\"nowMs\":" + base_ms.to_string() + "}")
+  let (t1, t1n, _, _) = ui_effects_of_result(r1)
+  let cols1 = match t1 { Some(t) => tree_columns(t), None => [] }
+  self.ck(t1n == 1 && cols1.length() == 4 && r1.contains("\"type\":\"lanes\"") && r1.contains("\"id\":\"station:id:st_1\"") && r1.contains("\"id\":\"station:id:st_2\""), name + ": station board isolates same-named stations")
+  let r_ev = g1.invoke(proto::OP_UI_EVENT, "{\"event\":{\"id\":\"group_state\"},\"nowMs\":" + base_ms.to_string() + "}")
+  let (_, te_n, pe_n, _) = ui_effects_of_result(r_ev)
+  self.ck(te_n == 0 && pe_n == 1 && r_ev.contains("\"groupBy\":\"state\""), name + ": group switch emits patch only")
+  let r_st = g1.invoke(proto::OP_UI_DATA, "{\"rev\":2," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"state\"},\"nowMs\":" + base_ms.to_string() + "}")
+  let (t_st, _, _, _) = ui_effects_of_result(r_st)
+  self.ck(match t_st { Some(t) => tree_columns(t).length() == 5, None => false }, name + ": state board has 5 columns incl watching")
+  let r_tag = g1.invoke(proto::OP_UI_DATA, "{\"rev\":3," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"tag\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_tag.contains("\"id\":\"tag:id:t0\"") && r_tag.contains("\"id\":\"tag:id:t1\"") && r_tag.contains("\"id\":\"tag:id:t2\""), name + ": tag board renders tag columns")
+  let r_per = g1.invoke(proto::OP_UI_DATA, "{\"rev\":4," + d16 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"person\"},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_per.contains("\"id\":\"person:id:p0\"") && r_per.contains("\"id\":\"person:id:p1\""), name + ": person board renders person columns")
+  let r_cal = g1.invoke(proto::OP_UI_DATA, "{\"rev\":5," + d16 + ",\"state\":{\"mode\":\"calendar\",\"weekStartMs\":" + base_ms.to_string() + "},\"nowMs\":" + base_ms.to_string() + "}")
+  self.ck(r_cal.contains("\"type\":\"grid\"") && r_cal.contains("\"cols\":7") && r_cal.contains("\"variant\":\"chip\""), name + ": calendar renders 7-day grid + chips")
+  let r_wn = g1.invoke(proto::OP_UI_EVENT, "{\"event\":{\"id\":\"week_next\",\"state\":{\"weekStartMs\":" + base_ms.to_string() + "}},\"nowMs\":" + base_ms.to_string() + "}")
+  let (_, _, p_wn, q_wn) = ui_effects_of_result(r_wn)
+  self.ck(p_wn == 1 && q_wn == 1 && r_wn.contains("\"kind\":\"ui_query\"") && r_wn.contains("\"sinceMs\":"), name + ": week_next emits UiQuery")
+  let r_gan = g1.invoke(proto::OP_UI_DATA, "{\"rev\":6," + d16 + ",\"state\":{\"mode\":\"gantt\",\"groupBy\":\"person\"},\"nowMs\":" + (base_ms + 172800000L).to_string() + "}")
+  self.ck(r_gan.contains("\"type\":\"scroll\"") && r_gan.contains("\"type\":\"range_bar\"") && r_gan.contains("\"chatKey\""), name + ": gantt renders scroll + range_bar + chatKey")
+  track(g1)
+
+  // Scenario 2: 200 distinct stations (80 chats fitting <=16 KiB) -> 16 columns, station:_other overflow
+  let g2 = self.load(name, manifest)
+  let d200 = bench_dict_json(80, 200, 4, 2, base_ms)
+  let r2_req = "{\"rev\":7," + d200 + ",\"state\":{\"mode\":\"board\",\"groupBy\":\"station\"},\"page\":{\"total\":500,\"truncated\":true},\"nowMs\":" + base_ms.to_string() + "}"
+  let r_cap = if r2_req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES {
+    match g2.invoke_try(proto::OP_UI_DATA, r2_req) {
+      Ok(s) => s
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\t200-station-cap\t" + t)
+        ""
+      }
+    }
+  } else {
+    io_println(self.world, "  INFO\t\{name}\t200-station-cap req=" + r2_req.length().to_string() + "B > 16384B")
+    ""
+  }
+  let (t_cap, _, _, _) = ui_effects_of_result(r_cap)
+  let cols_cap = match t_cap { Some(t) => tree_columns(t), None => [] }
+  let last_cap = if cols_cap.length() > 0 { cols_cap[cols_cap.length() - 1] } else { proto::Json::Null }
+  self.ck(
+    cols_cap.length() == proto::CHAT_LIST_MAX_COLUMNS &&
+    proto::jstr_or(last_cap, "id", "") == "station:_other" &&
+    proto::jint(last_cap, "count") == Some(65L) &&
+    column_keys(last_cap).length() == proto::CHAT_LIST_MAX_KEYS_PER_COLUMN &&
+    r_cap.contains("显示 55/500"),
+    name + ": 200 distinct stations cap at 16 cols / 40 overflow keys / 55 emitted (55/500)",
+  )
+  record("200-station-cap", g2)
+  track(g2)
+
+  // Scenario 3: Worst-case 16 KiB CJK + surrogate-pair + escaped '/' + u/m/pin across ALL modes
+  let modes = [
+    ("board", "state"),
+    ("board", "station"),
+    ("board", "person"),
+    ("board", "tag"),
+    ("calendar", "state"),
+    ("gantt", "person"),
+    ("gantt", "tag"),
+  ]
+  for pair in modes {
+    let (m, gb) = pair
+    let gm = self.load(name, manifest)
+    let req = bench_surrogate_window_req(m, gb, base_ms)
+    self.ck(req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES && req.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES - 512, name + ": 16KiB fixture fills window (" + m + ":" + gb + ", " + req.length().to_string() + "B)")
+    match gm.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = gm.fuel - gm.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": 16KiB worst-case " + m + ":" + gb + " ok (" + used.to_string() + " fuel)")
+        record("worst-16k:" + m + ":" + gb, gm)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\tworst-16k:" + m + ":" + gb + "\t" + req.length().to_string() + "B\t" + t)
+        self.ck(false, name + ": 16KiB worst-case " + m + ":" + gb + " trapped: " + t)
+      }
+    }
+    track(gm)
+  }
+
+  // Scenario 3b: Full 10-field multi-tag / 16-dict 16 KiB worst cases (all < 8.5M fuel)
+  let multi_cases = [
+    ("full6tag-16k:board:tag", "tag", 15, 2, 1, false),
+    ("full6tag-16k:board:state", "state", 15, 2, 1, false),
+    ("full16tag-16k:board:tag", "tag", 16, 2, 1, false),
+    ("full16tag-zero-16k:board:tag", "tag", 16, 2, 1, true),
+    ("full16person-16k:board:person", "person", 16, 16, 16, false),
+  ]
+  for mc in multi_cases {
+    let (label, gb, nt, np, ppc, zts) = mc
+    let ga = self.load(name, manifest)
+    let req = bench_multitag_16k_req("board", gb, nt, np, ppc, zts, base_ms)
+    self.ck(req.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES && req.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES - 512, name + ": " + label + " fills window (" + req.length().to_string() + "B)")
+    match ga.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let (_, tn, _, _) = ui_effects_of_result(res)
+        let used = ga.fuel - ga.inst.fuel_remaining()
+        self.ck(tn == 1 && used < 8500000L, name + ": " + label + " ok (" + used.to_string() + " fuel)")
+        record(label, ga)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\t" + label + "\t" + req.length().to_string() + "B\t" + t)
+        self.ck(false, name + ": " + label + " trapped: " + t)
+      }
+    }
+    track(ga)
+  }
+
+  // Scenario 4: 1,500 short chats (< 16 KiB) rejected below 500k fuel across ALL modes
+  for pair in modes {
+    let (m, gb) = pair
+    let gs = self.load(name, manifest)
+    let req = bench_short_chats_req(1500, m, gb)
+    self.ck(req.length() < proto::CHAT_LIST_WINDOW_MAX_BYTES, name + ": 1500 short chats < 16KiB")
+    match gs.invoke_try(proto::OP_UI_DATA, req) {
+      Ok(res) => {
+        let used = gs.fuel - gs.inst.fuel_remaining()
+        self.ck(res.contains("payload_too_large") && used < 500000L, name + ": 1500 short chats rejected <500k in " + m + ":" + gb + " (" + used.to_string() + " fuel)")
+        record("reject-1500:" + m + ":" + gb, gs)
+      }
+      Err(t) => {
+        io_println(self.world, "  TRAP\t\{name}\treject-1500:" + m + ":" + gb + "\t" + t)
+        self.ck(false, name + ": 1500 short chats trapped in " + m + ":" + gb + ": " + t)
+      }
+    }
+    track(gs)
+  }
+
+  // Scenario 5: > 16 KiB rejected O(1) before parse (< 100k fuel)
+  let g5 = self.load(name, manifest)
+  let pad = StringBuilder::new()
+  for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES + 1) {
+    pad.write_string(" ")
+  }
+  let r_big = g5.invoke(proto::OP_UI_DATA, pad.to_string())
+  let used_big = g5.fuel - g5.inst.fuel_remaining()
+  self.ck(r_big.contains("payload_too_large") && used_big < 100000L, name + ": >16 KiB rejected O(1) (" + used_big.to_string() + " fuel)")
+  record("reject-gt16k", g5)
+  track(g5)
+
+  self.ck(peak_fuel < manifest.limits.fuel_per_call, name + ": overall peak fuel " + peak_fuel.to_string() + " < " + manifest.limits.fuel_per_call.to_string())
+  self.ck(max_mem_pages <= manifest.limits.max_memory_pages, name + ": memory within limit")
+  io_println(self.world, "\{name}\tinvokes \{total_invokes}\tmost fuel \{peak_fuel} of \{manifest.limits.fuel_per_call}\tmemory \{max_mem_pages} pages\tlogs \{total_logs}")
+}
+
 fn main(world : World) -> Int {
   let argv = world_args(world)
   if argv.length() != 3 {
@@ -560,6 +992,7 @@ fn main(world : World) -> Int {
   run.connect()
   run.runtime_acp()
   run.runtime_http_sse()
+  run.view_chat_list()
   for f in run.failures {
     io_println(world, "FAIL\t" + f)
   }

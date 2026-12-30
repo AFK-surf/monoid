@@ -207,12 +207,14 @@ test "plugin hooks: a job's end is told once from where every local job's end is
   }
   let stored = hk_take(feed, keys)
   hk_ck(stored.length() == 2 && stored[0].session == "" && stored[0].subject() == "j:job-3", "put with no chat known")
-  // (ended again, or a job no row names: nothing more)
-  for id in ["job-3", "job-none"] {
-    match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str(id), base_codec::json_str("exited"), base_codec::json_null()], hooks=Some(feed)) {
-      Some(Ok(_)) => ()
-      _ => panic("jobEnded again " + id)
-    }
+  // (ended again: idempotent Ok with no new hook; missing row: Err with no new hook)
+  match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str("job-3"), base_codec::json_str("exited"), base_codec::json_null()], hooks=Some(feed)) {
+    Some(Ok(_)) => ()
+    _ => panic("jobEnded again job-3")
+  }
+  match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str("job-none"), base_codec::json_str("exited"), base_codec::json_null()], hooks=Some(feed)) {
+    Some(Err(_)) => ()
+    _ => panic("jobEnded missing row job-none must return Err")
   }
   hk_ck(keys.length() == 0, "not told again, nor for no row")
   match hook_found(dir, stored[0], "ws1") {

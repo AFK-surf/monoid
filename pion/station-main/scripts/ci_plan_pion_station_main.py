@@ -8,7 +8,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   main_unit           gen-i18n, codecgen, pion/station-main fmt/check/test
   test_harness        pion/station-test-harness --all (linux-x64)
   host_unit           station-host (codecgen check, pion/station-host fmt + non-sessions/upkeep unit tests, slab RSS, CLI/lifecycle, live-peers)
-  host_upkeep         station-host-upkeep (host_mesh/host_upkeep/host_connects unit tests + host_upkeep/connects/devices/mesh/vault/plugins/runtime/streams/hub_rig contracts)
+  host_upkeep         station-host-upkeep (host_upkeep unit tests), station-host-connects (host_connects unit tests + connects contract), station-host-sessions (host_mesh unit tests + host_upkeep/devices/mesh/vault/plugins/runtime/streams/hub_rig contracts)
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
   host_e2e            station-host-e2e shards (faults, moves, blackbox-0, blackbox-1, blackbox-2)
@@ -580,7 +580,7 @@ def _is_host_engines_pr_direct(path: str) -> bool:
     )
 
 
-# The tmpfs TMPDIR the host's unit tests run in (station-host, station-host-sessions, station-host-upkeep).
+# The tmpfs TMPDIR the host's unit tests run in (station-host, station-host-sessions, station-host-upkeep, station-host-connects).
 CI_NODE_TMP = "pion/client-core/test/ci-node-tmp.sh"
 
 
@@ -813,7 +813,7 @@ def plan_paths(
                 out["host_engines"] = True
                 out["host_rows_parity"] = True
             elif p.startswith("pion/station-host/host_main/"):
-                # Top-level binary entrypoint: neither station-host-upkeep nor station-host-sessions depends on it.
+                # Top-level binary entrypoint: neither station-host-upkeep, station-host-connects, nor station-host-sessions depends on it.
                 for k in HOST_MAIN_RUNTIME_KEYS:
                     out[k] = True
             else:
@@ -997,7 +997,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "main_unit": {"pion-main-unit": (MAIN_UNIT_STEP,)},
     "test_harness": {"launcher-guards-and-harness": (HARNESS_GATE_STEP, HARNESS_RUN_STEP)},
     "host_unit": {"station-host": ()},
-    "host_upkeep": {"station-host-upkeep": (), "station-host-sessions": ()},
+    "host_upkeep": {"station-host-upkeep": (), "station-host-connects": (), "station-host-sessions": ()},
     "host_portable_x64": {"station-host-portable (linux-x64)": ()},
     "host_portable_arm64": {"station-host-portable (linux-arm64)": ()},
     "host_e2e": {
@@ -1351,6 +1351,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/app-station.ts",
     "scripts/beta-deadline-test.sh",
     "scripts/brand-words.allow",
+    "scripts/build-full-pack-seed.sh",
     "scripts/build-git-pack-seed.sh",
     "scripts/build-ui-pack-seed.sh",
     "scripts/build-sw.mjs",
@@ -1393,6 +1394,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/l4es-image.sh",
     "scripts/lex.ts",
     "scripts/mac-feeds.sh",
+    "scripts/macos-pion-cache-cas-merge.py",
     "scripts/move-cloud.ts",
     "scripts/mq-cancel-stale.py",
     "scripts/mq-mac-station-pion.sh",
@@ -1444,6 +1446,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/station-slice.sh",
     "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
+    "scripts/test-macos-pion-cache-cas-merge.py",
     "scripts/test-mq-cancel-stale.py",
     "scripts/test-sleeps.allow.json",
     "scripts/test-sleeps.ts",

@@ -37,8 +37,8 @@ pub struct ViewerEntry {
 /// A file opened. `read` reads it whole (at most `max` bytes, its progress told); `stream` reads a part of it to play
 /// it as it comes (offset, length, then its bytes as they come, the whole's size and whether more comes, stopped by
 /// what it gives back: @player.MediaTrack's read; none: played from what `read` reads); `beside` reads a file beside it (a subtitle); `place` says where it was left on this device, as it is
-/// asked each frame; `keep_place` keeps where it is now (at, of); `save` saves it to the device; `facts`, what its
-/// message says of a film before it is read.
+/// asked each frame; `keep_place` keeps where it is now (at, of); `save` saves it to the device, `saves` whether that is
+/// offered at all; `facts`, what its message says of a film before it is read.
 pub struct ViewerFile {
   pub name : String
   pub size : Double
@@ -55,6 +55,7 @@ pub struct ViewerFile {
   pub place : () -> PlaceNow
   pub keep_place : (Double, Double) -> Unit
   pub save : () -> Unit
+  pub saves : Bool
   pub facts : FileFacts
 }
 
@@ -75,7 +76,7 @@ pub struct FileFacts {
 
 ///|
 /// A file here already (a chat's, read by its preview): nothing kept of where it was left.
-pub fn blob_file(bytes : Bytes, name : String, size : Double, mime? : String, kind? : String, save~ : () -> Unit) -> ViewerFile {
+pub fn blob_file(bytes : Bytes, name : String, size : Double, mime? : String, kind? : String, save~ : () -> Unit, saves? : Bool) -> ViewerFile {
   let mime = match mime { Some(v) => v, None => "" }
   let kind = match kind { Some(v) => v, None => "" }
 
@@ -97,6 +98,7 @@ pub fn blob_file(bytes : Bytes, name : String, size : Double, mime? : String, ki
     place: fn() { .NeverLeft },
     keep_place: fn(_, _) { },
     save: save,
+    saves: saves.unwrap_or(true),
     facts: no_facts,
   }
 }

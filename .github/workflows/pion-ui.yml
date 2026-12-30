@@ -49,6 +49,7 @@ on:
       - "pion/fullstack/**"
       # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
       - "pion/station/packages/**"
+      - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station-main/packages/station_store/**"
       - "pion/station-main/packages/station_ops/**"
       - "pion/station-main/packages/station_common/**"
@@ -3190,6 +3191,7 @@ jobs:
               --include-file files_shelf_idle_wbtest_test.pion \
               --include-file duo_wbtest_test.pion \
               --include-file duo_side_wbtest_test.pion \
+              --include-file landscape_non_duo_nav_test.pion \
               --include-file publish_wbtest_test.pion \
               --include-file toast_said_wbtest_test.pion \
               --include-file chat_window_folded_wbtest_test.pion \
@@ -4549,6 +4551,7 @@ jobs:
             /pion/station/pion.toml
             /pion/station/pion.lock
             /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
             /pion/plugin_registry/pion.toml
             /pion/plugin_registry/pion.lock
             /pion/plugin_sdk/pion.toml
@@ -4811,13 +4814,15 @@ jobs:
           fi
           grep '^apt:' "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
           # Build stillfail_host staticlib first to warm the shared Linux CAS, verify its symbols,
-          # then run sffilm (zero downstream deps) in parallel with stillfail_host tests + Linux link +
-          # terminal check + prebuilt-verify (passing STILLFAIL_UI_LIB to avoid re-archiving the 241 MB .a).
+          # then run three independent lanes in parallel:
+          #   - Lane A: sffilm (zero downstream deps)
+          #   - Lane B: stillfail_host testbin built once (--no-run -o) and run twice (STILLFAIL_READONLY=1/0)
+          #   - Lane C: Linux link (PR/merge_group: single export+prebuilt-verify; push: single link) || check-terminal.sh
           T0="$(date +%s)"
-          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
+          STILLFAIL_STATICLIB=1 sh pion/app/scripts/build-stillfail.sh linux "$RUNNER_TEMP/libstillfail_host_linux.a"
           T_HOST="$(date +%s)"
           echo "Phase stillfail_host staticlib build: $((T_HOST - T0))s"
-          # Verify key zero-Hermes host + core_runtime symbols in parallel with sffilm and the Linux host lane;
+          # Verify key zero-Hermes host + core_runtime symbols in parallel with the Linux lanes;
           # downstream steps only read libstillfail_host_linux.a.
           rm -f "$RUNNER_TEMP/host_syms.txt" "$RUNNER_TEMP/host_syms.log"
           (
@@ -4833,7 +4838,7 @@ jobs:
             echo "Phase stillfail_host symbol check: $(( $(date +%s%3N) - TSYM0 ))ms"
           ) > "$RUNNER_TEMP/host_syms.log" 2>&1 &
           PID_SYMS=$!
-          trap '_rc=$?; [ -z "${PID_GVT:-}" ] || kill "$PID_GVT" 2>/dev/null || true; if [ -n "${PID_SYMS:-}" ]; then wait "$PID_SYMS" 2>/dev/null || true; cat "$RUNNER_TEMP/host_syms.log" 2>/dev/null || true; fi; exit "$_rc"' EXIT
+          trap '_rc=$?; for _p in "${PID_GVT:-}" "${PID_SFFILM:-}" "${PID_HOST_TEST:-}" "${PID_LINK_LANE:-}"; do [ -z "$_p" ] || kill "$_p" 2>/dev/null || true; done; if [ -n "${PID_SYMS:-}" ]; then wait "$PID_SYMS" 2>/dev/null || true; cat "$RUNNER_TEMP/host_syms.log" 2>/dev/null || true; fi; exit "$_rc"' EXIT
           GVT_RC=0
           wait "$PID_GVT" || GVT_RC=$?
           PID_GVT=""
@@ -4853,43 +4858,156 @@ jobs:
           PID_SFFILM=$!
           (
             set -euo pipefail
-            # Link and execute `stillfail_host` tests (`readonly_test` + `host_parity_test`) on Linux
-            # against a minimal CI-only `sf_shell_*` link stub so full Linux link integrity,
-            # `STILLFAIL_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
-            # `local_station` native bridge parity are guarded on every push.
-            # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-            rm -rf "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
-            mkdir -p "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
-            (
-              TMPDIR="$RUNNER_TEMP/stillfail_host_ro1_tmp" LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 \
-                "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-            ) > "$RUNNER_TEMP/stillfail_host_ro1.json" 2>&1 &
-            PID_RO1=$!
-            (
-              TMPDIR="$RUNNER_TEMP/stillfail_host_ro0_tmp" LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 \
-                "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-            ) > "$RUNNER_TEMP/stillfail_host_ro0.json" 2>&1 &
-            PID_RO0=$!
-            RC_RO1=0; RC_RO0=0
-            wait "$PID_RO1" || RC_RO1=$?
-            wait "$PID_RO0" || RC_RO0=$?
-            rm -rf "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
-            cat "$RUNNER_TEMP/stillfail_host_ro1.json" 2>/dev/null || true
-            cat "$RUNNER_TEMP/stillfail_host_ro0.json" 2>/dev/null || true
-            test "$RC_RO1" -eq 0
-            test "$RC_RO0" -eq 0
+            # Link `stillfail_host` tests (`readonly_test` + `host_parity_test` + `person_browser_test`) ONCE on Linux
+            # against the minimal CI-only `sf_shell_*` link stub, then run the compiled testbin in two separate OS
+            # processes under `STILLFAIL_READONLY=1` and `STILLFAIL_READONLY=0` using pionc's `-2` batch-token protocol.
+            rm -rf "$RUNNER_TEMP/stillfail_host_test" "$RUNNER_TEMP/stillfail_host_build.json" "$RUNNER_TEMP/stillfail_host_build.err" \
+              "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp"
+            TTB0="$(date +%s)"
+            RC_BUILD=0
+            LIBRARY_PATH="$RUNNER_TEMP" "$PIONC" test --release --no-run --json \
+              -o "$RUNNER_TEMP/stillfail_host_test" \
+              -l stillfail_shell \
+              pion/app/packages/stillfail_host \
+              > "$RUNNER_TEMP/stillfail_host_build.json" 2> "$RUNNER_TEMP/stillfail_host_build.err" || RC_BUILD=$?
+            if [ -s "$RUNNER_TEMP/stillfail_host_build.err" ]; then
+              cat "$RUNNER_TEMP/stillfail_host_build.err" >&2
+            fi
+            if [ "$RC_BUILD" -ne 0 ]; then
+              cat "$RUNNER_TEMP/stillfail_host_build.json" >&2 || true
+              exit "$RC_BUILD"
+            fi
+            echo "Phase stillfail_host test build: $(( $(date +%s) - TTB0 ))s"
+            TTR0="$(date +%s)"
+            python3 - "$RUNNER_TEMP/stillfail_host_test" "$RUNNER_TEMP/stillfail_host_build.json" "$RUNNER_TEMP/stillfail_host_ro1_tmp" "$RUNNER_TEMP/stillfail_host_ro0_tmp" <<'PY'
+          import json, os, secrets, shutil, subprocess, sys, time
+
+          out_bin, build_json, ro1_tmp, ro0_tmp = sys.argv[1:5]
+          with open(build_json, encoding="utf-8") as f:
+              payload = json.load(f)
+          if not isinstance(payload, dict) or payload.get("ok") is not True:
+              sys.exit(f"FAIL: pionc test --no-run --json did not report ok=true: {payload!r}")
+          bins = payload.get("binaries")
+          if not isinstance(bins, list) or len(bins) != 1 or not isinstance(bins[0], dict):
+              sys.exit(f"FAIL: expected exactly 1 testbin in build json, got {bins!r}")
+          binary = bins[0].get("binary")
+          if not isinstance(binary, str) or not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+              sys.exit(f"FAIL: testbin missing or not executable: {binary!r}")
+          if os.path.realpath(binary) != os.path.realpath(out_bin):
+              sys.exit(f"FAIL: testbin path mismatch: got {binary!r}, expected {out_bin!r}")
+          bin_env = bins[0].get("env", {})
+          if not isinstance(bin_env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in bin_env.items()):
+              sys.exit(f"FAIL: malformed testbin env: {bin_env!r}")
+          tests = bins[0].get("tests")
+          files = bins[0].get("files")
+          if not isinstance(tests, list) or not all(isinstance(x, str) and x for x in tests):
+              sys.exit(f"FAIL: malformed test list: {tests!r}")
+          if not isinstance(files, list) or not all(isinstance(x, str) and x for x in files) or len(files) != len(tests):
+              sys.exit(f"FAIL: malformed file list: {files!r}")
+          norm_files = {p.replace("\\", "/").removeprefix("./").removeprefix("src/") for p in files}
+          if len(tests) < 4:
+              sys.exit(f"FAIL: expected at least 4 tests in stillfail_host, got {len(tests)}: {tests!r}")
+          req_test = "STILLFAIL_READONLY=1 initializes stillfail core_source.read_only and refuses write calls"
+          if req_test not in tests:
+              sys.exit(f"FAIL: missing required test {req_test!r} in {tests!r}")
+          for req_file in ("readonly_test.pion", "host_parity_test.pion"):
+              if req_file not in norm_files:
+                  sys.exit(f"FAIL: missing required test file {req_file!r} in {sorted(norm_files)!r}")
+
+          def parse_batch_tokens(out: str, tok: str) -> tuple[int, bool, str]:
+              tlen, olen = len(tok), len(out)
+              pos = seg_start = count = last_tok_end = 0
+              clean_parts = []
+              while pos < olen:
+                  hit = out.find(tok, pos)
+                  if hit < 0:
+                      break
+                  after = hit + tlen
+                  if after + 1 < olen and out[after] == "\r" and out[after + 1] == "\n":
+                      tok_end = after + 2
+                  elif after < olen and out[after] == "\n":
+                      tok_end = after + 1
+                  else:
+                      pos = after
+                      continue
+                  if hit > seg_start:
+                      clean_parts.append(out[seg_start:hit])
+                  count += 1
+                  last_tok_end = tok_end
+                  seg_start = tok_end
+                  pos = tok_end
+              return count, (count > 0 and last_tok_end == olen), "".join(clean_parts)
+
+          expected_tokens = len(tests) + 1
+          idx_args = [str(i) for i in range(len(tests))]
+          for ro_val, tmp_dir in (("1", ro1_tmp), ("0", ro0_tmp)):
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+              os.makedirs(tmp_dir, exist_ok=True)
+              try:
+                  tok = f"__PION_HOST_DONE_{secrets.token_hex(12)}__"
+                  env = os.environ.copy()
+                  env.update(bin_env)
+                  env["STILLFAIL_READONLY"] = ro_val
+                  env["TMPDIR"] = tmp_dir
+                  t0 = time.monotonic()
+                  r = subprocess.run([binary, "-2", tok, *idx_args], env=env, capture_output=True, text=True, timeout=60)
+                  dt = time.monotonic() - t0
+                  cnt, ended, clean_out = parse_batch_tokens(r.stdout or "", tok)
+                  if r.returncode != 0 or cnt != expected_tokens or not ended:
+                      sys.stderr.write(
+                          f"FAIL: stillfail_host (STILLFAIL_READONLY={ro_val}) rc={r.returncode} tokens={cnt}/{expected_tokens} ended={ended}\n"
+                      )
+                      if clean_out.strip():
+                          sys.stderr.write(clean_out.strip() + "\n")
+                      if (r.stderr or "").strip():
+                          sys.stderr.write(r.stderr.strip() + "\n")
+                      sys.exit(1)
+                  print(f"PASS: stillfail_host (STILLFAIL_READONLY={ro_val}): {len(tests)}/{len(tests)} tests in {dt:.2f}s (tokens={cnt})")
+              finally:
+                  shutil.rmtree(tmp_dir, ignore_errors=True)
+          PY
+            echo "Phase stillfail_host tests (RO=1/0): $(( $(date +%s) - TTR0 ))s"
+          ) > "$RUNNER_TEMP/stillfail_host_test.log" 2>&1 &
+          PID_HOST_TEST=$!
+          (
+            set -euo pipefail
             # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
-            # use disjoint work dirs; run both in parallel, reusing libstillfail_host_linux.a via STILLFAIL_UI_LIB.
-            mkdir -p "$RUNNER_TEMP/ui-link"
+            # only depend on libstillfail_host_linux.a and GVT_DIR, so run them concurrently with sffilm and host tests.
+            # On merge_group/pull_request, export prebuilt metadata + pion_rt.o once and perform a single link from the
+            # exported dir with PIONC disabled (covers terminal_ghostty.c, --verify-linux-x64, zero-Hermes, and prebuilt completeness).
             (
               set -euo pipefail
               TL0="$(date +%s)"
-              STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
-                STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_host_linux.a" \
-                STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
-                sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-              sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
-              echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
+              if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+                rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-prebuilt-verify"
+                mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-prebuilt-verify"
+                ln -f "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" 2>/dev/null ||
+                  cp "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
+                STILLFAIL_CORE=pion STILLFAIL_EXPORT_RT=1 STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+                  sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
+                STILLFAIL_CORE=pion \
+                  STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
+                  STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
+                  STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
+                  STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
+                  STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
+                  PIONC=/nonexistent-pionc \
+                  sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+                test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+                file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
+                sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+                rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
+                echo "Phase STILLFAIL_CORE=pion Linux prebuilt export+verify: $(( $(date +%s) - TL0 ))s (zero pionc invocations)"
+              else
+                rm -rf "$RUNNER_TEMP/ui-link"
+                mkdir -p "$RUNNER_TEMP/ui-link"
+                STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+                  STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_host_linux.a" \
+                  STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
+                  sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+                sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
+                echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
+              fi
             ) &
             PID_LINK=$!
             (
@@ -4899,52 +5017,38 @@ jobs:
               echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
             ) &
             PID_TERM=$!
+            trap '_rc=$?; [ -z "${PID_LINK:-}" ] || kill "$PID_LINK" 2>/dev/null || true; [ -z "${PID_TERM:-}" ] || kill "$PID_TERM" 2>/dev/null || true; exit "$_rc"' EXIT
             RC_LINK=0; RC_TERM=0
             wait "$PID_LINK" || RC_LINK=$?
+            PID_LINK=""
             wait "$PID_TERM" || RC_TERM=$?
+            PID_TERM=""
+            trap - EXIT
             test "$RC_LINK" -eq 0
             test "$RC_TERM" -eq 0
-            if { [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; } && [ -s "$RUNNER_TEMP/libstillfail_host_linux.a" ] && [ -s "$RUNNER_TEMP/ui-link/pion_rt.o" ]; then
-              rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-prebuilt-verify"
-              mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-prebuilt-verify"
-              ln -f "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" 2>/dev/null ||
-                cp "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
-              ln -f "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" 2>/dev/null ||
-                cp "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o"
-              STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
-                sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
-              # End-to-end self-verify: link strictly from exported prebuilt dir with PIONC disabled
-              # so any missing header, object, or search path fails in PR CI before touching main.
-              STILLFAIL_CORE=pion \
-                STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
-                STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
-                STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
-                STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
-                PIONC=/nonexistent-pionc \
-                sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-              test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
-              file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
-              sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
-              rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
-              echo "OK: exported and verified Linux x64 prebuilt host link (zero pionc invocations)"
-            fi
-          ) > "$RUNNER_TEMP/linux_host_lane.log" 2>&1 &
-          PID_HOST_LANE=$!
-          RC_SYMS=0; RC_SFFILM=0; RC_HOST_LANE=0
+          ) > "$RUNNER_TEMP/linux_link_lane.log" 2>&1 &
+          PID_LINK_LANE=$!
+          RC_SYMS=0; RC_SFFILM=0; RC_HOST_TEST=0; RC_LINK_LANE=0
           wait "$PID_SFFILM" || RC_SFFILM=$?
-          wait "$PID_HOST_LANE" || RC_HOST_LANE=$?
+          PID_SFFILM=""
+          wait "$PID_HOST_TEST" || RC_HOST_TEST=$?
+          PID_HOST_TEST=""
+          wait "$PID_LINK_LANE" || RC_LINK_LANE=$?
+          PID_LINK_LANE=""
           wait "$PID_SYMS" || RC_SYMS=$?
           PID_SYMS=""
           trap - EXIT
           cat "$RUNNER_TEMP/host_syms.log"
           cat "$RUNNER_TEMP/sffilm_build.log"
-          cat "$RUNNER_TEMP/linux_host_lane.log"
+          cat "$RUNNER_TEMP/stillfail_host_test.log"
+          cat "$RUNNER_TEMP/linux_link_lane.log"
           test "$RC_SYMS" -eq 0
           test "$RC_SFFILM" -eq 0
-          test "$RC_HOST_LANE" -eq 0
-          echo "Phase Linux parallel lanes (sffilm || host tests+link+prebuilt): $(( $(date +%s) - T_HOST ))s (Linux total $(( $(date +%s) - T0 ))s)"
+          test "$RC_HOST_TEST" -eq 0
+          test "$RC_LINK_LANE" -eq 0
+          echo "Phase Linux parallel lanes (sffilm || host tests || link+term): $(( $(date +%s) - T_HOST ))s (Linux total $(( $(date +%s) - T0 ))s)"
           ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
-          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host STILLFAIL_READONLY=1/0 tests"
+          echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, Linux link/terminal, and stillfail_host STILLFAIL_READONLY=1/0 tests"
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"

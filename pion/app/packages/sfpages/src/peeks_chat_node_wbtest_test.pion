@@ -124,7 +124,7 @@ fn pc_new(here : String, href : String, linked : Option[core_bus::TypedLinkedCha
 /// whether the core reads the link, whether it says the chat's whole row.
 fn pc_cases() -> Array[(String, String, String, Option[core_bus::TypedLinkedChat], (Option[codec::Json], Option[codec::Json]), Bool, Bool)] {
   let said = (Some(sffixture::fixture_message_peek()), None)
-  let archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "归档的对话", archived: Some(true), note: Some("已归档"), thread: Some(7L), agents: Option::None }
+  let archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "归档的对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Some(7L), agents: Option::None, status: Option::None }
   let base = "https://app.still.fail/o/ws1/st1/"
   [("a chat alone", "ws1/st1", base + "s-c2", Option::None, said, true, true), ("one message, said", "ws1/st1", base + "s-c2?message=2", Option::None, said, true, true), ("one message, read", "ws1/st1", base + "s-c2?message=2", Option::None, (Option::None, Option::None), true, true), ("one message, gone", "ws1/st1", base + "s-c2?message=999", Option::None, (Some(codec::Json::Null), Option::None), true, true), ("its agent's execution history", "ws1/st1", base + "s-c2?history=1", Option::None, said, true, true), ("another station's", "ws1/st9", base + "s-c2", Option::None, said, true, true), ("archived", "ws1/st1", base + "s-old?message=3", Some(archived), said, true, true), ("archived, no note", "ws1/st1", base + "s-old", Some(core_bus::TypedLinkedChat::{ ..archived, note: Option::None }), said, true, true), ("gone", "ws1/st1", base + "s-nope", Option::None, said, true, true), ("the link read", "ws1/st1", base + "s-c2", Option::None, said, false, true), ("its whole row read", "ws1/st1", base + "s-c2", Option::None, said, true, false)]
 }
@@ -147,7 +147,7 @@ test "a chat's card made once as nodes cuts long words: the message its link nam
   let message = fixture_message_obj()
   message.set("text", codec::Json::String(long))
   let said = (Some(codec::Json::Object(message)), None)
-  let archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "归档的对话", archived: Some(true), note: Some(long), thread: Option::None, agents: Option::None }
+  let archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "归档的对话", untitled: Option::None, archived: Some(true), note: Some(long), thread: Option::None, agents: Option::None, status: Option::None }
   let base = "https://app.still.fail/o/ws1/st1/"
   for c in [
     ("one message, said at length", base + "s-c2?message=2", None),
@@ -232,7 +232,7 @@ test "unavailable chat card shows station offline error, deleted reason with lin
   if !(t_bare.audit() == []) { panic("assert_eq failed at peeks_chat_node_wbtest.mbt:251") }
 
   // Confirmed chatPeek=null overrides stale LinkedChat.archived metadata: renders Gone with title and does not read messagePeek.
-  let stale_archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "曾归档后已删会话", archived: Some(true), note: Some("已归档"), thread: Some(7L), agents: Option::None }
+  let stale_archived : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "曾归档后已删会话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Some(7L), agents: Option::None, status: Option::None }
   let t_deleted_archived = pc_new("ws1/st1", href + "?message=3", Some(stale_archived), (Some(sffixture::fixture_message_peek()), Option::None), true, true, peek=(Some(codec::Json::Null), Option::None))
   if !(pc_says(t_deleted_archived, "曾归档后已删会话")) { panic("assertion failed at peeks_chat_node_wbtest.mbt:264: \{repr_array(collections::arr_map(pc_words(t_deleted_archived), fn(x) { utf16::debug_quote(x) }))}") }
   if !(pc_says(t_deleted_archived, sf::t("web-main.chatRef.previewGone"))) { panic("assertion failed at peeks_chat_node_wbtest.mbt:265: \{repr_array(collections::arr_map(pc_words(t_deleted_archived), fn(x) { utf16::debug_quote(x) }))}") }
@@ -475,4 +475,87 @@ test "a chat's card as its row changes in place: one mark of it, by its title or
   t.run_for(ui::move_most_ms)
   if !(marks(busy) == 1 && read() == 0 && words() == 1 && (title_at() - plain_x).abs() < 0.5) { panic("works again: \{marks(busy)} \{read()} \{words()} " + pc_seen(t) + " " + t.semantics_dump()) }
   if !(t.audit() == []) { panic("audit") }
+}
+
+///|
+test "archived peek card prefers link label over untitled fallback and preserves explicit 新对话 title" {
+  let href = "https://app.still.fail/o/ws1/st1/s-old"
+  let untitled : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+  let named_new : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "新对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+
+  let t_label = pc_new("ws1/st1", href, Some(untitled), (Option::None, Option::None), true, true, peek=(Option::None, Option::None), link_label="真实标题")
+  if !pc_says(t_label, "真实标题") || !pc_says(t_label, sf::t("android-chat.search.archived")) || pc_says(t_label, "新对话") { panic("untitled with link_label: " + pc_seen(t_label)) }
+  if !(t_label.audit() == []) { panic("audit t_label") }
+
+  let t_bare = pc_new("ws1/st1", href, Some(untitled), (Option::None, Option::None), true, true, peek=(Option::None, Option::None))
+  if !pc_says(t_bare, "新对话") || !pc_says(t_bare, sf::t("android-chat.search.archived")) { panic("untitled bare: " + pc_seen(t_bare)) }
+  if !(t_bare.audit() == []) { panic("audit t_bare") }
+
+  let t_explicit = pc_new("ws1/st1", href, Some(named_new), (Option::None, Option::None), true, true, peek=(Option::None, Option::None), link_label="真实标题")
+  if !pc_says(t_explicit, "新对话") || !pc_says(t_explicit, sf::t("android-chat.search.archived")) || pc_says(t_explicit, "真实标题") { panic("explicit 新对话: " + pc_seen(t_explicit)) }
+  if !(t_explicit.audit() == []) { panic("audit t_explicit") }
+}
+
+///|
+test "found peek card prefers link label when untitled=true and preserves explicit 新对话 when untitled=false" {
+  let href = "https://app.still.fail/o/ws1/st1/s-found"
+  let untitled_row = pc_row("\"title\":\"新对话\",\"untitled\":true")
+  let named_new_row = pc_row("\"title\":\"新对话\",\"untitled\":false")
+
+  let t_untitled = pc_new("ws1/st1", href, Option::None, (Option::None, Option::None), true, true, link_label="真实标题", row=fn() { untitled_row })
+  if !pc_says(t_untitled, "真实标题") || pc_says(t_untitled, "新对话") { panic("found untitled=true: " + pc_seen(t_untitled)) }
+  if !(t_untitled.audit() == []) { panic("audit t_untitled") }
+
+  let t_named = pc_new("ws1/st1", href, Option::None, (Option::None, Option::None), true, true, link_label="真实标题", row=fn() { named_new_row })
+  if !pc_says(t_named, "新对话") || pc_says(t_named, "真实标题") { panic("found untitled=false: " + pc_seen(t_named)) }
+  if !(t_named.audit() == []) { panic("audit t_named") }
+}
+
+///|
+test "single peek card transitions from untitled fallback to Found and Archived real title" {
+  let href = "https://app.still.fail/o/ws1/st1/s-trans"
+  let untitled_linked : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+  let archived_linked : core_bus::TypedLinkedChat = core_bus::TypedLinkedChat::{ href: "", title: "归档真标题", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+  let linked_sig : signals::Signal[Option[core_bus::TypedLinkedChat]] = signals::signal(Some(untitled_linked))
+  let row_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let peek_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = sfbase::Source::{ ..pc_src((Option::None, Option::None), true), topic_read: fn(name, _params) {
+    if name == "chatRow" {
+      let v = row_sig.get()
+      sfbase::Topic::{ value: v, error: Option::None, version: if v is Some(_) { 1 } else { 0 } }
+    } else if name == "chatPeek" {
+      let v = peek_sig.get()
+      sfbase::Topic::{ value: v, error: Option::None, version: if v is Some(_) { 1 } else { 0 } }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(f) {
+      sf::style_node(f, fn() { pf_frame }, loc="src/sfpages/peeks_chat_node_wbtest.mbt:515:9-515:45@stillfail")
+      f.box(fn(inner) {
+        sf::style_node(inner, fn() { pf_inner }, loc="src/sfpages/peeks_chat_node_wbtest.mbt:517:11-517:51@stillfail")
+        chat_card_node(inner, src, "pc-trans", "ws1/st1", fn() { href }, fn() { linked_sig.get() }, link_label=fn() { "原链接标题" })
+      }, loc="src/sfpages/peeks_chat_node_wbtest.mbt:516:9-519:11@stillfail")
+      |> ignore
+    }, loc="src/sfpages/peeks_chat_node_wbtest.mbt:514:7-521:9@stillfail")
+    |> ignore
+  }, w=400.0, h=720.0, native=.Mouse, pointing=.Mouse, loc="src/sfpages/peeks_chat_node_wbtest.mbt:510:11-525:4@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !pc_says(t, "原链接标题") || pc_says(t, "新对话") { panic("initial untitled: " + pc_seen(t)) }
+
+  row_sig.set(Some(pc_row("\"title\":\"已加载真标题\",\"untitled\":false")))
+  t.run_for(ui::move_most_ms)
+  if !pc_says(t, "已加载真标题") || pc_says(t, "原链接标题") { panic("transition to Found: " + pc_seen(t)) }
+
+  row_sig.set(Option::None)
+  peek_sig.set(Option::None)
+  linked_sig.set(Some(archived_linked))
+  t.run_for(ui::move_most_ms)
+  if !pc_says(t, "归档真标题") || pc_says(t, "原链接标题") { panic("transition to Archived: " + pc_seen(t)) }
+  if !(t.audit() == []) { panic("audit transition") }
 }

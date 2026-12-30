@@ -104,6 +104,8 @@ struct PreStagedPost {
   attachments_json : String
   expected_turn : TurnExpectation
   send_id : String
+  // The number of its agent's call in the turn (turn_order.pion).
+  asked : Int64
 }
 
 /// Unified off-actor attachment preparation job for BOTH initial `chat_post` and held-post `send`:
@@ -116,6 +118,7 @@ struct PostFilesJob {
   ws_dir : String
   send_id : String
   expected_turn : TurnExpectation
+  asked : Int64
   args_json : String
   rid : String
   done : host_http::Pending
@@ -127,6 +130,7 @@ pub struct PostFiled {
   session : String
   send_id : String
   expected_turn : TurnExpectation
+  asked : Int64
   args_json : String
   staged_text : String
   staged_json : String
@@ -314,7 +318,7 @@ fn PostFilesJob::run(self : PostFilesJob, w : World, stop : host_runtime::Cancel
   let args = match base_codec::json_parse(self.args_json) {
     Ok(v) => v
     Err(_) => {
-      let pf = PostFiled::{ session: self.session, send_id: self.send_id, expected_turn: self.expected_turn, args_json: self.args_json, staged_text: "", staged_json: "", why: "invalid post arguments", rid: self.rid, done: self.done }
+      let pf = PostFiled::{ session: self.session, send_id: self.send_id, expected_turn: self.expected_turn, asked: self.asked, args_json: self.args_json, staged_text: "", staged_json: "", why: "invalid post arguments", rid: self.rid, done: self.done }
       if self.box.try_send(Request::PostFiled(pf)) { wake() } else { answer(pf.rid, Err("the station is busy or stopping; try again shortly"), pf.done) }
       return
     }
@@ -338,6 +342,7 @@ fn PostFilesJob::run(self : PostFilesJob, w : World, stop : host_runtime::Cancel
     session: self.session,
     send_id: self.send_id,
     expected_turn: self.expected_turn,
+    asked: self.asked,
     args_json: self.args_json,
     staged_text,
     staged_json,
@@ -429,6 +434,7 @@ fn try_stage_post_files(
     ws_dir,
     send_id: send,
     expected_turn,
+    asked: call_of(owner, session),
     args_json: base_codec::json_stringify(effective_args),
     rid,
     done,
@@ -488,6 +494,7 @@ fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_
     attachments_json: pf.staged_json,
     expected_turn: pf.expected_turn,
     send_id: pf.send_id,
+    asked: pf.asked,
   }
   let res = guarded_post_at(db, owner, pf.session, args, now_ms, now_mono_ms=now_mono_ms, pre_staged=Some(pre))
   let failed = prop(res, "isError") is Bool(true)

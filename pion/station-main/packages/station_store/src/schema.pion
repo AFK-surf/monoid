@@ -170,6 +170,7 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("fast", "INTEGER"),
     ("speed", "TEXT"),
     ("tui", "INTEGER"),
+    ("agy_file_input", "INTEGER"),
     ("afresh", "INTEGER"),
     ("context", "INTEGER"),
     ("context_before", "INTEGER"),
@@ -362,6 +363,8 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
     ("notice", "TEXT"),
     // 1 when an external platform message was sent by a bot/app rather than a human user; NULL otherwise.
     ("from_bot", "INTEGER"),
+    // Display-only copy of an Antigravity anti-filter file-input message's text (`entries.text` stays "" for agent delivery).
+    ("agy_text", "TEXT"),
   ]
   for i in 0..<cols.length() {
     let (col, kind) = cols[i]
@@ -409,7 +412,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   let _ = install_legacy_edits(db, prefer_native=true)?
   add_login_card_index(db)?
-  // Ensure `merged` view exists and includes client, agent_identity, letter, and from_bot.
+  // Ensure `merged` view exists and includes client, agent_identity, letter, from_bot, and agy_text.
   let has_view = match db.has_schema("view", "merged") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -417,11 +420,12 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   let need_rebuild = if !has_view {
     true
   } else {
-    let c1 = match has_column(db, "merged", "client") { Ok(v) => v, Err(e) => return Err(e) }
-    let c2 = match has_column(db, "merged", "agent_identity") { Ok(v) => v, Err(e) => return Err(e) }
-    let c3 = match has_column(db, "merged", "letter") { Ok(v) => v, Err(e) => return Err(e) }
-    let c4 = match has_column(db, "merged", "from_bot") { Ok(v) => v, Err(e) => return Err(e) }
-    !c1 || !c2 || !c3 || !c4
+    let c1 = match has_column(db, "merged", "client") { Ok(v) => v; Err(e) => return Err(e) }
+    let c2 = match has_column(db, "merged", "agent_identity") { Ok(v) => v; Err(e) => return Err(e) }
+    let c3 = match has_column(db, "merged", "letter") { Ok(v) => v; Err(e) => return Err(e) }
+    let c4 = match has_column(db, "merged", "from_bot") { Ok(v) => v; Err(e) => return Err(e) }
+    let c5 = match has_column(db, "merged", "agy_text") { Ok(v) => v; Err(e) => return Err(e) }
+    !c1 || !c2 || !c3 || !c4 || !c5
   }
   if need_rebuild {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -505,6 +509,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     // the one chat a share gives, kept as the Node station keeps it (station/src/store/schema.ts addShareThreadColumn)
     ("chat_shares", "thread", "INTEGER"),
     ("handed_over", "vault_owners", "TEXT"),
+    ("handed_over", "handoff", "TEXT"),
     // when a session's record was last found written anew (host_sessions `transcript_lengths.pion`)
     ("transcript_lengths", "anew", "INTEGER NOT NULL DEFAULT 0"),
   ]

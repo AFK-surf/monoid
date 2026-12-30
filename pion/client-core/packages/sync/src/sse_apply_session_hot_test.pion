@@ -61,7 +61,7 @@ fn ssh_opt_s(v : Option[String]) -> String {
 fn ssh_audit(core : ClientCore, step : String) -> Int {
   let db = core.db
   let hot = core.events.rd.hot_sessions
-  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.losses == db.soon_rollback_count()) {
+  if !(hot.same_handle(db) && hot.guard_.is_current_at(db, 0)) {
     return 0
   }
   ssh_must(hot.order.length() <= HOT_SESSION_ROWS_MAX && hot.rows.length() == hot.order.length(), step + ": within room")
@@ -80,7 +80,7 @@ fn ssh_audit(core : ClientCore, step : String) -> Int {
     n += 1
   }
   match hot.list_known {
-    Some(_) if hot.list_gen != db.table_generation("list") => ()
+    Some(_) if !hot.guard_.is_current_at(db, 1) => ()
     Some(v) => match store::sessions_is_listed(db, TS_ST) {
       sql::SqlResult::Ok(listed) => ssh_must(v == listed, step + ": listed held " + v.to_string())
       sql::SqlResult::Err(e) => panic(e.message)
@@ -305,7 +305,7 @@ test "sse apply session hot: what is held across bursts reads as SQLite, and ans
 }
 
 fn ssh_audit_station(db : sql::Sql, st : String, hot : HotSessionRows, step : String) -> Int {
-  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.losses == db.soon_rollback_count()) {
+  if !(hot.same_handle(db) && hot.guard_.is_current_at(db, 0)) {
     return 0
   }
   ssh_must(hot.order.length() <= HOT_SESSION_ROWS_MAX && hot.rows.length() == hot.order.length(), step + " (" + st + "): within room")
@@ -324,7 +324,7 @@ fn ssh_audit_station(db : sql::Sql, st : String, hot : HotSessionRows, step : St
     n += 1
   }
   match hot.list_known {
-    Some(_) if hot.list_gen != db.table_generation("list") => ()
+    Some(_) if !hot.guard_.is_current_at(db, 1) => ()
     Some(v) => match store::sessions_is_listed(db, st) {
       sql::SqlResult::Ok(listed) => ssh_must(v == listed, step + " (" + st + "): listed held " + v.to_string())
       sql::SqlResult::Err(e) => panic(e.message)
@@ -426,7 +426,7 @@ test "sse apply session hot: T1 cross-station session/pending/removed bursts kee
     ssh_session("s3", 3, "running"),
   ]))
   p.step("a pending warm", ssh_burst([ssh_pending("s1", 1)]))
-  ssh_must(p.hot.events.rd.hot_sessions.held && p.hot.events.rd.hot_sessions.list_known == Some(true) && p.hot.events.rd.hot_sessions.least.is_some(), "a hot warmed")
+  ssh_must(p.hot.events.rd.hot_sessions.guard_.is_valid() && p.hot.events.rd.hot_sessions.list_known == Some(true) && p.hot.events.rd.hot_sessions.least.is_some(), "a hot warmed")
   // Trigger session, session-pending, session-removed bursts on ws/b.
   p.step("b session", oct_burst_b([ssh_session("b1", 10, "running"), ssh_session("b2", 11, "idle")]))
   p.step("b pending", oct_burst_b([ssh_pending("b1", 3)]))
@@ -450,8 +450,8 @@ test "sse apply session hot: T2 cross-station joint list and session mirror_in_t
     ssh_session("s1", 1, "running"),
     ssh_session("s2", 2, "idle", more=",\"archivedAt\":1797200002000"),
   ]))
-  let a_sess_before = p.hot.events.rd.hot_sessions.session_gen
-  let a_list_before = p.hot.events.rd.hot_sessions.list_gen
+  let a_sess_before = p.hot.events.rd.hot_sessions.guard_.gen_at(0)
+  let a_list_before = p.hot.events.rd.hot_sessions.guard_.gen_at(1)
   // ws/b writes both `list` ('chats' + 'sessions') and `session` inside one mirror_in_tx.
   p.step("b joint list+session", fn(core : ClientCore) -> String {
     let ev_b = oct_b(core)
@@ -469,8 +469,8 @@ test "sse apply session hot: T2 cross-station joint list and session mirror_in_t
       sql::SqlResult::Err(e) => "failed " + e.message
     }
   })
-  ssh_must(p.hot.events.rd.hot_sessions.session_gen > a_sess_before, "a session_gen advanced")
-  ssh_must(p.hot.events.rd.hot_sessions.list_gen > a_list_before, "a list_gen advanced")
+  ssh_must(p.hot.events.rd.hot_sessions.guard_.gen_at(0) > a_sess_before, "a session_gen advanced")
+  ssh_must(p.hot.events.rd.hot_sessions.guard_.gen_at(1) > a_list_before, "a list_gen advanced")
   p.step("a after joint", ssh_burst([ssh_session("s1", 21, "idle"), ssh_pending("s1", 4), ssh_session("s2", 22, "running")]))
   p.expect_reads("a after joint", 0, 0, 0, 0)
   sh.dispose()
@@ -483,8 +483,8 @@ test "sse apply session hot: T3 same-station non-hot mirror_in_tx write fails cl
   p.step("seed lists", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + TS_ST + "', 'sessions'), ('" + OCT_B + "', 'sessions')"))
   p.step("a warm", ssh_burst([ssh_session("a1", 1, "running")]))
   p.step("b warm", oct_burst_b([ssh_session("b1", 1, "running")]))
-  let a_gen_before = p.hot.events.rd.hot_sessions.session_gen
-  let b_gen_before = oct_b(p.hot).rd.hot_sessions.session_gen
+  let a_gen_before = p.hot.events.rd.hot_sessions.guard_.gen_at(0)
+  let b_gen_before = oct_b(p.hot).rd.hot_sessions.guard_.gen_at(0)
   // ws/a writes its own session in mirror_in_tx bypassing hot_session_settle (hot=false).
   p.step("a non-hot write", fn(core : ClientCore) -> String {
     match core.events.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -498,8 +498,8 @@ test "sse apply session hot: T3 same-station non-hot mirror_in_tx write fails cl
     }
   })
   // ws/a must NOT self-advance; ws/b MUST advance.
-  ssh_must(p.hot.events.rd.hot_sessions.session_gen == a_gen_before, "a did not self-advance")
-  ssh_must(oct_b(p.hot).rd.hot_sessions.session_gen > b_gen_before, "b carried over a write")
+  ssh_must(p.hot.events.rd.hot_sessions.guard_.gen_at(0) == a_gen_before, "a did not self-advance")
+  ssh_must(oct_b(p.hot).rd.hot_sessions.guard_.gen_at(0) > b_gen_before, "b carried over a write")
   // ws/a must re-read from SQLite on next burst; ws/b must have 0 reads.
   p.step("a rereads", ssh_burst([ssh_pending("a1", 5)]))
   p.expect_reads("a rereads", 1, 0, 0, 0)
@@ -611,7 +611,7 @@ test "sse apply session hot: T5 jobs, archive, thread and chat marks keep both s
         })
         let _ = pcb_ok(saved)
       }
-      ssh_must(list_marks_before(core.db).0 == before.0 + 1L, kind + " wrote one mark")
+      ssh_must(before.is_valid() && list_marks_before(core.db).gen_at(0) == before.gen_at(0) + 1L, kind + " wrote one mark")
       kind
     })
     p.warm_after(kind, at, true)

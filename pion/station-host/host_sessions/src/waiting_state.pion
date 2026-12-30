@@ -10,15 +10,27 @@ let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' O
 // takes up (`waits_in_store`) is what a stop ends, whatever is armed for it here.
 let WAITS_SQL : String = "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN " + CAP_PAUSE_DETAILS + " OR detail LIKE 'rate_limit:%')))"
 
+// The number of the state: that of the call that asked for it, or the next one for what has none (turn_order.pion).
+let SAID_SEQ_SQL : String = "CASE WHEN ?10>0 THEN ?10 ELSE MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))+1 END"
+
+// The state ?1 that the agent of turn ?9, under way, says, where it read nothing and said no other since it asked for that with its
+// call ?10 (`says_state_in_tx`). `state_seq`: the number of the last one; `end_seq`: of the last one to end in. That settles what it was
+// given till then, though it reads something since and the state is let go of for it (`read_in_tx`): a move to another station goes by
+// it (handoff_owed.pion).
+let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=" + SAID_SEQ_SQL + ",end_seq=CASE ?1 WHEN 'waiting' THEN end_seq ELSE " + SAID_SEQ_SQL + " END,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL AND (?10=0 OR ?10>=MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))) RETURNING state_seq,progress_seq"
+
+// That state of turn ?1 of session ?2, under way, is let go of: its agent was given something since.
+let UNDECLARE_SQL : String = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
+
 // The turn `key` stands by: what its buttons are about, and how what waits for it is held.
 fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
   db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
 }
 
 // The turn a pause at its account's cap is for: the last one that is no such pause. What a timer of `key` waits for is
-// this one's: a pause told since changes nothing of it.
-fn before_pause(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
-  db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
+// this one's: a pause told since changes nothing of it. `but`: nor does that turn.
+fn before_pause(db : sql_db::Db, key : String, but~ : String = "") -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(but)])
 }
 
 // The pause at its account's cap `key` stands by, where it does: its last turn, but for those that only name the chat.
@@ -64,7 +76,7 @@ fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
 // `actor_base.pion` `retrying`, `net_retrying`), as a Node station left it.
 fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
   let detail = text_column(row, "detail")
-  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:"))
+  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:") || detail.starts_with("exited_retry:"))
 }
 
 fn detail_sf_meta_json(detail : String) -> Option[base_codec::Json] {

@@ -67,6 +67,70 @@ pub fn rotate_in_place(
   Ok(true)
 }
 
+let CAP_TAIL_SEQ : AtomicInt = AtomicInt::new(0)
+
+/// Caps an inactive/terminal regular file to its last `cap` bytes without creating an extra `.1`
+/// backup copy. Refuses symlinks and returns `Ok(false)` when already within `cap`.
+pub fn cap_tail_in_place(
+  fs : FsPort,
+  path : String,
+  cap : Int64,
+  chunk_size : Int64 = ROTATE_COPY_CHUNK,
+) -> Result[Bool, String] {
+  if cap < 0L {
+    return Err("invalid cap")
+  }
+  let st = match (fs.lstat)(path) {
+    Some(s) if s.is_file() && !s.is_symlink() => s
+    _ => return Ok(false)
+  }
+  if st.size <= cap {
+    return Ok(false)
+  }
+  if cap == 0L {
+    return if (fs.truncate_in_place)(path) { Ok(true) } else { Err("failed to truncate log in place: " + path) }
+  }
+  let step_chunk = if chunk_size > 0L { chunk_size } else { ROTATE_COPY_CHUNK }
+  let seq = CAP_TAIL_SEQ.fetch_add(1)
+  let tmp = path + ".cap-" + (fs.now_ms)().to_string() + "-" + seq.to_string() + ".tmp"
+  if !(fs.write_file_mode)(tmp, Bytes::new(0), 384, false) {
+    let _ = (fs.remove_file)(tmp)
+    return Err("failed to create cap temp file: " + tmp)
+  }
+  let mut at = st.size - cap
+  let mut copied = 0L
+  while at < st.size {
+    let rem = st.size - at
+    let to_read = if rem > step_chunk { step_chunk } else { rem }
+    let chunk = match (fs.read_range)(path, at, to_read) {
+      Some(b) => b
+      None => {
+        let _ = (fs.remove_file)(tmp)
+        return Err("failed to read chunk during tail cap: " + path)
+      }
+    }
+    if chunk.length() == 0 {
+      break
+    }
+    if !(fs.write_file_mode)(tmp, chunk, 384, true) {
+      let _ = (fs.remove_file)(tmp)
+      return Err("failed to append tail cap chunk: " + tmp)
+    }
+    let n = chunk.length().to_int64()
+    at = at + n
+    copied = copied + n
+  }
+  if copied < cap {
+    let _ = (fs.remove_file)(tmp)
+    return Err("short read during tail cap: " + path)
+  }
+  if !(fs.rename)(tmp, path) {
+    let _ = (fs.remove_file)(tmp)
+    return Err("failed to replace capped log: " + path)
+  }
+  Ok(true)
+}
+
 // ---------------------------------------------------------------------------
 // Bounded cleanup primitives (`keepNewest`, `removeStale`, `capByAge`, etc.)
 // ---------------------------------------------------------------------------

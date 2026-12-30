@@ -41,6 +41,7 @@ fn pl_overview(n : String) -> String {
 fn pl_value(ev : Option[protocol::CoreEvent], what : String) -> base_codec::Json {
   match ev {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => cst_parse(core_bus::view_text(v).1)
     Some(protocol::CoreEvent::Err(_, e)) => panic("pc list bounds: " + what + ": " + e.code)
     _ => panic("pc list bounds: " + what + ": no value")
   }

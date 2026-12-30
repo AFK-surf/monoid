@@ -596,6 +596,26 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           cd_put(core, station, id, "directThreads", settings::obj([("feishu", settings::obj([("directThreads", (if on { codec::Json::True } else { codec::Json::False }))]))]), done=sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
         }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, busy=asker.busy, refused=asker.refused, loc="src/sfpages/connect.pion@stillfail")
       }, loc="src/sfpages/connect.pion@stillfail")
+      // whether every conversation of the workspace may use this Feishu assistant, where its organization keeps each to its
+      // own: its owners' and admins' to switch, told to anyone else only while it is shared; nowhere its station says none
+      // of it (no such limit there, or a station from before, which would take the switch and do nothing)
+      g.show(fn() {
+        match cd_feishu_shared(cv()) {
+          Some(on) => on || settings::manages(core, here()) == Some(true)
+          Option::None => false
+        }
+      }, fn(d) {
+        d.pick(fn() { settings::manages(core, here()) == Some(true) }, fn(p, can_edit) {
+          if can_edit {
+            let asker = cd_asker(core, station, id, "shared")
+            sf::switch_row_node(p, fn() { sf::t("web-pages.connect.feishu.shared") }, fn() { cd_feishu_shared(cv()) == Some(true) }, fn(on) {
+              cd_put(core, station, id, "shared", settings::obj([("feishu", settings::obj([("shared", (if on { codec::Json::True } else { codec::Json::False }))]))]), done=sf::t(if on { "web-pages.connect.feishu.sharedOn" } else { "web-pages.connect.feishu.sharedOff" }))
+            }, note=fn() { sf::t("web-pages.connect.feishu.sharedNote") }, busy=asker.busy, refused=asker.refused, loc="src/sfpages/connect.pion@stillfail")
+          } else {
+            sf::link_row_node(p, fn() { sf::t("web-pages.connect.feishu.shared") }, fn() { }, value=fn() { sf::t("web-pages.connect.enabled") }, note=fn() { sf::t("web-pages.connect.feishu.sharedReadonly") }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+          }
+        }, loc="src/sfpages/connect.pion@stillfail")
+      }, loc="src/sfpages/connect.pion@stillfail")
       // the station(s) its new conversations run on (workspace allowlist auto-assign or explicit manual allowlist),
       // editable by workspace owners/admins only; non-admins see a read-only row.
       g.show(fn() {
@@ -665,6 +685,15 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       sf::t(if cd_cv_str(cv(), fn(c) { c.mode }) == "single-session" { key } else { key + ".multi" }, args=[("runtime", cd_cv_str(cv(), fn(c) { c.runtime_text }))])
     }, loc="src/sfpages/connect.pion@stillfail")
   }, loc="src/sfpages/connect.pion@stillfail")
+}
+
+///|
+/// Whether connect `c` is a Feishu assistant its workspace shares, `None` where its station says none of it.
+fn cd_feishu_shared(c : Option[core_bus::TypedConnect]) -> Option[Bool] {
+  match c {
+    Some(x) => match x.feishu { Some(fe) => fe.shared; Option::None => Option::None }
+    Option::None => Option::None
+  }
 }
 
 ///|

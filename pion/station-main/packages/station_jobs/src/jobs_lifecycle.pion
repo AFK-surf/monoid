@@ -111,13 +111,37 @@ pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
   for e in self.once_runs.keys() {
     match self.once_runs.get(e) {
       Some(r) => {
-        if r.pgid > 0 { let _ = (self.backend.kill_pid)(r.pgid, station_sys::SIG_KILL, true) }
+        if self.fs.sep == "\\" {
+          let _ = (self.backend.kill_handle)(r.child, station_sys::SIG_KILL, true)
+        } else if r.pgid > 0 {
+          let _ = (self.backend.kill_pid)(r.pgid, station_sys::SIG_KILL, true)
+        }
         let _ = (self.backend.close_handle)(r.child)
       }
       None => ()
     }
   }
   self.once_runs.clear()
+  for g in self.draining_once.keys() {
+    match self.draining_once.get(g) {
+      Some(d) => {
+        let _ = (self.backend.kill_handle)(d.child, station_sys::SIG_KILL, true)
+        let _ = (self.backend.close_handle)(d.child)
+      }
+      None => ()
+    }
+  }
+  self.draining_once.clear()
+  for id in self.draining_jobs.keys() {
+    match self.draining_jobs.get(id) {
+      Some(d) => {
+        let _ = (self.backend.kill_handle)(d.child, station_sys::SIG_KILL, true)
+        let _ = (self.backend.close_handle)(d.child)
+      }
+      None => ()
+    }
+  }
+  self.draining_jobs.clear()
   // (and the groups being made to end, those of their runs before among them: made to at once, no next to end them)
   for g in self.ending_group_pgids {
     if g > 0 && self.ending_groups.contains(g) { let _ = (self.backend.kill_pid)(g, station_sys::SIG_KILL, true) }
@@ -459,10 +483,12 @@ pub fn JobManager::poll_followed(self : JobManager, now_ms : Int64) -> Array[Str
     let was_stopping = job.state is JobState::Stopping
     match self.read_exit_file(id) {
       Some(code) => {
-        self.followed_jobs.remove(id)
-        self.finalize_job_exit(job, Some(code), was_stopping, now_ms)
-        ended.push(id)
-        continue
+        if !(self.fs.sep == "\\" && was_stopping && (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, false) == 0 && self.still_ours(job, pgid)) {
+          self.followed_jobs.remove(id)
+          self.finalize_job_exit(job, Some(code), was_stopping, now_ms)
+          ended.push(id)
+          continue
+        }
       }
       None => ()
     }
@@ -539,6 +565,12 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
             self.kill_sent_jobs.set(id, true)
             self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
             escalated.push(id)
+          } else if self.fs.sep == "\\" && self.backend.group_alive_status(active.child) != 0 {
+            // Windows fail-closed: keep retrying TerminateJobObject rather than silently marking `stopped`
+            // while Job Object accounting still shows active processes (or query failed).
+            let _ = (self.backend.kill_handle)(active.child, station_sys::SIG_KILL, true)
+            self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
+            escalated.push(id)
           } else {
             // Second grace window expired after SIGKILL: force-finalize so an unkillable/unreaped
             // handle never leaves the job stuck in `stopping` forever.
@@ -558,9 +590,15 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
                 self.kill_sent_jobs.set(id, true)
                 self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
                 escalated.push(id)
+              } else if self.fs.sep == "\\" && already_killed && (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) == 0 && self.still_ours(job, pgid) {
+                // Windows adopted process group is still alive and still ours after SIGKILL: retry
+                // instead of falsely marking the job `Stopped` (POSIX allows force-finalizing
+                // unreaped zombies after the second grace window).
+                let _ = (self.backend.kill_pid)(pgid, station_sys::SIG_KILL, true)
+                self.set_stop_deadline(job, Some(now_ms + JOB_STOP_GRACE_MS))
+                escalated.push(id)
               } else {
-                // Either process is gone, PID was reused, or 2nd grace expired after SIGKILL
-                // (e.g. unreaped zombie under another parent): force-finalize to `Stopped`.
+                // Process is gone or PID was reused: finalize.
                 self.followed_jobs.remove(id)
                 job.pgid = None
                 let was_stopping = job.state is JobState::Stopping
@@ -578,6 +616,95 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
       }
     }
     timers.end_scan()
+  }
+  // Retry Windows `end_once` runs whose `ProcExit` has not yet arrived by deadline.
+  if self.fs.sep == "\\" && self.once_runs.length() > 0 {
+    for e in self.once_runs.keys() {
+      match self.once_runs.get(e) {
+        Some(r) => match r.stop_deadline_at {
+          Some(dl) if now_ms >= dl => {
+            let _ = (self.backend.kill_handle)(r.child, station_sys::SIG_KILL, true)
+            if self.backend.group_alive_status(r.child) != 0 {
+              r.kill_failed = true
+              r.stop_deadline_at = Some(now_ms + JOB_STOP_GRACE_MS)
+              escalated.push("pgid:" + r.pgid.to_string())
+            } else {
+              r.stop_deadline_at = None
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  // Poll Windows draining Job Object handles until `ActiveProcesses == 0` before closing and finalizing.
+  if self.draining_jobs.length() > 0 {
+    let drained_ids : Array[String] = []
+    for id in self.draining_jobs.keys() {
+      match self.draining_jobs.get(id) {
+        Some(dj) => {
+          if self.backend.group_alive_status(dj.child) == 0 {
+            drained_ids.push(id)
+          } else if now_ms >= dj.deadline_ms {
+            let _ = (self.backend.kill_handle)(dj.child, station_sys::SIG_KILL, true)
+            if self.backend.group_alive_status(dj.child) == 0 {
+              drained_ids.push(id)
+            } else {
+              dj.kill_failed = true
+              dj.deadline_ms = now_ms + JOB_STOP_GRACE_MS
+              escalated.push(id)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    for id in drained_ids {
+      match self.draining_jobs.get(id) {
+        Some(dj) => {
+          self.draining_jobs.remove(id)
+          let _ = (self.backend.close_handle)(dj.child)
+          match self.jobs.get(id) {
+            Some(job) => self.finalize_job_exit(job, dj.exit_code, dj.was_stopping, now_ms)
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if self.draining_once.length() > 0 {
+    let drained_pgids : Array[Int] = []
+    for g in self.draining_once.keys() {
+      match self.draining_once.get(g) {
+        Some(d) => {
+          if self.backend.group_alive_status(d.child) == 0 {
+            drained_pgids.push(g)
+          } else if now_ms >= d.deadline_ms {
+            let _ = (self.backend.kill_handle)(d.child, station_sys::SIG_KILL, true)
+            if self.backend.group_alive_status(d.child) == 0 {
+              drained_pgids.push(g)
+            } else {
+              d.kill_failed = true
+              d.deadline_ms = now_ms + JOB_STOP_GRACE_MS
+              escalated.push("pgid:" + g.to_string())
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    for g in drained_pgids {
+      match self.draining_once.get(g) {
+        Some(d) => {
+          self.draining_once.remove(g)
+          let _ = (self.backend.close_handle)(d.child)
+          self.once_exited.push(d.run)
+        }
+        None => ()
+      }
+    }
   }
   // Escalate lingering process groups from `finalize_job_exit` (`endGroup`) past grace period.
   let kept_pgids : Array[Int] = []
@@ -609,9 +736,35 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
   escalated
 }
 
+let JOB_LOGS_UPKEEP_LOCK : Mutex[Int] = Mutex::new(0)
+
+/// Serializes real-filesystem job-log upkeep across regular upkeep (`JobUpkeepJob`) and low-disk
+/// pressure reclaim (`reclaim_job_logs_under_pressure`) so concurrent passes never race on `jobs/logs/`.
+pub fn with_job_logs_upkeep_lock[T](f : () -> T) -> T {
+  let _ = JOB_LOGS_UPKEEP_LOCK.lock()
+  let out = f()
+  JOB_LOGS_UPKEEP_LOCK.unlock()
+  out
+}
+
+fn is_log_temp_file(name : String) -> Bool {
+  station_common::str_has_suffix(name, ".log.1.tmp") ||
+  (station_common::str_has_suffix(name, ".tmp") && (name.index_of(".log.cap-") >= 0 || name.index_of(".log.1.cap-") >= 0))
+}
+
 fn log_file_job_id(name : String) -> Option[String] {
   if station_common::str_has_suffix(name, ".log.1.tmp") {
     Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 10))
+  } else if station_common::str_has_suffix(name, ".tmp") {
+    let cap1 = name.index_of(".log.1.cap-")
+    if cap1 > 0 {
+      return Some(station_common::slice_bytes_str(name.to_bytes(), 0, cap1))
+    }
+    let cap0 = name.index_of(".log.cap-")
+    if cap0 > 0 {
+      return Some(station_common::slice_bytes_str(name.to_bytes(), 0, cap0))
+    }
+    None
   } else if station_common::str_has_suffix(name, ".log.1") {
     Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 6))
   } else if station_common::str_has_suffix(name, ".log") {
@@ -660,6 +813,75 @@ pub let COLLECT_BATCH_SIZE : Int = 500
 /// agree on, or that does not read, stays its `JOB_LOGS_KEPT_MS`. A cached job whose state file is due
 /// is looked up again; with the file gone it is cached for the rest of the window. `collected` names
 /// the jobs whose files' time was up, not those that lost their state file alone.
+struct TerminalLogEntry {
+  id : String
+  path : String
+  bytes : Int64
+  is_backup_1 : Bool
+  sort_ts : Int64
+  from_cache : Bool
+}
+
+fn terminal_log_before(a : TerminalLogEntry, b : TerminalLogEntry) -> Bool {
+  if a.is_backup_1 != b.is_backup_1 {
+    return a.is_backup_1
+  }
+  if a.sort_ts != b.sort_ts {
+    return a.sort_ts < b.sort_ts
+  }
+  a.path < b.path
+}
+
+fn merge_sort_terminal_logs(entries : Array[TerminalLogEntry], tmp : Array[TerminalLogEntry], lo : Int, hi : Int) -> Unit {
+  if hi - lo <= 1 {
+    return
+  }
+  let mid = lo + (hi - lo) / 2
+  merge_sort_terminal_logs(entries, tmp, lo, mid)
+  merge_sort_terminal_logs(entries, tmp, mid, hi)
+  let mut i = lo
+  let mut j = mid
+  let mut k = lo
+  while i < mid && j < hi {
+    if terminal_log_before(entries[i], entries[j]) {
+      tmp[k] = entries[i]
+      i = i + 1
+    } else {
+      tmp[k] = entries[j]
+      j = j + 1
+    }
+    k = k + 1
+  }
+  while i < mid {
+    tmp[k] = entries[i]
+    i = i + 1
+    k = k + 1
+  }
+  while j < hi {
+    tmp[k] = entries[j]
+    j = j + 1
+    k = k + 1
+  }
+  for idx in lo..<hi {
+    entries[idx] = tmp[idx]
+  }
+}
+
+fn sort_terminal_logs(entries : Array[TerminalLogEntry]) -> Unit {
+  if entries.length() <= 1 {
+    return
+  }
+  let tmp : Array[TerminalLogEntry] = []
+  for i in 0..<entries.length() {
+    tmp.push(entries[i])
+  }
+  merge_sort_terminal_logs(entries, tmp, 0, entries.length())
+}
+
+fn is_active_store_state(state : String) -> Bool {
+  state == "running" || state == "queued" || state == "stopping" || state == "paused"
+}
+
 pub fn upkeep_files_with_ends(
   fs : FsPort,
   jobs_dir : String,
@@ -668,10 +890,16 @@ pub fn upkeep_files_with_ends(
   now_ms : Int64,
   jobs_ends : (Array[String]) -> Result[Map[String, (String, Option[Int64])], String],
   known_terminal : Option[Map[String, Int64]] = None,
+  max_total_bytes : Option[Int64] = None,
+  low_pressure : Bool = false,
+  is_file_busy : (String) -> Bool = fn(_ : String) -> Bool { false },
+  on_busy_log : (String) -> Unit = fn(_ : String) -> Unit { () },
+  log_cap : Int64 = JOB_LOG_CAP,
+  logs_only : Bool = false,
 ) -> JobUpkeepResult {
   let mut capped = 0
   for i in 0..<running_logs.length() {
-    match rotate_in_place(fs, running_logs[i], JOB_LOG_CAP) {
+    match rotate_in_place(fs, running_logs[i], log_cap) {
       Ok(true) => capped = capped + 1
       _ => ()
     }
@@ -684,12 +912,16 @@ pub fn upkeep_files_with_ends(
       None => ()
     }
   }
-  // (id, path, whether it is the job's `state/<id>.json`)
-  let entries : Array[(String, String, Bool)] = []
+  // (id, path, kind (0=logs, 1=exit, 2=state), name)
+  let entries : Array[(String, String, Int, String)] = []
   let unique_ids : Array[String] = []
   let seen_ids : Map[String, Bool] = Map::new()
   let has_state_ids : Map[String, Bool] = Map::new()
-  let subs : Array[(String, Int)] = [("logs", 0), ("exit", 1), ("state", 2)]
+  let subs : Array[(String, Int)] = if logs_only || low_pressure {
+    [("logs", 0)]
+  } else {
+    [("logs", 0), ("exit", 1), ("state", 2)]
+  }
   for si in 0..<subs.length() {
     let (sub, kind) = subs[si]
     let dir = nodepath::join(fs.sep, [jobs_dir, sub])
@@ -715,7 +947,7 @@ pub fn upkeep_files_with_ends(
       }
       let full = nodepath::join(fs.sep, [dir, name])
       let is_state = kind == 2 && station_common::str_has_suffix(name, ".json")
-      entries.push((id, full, is_state))
+      entries.push((id, full, kind, name))
       if is_state { has_state_ids.set(id, true) }
       if !seen_ids.contains(id) {
         seen_ids.set(id, true)
@@ -723,8 +955,10 @@ pub fn upkeep_files_with_ends(
       }
     }
   }
-  // Kept on the cache's word: ended within the window, so no file of theirs is due yet.
+  // Kept on the cache's word: ended within the window, so no file of theirs is due for TTL yet
+  // (log size caps and total budget still apply).
   let kept_ids : Map[String, Bool] = Map::new()
+  let kept_ends : Map[String, Int64] = Map::new()
   let ask_ids : Array[String] = []
   match known_terminal {
     Some(kt) => {
@@ -743,6 +977,7 @@ pub fn upkeep_files_with_ends(
             let keep_ms = if has_state_ids.contains(id) { JOB_ENDED_KEPT_MS + 1L } else { JOB_LOGS_KEPT_MS }
             if ended <= now_ms && now_ms - ended < keep_ms {
               kept_ids.set(id, true)
+              kept_ends.set(id, ended)
             } else {
               kt.remove(id)
               ask_ids.push(id)
@@ -779,7 +1014,7 @@ pub fn upkeep_files_with_ends(
               known_ends.set(id, pair)
               match (known_terminal, pair) {
                 (Some(kt), (state, Some(ended))) => {
-                  if state != "running" && state != "queued" && state != "stopping" && ended <= now_ms && now_ms - ended < JOB_LOGS_KEPT_MS {
+                  if !is_active_store_state(state) && ended <= now_ms && now_ms - ended < JOB_LOGS_KEPT_MS {
                     kt.set(id, ended)
                   }
                 }
@@ -800,45 +1035,296 @@ pub fn upkeep_files_with_ends(
   }
   let collected_map : Map[String, Bool] = Map::new()
   let collected : Array[String] = []
+  let terminal_logs : Array[TerminalLogEntry] = []
+  // Cached IDs that need a destructive op (.tmp removal or > log_cap tail-cap) are deferred
+  // until batch-re-verified against `jobs_ends` so `known_terminal` never authorizes mutation alone.
+  let deferred_cached : Array[(String, String, String, Bool, Int64, Int64)] = []
+  let cached_reverify_ids : Array[String] = []
+  let cached_reverify_seen : Map[String, Bool] = Map::new()
   for i in 0..<entries.length() {
-    let (id, full, is_state) = entries[i]
-    if failed_ids.contains(id) || kept_ids.contains(id) {
+    let (id, full, kind, name) = entries[i]
+    if failed_ids.contains(id) {
       continue
     }
-    let should_remove = match known_ends.get(id) {
-      Some((state, ended_opt)) => {
-        if state == "running" || state == "queued" || state == "stopping" {
-          false
-        } else {
-          match ended_opt {
-            Some(ended) => now_ms - ended >= JOB_LOGS_KEPT_MS
+    let is_log = kind == 0
+    let is_state = kind == 2 && station_common::str_has_suffix(name, ".json")
+    let mut removed = false
+    if !kept_ids.contains(id) {
+      let should_remove = match known_ends.get(id) {
+        Some((state, ended_opt)) => {
+          if is_active_store_state(state) {
+            false
+          } else {
+            match ended_opt {
+              Some(ended) => now_ms - ended >= JOB_LOGS_KEPT_MS
+              None => false
+            }
+          }
+        }
+        None => {
+          match (fs.lstat)(full) {
+            Some(st) => now_ms - st.mtime_ms >= JOB_FILES_ORPHAN_MS
             None => false
           }
         }
       }
-      None => {
-        match (fs.lstat)(full) {
-          Some(st) => now_ms - st.mtime_ms >= JOB_FILES_ORPHAN_MS
+      if should_remove {
+        if is_log && is_file_busy(full) {
+          on_busy_log(full)
+          if (fs.truncate_in_place)(full) {
+            capped = capped + 1
+          }
+        } else {
+          let _ = (fs.remove_file)(full)
+          removed = true
+          if !collected_map.contains(id) {
+            collected_map.set(id, true)
+            collected.push(id)
+          }
+        }
+      } else if is_state && known_ends.get(id) is Some((state, Some(ended))) && !job_state_is_up(job_state_from_str(state)) && now_ms - ended > JOB_ENDED_KEPT_MS {
+        let file_agrees = match (fs.read_file)(full) {
+          Some(text) => match parse_persisted_job(text) {
+            Some(j) => j.id == id && job_ended_long_ago(j, now_ms)
+            None => false
+          }
           None => false
+        }
+        if !file_agrees || !(fs.remove_file)(full) {
+          if let Some(kt) = known_terminal { kt.remove(id) }
         }
       }
     }
-    if should_remove {
-      let _ = (fs.remove_file)(full)
-      if !collected_map.contains(id) {
-        collected_map.set(id, true)
-        collected.push(id)
+    if removed || !is_log {
+      continue
+    }
+    // Single-file cap and total-budget accounting for confirmed non-running job logs.
+    let is_active_in_store = match known_ends.get(id) {
+      Some((state, _)) => is_active_store_state(state)
+      None => false
+    }
+    if is_active_in_store {
+      continue
+    }
+    let st = match (fs.lstat)(full) {
+      Some(s) if s.is_file() && !s.is_symlink() => s
+      _ => continue
+    }
+    let from_cache = kept_ids.contains(id)
+    // DB lookup succeeded with no row (e.g. freshly started job before `INSERT INTO jobs`):
+    // protect it from capping and budget eviction until it passes `JOB_FILES_ORPHAN_MS`.
+    if !from_cache && known_ends.get(id) is None && now_ms - st.mtime_ms < JOB_FILES_ORPHAN_MS {
+      continue
+    }
+    let is_temp = is_log_temp_file(name)
+    let is_backup_1 = station_common::str_has_suffix(name, ".log.1")
+    let sort_ts = match kept_ends.get(id) {
+      Some(ended) => ended
+      None => match known_ends.get(id) {
+        Some((_, Some(ended))) => ended
+        _ => st.mtime_ms
       }
-    } else if is_state && known_ends.get(id) is Some((state, Some(ended))) && !job_state_is_up(job_state_from_str(state)) && now_ms - ended > JOB_ENDED_KEPT_MS {
-      let file_agrees = match (fs.read_file)(full) {
-        Some(text) => match parse_persisted_job(text) {
-          Some(j) => j.id == id && job_ended_long_ago(j, now_ms)
-          None => false
+    }
+    if from_cache && (is_temp || st.size > log_cap) {
+      deferred_cached.push((id, full, name, is_backup_1, st.size, sort_ts))
+      if !cached_reverify_seen.contains(id) {
+        cached_reverify_seen.set(id, true)
+        cached_reverify_ids.push(id)
+      }
+      continue
+    }
+    if is_temp {
+      if !is_file_busy(full) {
+        let _ = (fs.remove_file)(full)
+      }
+      continue
+    }
+    let mut size = st.size
+    if size > log_cap {
+      if is_file_busy(full) {
+        on_busy_log(full)
+        if (fs.truncate_in_place)(full) {
+          capped = capped + 1
+          size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
         }
-        None => false
+      } else if low_pressure {
+        if (fs.remove_file)(full) {
+          capped = capped + 1
+          continue
+        }
+        if (fs.truncate_in_place)(full) {
+          on_busy_log(full)
+          capped = capped + 1
+          size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
+        }
+      } else {
+        match cap_tail_in_place(fs, full, log_cap) {
+          Ok(true) => {
+            capped = capped + 1
+            size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
+          }
+          Ok(false) => ()
+          Err(_) => {
+            // Preserve the original `.log` on non-pressure write/rename error; only `.log.1` backup may be dropped.
+            if is_backup_1 && (fs.remove_file)(full) {
+              capped = capped + 1
+              continue
+            }
+          }
+        }
       }
-      if !file_agrees || !(fs.remove_file)(full) {
-        if let Some(kt) = known_terminal { kt.remove(id) }
+    }
+    terminal_logs.push(TerminalLogEntry::{ id, path: full, bytes: size, is_backup_1, sort_ts, from_cache })
+  }
+  // Helper to batch-re-verify `known_terminal` cached IDs against `jobs_ends` before any destructive op.
+  let verified_cached : Map[String, Bool] = Map::new()
+  let excluded_cached : Map[String, Bool] = Map::new()
+  let refreshed_ends : Map[String, Int64] = Map::new()
+  let reverify_cached = fn(ids : Array[String]) -> Unit {
+    if ids.length() == 0 { return }
+    ids.sort()
+    let mut vo = 0
+    while vo < ids.length() {
+      let mut ve = vo + COLLECT_BATCH_SIZE
+      if ve > ids.length() { ve = ids.length() }
+      let vbatch : Array[String] = []
+      for i in vo..<ve { vbatch.push(ids[i]) }
+      match jobs_ends(vbatch) {
+        Ok(found) => {
+          for id in vbatch {
+            match found.get(id) {
+              Some((state, ended_opt)) if !is_active_store_state(state) => {
+                verified_cached.set(id, true)
+                if let Some(new_ended) = ended_opt {
+                  refreshed_ends.set(id, new_ended)
+                  if let Some(kt) = known_terminal {
+                    if new_ended <= now_ms && now_ms - new_ended < JOB_LOGS_KEPT_MS {
+                      kt.set(id, new_ended)
+                    }
+                  }
+                }
+              }
+              _ => {
+                excluded_cached.set(id, true)
+                if let Some(kt) = known_terminal { kt.remove(id) }
+              }
+            }
+          }
+        }
+        Err(_) => {
+          for id in vbatch { excluded_cached.set(id, true) }
+        }
+      }
+      vo = ve
+    }
+  }
+  if cached_reverify_ids.length() > 0 {
+    reverify_cached(cached_reverify_ids)
+    for item in deferred_cached {
+      let (id, full, name, is_backup_1, orig_size, sort_ts) = item
+      if !verified_cached.contains(id) {
+        continue
+      }
+      if is_log_temp_file(name) {
+        if !is_file_busy(full) {
+          let _ = (fs.remove_file)(full)
+        }
+        continue
+      }
+      let mut size = orig_size
+      if size > log_cap {
+        if is_file_busy(full) {
+          on_busy_log(full)
+          if (fs.truncate_in_place)(full) {
+            capped = capped + 1
+            size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
+          }
+        } else if low_pressure {
+          if (fs.remove_file)(full) {
+            capped = capped + 1
+            continue
+          }
+          if (fs.truncate_in_place)(full) {
+            on_busy_log(full)
+            capped = capped + 1
+            size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
+          }
+        } else {
+          match cap_tail_in_place(fs, full, log_cap) {
+            Ok(true) => {
+              capped = capped + 1
+              size = match (fs.lstat)(full) { Some(s2) => s2.size; None => 0L }
+            }
+            Ok(false) => ()
+            Err(_) => {
+              if is_backup_1 && (fs.remove_file)(full) {
+                capped = capped + 1
+                continue
+              }
+            }
+          }
+        }
+      }
+      let eff_sort_ts = refreshed_ends.get(id).unwrap_or(sort_ts)
+      terminal_logs.push(TerminalLogEntry::{ id, path: full, bytes: size, is_backup_1, sort_ts: eff_sort_ts, from_cache: false })
+    }
+  }
+  let budget = max_total_bytes.unwrap_or(JOB_LOGS_TOTAL_CAP)
+  if budget >= 0L && terminal_logs.length() > 0 {
+    let mut tentative_total = 0L
+    for i in 0..<terminal_logs.length() {
+      let e = terminal_logs[i]
+      if !excluded_cached.contains(e.id) {
+        tentative_total = tentative_total + e.bytes
+      }
+    }
+    if tentative_total > budget {
+      // `known_terminal` is only a TTL-skip cache, never deletion permission: re-verify any
+      // remaining cached candidate against `jobs_ends` and recompute `total_bytes` strictly
+      // over verified-evictable entries so reactivated/excluded jobs never inflate the budget.
+      let cached_to_verify : Array[String] = []
+      let cached_seen : Map[String, Bool] = Map::new()
+      for i in 0..<terminal_logs.length() {
+        let e = terminal_logs[i]
+        if e.from_cache && !verified_cached.contains(e.id) && !excluded_cached.contains(e.id) && !cached_seen.contains(e.id) {
+          cached_seen.set(e.id, true)
+          cached_to_verify.push(e.id)
+        }
+      }
+      reverify_cached(cached_to_verify)
+      let evictable : Array[TerminalLogEntry] = []
+      let mut total_bytes = 0L
+      for i in 0..<terminal_logs.length() {
+        let e = terminal_logs[i]
+        if excluded_cached.contains(e.id) || (e.from_cache && !verified_cached.contains(e.id)) {
+          continue
+        }
+        let eff_entry = match refreshed_ends.get(e.id) {
+          Some(new_ts) => TerminalLogEntry::{ ..e, sort_ts: new_ts }
+          None => e
+        }
+        evictable.push(eff_entry)
+        total_bytes = total_bytes + eff_entry.bytes
+      }
+      if total_bytes > budget {
+        sort_terminal_logs(evictable)
+        for i in 0..<evictable.length() {
+          if total_bytes <= budget {
+            break
+          }
+          let e = evictable[i]
+          if is_file_busy(e.path) {
+            on_busy_log(e.path)
+            if (fs.truncate_in_place)(e.path) {
+              total_bytes = total_bytes - e.bytes
+            }
+          } else if (fs.remove_file)(e.path) {
+            total_bytes = total_bytes - e.bytes
+          } else if low_pressure && (fs.truncate_in_place)(e.path) {
+            on_busy_log(e.path)
+            total_bytes = total_bytes - e.bytes
+          }
+        }
       }
     }
   }

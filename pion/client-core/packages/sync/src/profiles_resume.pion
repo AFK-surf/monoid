@@ -30,6 +30,7 @@ struct ProfilesWait {
   mut stamp : String
   mut held : Bool
   mut restarts : Int
+  mut said_stage : String
 }
 
 /// The list of what is kept (`pw_whole`) part made: the page being read and how far, its items, and what the stations
@@ -61,10 +62,12 @@ struct PrPartial {
   memo : present::WorkspaceProfilesMemo
 }
 
-/// The machines' logins said so far, of one minute's words.
+/// Rows said so far under one list instance and clock snapshot.
 struct PrSaid {
+  ws : String
   stamp : String
-  minute : Int64
+  seq : Int64
+  clock : present::PresentClock
   rows : Array[base_codec::Json]
   mut next : Int
 }
@@ -78,10 +81,11 @@ pub struct ProfilesResume {
   mut asking : Option[(Int64, String, String)]
   mut resumed : Bool
   mut advanced : Bool
+  mut next_seq : Int64
 }
 
 fn ProfilesResume::new() -> ProfilesResume {
-  ProfilesResume::{ rows: Map::new(), said: Map::new(), waiting: Map::new(), asking: None, resumed: false, advanced: false }
+  ProfilesResume::{ rows: Map::new(), said: Map::new(), waiting: Map::new(), asking: None, resumed: false, advanced: false, next_seq: 0L }
 }
 
 /// Every workspace's list of what is kept, whole or part made, let go of.
@@ -94,17 +98,21 @@ fn pr_list_key(name : String, ws : String) -> String {
   name + "\u{1}" + ws
 }
 
-/// `m` with room for one more of `key`: every other let go of where it is full.
-fn pr_partial_room[T](m : Map[String, T], key : String) -> Unit {
-  if m.length() >= PROFILES_PARTIAL_MOST && !m.contains(key) { m.clear() }
+/// `m` with room for one more of `key`: every other (except `keep`) let go of where it is full.
+fn pr_partial_room[T](m : Map[String, T], key : String, keep : String = "") -> Unit {
+  if m.length() < PROFILES_PARTIAL_MOST || m.contains(key) { return }
+  if keep.length() == 0 { m.clear(); return }
+  let drop : Array[String] = []
+  for k in m.keys() { if k != keep { drop.push(k) } }
+  for k in drop { m.remove(k) }
 }
 
 /// Workspace `ws`'s lists of every station's part, part made, let go of; who waits for one begins it again.
 fn ProfilesResume::forget(self : ProfilesResume, ws : String) -> Unit {
-  for name in ["profiles", "profilesOverview"] {
-    self.rows.remove(pr_list_key(name, ws))
-    self.said.remove(pr_list_key(name, ws))
-  }
+  for n in ["profiles", "profilesOverview"] { self.rows.remove(pr_list_key(n, ws)) }
+  let drop : Array[String] = []
+  for k in self.said.keys() { if self.said.get(k) is Some(s) && s.ws == ws { drop.push(k) } }
+  for k in drop { self.said.remove(k) }
 }
 
 fn ProfilesResume::forget_all(self : ProfilesResume) -> Unit {
@@ -182,7 +190,7 @@ fn ClientCore::profiles_gave_way(self : ClientCore, stamp : String, held : Bool)
         w.stamp = stamp
         w.held = held
       }
-      _ => r.waiting.set(id, ProfilesWait::{ name, ws, stamp, held, restarts: 0 })
+      _ => r.waiting.set(id, ProfilesWait::{ name, ws, stamp, held, restarts: 0, said_stage: "" })
     }
     None => ()
   }
@@ -202,42 +210,59 @@ pub fn ClientCore::profiles_let_go(self : ClientCore, id : Int64) -> Unit {
     None => return
   }
   r.waiting.remove(id)
+  for n in ["profiles:pw", "profiles:rows", "profiles"] { r.said.remove(id.to_string() + "\u{1}" + n) }
   for other in r.waiting.keys() {
     if r.waiting.get(other) is Some(w) && w.ws == was.ws { return }
   }
   r.forget(was.ws)
   self.pc.partial.remove(was.ws)
+  self.profile_parts.forget_cursor(was.ws)
 }
 
 pub fn ClientCore::profiles_let_go_all(self : ClientCore) -> Unit {
   self.profiles_resume.waiting.clear()
   self.profiles_resume.forget_all()
   self.pc.partial.clear()
+  self.profile_parts.clear_cursor()
 }
 
-/// The machines' logins of `n` stations as list `name` of `ws` says them (`say`: a station's, none where it offers
-/// none), a slice of stations a turn: none where it gave way.
-fn ClientCore::profiles_logins_said(self : ClientCore, name : String, ws : String, stamp : String, n : Int, say : (Int) -> Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-  let key = pr_list_key(name, ws)
-  // (their times are of the minute they are said in: a part of another minute's is said again)
-  let minute = self.rt.now() / 60000L
-  let s = match self.profiles_resume.said.get(key) {
-    Some(s) if s.stamp == stamp && s.minute == minute => s
-    _ => PrSaid::{ stamp, minute, rows: [], next: 0 }
-  }
-  self.profiles_resume.said.remove(key)
-  while s.next < n {
-    match say(s.next) {
-      Some(row) => s.rows.push(row)
-      None => ()
+/// `n` items of `name` for `ws` in slices (`say` skips `None`), yielding while `profiles_yield_now` is set.
+/// `hold` keeps finished rows until a later slice clears them with `drop`.
+fn ClientCore::profiles_said(self : ClientCore, name : String, ws : String, stamp : String, seq : Int64, clock : present::PresentClock, n : Int, say : (Int, present::PresentClock) -> Option[base_codec::Json], hold : Bool = false, drop : String = "") -> Option[Array[base_codec::Json]] {
+  let r = self.profiles_resume
+  let said = r.said
+  let mut y = self.profiles_yield_now.is_some()
+  let key_of = fn(x : String) { match r.asking { Some((id, _, _)) => id.to_string() + "\u{1}" + x; None => pr_list_key(x, ws) } }
+  let wait = fn() { match r.asking { Some((id, _, _)) => r.waiting.get(id); None => None } }
+  let (key, drop_key) = (key_of(name), if drop.length() == 0 { "" } else { key_of(drop) })
+  let hit = if y {
+    match said.get(key) {
+      Some(s) => if s.stamp == stamp && s.seq == seq && s.clock.offset_min == clock.offset_min && s.clock.lang == clock.lang && clock.now >= s.clock.now && clock.now / 1000L == s.clock.now / 1000L { Some(s) } else { None }
+      None => None
     }
+  } else { None }
+  if y {
+    said.remove(key)
+    if hit.is_none() && wait() is Some(w) && w.said_stage.length() > 0 {
+      w.restarts += 1
+      w.said_stage = ""
+      if w.restarts >= PROFILES_RESTARTS_MOST { self.profiles_yield_now = None; y = false }
+    }
+  }
+  let s = match hit { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, rows: [], next: 0 } }
+  while s.next < n {
+    match say(s.next, s.clock) { Some(row) => s.rows.push(row); None => () }
     s.next += 1
-    if s.next % PROFILES_SLICE == 0 && s.next < n && self.profiles_give_way_after() {
-      pr_partial_room(self.profiles_resume.said, key)
-      self.profiles_resume.said.set(key, s)
+    if y && s.next % PROFILES_SLICE == 0 && s.next < n && self.profiles_give_way_after() {
+      pr_partial_room(said, key, keep=drop_key)
+      said.set(key, s)
       self.profiles_gave_way(stamp, true)
+      if wait() is Some(w) { w.said_stage = name }
       return None
     }
   }
+  if y && hold { pr_partial_room(said, key); said.set(key, s) }
+  if drop_key.length() > 0 { said.remove(drop_key) }
+  if wait() is Some(w) && (!hold || w.said_stage == name) { w.said_stage = "" }
   Some(s.rows)
 }

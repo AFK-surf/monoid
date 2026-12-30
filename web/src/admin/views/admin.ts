@@ -301,6 +301,7 @@ function auditAction(action: string, detail: string): string {
     case "workspace.provision_key_create":
     case "workspace.provision_key_revoke":
     case "workspace.hub":
+    case "workspace.l4es":
     case "workspace.ui_config":
     case "hub.config":
     case "hub.rotate_key":
@@ -789,6 +790,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     enrollable: get(w, "enrollable") === true,
     ...(isObject(get(w, "l4es")) ? { l4es: get(w, "l4es") } : {}),
     ...(typeof get(w, "hub_enabled") === "boolean" ? { hubEnabled: get(w, "hub_enabled") === true } : {}),
+    ...(typeof get(w, "l4es_enabled") === "boolean" ? { l4esEnabled: get(w, "l4es_enabled") === true } : {}),
     ...(get(w, "operator_provision") === true ? { operatorProvision: true } : {}),
     // (a cloud from before says neither `hub_enabled` nor what it has no switches for: no switch shown there)
     ...(typeof get(w, "hub_enabled") === "boolean" ? { uiConfig: { chatsMineOnly: get(get(w, "ui_config"), "chats_mine_only") === true } } : {}),
@@ -810,6 +812,10 @@ function planLabel(plan: string): string | null {
       return t("core-views.admin.plan.admin");
     case "beta":
       return t("core-views.admin.plan.beta");
+    case "team":
+      return t("core-views.admin.plan.team");
+    case "pro":
+      return t("core-views.admin.plan.pro");
     case "standard":
       return t("core-views.admin.plan.standard");
     case "free":

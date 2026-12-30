@@ -330,27 +330,37 @@ fn MoveItems::step_ended(self : MoveItems, at : String, end : String) -> Unit {
   })
 }
 
-// An answer of the sessions actor's to `command`, waited for (the actor owns the jobs).
-fn ask_jobs(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
+// An answer of the sessions actor's to `command`, waited for up to `timeout_ms` (the actor owns the jobs).
+fn ask_jobs_timeout(box : host_runtime::Mailbox[Request], command : Command, timeout_ms : Int64) -> host_http::Reply {
+  let wait = if timeout_ms > 0L { timeout_ms } else { 1L }
   let ch : Channel[host_http::Reply] = Channel::new(1)
   dispatch_later(box, command, host_http::Pending::waiting(ch))
-  match ch.recv_timeout(30000L) {
+  match ch.recv_timeout(wait) {
     Ok(Some(r)) => r
     _ => host_http::Reply::{ status: 503, body: "the station is busy or stopping; try again shortly" }
   }
+}
+
+// An answer of the sessions actor's to `command`, waited for (the actor owns the jobs).
+fn ask_jobs(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
+  ask_jobs_timeout(box, command, 30000L)
 }
 
 fn reply_error(r : host_http::Reply) -> String {
   match base_codec::json_parse(r.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => r.body }
 }
 
-fn jobs_up_or(box : host_runtime::Mailbox[Request], session : String) -> Result[Array[base_codec::Json], String] {
-  let r = ask_jobs(box, Command::UpJobsIn(session))
+fn jobs_up_or_timeout(box : host_runtime::Mailbox[Request], session : String, timeout_ms : Int64) -> Result[Array[base_codec::Json], String] {
+  let r = ask_jobs_timeout(box, Command::UpJobsIn(session), timeout_ms)
   if r.status != 200 { return Err(reply_error(r)) }
   match base_codec::json_parse(r.body) {
     Ok(Arr(xs)) => Ok(xs)
     _ => Err("invalid jobs list response")
   }
+}
+
+fn jobs_up_or(box : host_runtime::Mailbox[Request], session : String) -> Result[Array[base_codec::Json], String] {
+  jobs_up_or_timeout(box, session, 30000L)
 }
 
 fn jobs_up(box : host_runtime::Mailbox[Request], session : String) -> Array[base_codec::Json] {
@@ -369,9 +379,13 @@ fn job_start(w : World, data : String, box : host_runtime::Mailbox[Request], req
     Ok(db) => {
       let r = db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(session)])
       db.close()
-      match r { Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(w) => Some(w); _ => None }; _ => None }
+      match r {
+        Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(w) => Some(w); _ => None }
+        Ok(None) => None
+        Err(e) => return Err("transient: " + e.message)
+      }
     }
-    Err(e) => return Err(e.message)
+    Err(e) => return Err("transient: " + e.message)
   }
   let workspace = match room { Some(r) => r; None => return Err("its chat is not here") }
   // (in its chat's directory as it is here: what was under the other's data directory is under this one's)
@@ -388,7 +402,13 @@ fn job_start(w : World, data : String, box : host_runtime::Mailbox[Request], req
       let carried = base_codec::json_obj(fields)
       let r = ask_jobs(box, Command::AdoptSchedule(session, name, command, cwd, base_codec::json_stringify(carried)))
       if r.status != 200 { return Err(reply_error(r)) }
-      return Ok(items_ok())
+      let parsed = match base_codec::json_parse(r.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let is_over = prop(parsed, "over") is Bool(true)
+      let adopted_at = match prop(parsed, "adoptedAt") { Num(n, _) if n > 0.0 => sql_db::int64_to_json(n.to_int64()); _ => sql_db::int64_to_json(clock_now_ms(w)) }
+      if is_over {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("over", base_codec::json_bool(true)), ("adoptedAt", adopted_at)]))
+      }
+      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("adoptedAt", adopted_at)]))
     }
     _ => ()
   }

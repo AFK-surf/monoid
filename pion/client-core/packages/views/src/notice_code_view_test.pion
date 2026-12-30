@@ -22,20 +22,19 @@ fn ncc_same(got : String, want : String, what : String) -> Unit {
 }
 
 /// A station's notice entry `n` of `text`, with `code` (its `noticeCode`, as JSON) where given.
-fn ncc_msg(n : Int, text : String, code : String = "", extra : String = "") -> (Int, String) {
+fn ncc_msg(n : Int, text : String, code : String = "", extra : String = "", at : Option[Int64] = None) -> (Int, String) {
   let coded = if code == "" { "" } else { ",\"noticeCode\":" + code }
-  (n, "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"station\",\"ts\":\"t" + n.to_string() + "\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\"at\":" + n.to_string() + coded + extra + "}")
+  (n, "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"station\",\"ts\":\"t" + n.to_string() + "\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\"at\":" + at.unwrap_or(n.to_int64()).to_string() + coded + extra + "}")
 }
 
 /// The messages of a chat of thread 42 with `entries`, shown to a reader of `lang`.
-fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "{}") -> Array[base_codec::Json] {
+fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0) -> Array[base_codec::Json] {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let station = "ws/st-1"
-  let now = 1700000000000L
   fake.threads.set(station + ":42", FakeThreadRow::{
     id: 42,
     last: Some(entries.length()),
@@ -60,6 +59,7 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     "alice@example.com",
     now,
     rows=30,
+    utc_offset_min=offset,
     lang=lang,
     chat_meta=Some(base_codec::json_obj([("agents", base_codec::json_arr([]))])),
     notices=Some(NoticeContext::new(ov, false, "still.fail")),
@@ -79,6 +79,40 @@ fn ncc_notice(m : base_codec::Json) -> base_codec::Json {
 
 fn ncc_words(m : base_codec::Json) -> String {
   j_str(ncc_notice(m), "words")
+}
+
+test "quota notice: the date follows local midnight and the entry supplies the UTC date" {
+  let at = 1798553400000L // Dec 29 at 14:10 UTC
+  let read = fn(when : String, offset : Int, now : Int64) -> String {
+    let code = "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":" + when + "}}"
+    ncc_words(ncc_chat([ncc_msg(1, "⚠️ Out of quota", code~, at=Some(at))], "en", offset~, now~)[0])
+  }
+  let reset = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}"
+  ncc_same(read(reset, 480, at), "Out of quota. Expected to reset around 12-30 00:05.", "crosses midnight in Shanghai")
+  ncc_same(read(reset, 345, at), "Out of quota. Expected to reset around 21:50.", "a quarter-hour offset")
+  ncc_same(read(reset, 480, at + 86400000L * 3L), "Out of quota. Expected to reset around 12-30 00:05.", "history keeps the original date")
+  let retry = "{\"key\":\"station.rateLimit.when.retryOnly\",\"args\":{\"retry\":\"12-30 01:05 UTC\"}}"
+  ncc_same(read(retry, -480, at), "Out of quota. Reset time is currently unknown; will retry at 17:05.", "same day in Los Angeles")
+  let both = "{\"key\":\"station.rateLimit.when.resetAuto\",\"args\":{\"reset\":\"12-31 20:00 UTC\"}}"
+  ncc_same(read(both, 480, at), "Out of quota. Expected to reset around 01-01 04:00 and continue automatically.", "one clock crosses New Year")
+  let unknown = "{\"key\":\"station.rateLimit.when.unknown\"}"
+  ncc_same(read(unknown, 480, at), "Out of quota. Reset time is currently unknown; please retry later.", "unknown time")
+  let invalid = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"02-30 12:00 UTC\"}}"
+  ncc_same(read(invalid, 480, at), "Out of quota. Expected to reset around 02-30 12:00 UTC.", "do not invent a date")
+  let partial = "{\"key\":\"station.rateLimit.when.resetAndRetry\",\"args\":{\"reset\":\"16:05 UTC\",\"retry\":\"24:00 UTC\"}}"
+  let unconverted = read(partial, 480, at)
+  ncc_must(unconverted.contains("16:05 UTC") && unconverted.contains("24:00 UTC"), "keep both original clocks: " + unconverted)
+}
+
+test "quota notice: an edit supplies its own day and only quota arguments change" {
+  let first = ncc_msg(1, "Stopped the current task", at=Some(1798553400000L))
+  let edit = (2, "{\"kind\":\"edit\",\"target\":1,\"at\":1798639800000,\"text\":\"⚠️ Out of quota\",\"noticeCode\":" +
+    "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}}}}")
+  let now = 1798726200000L + 86400000L
+  let page = ncc_chat([first, edit], "en", now~, offset=480)
+  ncc_same(ncc_words(page[0]), "Out of quota. Expected to reset around 12-31 00:05.", "the Dec 30 edit crosses midnight")
+  let plain = ncc_msg(1, "Please check 16:05 UTC", at=Some(1798553400000L))
+  ncc_same(ncc_words(ncc_chat([plain], "en", now~, offset=480)[0]), "Please check 16:05 UTC", "an uncoded notice")
 }
 
 fn ncc_parse(s : String) -> base_codec::Json {
@@ -293,4 +327,32 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(base_codec::json_get(ncc_notice(ms[2]), "openedChat").is_none(), "rateLimit omits openedChat")
   ncc_must(j_bool(ncc_notice(ms[3]), "openedChat"), "legacy zh opened chat sets openedChat")
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
+}
+
+test "only a region refusal routes the profile action to the station environment" {
+  let profile = ",\"profile\":\"subscription\""
+  let refused = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}", extra=profile)
+  let auth = ncc_msg(1, "login failure", code="{\"key\":\"station.notice.auth\",\"failed\":true}", extra=profile)
+  // Older stations sent these words verbatim, without a notice code.
+  for example in [
+    ("en", "The provider doesn't serve this station's region: set a proxy"),
+    ("zh", "模型服务不支持此 station 所在地区：设置代理"), // non-ui: legacy station input
+    ("zh-TW", "模型服務不支援此 station 所在地區：設定代理伺服器"), // non-ui: legacy station input
+    ("ja", "モデルサービスがこの station の地域に対応していません：プロキシを設定してください"), // non-ui: legacy station input
+    ("ko", "모델 서비스가 이 station의 지역을 지원하지 않습니다: 프록시 설정"), // non-ui: legacy station input
+  ] {
+    let (lang, words) = example
+    let proxy = ncc_notice(ncc_chat([refused], lang)[0])
+    ncc_must(j_str(proxy, "proxyAction") != "" && j_str(proxy, "profileAction") == "", "missing proxy action in " + lang)
+    let bare = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}")
+    ncc_same(j_str(ncc_notice(ncc_chat([bare], lang)[0]), "proxyAction"), j_str(proxy, "proxyAction"), "no profile")
+    for extra in ["", ",\"profile\":\"\"", profile] {
+      let old = ncc_msg(1, "⚠️ " + words, extra=extra)
+      let notice = ncc_notice(ncc_chat([old], lang)[0])
+      ncc_same(j_str(notice, "proxyAction"), j_str(proxy, "proxyAction"), "legacy refusal in " + lang)
+      ncc_must(base_codec::json_get(notice, "linkAt") is None, "legacy profile link in " + lang)
+    }
+    let login = ncc_notice(ncc_chat([auth], lang)[0])
+    ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") != "", "misrouted sign-in in " + lang)
+  }
 }

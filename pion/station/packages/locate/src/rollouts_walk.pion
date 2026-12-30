@@ -27,6 +27,10 @@ fn Finder::walk_rollouts_rec_fs(
   if state.stopped || depth > LOCATE_ROLLOUT_MAX_DEPTH || state.left <= 0 {
     return
   }
+  if self.client.going().is_err() {
+    state.stopped = true
+    return
+  }
   let entries = match (fs.typed_entries)(dir) {
     Some(es) => es
     None => {
@@ -35,6 +39,10 @@ fn Finder::walk_rollouts_rec_fs(
     }
   }
   for i in 0..<entries.length() {
+    if self.client.going().is_err() {
+      state.stopped = true
+      return
+    }
     if state.stopped || state.left <= 0 {
       return
     }
@@ -106,6 +114,9 @@ fn Finder::resume_rollouts_fs(
   let jsonl_suf = match match_id { Some(id) => id + ".jsonl"; None => "" }
   let zst_suf = match match_id { Some(id) => id + ".jsonl.zst"; None => "" }
   while !r.done {
+    if self.client.going().is_err() {
+      return None
+    }
     if r.left <= 0 || r.stack.length() == 0 {
       r.done = true
       return None
@@ -125,6 +136,9 @@ fn Finder::resume_rollouts_fs(
           es
         }
         None => {
+          if self.client.going().is_err() {
+            return None
+          }
           r.failed.push(frame.dir)
           let _ = r.stack.pop()
           continue
@@ -133,18 +147,36 @@ fn Finder::resume_rollouts_fs(
     }
     let mut descended = false
     while frame.next_idx < entries.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       if r.left <= 0 {
         r.done = true
         return None
       }
       let i = frame.next_idx
-      frame.next_idx = i + 1
-      r.left = r.left - 1
       let (name, kind) = entries[i]
       let path = self.join([frame.dir, name])
-      if kind == "dir" || (kind != "file" && (fs.stat)(path) == Some("dir")) {
+      let is_dir = if kind == "dir" {
+        true
+      } else if kind != "file" {
+        let st = (fs.stat)(path)
+        if self.client.going().is_err() {
+          return None
+        }
+        st == Some("dir")
+      } else {
+        false
+      }
+      if is_dir {
         if frame.depth < LOCATE_ROLLOUT_MAX_DEPTH {
-          let key = match (fs.real)(path) {
+          let real_opt = (fs.real)(path)
+          if self.client.going().is_err() {
+            return None
+          }
+          frame.next_idx = i + 1
+          r.left = r.left - 1
+          let key = match real_opt {
             Some(rp) => rp
             None => continue
           }
@@ -154,18 +186,25 @@ fn Finder::resume_rollouts_fs(
             descended = true
             break
           }
+        } else {
+          frame.next_idx = i + 1
+          r.left = r.left - 1
         }
-      } else if name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
-        r.files.push((name, path))
-        match match_id {
-          Some(_) => {
-            if name.ends_with(jsonl_suf) {
-              return Some(path)
-            } else if name.ends_with(zst_suf) {
-              return Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
+      } else {
+        frame.next_idx = i + 1
+        r.left = r.left - 1
+        if name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
+          r.files.push((name, path))
+          match match_id {
+            Some(_) => {
+              if name.ends_with(jsonl_suf) {
+                return Some(path)
+              } else if name.ends_with(zst_suf) {
+                return Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
+              }
             }
+            None => ()
           }
-          None => ()
         }
       }
     }
@@ -182,6 +221,9 @@ fn Finder::rollout_fs(
   id : String,
   fs : LocateFs,
 ) -> Option[String] {
+  if self.client.going().is_err() {
+    return None
+  }
   if self.cache_dirs {
     let found = match self.rollout_cache.get(dir) {
       Some(known) => {

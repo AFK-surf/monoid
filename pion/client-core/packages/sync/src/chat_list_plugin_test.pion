@@ -1,0 +1,973 @@
+// Unit tests for `chatListPluginData` topic and `chatListViews` metadata in `plugins_view.pion`.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clpt_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("chat_list_plugin_test: " + what)
+  }
+}
+
+fn clpt_open(rt : effect::Runtime, name : String, st : LwStation) -> ClientCore {
+  LW_NOW.clear()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.membership.set_role(LW_WS, "member")
+  let _ = core.db.run(
+    sql_workspace_put(),
+    params=[
+      base_codec::json_str(LW_WS),
+      base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}]}"),
+      base_codec::json_int64(1L),
+    ],
+  )
+  core
+}
+
+fn clpt_seed_chat(
+  core : ClientCore,
+  id : String,
+  mine : Int,
+  unread : Int,
+  watched : Int,
+  archived : Int,
+  last_active : Int64,
+  created_at : Int64,
+  tags : Array[String],
+  title : String,
+  asks~ : Int = 0,
+  running~ : Int = 0,
+  pinned~ : Bool = false,
+) -> Unit {
+  let st = LW_WS + "/" + LW_ST
+  let tag_vals : Array[base_codec::Json] = []
+  for t in tags {
+    tag_vals.push(base_codec::json_str(t))
+  }
+  let doc_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("createdAt", base_codec::json_int64(created_at)),
+    ("lastActiveAt", base_codec::json_int64(last_active)),
+    ("tags", base_codec::json_arr(tag_vals)),
+    ("creator", base_codec::json_obj([("id", base_codec::json_str(if mine == 1 { "u1" } else { "u2" })), ("email", base_codec::json_str(if mine == 1 { "lin@example.com" } else { "kai@example.com" }))])),
+  ]
+  if archived == 1 {
+    doc_fields.push(("archived", base_codec::json_obj([("at", base_codec::json_int64(last_active)), ("by", base_codec::json_str("user"))])))
+  }
+  let doc = base_codec::json_obj(doc_fields)
+  let pin_sql = if pinned { "1000" } else { "NULL" }
+  let arch_at_param = if archived == 1 { base_codec::json_int64(last_active) } else { base_codec::json_null() }
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, created_at, archived_at, archived_mark, pinned_at, unread, mine, running, asks, watched, led, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, " + pin_sql + ", ?, ?, ?, ?, ?, 0, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_int(archived),
+      base_codec::json_str(id),
+      base_codec::json_int64(-last_active),
+      base_codec::json_str(id),
+      base_codec::json_int64(last_active),
+      base_codec::json_int64(created_at),
+      arch_at_param,
+      base_codec::json_int(archived),
+      base_codec::json_int(unread),
+      base_codec::json_int(mine),
+      base_codec::json_int(running),
+      base_codec::json_int(asks),
+      base_codec::json_int(watched),
+      base_codec::json_str(base_codec::json_stringify(doc)),
+    ],
+  )
+  for t in tags {
+    let _ = core.db.run(
+      "INSERT OR REPLACE INTO chat_tag (station, archived, id, tag, pinned_at, last_active, ord, mine, hidden, led, watched, unread, archived_at, archived_mark) VALUES (?, ?, ?, ?, " + pin_sql + ", ?, ?, ?, 0, 0, ?, ?, ?, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_int(archived),
+        base_codec::json_str(id),
+        base_codec::json_str(t),
+        base_codec::json_int64(last_active),
+        base_codec::json_int64(-last_active),
+        base_codec::json_int(mine),
+        base_codec::json_int(watched),
+        base_codec::json_int(unread),
+        arch_at_param,
+        base_codec::json_int(archived),
+      ],
+    )
+  }
+}
+
+fn clpt_eval(core : ClientCore, params : Array[(String, base_codec::Json)], with_meta~ : Bool = true) -> String {
+  let ps = params.copy()
+  if with_meta {
+    let mut has_m = false
+    for p in ps {
+      if p.0 == "includeMeta" { has_m = true }
+    }
+    if !has_m {
+      ps.push(("includeMeta", base_codec::json_bool(true)))
+    }
+  }
+  match core.evaluate_chat_list_plugin_topic(1L, protocol::Topic::{ name: "chatListPluginData", params: ps }) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Err(_, e)) => "ERR:" + e.code + ":" + e.message
+    _ => "OTHER"
+  }
+}
+
+test "chat_list_plugin: enforces chats_mine_only regardless of query.scope" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-mine", st)
+  clpt_seed_chat(core, "c1", 1, 1, 0, 0, 2000L, 1000L, ["ui"], "Mine chat")
+  clpt_seed_chat(core, "c2", 0, 1, 0, 0, 3000L, 1500L, ["ui"], "Other chat")
+  let _ = core.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))]))]))
+  let out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("all"))])),
+    ("includeTitle", base_codec::json_bool(true)),
+  ])
+  clpt_must(out.contains("\"mineOnly\":true"), "policy.mineOnly true: " + out)
+  clpt_must(out.contains("c1"), "includes own chat: " + out)
+  clpt_must(!out.contains("c2"), "must exclude other chat: " + out)
+  core.stop()
+}
+
+test "chat_list_plugin: includeTitle off by default and truncates UTF-8 titles at 48 bytes" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-title", st)
+  let long_zh = "这是一个非常非常非常非常非常非常非常非常非常长的中文标题测试"
+  clpt_seed_chat(core, "c1", 1, 0, 0, 0, 2000L, 1000L, ["ops"], long_zh)
+  let no_title = clpt_eval(core, [("scope", base_codec::json_str(LW_WS))])
+  match base_codec::json_parse(no_title) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "chats") {
+      Some(base_codec::Json::Arr(cs)) if cs.length() == 1 =>
+      clpt_must(j_str(cs[0], "title") == "", "Wasm chats[] title omitted by default: " + no_title)
+      _ => panic("unexpected chats array: " + no_title)
+    }
+    _ => panic("invalid json: " + no_title)
+  }
+  clpt_must(no_title.contains("\"hostRows\":[") && no_title.contains("\"title\":\"" + long_zh + "\""), "hostRows retains full title: " + no_title)
+  let with_title = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeTitle", base_codec::json_bool(true)),
+  ])
+  clpt_must(with_title.contains("\"title\""), "title present when enabled: " + with_title)
+  match base_codec::json_parse(with_title) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "chats") {
+      Some(base_codec::Json::Arr(cs)) if cs.length() == 1 => {
+        let t = j_str(cs[0], "title")
+        clpt_must(t.to_bytes().length() <= 48, "title <= 48 bytes, got " + t.to_bytes().length().to_string())
+        clpt_must(long_zh.starts_with(t), "UTF-8 boundary preserved")
+      }
+      _ => panic("unexpected chats array: " + with_title)
+    }
+    _ => panic("invalid json: " + with_title)
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: filters, sort, limit, cursor, and byte budget truncation" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-page", st)
+  for i in 0..<8 {
+    let id = "c" + i.to_string()
+    let at = 1000L + i.to_int64() * 100L
+    let ca = 5000L - i.to_int64() * 100L
+    clpt_seed_chat(core, id, 1, if i % 2 == 0 { 1 } else { 0 }, if i == 3 { 1 } else { 0 }, 0, at, ca, if i < 4 { ["alpha", "beta"] } else { ["beta"] }, "Chat " + id, asks=if i == 0 { 1 } else { 0 }, running=if i == 1 { 1 } else { 0 })
+  }
+  let tagged_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("alpha"), base_codec::json_str("beta")])),
+      ("tagMode", base_codec::json_str("all")),
+    ])),
+  ])
+  clpt_must(tagged_all.contains("\"total\":4"), "tagMode all total 4: " + tagged_all)
+  let unread = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("unread", base_codec::json_bool(true))])),
+  ])
+  clpt_must(unread.contains("\"total\":4"), "unread total 4: " + unread)
+  let watching = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("watching"))])),
+  ])
+  clpt_must(watching.contains("c3") && !watching.contains("c2"), "watching filter: " + watching)
+  let time_range = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sinceMs", base_codec::json_int64(1300L)), ("untilMs", base_codec::json_int64(1500L))])),
+  ])
+  clpt_must(time_range.contains("\"total\":3"), "sinceMs/untilMs total 3: " + time_range)
+  let by_created = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created")), ("limit", base_codec::json_int(2))])),
+  ])
+  clpt_must(by_created.contains("\"truncated\":true") && by_created.contains("\"cursor\":\"c1:"), "limit+snapshot cursor: " + by_created)
+  clpt_must(by_created.contains("c0") && by_created.contains("c1"), "created sort first 2: " + by_created)
+  let next_cursor = match base_codec::json_parse(by_created) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "page") {
+      Some(p) => j_str(p, "cursor")
+      None => ""
+    }
+    _ => ""
+  }
+  clpt_must(next_cursor != "", "page.cursor extracted")
+  let page2 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created")), ("limit", base_codec::json_int(2)), ("cursor", base_codec::json_str(next_cursor))])),
+  ])
+  clpt_must(page2.contains("c2") && page2.contains("c3") && !page2.contains("c0"), "page 2 follows cursor: " + page2)
+  let budget = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("maxBytes", base_codec::json_int(520)),
+  ])
+  match base_codec::json_parse(budget) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let wire_fs : Array[(String, base_codec::Json)] = []
+      for pair in fs {
+        if pair.0 != "hostRows" && pair.0 != "qfp" && pair.0 != "snapVer" && pair.0 != "startOffset" {
+          wire_fs.push(pair)
+        }
+      }
+      let wire_bytes = base_codec::json_stringify(base_codec::Json::Obj(wire_fs)).to_bytes().length()
+      clpt_must(wire_bytes <= 520 && budget.contains("\"truncated\":true") && !budget.contains("\"chats\":[]"), "byte budget respected (wire=" + wire_bytes.to_string() + "): " + budget)
+    }
+    _ => panic("invalid budget json: " + budget)
+  }
+  clpt_must(protocol::is_sensitive_topic(protocol::Topic::{ name: "chatListPluginData", params: [("scope", base_codec::json_str(LW_WS))] }), "sensitive topic")
+  core.stop()
+}
+
+test "chat_list_plugin: rejects unknown scope/sort, hides hidden=1, and guards tiny byte budget" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-guard", st)
+  clpt_seed_chat(core, "vis", 1, 0, 0, 0, 2000L, 1000L, ["ui"], "Visible")
+  clpt_seed_chat(core, "hid", 1, 0, 0, 0, 3000L, 1500L, ["ui"], "Hidden")
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE id = 'hid'", params=[])
+  let _ = core.db.run("UPDATE chat_tag SET hidden = 1 WHERE id = 'hid'", params=[])
+  let all_out = clpt_eval(core, [("scope", base_codec::json_str(LW_WS))])
+  clpt_must(all_out.contains("vis") && !all_out.contains("hid"), "hidden excluded from all: " + all_out)
+  let tag_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("ui")]))])),
+  ])
+  clpt_must(tag_out.contains("vis") && !tag_out.contains("hid"), "hidden excluded from tag index: " + tag_out)
+  let bad_scope = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("hidden"))])),
+  ])
+  clpt_must(bad_scope.starts_with("ERR:bad_params:"), "unknown scope rejected: " + bad_scope)
+  let bad_sort = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("bogus"))])),
+  ])
+  clpt_must(bad_sort.starts_with("ERR:bad_params:"), "unknown sort rejected: " + bad_sort)
+  let tiny = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("maxBytes", base_codec::json_int(256)),
+  ])
+  clpt_must(tiny.starts_with("ERR:payload_too_large:"), "tiny budget refuses no-progress cursor: " + tiny)
+  // Exact boundary check across cursor transitions (no off-by-one overflow).
+  // Wasm-bound size (excluding host-only `hostRows`/`qfp`/`snapVer`/`startOffset`) stays <= maxBytes.
+  for i in 0..<14 {
+    clpt_seed_chat(core, "b" + i.to_string(), 1, 0, 0, 0, 5000L - i.to_int64(), 1000L, ["ui"], "Row " + i.to_string())
+  }
+  let mut lim = 400
+  while lim <= 2400 {
+    let out = clpt_eval(core, [("scope", base_codec::json_str(LW_WS)), ("maxBytes", base_codec::json_int(lim))])
+    if !out.starts_with("ERR:payload_too_large:") {
+      match base_codec::json_parse(out) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+          let wire_fs : Array[(String, base_codec::Json)] = []
+          for pair in fs {
+            if pair.0 != "hostRows" && pair.0 != "qfp" && pair.0 != "snapVer" && pair.0 != "startOffset" {
+              wire_fs.push(pair)
+            }
+          }
+          let wire_bytes = base_codec::json_stringify(base_codec::Json::Obj(wire_fs)).to_bytes().length()
+          clpt_must(wire_bytes <= lim, "maxBytes=" + lim.to_string() + " wire exceeded: " + wire_bytes.to_string())
+        }
+        _ => panic("invalid json output")
+      }
+    }
+    lim += 17
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: archived hidden excluded (tagged & untagged), hostRows present without eating budget, reset flag on stale cursor" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-r3", st)
+  clpt_seed_chat(core, "a-vis", 1, 0, 0, 1, 3000L, 1000L, ["rel"], "Archived Visible")
+  clpt_seed_chat(core, "a-hid", 1, 0, 0, 1, 4000L, 1500L, ["rel"], "Archived Hidden")
+  let before_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+  ])
+  clpt_must(before_all.contains("\"total\":2") && before_all.contains("a-hid") && before_all.contains("a-vis"), "before hide: " + before_all)
+  // Hide archived row (1,0 -> 1,1)
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE id = 'a-hid'", params=[])
+  let _ = core.db.run("UPDATE chat_tag SET hidden = 1 WHERE id = 'a-hid'", params=[])
+  let after_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+  ])
+  clpt_must(after_all.contains("\"total\":1") && after_all.contains("a-vis") && !after_all.contains("\"k\":\"" + LW_WS + "/" + LW_ST + "/a-hid\""), "archived untagged excludes hidden: " + after_all)
+  let after_tag = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("scope", base_codec::json_str("archived")),
+      ("tags", base_codec::json_arr([base_codec::json_str("rel")])),
+    ])),
+  ])
+  clpt_must(after_tag.contains("\"total\":1") && after_tag.contains("a-vis") && !after_tag.contains("\"k\":\"" + LW_WS + "/" + LW_ST + "/a-hid\""), "archived tagged excludes hidden: " + after_tag)
+  // hostRows carries title for host even when includeTitle=false, while chats[] omits title.
+  clpt_must(after_all.contains("\"hostRows\":[") && after_all.contains("\"title\":\"Archived Visible\""), "hostRows carries title: " + after_all)
+  match base_codec::json_parse(after_all) {
+    base_codec::JsonParseResult::Ok(j) => {
+      for c in present::cj_arr(j, "chats") {
+        clpt_must(j_str(c, "title") == "", "Wasm chats[] omits title when includeTitle=false")
+      }
+      clpt_must(j_str(j, "qfp") != "", "last page still carries qfp")
+      clpt_must(base_codec::json_get(j, "snapVer") is Some(_), "last page still carries snapVer")
+      clpt_must(base_codec::json_get(j, "startOffset") is Some(_), "last page still carries startOffset")
+    }
+    _ => panic("invalid archived json")
+  }
+  // Invalidated cursor sets page.reset=true
+  let stale = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("scope", base_codec::json_str("archived")),
+      ("cursor", base_codec::json_str("c1:00000000:999:1")),
+    ])),
+  ])
+  clpt_must(stale.contains("\"reset\":true"), "stale cursor must emit reset:true: " + stale)
+  core.stop()
+}
+
+test "chat_list_plugin: scans past 400 rows, sorts unread/created, and invalidates cursor on pin reorder" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-401", st)
+  for i in 0..<401 {
+    let id = "r" + i.to_string()
+    let at = if i == 400 { 1001L } else { 2000L + i.to_int64() * 10L }
+    let ca = if i == 400 { 999999L } else { 1000L + i.to_int64() }
+    let tags = if i == 400 { ["ui", "test"] } else { ["ui"] }
+    let unread = if i == 400 { 1 } else { 0 }
+    clpt_seed_chat(core, id, 1, unread, 0, 0, at, ca, tags, "Row " + id)
+  }
+  let full = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(full.contains("\"total\":401"), "total must be 401 (no LIMIT 400): " + full)
+  let oldest = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("untilMs", base_codec::json_int64(1001L))])),
+  ])
+  clpt_must(oldest.contains("\"total\":1") && oldest.contains("r400"), "untilMs finds row 401: " + oldest)
+  let dual = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("ui"), base_codec::json_str("test")])),
+      ("tagMode", base_codec::json_str("all")),
+    ])),
+  ])
+  clpt_must(dual.contains("\"total\":1") && dual.contains("r400"), "dual tagMode all finds row 401: " + dual)
+  let created = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created_desc")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(created.contains("r400"), "created_desc puts r400 first: " + created)
+  let unread_first = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("unread_first")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(unread_first.contains("r400"), "unread_first puts r400 first: " + unread_first)
+  // Pinning a row between pages invalidates snapshot cursor and restarts page 0 cleanly.
+  let p1 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("active_desc")), ("limit", base_codec::json_int(1))])),
+  ])
+  let cur1 = match base_codec::json_parse(p1) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "page") {
+      Some(p) => j_str(p, "cursor")
+      None => ""
+    }
+    _ => ""
+  }
+  clpt_must(cur1.starts_with("c1:") && p1.contains("r399"), "page 1 has r399: " + p1)
+  let _ = core.db.run("UPDATE chat SET pinned_at = 999999 WHERE id = 'r0'", params=[])
+  let p2 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("active_desc")), ("limit", base_codec::json_int(1)), ("cursor", base_codec::json_str(cur1))])),
+  ])
+  clpt_must(p2.contains("r0"), "stale cursor after pin restarts from page 0 with pinned r0: " + p2)
+  core.stop()
+}
+
+test "chat_list_plugin: archive demand and ThreadReadChanged tally refresh" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-arc-read", st)
+  let arch_topic = protocol::Topic::{
+    name: "chatListPluginData",
+    params: [
+      ("scope", base_codec::json_str(LW_WS)),
+      ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+    ],
+  }
+  let live_topic = protocol::Topic::{
+    name: "chatListPluginData",
+    params: [("scope", base_codec::json_str(LW_WS))],
+  }
+  clpt_must(archive_topic("chatListPluginData"), "archive_topic recognises chatListPluginData")
+  match core.archive_demand(LW_WS + "/" + LW_ST, opening=Some(arch_topic)) {
+    ArchiveDemand::Whole => ()
+    _ => panic("archived chatListPluginData must demand ArchiveDemand::Whole")
+  }
+  match core.archive_demand(LW_WS + "/" + LW_ST, opening=Some(live_topic)) {
+    ArchiveDemand::Hidden => ()
+    _ => panic("non-archived chatListPluginData must stay ArchiveDemand::Hidden")
+  }
+  clpt_seed_chat(core, "tr7", 1, 1, 0, 0, 2000L, 1000L, [], "Read test")
+  let _ = core.db.run("UPDATE chat SET thread = 7 WHERE id = 'tr7'", params=[])
+  let t = ChatTally::new()
+  clpt_must(core.tally_chat_event(t, CoreEvent::ThreadReadChanged(LW_WS + "/" + LW_ST, 7, 1, 0)), "tally handles ThreadReadChanged")
+  let mut saw_clp = false
+  for r in core.chat_tally_refresh(t, [], false, false) {
+    match r {
+      ChatRefresh::All("chatListPluginData") => saw_clp = true
+      ChatRefresh::Topic("chatListPluginData", only) if only(live_topic) => saw_clp = true
+      _ => ()
+    }
+  }
+  clpt_must(saw_clp, "ThreadReadChanged must refresh chatListPluginData")
+  core.stop()
+}
+
+test "chat_list_plugin: plugins_view emits chatListViews only when granted and non-empty" {
+  let z64 = "0000000000000000000000000000000000000000000000000000000000000000"
+  let manifest = "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"example.cl\",\"name\":\"CL\",\"version\":\"0.1.0\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + z64 + "\"},\"contributes\":{\"views\":[{\"id\":\"status_board\",\"title\":\"Status Board\",\"slot\":\"chat_list\",\"icon\":\"boxes\"}]}}"
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"chat_list\",\"Status Board\"]}]"
+  let entry = reg::InstalledPlugin::{
+    id: "example.cl",
+    version: "0.1.0",
+    manifest_json: manifest,
+    manifest_sha256: z64,
+    wasm_sha256: z64,
+    wasm_size: 100L,
+    tier: proto::Tier::Tier1PureWorkspace,
+    enabled: true,
+    granted_caps: granted,
+    installed_by: "u1",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let got = pv_chat_list_views_json(entry)
+  clpt_must(got.length() == 1, "one chatListView")
+  let txt = base_codec::json_stringify(got[0])
+  clpt_must(txt.contains("\"id\":\"status_board\"") && txt.contains("\"title\":\"Status Board\"") && txt.contains("\"icon\":\"boxes\""), "chatListView shape: " + txt)
+  let ungranted = reg::InstalledPlugin::{ ..entry, granted_caps: "[]" }
+  clpt_must(pv_chat_list_views_json(ungranted).length() == 0, "omitted when ungranted")
+}
+
+test "chat_list_plugin: real station row shape (people, opener, waiting, alert/failed/block)" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-real-shape", st)
+  let st_addr = LW_WS + "/" + LW_ST
+  let insert_row = fn(
+    id : String,
+    at : Int64,
+    tone : Option[String],
+    state : Option[String],
+    waiting : Int,
+    running : Int,
+    asks : Int,
+    watched : Int,
+    doc : base_codec::Json,
+  ) {
+    let tone_param = match tone { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
+    let state_param = match state { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    let _ = core.db.run(
+      "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, unread, mine, running, tone, state, waiting, asks, watched, led, json) VALUES (?, 0, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, 0, ?)",
+      params=[
+        base_codec::json_str(st_addr),
+        base_codec::json_str(id),
+        base_codec::json_int64(-at),
+        base_codec::json_str(id),
+        base_codec::json_int64(at),
+        base_codec::json_int(running),
+        tone_param,
+        state_param,
+        base_codec::json_int(waiting),
+        base_codec::json_int(asks),
+        base_codec::json_int(watched),
+        base_codec::json_str(base_codec::json_stringify(doc)),
+      ],
+    )
+  }
+  // 1) waiting=1 with running=0, asks=0, watched=0; people[] + opener with explicit station
+  insert_row("r-wait", 6000L, None, None, 1, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-wait")),
+    ("session", base_codec::json_str("r-wait")),
+    ("lastActiveAt", base_codec::json_int64(6000L)),
+    ("creator", base_codec::json_obj([("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])),
+    ("people", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("u-lin"))]),
+      base_codec::json_obj([("sub", base_codec::json_str("u-kai"))]),
+      base_codec::json_obj([("email", base_codec::json_str("mira@example.com"))]),
+      base_codec::json_str("u-noah"),
+    ])),
+    ("opener", base_codec::json_obj([("station", base_codec::json_str("ws-other/st2")), ("session", base_codec::json_str("s-parent"))])),
+  ]))
+  // 2) tone="alert" -> need_human; opener omitting station normalizes to same station
+  insert_row("r-alert", 5000L, Some("alert"), None, 0, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-alert")),
+    ("session", base_codec::json_str("r-alert")),
+    ("lastActiveAt", base_codec::json_int64(5000L)),
+    ("opener", base_codec::json_obj([("session", base_codec::json_str("r-wait"))])),
+  ]))
+  // 3) state="failed" -> need_human; string parent fallback
+  insert_row("r-failed", 4000L, None, Some("failed"), 0, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-failed")),
+    ("session", base_codec::json_str("r-failed")),
+    ("lastActiveAt", base_codec::json_int64(4000L)),
+    ("parent", base_codec::json_str("legacy-parent")),
+  ]))
+  // 4) state="block" -> need_human
+  insert_row("r-block", 3000L, None, Some("block"), 0, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-block")),
+    ("session", base_codec::json_str("r-block")),
+    ("lastActiveAt", base_codec::json_int64(3000L)),
+  ]))
+  // 5) state="run" -> working
+  insert_row("r-run", 2000L, None, Some("run"), 0, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-run")),
+    ("session", base_codec::json_str("r-run")),
+    ("lastActiveAt", base_codec::json_int64(2000L)),
+  ]))
+  // 6) waiting=0, state=None, agents says waiting via session_state::row_waiting fallback
+  insert_row("r-agent-wait", 1000L, None, None, 0, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-agent-wait")),
+    ("session", base_codec::json_str("r-agent-wait")),
+    ("lastActiveAt", base_codec::json_int64(1000L)),
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("a1")),
+        ("process", base_codec::json_str("idle")),
+        ("lastTurn", base_codec::json_obj([
+          ("ending", base_codec::json_str("waiting")),
+          ("endedAt", base_codec::json_int64(1000L)),
+        ])),
+      ]),
+    ])),
+  ]))
+
+  // 7) multi-agent: running=1 + waiting=1 -> working (active process beats waiting)
+  insert_row("r-run-and-wait", 900L, Some("busy"), Some("run"), 1, 1, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-run-and-wait")),
+    ("session", base_codec::json_str("r-run-and-wait")),
+    ("lastActiveAt", base_codec::json_int64(900L)),
+  ]))
+  // 8) real station waiting row: state="run", tone="busy", waiting=1, running=0 -> waiting
+  insert_row("r-run-wait-idle", 800L, Some("busy"), Some("run"), 1, 0, 0, 0, base_codec::json_obj([
+    ("id", base_codec::json_str("r-run-wait-idle")),
+    ("session", base_codec::json_str("r-run-wait-idle")),
+    ("lastActiveAt", base_codec::json_int64(800L)),
+  ]))
+
+  let out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeStations", base_codec::json_bool(true)),
+    ("includePeople", base_codec::json_bool(true)),
+  ])
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let cs = present::cj_arr(j, "chats")
+      clpt_must(cs.length() == 8, "expected 8 chats, got " + cs.length().to_string() + ": " + out)
+      let by_id : Map[String, base_codec::Json] = Map::new()
+      for c in cs {
+        by_id.set(j_str(c, "k"), c)
+      }
+      let w = by_id.get(st_addr + "/r-wait").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(w, "st") == "waiting", "waiting=1 row must stay waiting, got " + j_str(w, "st"))
+      clpt_must(j_str(w, "parent") == "ws-other/st2/s-parent", "opener with station: " + j_str(w, "parent"))
+      clpt_must(present::cj_arr(w, "p").length() == 4, "people array deduped to 4 (creator+people): " + base_codec::json_stringify(w))
+      let al = by_id.get(st_addr + "/r-alert").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(al, "st") == "need_human", "tone=alert must be need_human, got " + j_str(al, "st"))
+      clpt_must(j_str(al, "parent") == st_addr + "/r-wait", "same-station opener normalized: " + j_str(al, "parent"))
+      let fl = by_id.get(st_addr + "/r-failed").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(fl, "st") == "need_human", "state=failed must be need_human, got " + j_str(fl, "st"))
+      clpt_must(j_str(fl, "parent") == "legacy-parent", "string parent fallback: " + j_str(fl, "parent"))
+      let bk = by_id.get(st_addr + "/r-block").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(bk, "st") == "need_human", "state=block must be need_human, got " + j_str(bk, "st"))
+      let rn = by_id.get(st_addr + "/r-run").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(rn, "st") == "working", "state=run must be working, got " + j_str(rn, "st"))
+      let aw = by_id.get(st_addr + "/r-agent-wait").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(aw, "st") == "waiting", "agents waiting fallback must be waiting, got " + j_str(aw, "st"))
+      let rw = by_id.get(st_addr + "/r-run-and-wait").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(rw, "st") == "working", "running=1 with waiting=1 must be working, got " + j_str(rw, "st"))
+      let rwi = by_id.get(st_addr + "/r-run-wait-idle").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(rwi, "st") == "waiting", "state=run tone=busy waiting=1 running=0 must stay waiting, got " + j_str(rwi, "st"))
+      clpt_must(present::cj_arr(j, "people").length() == 4, "4 people interned: " + out)
+    }
+    _ => panic("invalid json: " + out)
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: workspace.read minimal permissions and referenced-only lazy folders with 200 folders" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-min-perm", st)
+  // Seed 200 personal folders with 40-byte names (~16.8 KiB if sent whole).
+  let fobj_pairs : Array[(String, base_codec::Json)] = []
+  let pad = "012345678901234567890123456789"
+  for i in 0..<200 {
+    let fid = "pf-" + i.to_string()
+    let fname = "Folder-" + i.to_string() + "-" + pad
+    fobj_pairs.push((fid, base_codec::json_obj([("name", base_codec::json_str(fname))])))
+  }
+  let folder_doc = base_codec::json_obj([("folders", base_codec::json_obj(fobj_pairs))])
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, 'choice:folders', ?)",
+    params=[base_codec::json_str(LW_WS), base_codec::json_str(base_codec::json_stringify(folder_doc))],
+  )
+  // 0 matching chats with includeFolders=true must succeed and emit folders=[].
+  let empty_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeFolders", base_codec::json_bool(true)),
+    ("includeStations", base_codec::json_bool(true)),
+    ("includePeople", base_codec::json_bool(true)),
+    ("maxBytes", base_codec::json_int(15360)),
+  ])
+  clpt_must(!empty_out.starts_with("ERR:"), "200 folders with 0 chats must not overflow: " + empty_out)
+  clpt_must(empty_out.contains("\"folders\":[]") && empty_out.contains("\"stations\":[]") && empty_out.contains("\"people\":[]"), "empty page emits empty dicts: " + empty_out)
+
+  // Seed one chat assigned to pf-42.
+  clpt_seed_chat(core, "f1", 1, 0, 0, 0, 2000L, 1000L, ["ops"], "Folder Chat")
+  let _ = core.db.run("UPDATE chat SET pin_folder = 'pf-42' WHERE id = 'f1'", params=[])
+  // Without include* scopes: all 3 dictionaries empty, s=-1, p=[], f omitted, title omitted.
+  let denied = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("maxBytes", base_codec::json_int(15360)),
+  ])
+  match base_codec::json_parse(denied) {
+    base_codec::JsonParseResult::Ok(j) => {
+      clpt_must(present::cj_arr(j, "stations").length() == 0, "stations empty without includeStations")
+      clpt_must(present::cj_arr(j, "people").length() == 0, "people empty without includePeople")
+      clpt_must(present::cj_arr(j, "folders").length() == 0, "folders empty without includeFolders")
+      let c = present::cj_arr(j, "chats")[0]
+      clpt_must(match base_codec::json_get(c, "s") { Some(base_codec::Json::Num(n, _)) => n == -1.0; _ => false }, "s=-1 without includeStations: " + base_codec::json_stringify(c))
+      clpt_must(present::cj_arr(c, "p").length() == 0, "p=[] without includePeople")
+      clpt_must(base_codec::json_get(c, "f").is_none(), "f omitted without includeFolders")
+      clpt_must(base_codec::json_get(c, "title").is_none(), "title omitted without includeTitle")
+    }
+    _ => panic("invalid denied json: " + denied)
+  }
+  // With includeFolders=true: only pf-42 is emitted out of 200 folders!
+  let allowed = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeFolders", base_codec::json_bool(true)),
+    ("includeStations", base_codec::json_bool(true)),
+    ("includePeople", base_codec::json_bool(true)),
+    ("maxBytes", base_codec::json_int(15360)),
+  ])
+  clpt_must(!allowed.starts_with("ERR:"), "200 folders with 1 referenced chat must not overflow: " + allowed)
+  match base_codec::json_parse(allowed) {
+    base_codec::JsonParseResult::Ok(j) => {
+      clpt_must(present::cj_arr(j, "folders").length() == 1 && j_str(present::cj_arr(j, "folders")[0], "id") == "pf-42", "only referenced folder pf-42 emitted: " + allowed)
+      clpt_must(present::cj_arr(j, "stations").length() == 1, "only referenced station emitted")
+      clpt_must(present::cj_arr(j, "people").length() == 1, "only referenced person emitted")
+      let c = present::cj_arr(j, "chats")[0]
+      clpt_must(j_str(c, "f") == "pf-42", "f=pf-42 when includeFolders=true")
+      clpt_must(match base_codec::json_get(c, "s") { Some(base_codec::Json::Num(n, _)) => n == 0.0; _ => false }, "s=0 when includeStations=true")
+    }
+    _ => panic("invalid allowed json: " + allowed)
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: SQLite indexed window pagination, covering COUNT(*), and zero-scan empty range" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-idx-page", st)
+  // Install runtime covering indexes (`account_db.pion:352` calls `ensure_chat_indexes_later` on open).
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
+  let st_addr = LW_WS + "/" + LW_ST
+  // Seed 1200 visible rows in one transaction.
+  let _ = core.db.run("BEGIN", params=[])
+  for i in 0..<1200 {
+    let at = 10000L + i.to_int64() * 10L
+    let id = "idx-" + i.to_string()
+    let tag_arr = if i % 5 == 0 { ["ops"] } else { ["gen"] }
+    clpt_seed_chat(core, id, 1, if i % 2 == 0 { 1 } else { 0 }, 0, 0, at, at, tag_arr, "Row " + id)
+  }
+  let _ = core.db.run("COMMIT", params=[])
+
+  // Verify EXPLAIN QUERY PLAN for COUNT(*) uses COVERING INDEX and window query uses NO TEMP B-TREE FOR ORDER BY.
+  let q_all = ClpQuery::{ q_scope: "all", tags: [], tag_all: false, unread: false, since_ms: 0L, until_ms: 0L, sort: "active_desc", limit: 1, cursor: None, key: "" }
+  let (_, _, from_all, cnt_where_all, _, cnt_params_all) = clp_query_parts(core.db, [st_addr], q_all, false)
+  let plan_cnt = match store::rows_typed(core.db, "EXPLAIN QUERY PLAN SELECT COUNT(*) " + from_all + " " + cnt_where_all, cnt_params_all, fn(r) { r.col_text(3) }) {
+    sql::SqlResult::Ok(xs) => xs.join(" | ")
+    sql::SqlResult::Err(e) => panic("explain count failed: " + e.to_string())
+  }
+  clpt_must(plan_cnt.contains("COVERING INDEX"), "COUNT(*) must use covering index, got: " + plan_cnt)
+  let (win_sql_all, win_params_all) = clp_read_rows_sql(core.db, [st_addr], q_all, false, Some((1, 0)))
+  let plan_win = match store::rows_typed(core.db, "EXPLAIN QUERY PLAN " + win_sql_all, win_params_all, fn(r) { r.col_text(3) }) {
+    sql::SqlResult::Ok(xs) => xs.join(" | ")
+    sql::SqlResult::Err(e) => panic("explain win failed: " + e.to_string())
+  }
+  clpt_must(!plan_win.contains("TEMP B-TREE FOR ORDER BY"), "window query must match index order without temp B-tree: " + plan_win)
+
+  // Verify single-tag path covering COUNT(*) and ordered window without TEMP B-TREE.
+  let q_tag = ClpQuery::{ q_scope: "all", tags: ["ops"], tag_all: false, unread: false, since_ms: 0L, until_ms: 0L, sort: "active_desc", limit: 1, cursor: None, key: "" }
+  let (_, _, from_tag, cnt_where_tag, _, cnt_params_tag) = clp_query_parts(core.db, [st_addr], q_tag, false)
+  let plan_tag_cnt = match store::rows_typed(core.db, "EXPLAIN QUERY PLAN SELECT COUNT(*) " + from_tag + " " + cnt_where_tag, cnt_params_tag, fn(r) { r.col_text(3) }) {
+    sql::SqlResult::Ok(xs) => xs.join(" | ")
+    sql::SqlResult::Err(e) => panic("explain tag count failed: " + e.to_string())
+  }
+  clpt_must(plan_tag_cnt.contains("COVERING INDEX"), "tag COUNT(*) must use covering index, got: " + plan_tag_cnt)
+  let (win_sql_tag, win_params_tag) = clp_read_rows_sql(core.db, [st_addr], q_tag, false, Some((1, 0)))
+  let plan_tag_win = match store::rows_typed(core.db, "EXPLAIN QUERY PLAN " + win_sql_tag, win_params_tag, fn(r) { r.col_text(3) }) {
+    sql::SqlResult::Ok(xs) => xs.join(" | ")
+    sql::SqlResult::Err(e) => panic("explain tag win failed: " + e.to_string())
+  }
+  clpt_must(!plan_tag_win.contains("TEMP B-TREE FOR ORDER BY"), "tag window query must match index order without temp B-tree: " + plan_tag_win)
+
+  // Functional + read-trace check on 1200 rows: limit=1 returns newest row idx-1199 with total=1200, truncated=true,
+  // and runs exactly 1 count query (chat_counts or covering COUNT(*)) + 1 bounded LIMIT/OFFSET query reading 1 JSON row.
+  let p1_sqls : Array[String] = []
+  let p1 = core.db.with_read_trace(
+    fn(s : String) { if s.contains("FROM chat") { p1_sqls.push(s) } },
+    fn() {
+      clpt_eval(core, [
+        ("scope", base_codec::json_str(LW_WS)),
+        ("query", base_codec::json_obj([("limit", base_codec::json_int(1))])),
+      ])
+    },
+  )
+  clpt_must(p1.contains("\"total\":1200") && p1.contains("\"truncated\":true") && p1.contains("idx-1199"), "limit=1 on 1200 rows: " + p1)
+  let mut p1_cnt_q = 0
+  let mut p1_json_q = 0
+  let mut p1_has_limit = false
+  for s in p1_sqls {
+    if s.contains("SELECT COUNT(*)") || s.contains("FROM chat_counts") { p1_cnt_q += 1 }
+    if s.contains("c.json") {
+      p1_json_q += 1
+      if s.contains(" LIMIT ?") && s.contains(" OFFSET ?") { p1_has_limit = true }
+    }
+  }
+  clpt_must(p1_cnt_q == 1 && p1_json_q == 1 && p1_has_limit, "limit=1 must run 1 count + 1 LIMIT/OFFSET JSON query, got cnt=" + p1_cnt_q.to_string() + " json=" + p1_json_q.to_string() + " limit=" + p1_has_limit.to_string())
+
+  // Empty time window returns total=0, chats=[], 0 c.json queries.
+  let emp_sqls : Array[String] = []
+  let empty_win = core.db.with_read_trace(
+    fn(s : String) { if s.contains("FROM chat") { emp_sqls.push(s) } },
+    fn() {
+      clpt_eval(core, [
+        ("scope", base_codec::json_str(LW_WS)),
+        ("query", base_codec::json_obj([("sinceMs", base_codec::json_int64(9000000L)), ("untilMs", base_codec::json_int64(9100000L))])),
+      ])
+    },
+  )
+  clpt_must(empty_win.contains("\"total\":0") && empty_win.contains("\"chats\":[]"), "empty time range: " + empty_win)
+  let mut emp_json_q = 0
+  for s in emp_sqls {
+    if s.contains("c.json") { emp_json_q += 1 }
+  }
+  clpt_must(emp_json_q == 0, "empty time range must issue 0 c.json queries, got " + emp_json_q.to_string())
+
+  // Cursor past end returns 0 chats with 0 c.json queries.
+  let snap_v = opened_chat_gen(core.db)
+  let qfp_all = clp_query_fingerprint(q_all)
+  let past_sqls : Array[String] = []
+  let past_end = core.db.with_read_trace(
+    fn(s : String) { if s.contains("FROM chat") { past_sqls.push(s) } },
+    fn() {
+      clpt_eval(core, [
+        ("scope", base_codec::json_str(LW_WS)),
+        ("query", base_codec::json_obj([("limit", base_codec::json_int(1)), ("cursor", base_codec::json_str(clp_make_cursor(qfp_all, snap_v, 1500)))])),
+      ])
+    },
+  )
+  clpt_must(past_end.contains("\"total\":1200") && past_end.contains("\"chats\":[]") && past_end.contains("\"truncated\":false"), "past-end cursor: " + past_end)
+  let mut past_json_q = 0
+  for s in past_sqls {
+    if s.contains("c.json") { past_json_q += 1 }
+  }
+  clpt_must(past_json_q == 0, "past-end cursor must issue 0 c.json queries, got " + past_json_q.to_string())
+  core.stop()
+}
+
+test "chat_list_plugin: includeMeta=false returns empty with zero DB reads and bare opener.station normalizes to parent k" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-meta-parent", st)
+  let st_addr = LW_WS + "/" + LW_ST
+  clpt_seed_chat(core, "r-parent", 1, 0, 0, 0, 5000L, 1000L, ["ops"], "Parent")
+  let child_doc = base_codec::json_obj([
+    ("id", base_codec::json_str("r-child")),
+    ("session", base_codec::json_str("r-child")),
+    ("title", base_codec::json_str("Child")),
+    ("lastActiveAt", base_codec::json_int64(6000L)),
+    ("opener", base_codec::json_obj([("station", base_codec::json_str(LW_ST)), ("session", base_codec::json_str("r-parent"))])),
+  ])
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, unread, mine, running, asks, watched, led, json) VALUES (?, 0, 'r-child', -6000, 'r-child', 6000, 0, 1, 0, 0, 0, 0, ?)",
+    params=[base_codec::json_str(st_addr), base_codec::json_str(base_codec::json_stringify(child_doc))],
+  )
+  // includeMeta omitted -> 0 chats, 0 dict entries, 0 SQL queries on chat
+  let sqls : Array[String] = []
+  let denied = core.db.with_read_trace(
+    fn(s : String) { if s.contains("FROM chat") { sqls.push(s) } },
+    fn() { clpt_eval(core, [("scope", base_codec::json_str(LW_WS))], with_meta=false) },
+  )
+  clpt_must(sqls.length() == 0, "includeMeta=false must issue 0 chat queries, got " + sqls.join(" | "))
+  clpt_must(denied.contains("\"chats\":[]") && denied.contains("\"stations\":[]") && denied.contains("\"people\":[]") && denied.contains("\"folders\":[]") && denied.contains("\"total\":0"), "includeMeta=false empty: " + denied)
+
+  // includeMeta=true -> bare opener.station normalized with workspace prefix so child.parent == parent.k
+  let out = clpt_eval(core, [("scope", base_codec::json_str(LW_WS))])
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let by_id : Map[String, base_codec::Json] = Map::new()
+      for c in present::cj_arr(j, "chats") {
+        by_id.set(j_str(c, "k"), c)
+      }
+      let p = by_id.get(st_addr + "/r-parent").unwrap_or(base_codec::json_null())
+      let ch = by_id.get(st_addr + "/r-child").unwrap_or(base_codec::json_null())
+      clpt_must(j_str(ch, "parent") == j_str(p, "k") && j_str(p, "k") == st_addr + "/r-parent", "parent must equal parent.k, got parent=" + j_str(ch, "parent") + " k=" + j_str(p, "k"))
+    }
+    _ => panic("invalid json: " + out)
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: query.key O(1) point lookup beyond 50 rows and archived, plus pushed-down archive/multi-tag/sort plans" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-key-push", st)
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
+  let st_addr = LW_WS + "/" + LW_ST
+  let _ = core.db.run("BEGIN", params=[])
+  for i in 1..<86 {
+    let id = "act-" + i.to_string()
+    let tags = if i % 2 == 0 { ["release", "other"] } else { ["release"] }
+    let unread = if i == 10 { 1 } else { 0 }
+    clpt_seed_chat(core, id, 1, unread, 0, 0, 1000L + i.to_int64() * 10L, 50000L - i.to_int64() * 10L, tags, "Active " + id)
+  }
+  for i in 100..<110 {
+    let id = "arc-" + i.to_string()
+    clpt_seed_chat(core, id, 1, 0, 0, 1, 2000L + i.to_int64() * 10L, 2000L + i.to_int64(), ["release"], "Archived " + id)
+  }
+  let _ = core.db.run("COMMIT", params=[])
+
+  // P1-2: point lookup finds active row 51, row 85, archived row 100; rejects foreign & missing
+  for target in [st_addr + "/act-51", st_addr + "/act-85", st_addr + "/arc-100"] {
+    let k_sqls : Array[String] = []
+    let ko = core.db.with_read_trace(
+      fn(s : String) { if s.contains("FROM chat") { k_sqls.push(s) } },
+      fn() {
+        clpt_eval(core, [
+          ("scope", base_codec::json_str(LW_WS)),
+          ("query", base_codec::json_obj([("key", base_codec::json_str(target))])),
+        ])
+      },
+    )
+    clpt_must(ko.contains("\"total\":1") && ko.contains("\"k\":\"" + target + "\""), "query.key hit " + target + ": " + ko)
+    clpt_must(k_sqls.length() >= 1 && k_sqls[0].contains("LIMIT 1") && (k_sqls[0].contains("chat_session") || k_sqls[0].contains("chat_named_id")), "query.key must use indexed LIMIT 1: " + k_sqls.join(" | "))
+  }
+  let foreign = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("key", base_codec::json_str("other-ws/other-st/act-51"))])),
+  ])
+  clpt_must(foreign.contains("\"total\":0") && foreign.contains("\"chats\":[]"), "foreign station key rejected: " + foreign)
+  let miss = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("key", base_codec::json_str(st_addr + "/missing"))])),
+  ])
+  clpt_must(miss.contains("\"total\":0") && miss.contains("\"chats\":[]"), "missing key returns 0: " + miss)
+
+  // P1-4: archived uses chat_archive_top without TEMP B-TREE FOR ORDER BY
+  let q_arc = ClpQuery::{ q_scope: "archived", tags: [], tag_all: false, unread: false, since_ms: 0L, until_ms: 0L, sort: "active_desc", limit: 1, cursor: None, key: "" }
+  let (arc_sql, arc_params) = clp_read_rows_sql(core.db, [st_addr], q_arc, false, Some((1, 0)))
+  let arc_plan = match store::rows_typed(core.db, "EXPLAIN QUERY PLAN " + arc_sql, arc_params, fn(r) { r.col_text(3) }) {
+    sql::SqlResult::Ok(xs) => xs.join(" | ")
+    sql::SqlResult::Err(e) => panic("explain archived: " + e.to_string())
+  }
+  clpt_must(arc_plan.contains("chat_archive_top") && !arc_plan.contains("TEMP B-TREE FOR ORDER BY"), "archived plan: " + arc_plan)
+  let arc_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("archived")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(arc_out.contains("\"total\":10") && arc_out.contains("arc-109"), "archived limit=1: " + arc_out)
+
+  // P1-4: multi-tag OR & AND pushdown with LIMIT/OFFSET
+  let or_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("release"), base_codec::json_str("other")])),
+      ("tagMode", base_codec::json_str("any")),
+      ("limit", base_codec::json_int(1)),
+    ])),
+  ])
+  clpt_must(or_out.contains("\"total\":85") && or_out.contains("act-85"), "multi-tag OR: " + or_out)
+  let and_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("release"), base_codec::json_str("other")])),
+      ("tagMode", base_codec::json_str("all")),
+      ("limit", base_codec::json_int(1)),
+    ])),
+  ])
+  clpt_must(and_out.contains("\"total\":42") && and_out.contains("act-84"), "multi-tag AND: " + and_out)
+
+  // P1-4: sort=created_desc / created_asc deferred join + sort=unread_first 2-phase
+  let q_cd = ClpQuery::{ q_scope: "all", tags: [], tag_all: false, unread: false, since_ms: 0L, until_ms: 0L, sort: "created_desc", limit: 1, cursor: None, key: "" }
+  let (cd_sql, _) = clp_read_rows_sql(core.db, [st_addr], q_cd, false, Some((1, 0)))
+  clpt_must(cd_sql.contains("FROM (SELECT c.station AS k_st"), "created_desc uses deferred join: " + cd_sql)
+  let cd_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created_desc")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(cd_out.contains("act-1\""), "created_desc puts act-1 first: " + cd_out)
+  let ca_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created_asc")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(ca_out.contains("act-85"), "created_asc puts act-85 first: " + ca_out)
+  let uf_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("unread_first")), ("limit", base_codec::json_int(2))])),
+  ])
+  clpt_must(uf_out.contains("act-10") && uf_out.contains("act-85"), "unread_first returns unread act-10 then newest read act-85: " + uf_out)
+  core.stop()
+}

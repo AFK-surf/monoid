@@ -46,6 +46,15 @@ fn described_identities_of(described : base_codec::Json) -> Array[String] {
   out
 }
 
+// Refuses the rows of `keys` while a move without the files has one of them staged here: it came since the move that sends these
+// began, and what is here of the chat is its own (station_store `handed_in`).
+fn none_staged(lang : Words, t : sql_db::Db, keys : Array[String]) -> Result[Unit, String] {
+  match station_store::handed_in_all_staged(t) {
+    Ok(staged) => { for s in staged { if keys.contains(s.session) { return Err(why_in(lang, "chatHandingAlready", [])) } }; Ok(()) }
+    Err(e) => Err(e.message)
+  }
+}
+
 fn is_native_surface(surface : String) -> Bool {
   surface == station_store::STILLFAIL_SURFACE || surface == "stillfail" || surface == "ember"
 }

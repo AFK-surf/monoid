@@ -53,9 +53,13 @@ let SEARCH_SCAN_WIDE : String = "t.*, COALESCE(e.at, t.created_at) AS stamp, COA
 let SEARCH_SCAN_TEXTS : String = ",\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n" +
 "    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text"
 
+let SEARCH_SCAN_TEXTS_AGY : String = ",\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT COALESCE(NULLIF(m.text, ''), m.agy_text) FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,\n" +
+"    (SELECT substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text"
+
 // The same words read from the message rows alone, where the store's edits are few enough to lay over them after
 // (`EDITS_OVER_SQL`): `merged` would look up every chat's latest edit of each message, though nearly none has one.
 let SAID_DIRECT : String = "CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE(e.text, '') END AS said_text"
+let SAID_DIRECT_AGY : String = "CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE(NULLIF(e.text, ''), e.agy_text, '') END AS said_text"
 
 fn first_direct(thread : String) -> String {
   "CASE WHEN s.person_n IS NULL THEN NULL\n" +
@@ -63,7 +67,14 @@ fn first_direct(thread : String) -> String {
   "      ELSE (SELECT substr(m.text, 1, 300) FROM entries m WHERE m.thread = " + thread + " AND m.n = s.person_n AND m.kind = 'message') END AS first_text"
 }
 
+fn first_direct_agy(thread : String) -> String {
+  "CASE WHEN s.person_n IS NULL THEN NULL\n" +
+  "      WHEN s.person_n = s.said_n AND e.n IS NOT NULL THEN substr(COALESCE(NULLIF(e.text, ''), e.agy_text), 1, 300)\n" +
+  "      ELSE (SELECT substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) FROM entries m WHERE m.thread = " + thread + " AND m.n = s.person_n AND m.kind = 'message') END AS first_text"
+}
+
 let SEARCH_SCAN_TEXTS_DIRECT : String = ",\n    " + SAID_DIRECT + ",\n    " + first_direct("t.id")
+let SEARCH_SCAN_TEXTS_DIRECT_AGY : String = ",\n    " + SAID_DIRECT_AGY + ",\n    " + first_direct_agy("t.id")
 
 // `merged`'s edit lookup: a view without it (an old store's, or one of its own) is read through `merged` alone.
 let NATIVE_EDIT_LATEST : String = "SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n"
@@ -212,9 +223,15 @@ fn search_where(scoped : Bool, project_mode : Int, archived_mode : Int) -> (Stri
 }
 
 // `direct`: the words read from the message rows alone; `scoped` false reads every workspace's chats, binding no scope.
-fn search_scan_sql(wide : Bool, texts : Bool, direct : Bool, scoped : Bool, project_mode : Int, archived_mode : Int) -> String {
+fn search_scan_sql(wide : Bool, texts : Bool, direct : Bool, scoped : Bool, project_mode : Int, archived_mode : Int, agy~ : Bool = false) -> String {
   let (clause, _) = search_where(scoped, project_mode, archived_mode)
-  let words = if !texts { "" } else if direct { SEARCH_SCAN_TEXTS_DIRECT } else { SEARCH_SCAN_TEXTS }
+  let words = if !texts {
+    ""
+  } else if direct {
+    if agy { SEARCH_SCAN_TEXTS_DIRECT_AGY } else { SEARCH_SCAN_TEXTS_DIRECT }
+  } else {
+    if agy { SEARCH_SCAN_TEXTS_AGY } else { SEARCH_SCAN_TEXTS }
+  }
   let cols = if wide { SEARCH_SCAN_WIDE + words } else { SEARCH_SCAN_HEAD + words + SEARCH_SCAN_STAMPS }
   "SELECT " + cols + "\n  " + chat_from(scoped, archived_mode) + clause
 }
@@ -237,7 +254,12 @@ fn search_chat_page_sql(scoped : Bool, project_mode : Int, archived_mode : Int) 
 
 let SEARCH_CHAT_TEXTS_BATCH_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
 
+let SEARCH_CHAT_TEXTS_BATCH_AGY_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT COALESCE(NULLIF(m.text, ''), m.agy_text) FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(COALESCE(NULLIF(m.text, ''), m.agy_text), 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
+
 let SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    " + SAID_DIRECT + ",\n    " + first_direct("s.thread") +
+"\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
+
+let SEARCH_CHAT_TEXTS_BATCH_DIRECT_AGY_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    " + SAID_DIRECT_AGY + ",\n    " + first_direct_agy("s.thread") +
 "\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
 
 let SEARCH_TEXT_BATCH_SIZE : Int = 500
@@ -255,11 +277,12 @@ pub fn last_said_text(
         Err(e) => return Err(readops_core::map_step_err(e))
       }
       if ready {
-        return match readops_core::one(
-          sp_db,
-          "SELECT m.text AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.thread = ?",
-          [thread],
-        ) {
+        let q = if readops_core::merged_has_agy_text(sp_db) {
+          "SELECT COALESCE(NULLIF(m.text, ''), m.agy_text) AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.thread = ?"
+        } else {
+          "SELECT m.text AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.thread = ?"
+        }
+        return match readops_core::one(sp_db, q, [thread]) {
           Ok(Some(r)) => Ok(readops_core::field(r, "t"))
           Ok(None) => Ok(base_codec::json_null())
           Err(e) => Err(e)
@@ -833,7 +856,8 @@ pub fn search_chat_list_at(
           WORDS_MERGED
         }
         let direct = words != WORDS_MERGED
-        match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode), params, fn(cur : sql_db::RowCursor) -> Unit {
+        let scan_agy = texts && readops_core::merged_has_agy_text(sp_db)
+        match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode, agy=scan_agy), params, fn(cur : sql_db::RowCursor) -> Unit {
           rows.push(SearchRow::{
             id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
             said_text: if texts { cur.json(5) } else { base_codec::json_null() },
@@ -864,7 +888,7 @@ pub fn search_chat_list_at(
           // An old schema: the original read of `t.*`, filtered in memory.
           Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => {
             wide = true
-            match sp_db.all(search_scan_sql(true, texts, false, true, 0, 0), ws_scope) {
+            match sp_db.all(search_scan_sql(true, texts, false, true, 0, 0, agy=scan_agy), ws_scope) {
               Ok(rs) => {
                 for i in 0..<rs.length() {
                   rows.push(search_row_of(rs[i]))
@@ -977,7 +1001,12 @@ pub fn search_chat_list_at(
             Ok(w) => w
             Err(e) => return Err(readops_core::map_sql_err(e))
           }
-          let batch_sql = if batch_words == WORDS_MERGED { SEARCH_CHAT_TEXTS_BATCH_SQL } else { SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL }
+          let has_agy_col = readops_core::merged_has_agy_text(sp_db)
+          let batch_sql = if batch_words == WORDS_MERGED {
+            if has_agy_col { SEARCH_CHAT_TEXTS_BATCH_AGY_SQL } else { SEARCH_CHAT_TEXTS_BATCH_SQL }
+          } else {
+            if has_agy_col { SEARCH_CHAT_TEXTS_BATCH_DIRECT_AGY_SQL } else { SEARCH_CHAT_TEXTS_BATCH_DIRECT_SQL }
+          }
           let mut start = 0
           while start < candidates.length() {
             let mut end = start + SEARCH_TEXT_BATCH_SIZE

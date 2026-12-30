@@ -75,7 +75,7 @@ test "transcript log loses proof on holes, earlier pages, direct writes, cuts, e
   let tail = read()
   tr_must(tail.from == 2, "gap suffix")
   put(1, "one")
-  tr_must(core.transcripts.timelines.get(k).is_none(), "backfill accepted")
+  tr_must(core.transcripts.timelines.get(k).is_some(), "backfill before cached.from evicted tail")
   core.transcripts.firsts.set(k, 1)
   let older = read()
   tr_must(older.from == 1 && !physical_equal(older.log, tail.log), "backfill identity")
@@ -133,8 +133,35 @@ fn tr_log_reload(key : String, batch : Array[(Int, base_codec::Json)], expected 
   core.stop()
 }
 
-test "transcript log reloads descending writes from SQLite before the next append" {
-  tr_log_reload("descending", [(1, tr_log_text("second")), (0, tr_log_text("first"))], "first")
+test "transcript log applies descending distinct writes in place without reloading SQLite" {
+  let rt = effect::Runtime::new()
+  let core = tub_open(rt, sqlite_shell::SqliteShell::new(rt), "descending", [])
+  let st = TUB_ST
+  let key = "descending"
+  core.transcript_put_db(st, key, [(0, tr_log_text("A")), (1, tr_log_text("one"))], None)
+  let old = core.live_value(st, key)
+  let bytes = base_codec::json_stringify(old)
+  let cache = core.live_timeline_of(st, key)
+  let reads = core.transcripts.timeline_reads
+  core.transcript_put_db(st, key, [(1, tr_log_text("second")), (0, tr_log_text("first"))], None)
+  tr_must(core.transcripts.timelines.get(tk(st, key)).is_some(), "descending distinct batch evicted cache")
+  tr_must(core.transcripts.timeline_reads == reads, "descending distinct batch reloaded SQLite")
+  let rows = present::hw_arr(core.live_value(st, key), "timeline")
+  tr_must(core.transcripts.timeline_reads == reads && rows.length() == 2, "unexpected reload on descending batch")
+  tr_must(present::hw_s(rows[0], "text") == "first" && present::hw_s(rows[1], "text") == "second", "wrong descending order values")
+  let db = store::transcript_range(core.db, st, key, 0, 1)
+  for i in 0..<2 {
+    match db.get(i) {
+      Some(row) => tr_must(base_codec::json_eq(rows[i], row), "cached row differs from SQLite")
+      None => panic("missing SQLite row")
+    }
+  }
+  tr_must(base_codec::json_stringify(old) == bytes, "changed the old snapshot")
+  tr_must(physical_equal(cache, core.live_timeline_of(st, key)), "cache identity changed")
+  core.transcript_put_db(st, key, [(2, tr_log_text("two"))], None)
+  let next = present::hw_arr(core.live_value(st, key), "timeline")
+  tr_must(core.transcripts.timeline_reads == reads && next.length() == 3 && physical_equal(next[0], rows[0]), "append after descending batch")
+  core.stop()
 }
 
 test "transcript log reloads repeated positions from SQLite before the next append" {

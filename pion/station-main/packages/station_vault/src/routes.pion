@@ -369,35 +369,39 @@ fn locked_for(ctx : VaultRouteCtx, viewer : VaultViewer) -> Result[lock::LockSta
   }
 }
 
-/// `GET /vault/vaults`: member vaults + optional non-empty `discoverable` workspace vaults.
+/// `GET /vault/vaults`: member vaults, optional non-empty `priors`, and optional non-empty `discoverable` workspace vaults.
 pub fn handle_get_vaults(ctx : VaultRouteCtx, viewer : VaultViewer) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
     Err(resp) => return resp
   }
-  let mv_raw = match ctx.store.member_vaults(l.ws, viewer.sub) {
-    Ok(xs) => xs
+  let (mv, priors) = match ctx.store.member_vaults_and_priors(
+    l.ws,
+    viewer.sub,
+    fn(v : form::Json) -> Bool { sees_vault(v, viewer) },
+    fn(cur : form::Json, pv : form::Json) -> Bool {
+      !json_is_deleted(pv) && sees_vault(cur, viewer) && sees_vault(pv, viewer)
+    },
+  ) {
+    Ok(pair) => pair
     Err(e) => return route_refuse(500, "vault_error", e)
-  }
-  let mv : Array[form::Json] = []
-  for i in 0..<mv_raw.length() {
-    if sees_vault(mv_raw[i], viewer) {
-      mv.push(mv_raw[i])
-    }
   }
   let disc_raw = match discoverable_workspace_vaults(ctx, l, viewer.sub) {
     Ok(xs) => xs
     Err(e) => return route_refuse(500, "vault_error", e)
+  }
+  let fs : Array[(String, form::Json)] = [("vaults", form::Json::Arr(mv))]
+  if priors.length() > 0 {
+    fs.push(("priors", form::Json::Arr(priors)))
   }
   if disc_raw.length() > 0 {
     let disc : Array[form::Json] = []
     for i in 0..<disc_raw.length() {
       disc.push(to_discoverable_vault(disc_raw[i]))
     }
-    route_ok(form::Json::Obj([("vaults", form::Json::Arr(mv)), ("discoverable", form::Json::Arr(disc))]))
-  } else {
-    route_ok(form::Json::Obj([("vaults", form::Json::Arr(mv))]))
+    fs.push(("discoverable", form::Json::Arr(disc)))
   }
+  route_ok(form::Json::Obj(fs))
 }
 
 /// `GET /vault/discover`: dedicated workspace vault discovery endpoint.
@@ -527,7 +531,174 @@ pub fn handle_post_vaults_latest(
   route_ok(form::Json::Obj([("vaults", form::Json::Arr(latest))]))
 }
 
-/// `PUT /vault/vaults`: vault CAS write with `before_write`, `workspace_check_lock`, `?copy=1`,
+fn prior_signer_active(l : lock::LockState, check_lv : vault::LockView, rec : form::Json) -> Bool {
+  let scope_n = json_str_f(rec, "scope")
+  let sig_key = sig_key_of(rec)
+  if sig_key == "" {
+    return false
+  }
+  let signers = vault::signers_of(check_lv, sig_key)
+  if scope_n == "workspace" {
+    let members = vault_members_of(rec)
+    for si in 0..<signers.length() {
+      let s_sub = signers[si].0
+      if has_str(members, s_sub) {
+        match l.members.get(s_sub) {
+          Some(m) if is_admin_role(Some(m.role)) => return true
+          _ => ()
+        }
+      }
+    }
+    false
+  } else {
+    let owner_n = json_str_f(rec, "owner")
+    for si in 0..<signers.length() {
+      if signers[si].0 == owner_n {
+        return true
+      }
+    }
+    false
+  }
+}
+
+fn intersect_subs(a : Array[String], b : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<a.length() {
+    let s = a[i]
+    if s != "" && has_str(b, s) && !has_str(out, s) {
+      out.push(s)
+    }
+  }
+  out
+}
+
+fn prior_admissible(
+  ctx : VaultRouteCtx,
+  l : lock::LockState,
+  check_lv : vault::LockView,
+  viewer : VaultViewer,
+  prev : form::Json,
+  next : form::Json,
+) -> Bool {
+  if json_is_deleted(prev) || json_is_deleted(next) {
+    return false
+  }
+  if !vaults_different_key_or_epoch(prev, next) {
+    return false
+  }
+  if json_str_f(next, "ws") != l.ws || json_str_f(next, "id") != json_str_f(prev, "id") {
+    return false
+  }
+  let scope_p = json_str_f(prev, "scope")
+  let scope_n = json_str_f(next, "scope")
+  if scope_p != scope_n {
+    return false
+  }
+  if !is_nonneg_safe_int(form::json_field(Some(next), "seq")) || !is_nonneg_safe_int(form::json_field(Some(next), "epoch")) {
+    return false
+  }
+  let prev_members = vault_members_of(prev)
+  let next_members = vault_members_of(next)
+  if next_members.length() == 0 {
+    return false
+  }
+  match form::json_field(Some(next), "members") {
+    Some(form::Json::Arr(ms)) => {
+      if ms.length() != next_members.length() {
+        return false
+      }
+      for mi in 0..<next_members.length() {
+        if next_members[mi] == "" {
+          return false
+        }
+      }
+    }
+    _ => return false
+  }
+  let has_keys = match form::json_field(Some(next), "keys") {
+    Some(form::Json::Arr(ks)) => ks.length() > 0
+    _ => false
+  }
+  let has_rec = json_str_f(next, "recovery") != ""
+  if !has_keys && !has_rec {
+    return false
+  }
+  let sig_key = sig_key_of(next)
+  let sig_val = vault_sig_str(next)
+  if sig_key == "" || sig_val == "" {
+    return false
+  }
+  if !has_str(prev_members, viewer.sub) || !has_str(next_members, viewer.sub) {
+    return false
+  }
+  if scope_n != "workspace" {
+    let owner_n = json_str_f(next, "owner")
+    if owner_n == "" || owner_n != json_str_f(prev, "owner") {
+      return false
+    }
+    if next_members.length() != 1 || next_members[0] != owner_n {
+      return false
+    }
+  }
+  if !record_signed_ok(next, TAG_VAULT, verify_fn=ctx.verify_fn) {
+    return false
+  }
+  prior_signer_active(l, check_lv, next)
+}
+
+fn accept_prior_copy(
+  ctx : VaultRouteCtx,
+  l : lock::LockState,
+  check_lv : vault::LockView,
+  viewer : VaultViewer,
+  prev : form::Json,
+  prev_body : String,
+  next : form::Json,
+  prior_of_mode : Bool,
+) -> Option[VaultRouteResponse] {
+  if !prior_admissible(ctx, l, check_lv, viewer, prev, next) {
+    return Some(route_ok(form::Json::Obj([("vault", prev)])))
+  }
+  let vid = json_str_f(prev, "id")
+  let active_fn = Some(fn(pv : form::Json) -> Bool { prior_signer_active(l, check_lv, pv) })
+  match ctx.store.put_prior_bounded(l.ws, vid, prev_body, json_i64_f(prev, "epoch"), next, is_active_signer=active_fn) {
+    PriorWriteResult::Saved => {
+      let prior_sig = vault_sig_str(next)
+      let dual_members = intersect_subs(vault_members_of(prev), vault_members_of(next))
+      if prior_sig != "" && dual_members.length() > 0 {
+        emit_event(
+          ctx,
+          VaultRouteEvent::{
+            event: "vault-prior",
+            data: form::Json::Obj([
+              ("ws", form::Json::Str(l.ws)),
+              ("id", form::Json::Str(vid)),
+              ("sig", form::Json::Str(prior_sig)),
+            ]),
+            dedupe_key: "vault-prior\x00" + vid + "\x00" + prior_sig,
+            target: VaultEventTarget::{ workspace: l.ws, subs: Some(dual_members), vault: None },
+          },
+        )
+      }
+      Some(route_ok(form::Json::Obj([("vault", prev), ("priorSaved", form::Json::Bool(true))])))
+    }
+    PriorWriteResult::Already => {
+      Some(route_ok(form::Json::Obj([("vault", prev), ("priorSaved", form::Json::Bool(true))])))
+    }
+    PriorWriteResult::Full => {
+      if prior_of_mode {
+        Some(route_ok(form::Json::Obj([("vault", prev), ("priorSaved", form::Json::Bool(false)), ("priorFull", form::Json::Bool(true))])))
+      } else {
+        Some(route_ok(form::Json::Obj([("vault", prev)])))
+      }
+    }
+    PriorWriteResult::Conflict => None
+    PriorWriteResult::DeletedWrite => Some(route_refuse(404, "vault_unknown", "that vault was deleted"))
+    PriorWriteResult::DbError(msg) => Some(route_refuse(500, "vault_error", msg))
+  }
+}
+
+/// `PUT /vault/vaults`: vault CAS write with `before_write`, `workspace_check_lock`, `?copy=1[&priorOf=<cur_sig>]`,
 /// 5-param explicit `approveJoin*`, `prune_asks`, and `vault` / `vault-gone` / `vault-discover` / `vault-joins-changed` events.
 pub fn handle_put_vault(
   ctx : VaultRouteCtx,
@@ -557,6 +728,10 @@ pub fn handle_put_vault(
   let copy = match query_param(query, "copy") {
     Some(s) => s == "1"
     None => false
+  }
+  let prior_of = query_param(query, "priorOf").unwrap_or("")
+  if prior_of != "" && !copy {
+    return route_refuse(400, "vault_invalid", "priorOf requires copy=1")
   }
   let a_sub = query_param(query, "approveJoinSub")
   let a_at = query_param(query, "approveJoinAt")
@@ -628,11 +803,24 @@ pub fn handle_put_vault(
     match prev_opt {
       Some(prev) => {
         if !viewer_sees_prev {
-          if !copy {
+          if !copy || prior_of != "" {
             return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
           }
           if !sees_vault(next, viewer) || !(vault::vault_ok(check_lv, None, next, true, vc) is None) {
             return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
+          }
+        }
+        if prior_of != "" {
+          if json_is_deleted(prev) {
+            return route_refuse(404, "vault_unknown", "that vault was deleted")
+          }
+          if vault_sig_str(prev) != prior_of {
+            return route_refuse(409, "vault_conflict", "the current vault version changed", extra=[("vault", prev)])
+          }
+          let pb = prev_body.unwrap_or("")
+          match accept_prior_copy(ctx, l, check_lv, viewer, prev, pb, next, true) {
+            Some(resp) => return resp
+            None => continue
           }
         }
         if json_str_f(prev, "scope") == "workspace" && !copy {
@@ -664,7 +852,11 @@ pub fn handle_put_vault(
           }
         }
       }
-      None => ()
+      None => {
+        if prior_of != "" {
+          return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
+        }
+      }
     }
     let mut sibling = false
     let next_seq_ok = is_nonneg_safe_int(form::json_field(Some(next), "seq"))
@@ -674,10 +866,13 @@ pub fn handle_put_vault(
         let prev_seq = json_i64_f(prev, "seq")
         if copy && next_seq_ok && next_seq <= prev_seq {
           if next_seq < prev_seq || !vault_supersedes(next, prev) {
-            return if viewer_sees_prev {
-              route_ok(form::Json::Obj([("vault", prev)]))
-            } else {
-              route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
+            if !viewer_sees_prev {
+              return route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
+            }
+            let pb = prev_body.unwrap_or("")
+            match accept_prior_copy(ctx, l, check_lv, viewer, prev, pb, next, false) {
+              Some(resp) => return resp
+              None => continue
             }
           }
           sibling = true
@@ -837,6 +1032,7 @@ pub fn handle_put_vault(
     }
     match write_res {
       VaultWriteResult::JoinCancelled => return route_refuse(409, "join_cancelled", "that join request was cancelled or superseded before approval")
+      VaultWriteResult::PriorMissing => return route_refuse(409, "vault_prior_missing", "the required prior vault record is missing")
       VaultWriteResult::Conflict | VaultWriteResult::DeletedWrite => continue
       VaultWriteResult::DbError(msg) => return route_refuse(500, "vault_error", msg)
       VaultWriteResult::Saved => ()
@@ -1678,6 +1874,24 @@ pub fn handle_put_item(
     Some(s) => s == "1"
     None => false
   }
+  let need_prior_raw = query_param(query, "needPrior").unwrap_or("")
+  let need_prior : Option[String] = if need_prior_raw != "" {
+    if !copy {
+      return route_refuse(400, "vault_invalid", "needPrior requires copy=1")
+    }
+    if parse_need_prior_list(need_prior_raw) is None {
+      return route_refuse(400, "vault_invalid", "needPrior must be 1 to 16 valid signatures")
+    }
+    Some(need_prior_raw)
+  } else {
+    None
+  }
+  let prev_sig_raw = query_param(query, "prevSig").unwrap_or("")
+  let prev_sig : Option[String] = if prev_sig_raw != "" {
+    Some(prev_sig_raw)
+  } else {
+    None
+  }
   let lv = lock_view_of(l)
   let vc = station_rules_bridge::vault_crypto_with(ctx.verify_fn)
   for _attempt in 0..<3 {
@@ -1712,9 +1926,27 @@ pub fn handle_put_item(
     let next_ver = json_i64_f(next, "version")
     match prev_opt {
       Some(prev) => {
+        match prev_sig {
+          Some("none") => return route_refuse(409, "vault_conflict", "item changed since read", extra=[("item", prev)])
+          Some(ps) => if vault_sig_str(prev) != ps {
+            return route_refuse(409, "vault_conflict", "item changed since read", extra=[("item", prev)])
+          }
+          None => ()
+        }
         let prev_ver = json_i64_f(prev, "version")
         if copy && next_ver_ok && next_ver <= prev_ver {
           if next_ver < prev_ver || !item_supersedes(next, prev) {
+            let prev_sig = vault_sig_str(prev)
+            if next_ver == prev_ver && prev_sig.length() > 0 && prev_sig == vault_sig_str(next) {
+              match need_prior {
+                Some(np) => match ctx.store.has_prior_or_current(l.ws, next_vault, np) {
+                  Ok(true) => ()
+                  Ok(false) => return route_refuse(409, "vault_prior_missing", "the required prior vault record is missing")
+                  Err(msg) => return route_refuse(500, "vault_error", msg)
+                }
+                None => ()
+              }
+            }
             return route_ok(form::Json::Obj([("item", prev)]))
           }
           sibling = true
@@ -1729,6 +1961,10 @@ pub fn handle_put_item(
         }
       }
       None => {
+        match prev_sig {
+          Some(ps) if ps != "none" => return route_refuse(409, "vault_conflict", "item changed since read")
+          _ => ()
+        }
         if !copy && next_ver_ok && next_ver != 0L {
           return route_refuse(409, "vault_conflict", "version 0 is the one that follows")
         }
@@ -1739,8 +1975,9 @@ pub fn handle_put_item(
       Some(why) => return route_refuse(400, "vault_invalid", why)
       None => ()
     }
-    match ctx.store.put_item_if(next, v_body, prev_body) {
+    match ctx.store.put_item_if(next, v_body, prev_body, need_prior=need_prior, prev_sig=prev_sig) {
       VaultWriteResult::Saved => ()
+      VaultWriteResult::PriorMissing => return route_refuse(409, "vault_prior_missing", "the required prior vault record is missing")
       VaultWriteResult::Conflict | VaultWriteResult::DeletedWrite | VaultWriteResult::JoinCancelled => continue
       VaultWriteResult::DbError(msg) => return route_refuse(500, "vault_error", msg)
     }
@@ -1832,7 +2069,7 @@ pub fn handle_get_boxes(
       ("boxes", form::Json::Arr(kept)),
       ("chains", form::Json::Obj(chain_fields)),
       ("roles", form::Json::Obj(role_fields)),
-      ("serves", form::Json::Arr([form::Json::Str("vault-reset")])),
+      ("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")])),
     ]
     match resets_fn {
       Some(rfn) => {
@@ -1889,5 +2126,5 @@ pub fn handle_get_boxes(
     }
     return route_ok(form::Json::Obj(resp_fields))
   }
-  route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept)), ("serves", form::Json::Arr([form::Json::Str("vault-reset")]))]))
+  route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept)), ("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")]))]))
 }

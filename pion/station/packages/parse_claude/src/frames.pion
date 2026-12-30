@@ -252,13 +252,20 @@ fn frame_does(
       Some(_) => false
     }
     if (status == 401.0 || status == 403.0) && no_auth_failure && !renewing {
+      let default_err = if status == 401.0 { "authentication failed" } else { "" }
       let error_u16 = match live_wire::field(f, "error") {
-        None => js_json::utf16_units("authentication failed")
-        Some(js_json::JValue::Str(u)) => u
+        None => js_json::utf16_units(default_err)
+        Some(js_json::JValue::Str(u)) => if u16_is_blank(u) { js_json::utf16_units(default_err) } else { u }
         Some(v) => js_json::utf16_units(js_json::stringify_with_num(v, fmt_num))
       }
-      let prefix = js_json::utf16_units(number_text_with(status, fmt_num) + " ")
-      turn.auth_failure = Some(live_wire::u16_concat(prefix, error_u16))
+      let status_u16 = js_json::utf16_units(number_text_with(status, fmt_num))
+      turn.auth_failure = Some(
+        if error_u16.length() > 0 {
+          live_wire::u16_concat(live_wire::u16_concat(status_u16, [0x20]), error_u16)
+        } else {
+          status_u16
+        },
+      )
       interrupt()
       turn.aborting = true
     }

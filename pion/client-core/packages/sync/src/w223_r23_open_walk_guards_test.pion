@@ -1,0 +1,1178 @@
+// Regression tests for Wave 13D-2 `DbGuard` migrations (`ChatOpenHeld` and `EntryWalk`).
+// Covers hot hits, table writes, `soon_rollback` observation windows (clearing only `db.row_caches`),
+// read-only/closed handles, symmetric independent `SqliteShell` `db.id` collisions, and `stood_in`
+// mid-read mutations. Every `stood_in` `db_cell` capture is cleared before `close()`/`dispose()`,
+// and every independent `SqliteShell` is disposed.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let W223_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5W23W"
+let W223_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5W23W/st1"
+
+fn w223_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w223_r23_open_walk_guards_test: " + msg)
+  }
+}
+
+fn w223_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w223_open_core(rt : effect::Runtime, sh : shell::Shell, s : sqlite_shell::SqliteShell, name : String, remote : ChStation) -> ClientCore {
+  seed_empty_account(s, name)
+  let db = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: open: " + e.message)
+  }
+  let core = ClientCore::new(W223_WS, W223_ST, rt, db, remote.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(W223_WS, "Wave223", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let ws_raw = "{\"id\":\"" + W223_WS + "\",\"name\":\"Wave223\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let _ = store::upsert_workspace(db, W223_WS, ws_raw, confirmed=Some(1000L))
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  core.attach_station_transport(W223_ST, remote.transport(), workspace=W223_WS)
+  core.note_station_link(W223_ST, ConnectionState::Connected)
+  core
+}
+
+fn w223_open_plain(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, ClientCore, ChStation) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, s.sh, s, name, remote)
+  (s, core, remote)
+}
+
+fn w223_seed_thread(db : sql::Sql, st : String, th : Int, last : Int) -> Unit {
+  let raw = "{\"id\":" + th.to_string() + ",\"last\":" + last.to_string() + "}"
+  match db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, json) VALUES (?, ?, 1, ?, ?)", params=[
+    base_codec::json_str(st),
+    base_codec::json_int(th),
+    base_codec::json_int(last),
+    base_codec::json_str(raw),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: seed thread: " + e.message)
+  }
+}
+
+fn w223_entry_json(n : Int, text : String) -> String {
+  "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"author\":\"bot\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"at\":1000}"
+}
+
+fn w223_seed_entries(db : sql::Sql, st : String, th : Int, lo : Int, hi : Int) -> Unit {
+  match db.run(
+    "WITH RECURSIVE seq(n) AS (VALUES (?) UNION ALL SELECT n+1 FROM seq WHERE n < ?) INSERT INTO entry (station, thread, n, json) SELECT ?, ?, n, '{\"author\":\"bot\",\"authorKind\":\"agent\",\"text\":\"msg\",\"at\":1000}' FROM seq",
+    params=[base_codec::json_int(lo), base_codec::json_int(hi), base_codec::json_str(st), base_codec::json_int(th)],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: seed entries: " + e.message)
+  }
+}
+
+fn w223_insert_entry(db : sql::Sql, st : String, th : Int, n : Int, text : String) -> sql::SqlResult[Int] {
+  db.run(
+    "INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)",
+    params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(w223_entry_json(n, text))],
+  )
+}
+
+fn w223_ok_int(res : sql::SqlResult[Int], label : String) -> Int {
+  match res {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: " + label + ": " + e.message)
+  }
+}
+
+/// Cancel any unanswered `ChStation` requests, drain ready runtime turns, and clear callback arrays
+/// so no pending request callback retains the core or runtime after teardown.
+fn w223_drain_remote(rt : effect::Runtime, remote : ChStation) -> Unit {
+  for i in 0..<remote.asked.length() {
+    if !remote.answered[i] {
+      remote.answered[i] = true
+      let (_, _, _, k) = remote.asked[i]
+      k(effect::Exit::Interrupted)
+    }
+  }
+  rt.tick()
+  let _ = rt.run_ready()
+  remote.asked.clear()
+  remote.answered.clear()
+  remote.heads.clear()
+}
+
+/// Trigger a deferred rollback and run `during_cb` inside the `ROLLBACK` observer after clearing only
+/// `db.row_caches`, verifying that tracked table generations still match while `soon_rollback_count()` moved.
+fn w223_rollback_observe(
+  db : sql::Sql,
+  g : store::DbGuard,
+  label : String,
+  during_cb : () -> Unit,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = g.matches_gens(db, g.gens)
+      current_during[0] = g.is_current(db)
+      db.row_caches.clear()
+      during_cb()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w223_must(saw_rb[0], label + ": saw ROLLBACK observer")
+  w223_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before observer")
+  w223_must(gens_same[0], label + ": table gens unchanged during ROLLBACK observer")
+  w223_must(!current_during[0], label + ": DbGuard invalid during ROLLBACK observer")
+}
+
+fn w223_max_sql() -> String {
+  "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
+}
+
+fn w223_last_sql() -> String {
+  "SELECT last FROM thread WHERE station = ? AND id = ?"
+}
+
+test "w223 ChatOpenHeld entry_max and preload: hot hit, write, soon_rollback, read-only, closed, and shell collision" {
+  let rt = effect::Runtime::new()
+  let (s, core, _) = w223_open_plain(rt, "w223-held-max")
+  let db = core.db
+  let th = 11
+  w223_seed_thread(db, W223_ST, th, 20)
+  w223_seed_entries(db, W223_ST, th, 1, 20)
+
+  // Hot hit via held_entry_max_read: 0 SQL on second call.
+  let h = ChatOpenHeld::new()
+  let at0 = s.ran.length()
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "cold max") == 20, "cold max 20")
+  w223_must(w223_ran_count(s, at0, w223_max_sql()) == 1, "cold max ran 1 SQL")
+  let at1 = s.ran.length()
+  w223_must(h.last_entry_max(db, W223_ST, th) == Some(20), "last_entry_max hit")
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "hot max") == 20, "hot max 20")
+  w223_must(w223_ran_count(s, at1, w223_max_sql()) == 0, "hot max ran 0 SQL")
+
+  // Entry write invalidates held entry_max.
+  w223_must(w223_ok_int(w223_insert_entry(db, W223_ST, th, 21, "twenty-one"), "insert 21") == 1, "inserted 21")
+  w223_must(h.last_entry_max(db, W223_ST, th).is_none(), "write invalidated last_entry_max")
+  let at2 = s.ran.length()
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "post-write max") == 21, "post-write max 21")
+  w223_must(w223_ran_count(s, at2, w223_max_sql()) == 1, "post-write max ran 1 SQL")
+
+  // soon_rollback observation window: gens equal, losses bumped -> must reject reuse and run SQL.
+  let g_rb = h.entry_max[0].3
+  let rb_ok = [false]
+  w223_rollback_observe(db, g_rb, "held_entry_max", fn() -> Unit {
+    w223_must(h.last_entry_max(db, W223_ST, th).is_none(), "rb rejects last_entry_max")
+    let at_rb = s.ran.length()
+    w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "rb max") == 21, "rb max 21")
+    w223_must(w223_ran_count(s, at_rb, w223_max_sql()) == 1, "rb max ran SQL")
+    w223_must(h.entry_max.length() == 1 && h.entry_max[0].3.losses == db.soon_rollback_count(), "rb refreshed guard")
+    rb_ok[0] = true
+  })
+  w223_must(rb_ok[0], "rb callback ran")
+
+  // preload_chat_open_head populates thread and guarded entry_max; hot hit costs 0 SQL.
+  let hp = ChatOpenHeld::new()
+  core.preload_chat_open_head(Some(hp), W223_ST, th)
+  w223_must(hp.thread.length() == 1 && hp.entry_max.length() == 1 && hp.entry_max[0].4 == 21, "preload populated")
+  let at_p = s.ran.length()
+  w223_must(hp.last_entry_max(db, W223_ST, th) == Some(21), "preload last_entry_max hit")
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(hp), W223_ST, th), "preload hot max") == 21, "preload hot max 21")
+  w223_must(w223_ran_count(s, at_p, w223_max_sql()) == 0, "preload hot max 0 SQL")
+
+  // Read-only rejects both last_entry_max and caching in held_entry_max_read / preload_chat_open_head.
+  db.set_read_only(true)
+  w223_must(hp.last_entry_max(db, W223_ST, th).is_none(), "read-only rejects last_entry_max")
+  let h_ro = ChatOpenHeld::new()
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h_ro), W223_ST, th), "ro max") == 21, "ro max 21")
+  w223_must(h_ro.entry_max.length() == 0, "ro does not populate entry_max")
+  let hp_ro = ChatOpenHeld::new()
+  core.preload_chat_open_head(Some(hp_ro), W223_ST, th)
+  w223_must(hp_ro.entry_max.length() == 0 && hp_ro.thread.length() == 0, "ro preload skipped")
+  db.set_read_only(false)
+
+  // Symmetric independent SqliteShell collision on (db.id, gens, losses).
+  // Align entry counts on db1 and db2 so even gens match (1 write each after open).
+  let (sa, core_a, _) = w223_open_plain(rt, "w223-held-sym-a")
+  let (sb, core_b, _) = w223_open_plain(rt, "w223-held-sym-b")
+  w223_seed_entries(core_a.db, W223_ST, th, 1, 5)
+  w223_seed_entries(core_b.db, W223_ST, th, 1, 9)
+  let h_sym = ChatOpenHeld::new()
+  w223_must(w223_ok_int(held_entry_max_read(core_a.db, Some(h_sym), W223_ST, th), "sym a") == 5, "sym a max 5")
+  let ga = h_sym.entry_max[0].3
+  let gb = store::DbGuard::new(["entry"])
+  w223_must(gb.settle(core_b.db) is store::DbSettle::Reset, "gb settled")
+  w223_must(
+    core_a.db.id == core_b.db.id &&
+    ga.gens[0] == gb.gens[0] &&
+    core_a.db.soon_rollback_count() == core_b.db.soon_rollback_count(),
+    "symmetric shells collide on (db.id, gen, losses)",
+  )
+  w223_must(h_sym.last_entry_max(core_b.db, W223_ST, th).is_none(), "physical handle isolates entry_max")
+  w223_must(w223_ok_int(held_entry_max_read(core_b.db, Some(h_sym), W223_ST, th), "sym b") == 9, "sym b reads 9")
+  w223_must(h_sym.last_entry_max(core_b.db, W223_ST, th) == Some(9), "sym b hits before close")
+
+  // Closed handles reject last_entry_max (both previously warm B and isolated A).
+  core_a.stop()
+  core_a.db.close()
+  w223_must(h_sym.last_entry_max(core_a.db, W223_ST, th).is_none(), "closed handle a rejects")
+  core_b.stop()
+  core_b.db.close()
+  w223_must(h_sym.last_entry_max(core_b.db, W223_ST, th).is_none(), "closed handle b rejects")
+  sa.dispose()
+  sb.dispose()
+
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 ChatOpenHeld at_window: hot hit, write, soon_rollback, read-only, closed, and shell collision" {
+  let rt = effect::Runtime::new()
+  let (s, core, _) = w223_open_plain(rt, "w223-at-win")
+  let db = core.db
+  let th = 40
+  w223_seed_thread(db, W223_ST, th, 150)
+  w223_seed_entries(db, W223_ST, th, 1, 150)
+
+  // Hot hit via open_at_weighted -> page_at_window consumes cached window without re-querying range.
+  let h = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 150, 150), true, None, Some(h)), "open_at_weighted ok")
+  w223_must(h.at_window.length() == 1, "at_window populated")
+  let p = core.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  let at_hot = s.ran.length()
+  w223_must(core.page_at_window(p, W223_ST, th, Some(h)).is_some() && h.at_window.length() == 0, "page_at_window consumed")
+  w223_must(w223_ran_count(s, at_hot, "SELECT n, json FROM entry") == 0, "page_at_window 0 item SQL")
+
+  // Entry write invalidates at_window.
+  let h_wr = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 150, 150), true, None, Some(h_wr)), "open_at_weighted wr")
+  let p_wr = core.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  p_wr.entries = None
+  w223_must(w223_ok_int(w223_insert_entry(db, W223_ST, th, 151, "new"), "insert 151") == 1, "inserted 151")
+  w223_must(core.page_at_window(p_wr, W223_ST, th, Some(h_wr)).is_none() && h_wr.at_window.length() == 0, "write invalidates at_window")
+
+  // soon_rollback observation window rejects at_window reuse.
+  let h_rb = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 151, 151), true, None, Some(h_rb)), "open_at_weighted rb")
+  let p_rb = core.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  p_rb.entries = None
+  let g_rb = h_rb.at_window[0].3
+  let rb_done = [false]
+  w223_rollback_observe(db, g_rb, "at_window", fn() -> Unit {
+    w223_must(core.page_at_window(p_rb, W223_ST, th, Some(h_rb)).is_none() && h_rb.at_window.length() == 0, "rb rejects at_window")
+    rb_done[0] = true
+  })
+  w223_must(rb_done[0], "rb at_window observer ran")
+
+  // Read-only refuses to populate and rejects existing at_window.
+  let h_ro = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 151, 151), true, None, Some(h_ro)), "open_at_weighted ro warm")
+  let p_ro = core.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  p_ro.entries = None
+  db.set_read_only(true)
+  w223_must(core.page_at_window(p_ro, W223_ST, th, Some(h_ro)).is_none() && h_ro.at_window.length() == 0, "ro rejects cached at_window")
+  let h_ro2 = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 151, 151), true, None, Some(h_ro2)), "ro open ok")
+  w223_must(h_ro2.at_window.length() == 0, "ro does not cache at_window")
+  db.set_read_only(false)
+
+  // Symmetric independent SqliteShell collision on (db.id, gens, losses).
+  let (sa, core_a, _) = w223_open_plain(rt, "w223-at-sym-a")
+  let (sb, core_b, _) = w223_open_plain(rt, "w223-at-sym-b")
+  w223_seed_thread(core_a.db, W223_ST, th, 150)
+  w223_seed_thread(core_b.db, W223_ST, th, 150)
+  w223_seed_entries(core_a.db, W223_ST, th, 1, 150)
+  w223_seed_entries(core_b.db, W223_ST, th, 1, 150)
+  let h_sym = ChatOpenHeld::new()
+  w223_must(core_a.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 150, 150), true, None, Some(h_sym)), "sym a open")
+  let pa = core_a.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  pa.entries = None
+  let gb = store::DbGuard::new(["entry"])
+  w223_must(gb.settle(core_b.db) is store::DbSettle::Reset, "sym b settled")
+  w223_must(
+    core_a.db.id == core_b.db.id &&
+    h_sym.at_window[0].3.gens[0] == gb.gens[0] &&
+    core_a.db.soon_rollback_count() == core_b.db.soon_rollback_count(),
+    "at_window symmetric shells collide",
+  )
+  w223_must(core_b.page_at_window(pa, W223_ST, th, Some(h_sym)).is_none() && h_sym.at_window.length() == 0, "physical handle isolates at_window")
+
+  // Closed handle rejects at_window.
+  let h_cl = ChatOpenHeld::new()
+  w223_must(core_a.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 150, 150), true, None, Some(h_cl)), "cl open")
+  let p_cl = core_a.chat_pages.get(chat_page_key(W223_ST, th)).unwrap_or(ChatPage::new(true))
+  p_cl.entries = None
+  core_a.stop()
+  core_a.db.close()
+  w223_must(core_a.page_at_window(p_cl, W223_ST, th, Some(h_cl)).is_none(), "closed rejects at_window")
+
+  core_b.stop()
+  core_b.db.close()
+  sa.dispose()
+  sb.dispose()
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 ChatOpenHeld mid-read entry mutation refuses publishing stale entry_max and at_window" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w223-held-mid")
+  let th = 40
+  let inject_kind = [""]
+  let fired = [false]
+  let insert_ok = [false]
+  let next_n = [151]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_db_cell : Array[Option[sql::Sql]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if inject_kind[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        let hit = if inject_kind[0] == "max" {
+          q == w223_max_sql()
+        } else if inject_kind[0] == "head" {
+          q == store::SQL_CHAT_OPEN_HEAD_3 || q == store::SQL_CHAT_OPEN_HEAD_4
+        } else {
+          q.contains("FROM entry") && q.contains("ORDER BY n DESC")
+        }
+        if hit {
+          let act = inject_kind[0]
+          inject_kind[0] = ""
+          fired[0] = true
+          if act == "at_swap" {
+            match (core_cell[0], swap_db_cell[0]) {
+              (Some(c), Some(d_sw)) => {
+                c.db = d_sw
+                insert_ok[0] = true
+              }
+              _ => ()
+            }
+          } else {
+            match db_cell[0] {
+              Some(d) => {
+                let n = next_n[0]
+                next_n[0] = n + 1
+                match w223_insert_entry(d, W223_ST, th, n, "mid") {
+                  sql::SqlResult::Ok(1) => insert_ok[0] = true
+                  _ => ()
+                }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, s, "w223-held-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  core_cell[0] = Some(core)
+  w223_seed_thread(db, W223_ST, th, 150)
+  w223_seed_entries(db, W223_ST, th, 1, 150)
+
+  // 1) held_entry_max_read mid-read mutation clears stale slot and refuses caching stale n.
+  let h_max = ChatOpenHeld::new()
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h_max), W223_ST, th), "warm max") == 150, "warm max 150")
+  w223_must(h_max.entry_max.length() == 1, "warm max cached")
+  fired[0] = false
+  insert_ok[0] = false
+  inject_kind[0] = "max"
+  let stale_max = w223_ok_int(held_entry_max_read(db, Some(h_max), W223_ST, th + 1), "mid max")
+  w223_must(fired[0] && insert_ok[0], "mid-read INSERT Ok(1) for entry_max")
+  w223_must(stale_max == 0 && h_max.entry_max.length() == 0, "mid-read entry_max cleared and not cached")
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h_max), W223_ST, th), "post mid max") == 151, "persisted 151 visible")
+
+  // 2) preload_chat_open_head mid-read mutation refuses populating thread / entry_max.
+  let h_head = ChatOpenHeld::new()
+  fired[0] = false
+  insert_ok[0] = false
+  inject_kind[0] = "head"
+  core.preload_chat_open_head(Some(h_head), W223_ST, th)
+  w223_must(fired[0] && insert_ok[0], "mid-read INSERT Ok(1) for preload_chat_open_head")
+  w223_must(h_head.thread.length() == 0 && h_head.entry_max.length() == 0, "mid-read preload refused")
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h_head), W223_ST, th), "post head max") == 152, "persisted 152 visible")
+
+  // 3) open_at_weighted mid-read mutation returns false, clears prior at_window, and skips chat_pages.
+  let h_at = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 152, 152), true, None, Some(h_at)), "warm at_window")
+  w223_must(h_at.at_window.length() == 1, "warm at_window cached")
+  core.chat_pages.remove(chat_page_key(W223_ST, th))
+  fired[0] = false
+  insert_ok[0] = false
+  inject_kind[0] = "at"
+  w223_must(!core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 152, 152), true, None, Some(h_at)), "mid at_window returns false")
+  w223_must(fired[0] && insert_ok[0], "mid-read INSERT Ok(1) for open_at_weighted")
+  w223_must(h_at.at_window.length() == 0 && core.chat_pages.get(chat_page_key(W223_ST, th)).is_none(), "mid-read open_at_weighted cleared stale slot and did not write chat_pages")
+  w223_must(w223_ok_int(store::log_max_n(db, "entry", W223_ST, th), "verify 153") == 153, "persisted 153 visible")
+
+  // 4) open_at_weighted mid-read handle switch returns false, clears at_window, and does not pollute new handle.
+  let (s_sw, core_sw, remote_sw) = w223_open_plain(rt, "w223-held-mid-sw")
+  swap_db_cell[0] = Some(core_sw.db)
+  let h_sw = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 153, 153), true, None, Some(h_sw)), "warm h_sw")
+  core.chat_pages.remove(chat_page_key(W223_ST, th))
+  fired[0] = false
+  insert_ok[0] = false
+  inject_kind[0] = "at_swap"
+  w223_must(!core.open_at_weighted(None, W223_ST, th, (100, 30), (50, 149, 153, 153), true, None, Some(h_sw)), "mid-read handle switch returns false")
+  w223_must(fired[0] && insert_ok[0], "mid-read handle switch fired")
+  w223_must(h_sw.at_window.length() == 0 && core.chat_pages.get(chat_page_key(W223_ST, th)).is_none() && core_sw.chat_pages.get(chat_page_key(W223_ST, th)).is_none(), "mid-read handle switch did not pollute chat_pages")
+  core.db = db
+
+  swap_db_cell[0] = None
+  core_cell[0] = None
+  db_cell[0] = None
+  w223_drain_remote(rt, remote_sw)
+  w223_drain_remote(rt, remote)
+  core_sw.stop()
+  core_sw.db.close()
+  s_sw.dispose()
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 page_at_window mid-read md_kept mutation and soon_rollback refuse stale writeback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w223-paw-mid")
+  let md_mode = [""]
+  let fired = [false]
+  let ok_flag = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if md_mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          let act = md_mode[0]
+          md_mode[0] = ""
+          fired[0] = true
+          match (db_cell[0], core_cell[0]) {
+            (Some(d), Some(c)) => {
+              if act == "update" {
+                match d.run("UPDATE entry SET json = ? WHERE station = ? AND thread = ? AND n = 100", params=[
+                  base_codec::json_str(w223_entry_json(100, "updated-100")),
+                  base_codec::json_str(W223_ST),
+                  base_codec::json_int(40),
+                ]) {
+                  sql::SqlResult::Ok(1) => {
+                    c.chat_entry_changed(W223_ST, 40, 100)
+                    ok_flag[0] = true
+                  }
+                  _ => ()
+                }
+              } else if act == "rollback" {
+                let rb0 = d.soon_rollback_count()
+                let _ = d.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+                  tx.run("DELETE FROM chat_row WHERE 0", params=[])
+                })
+                d.rollback_soon()
+                ok_flag[0] = d.soon_rollback_count() == rb0 + 1L
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, s, "w223-paw-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  core_cell[0] = Some(core)
+
+  // Case A: update n=100 during cold sql_md_many() -> page_at_window returns None, leaves p.entries None,
+  // and next page_entries reads updated text.
+  w223_seed_thread(db, W223_ST, 40, 150)
+  w223_seed_entries(db, W223_ST, 40, 1, 150)
+  w223_must(w223_ok_int(db.run("UPDATE entry SET json = ? WHERE station = ? AND thread = ? AND n = 100", params=[
+    base_codec::json_str(w223_entry_json(100, "initial-100")),
+    base_codec::json_str(W223_ST),
+    base_codec::json_int(40),
+  ]), "seed initial-100") == 1, "seeded initial-100")
+  let h_a = ChatOpenHeld::new()
+  w223_must(core.open_at_weighted(None, W223_ST, 40, (100, 30), (50, 149, 150, 150), true, None, Some(h_a)), "open weighted a")
+  let p_a = core.chat_pages.get(chat_page_key(W223_ST, 40)).unwrap_or(ChatPage::new(true))
+  p_a.entries = None
+  md_mode[0] = "update"
+  fired[0] = false
+  ok_flag[0] = false
+  let got_a = core.page_at_window(p_a, W223_ST, 40, Some(h_a))
+  w223_must(fired[0] && ok_flag[0], "sql_md_many update fired")
+  w223_must(got_a.is_none(), "page_at_window rejected mid-read update")
+  w223_must(p_a.entries.is_none(), "p_a.entries stayed None after mid-read update")
+  match core.page_entries(p_a, W223_ST, 40, 30, 1000L, held=Some(h_a)) {
+    sql::SqlResult::Ok(rows) => {
+      let mut saw_updated = false
+      for pair in rows {
+        if pair.0 == 100 && base_codec::json_stringify(pair.1).contains("updated-100") {
+          saw_updated = true
+        }
+      }
+      w223_must(saw_updated, "page_entries reloaded updated-100")
+    }
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: page_entries reload: " + e.message)
+  }
+
+  core_cell[0] = None
+  db_cell[0] = None
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  s.dispose()
+
+  // Case B (isolated handle so `md_kept` is cold): rollback_soon during cold sql_md_many() ->
+  // page_at_window returns None and leaves p.entries None.
+  let s_b = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s_b, "w223-paw-rb")
+  let md_rb_mode = [""]
+  let rb_fired = [false]
+  let rb_ok = [false]
+  let db_rb_cell : Array[Option[sql::Sql]] = [None]
+  let sh_b = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s_b.answer(op, args)
+      if md_rb_mode[0] == "rollback" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          md_rb_mode[0] = ""
+          rb_fired[0] = true
+          match db_rb_cell[0] {
+            Some(d) => {
+              let rb0 = d.soon_rollback_count()
+              let _ = d.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+                tx.run("DELETE FROM chat_row WHERE 0", params=[])
+              })
+              d.rollback_soon()
+              rb_ok[0] = d.soon_rollback_count() == rb0 + 1L
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote_b = ChStation::new()
+  let core_b = w223_open_core(rt, sh_b, s_b, "w223-paw-rb", remote_b)
+  let db_b = core_b.db
+  db_rb_cell[0] = Some(db_b)
+  w223_seed_thread(db_b, W223_ST, 41, 150)
+  w223_seed_entries(db_b, W223_ST, 41, 1, 150)
+  w223_must(w223_ok_int(db_b.run("UPDATE entry SET json = ? WHERE station = ? AND thread = ? AND n = 100", params=[
+    base_codec::json_str(w223_entry_json(100, "rb-100")),
+    base_codec::json_str(W223_ST),
+    base_codec::json_int(41),
+  ]), "seed rb-100") == 1, "seeded rb-100")
+  let h_b = ChatOpenHeld::new()
+  w223_must(core_b.open_at_weighted(None, W223_ST, 41, (100, 30), (50, 149, 150, 150), true, None, Some(h_b)), "open weighted b")
+  let p_b = core_b.chat_pages.get(chat_page_key(W223_ST, 41)).unwrap_or(ChatPage::new(true))
+  p_b.entries = None
+  md_rb_mode[0] = "rollback"
+  let got_b = core_b.page_at_window(p_b, W223_ST, 41, Some(h_b))
+  w223_must(rb_fired[0] && rb_ok[0], "sql_md_many rollback fired")
+  w223_must(got_b.is_none(), "page_at_window rejected mid-read rollback")
+  w223_must(p_b.entries.is_none(), "p_b.entries stayed None after mid-read rollback")
+
+  db_rb_cell[0] = None
+  w223_drain_remote(rt, remote_b)
+  core_b.stop()
+  db_b.close()
+  s_b.dispose()
+}
+
+test "w223 EntryWalk: handle isolation, hot hit, writes, soon_rollback, read-only, closed, and mid-read mutations" {
+  let rt = effect::Runtime::new()
+  let (s, core, _) = w223_open_plain(rt, "w223-walk")
+  let db = core.db
+  let th = 7
+  w223_seed_thread(db, W223_ST, th, 10)
+  w223_seed_entries(db, W223_ST, th, 1, 10)
+
+  // entry_current rejects independent SqliteShell colliding on db.id.
+  let (s2, core2, _) = w223_open_plain(rt, "w223-walk-2")
+  w223_must(core.db.id == core2.db.id, "walk shells collide on db.id")
+  let walk = core.entry_walk(W223_ST)
+  w223_must(core.entry_current(W223_ST, walk), "walk current on own handle")
+  let saved_db = core.db
+  core.db = core2.db
+  w223_must(!core.entry_current(W223_ST, walk), "walk rejects colliding handle")
+  core.db = saved_db
+  core2.stop()
+  core2.db.close()
+  s2.dispose()
+
+  // entry_last / entry_top hot hit costs 0 SQL.
+  let at0 = s.ran.length()
+  w223_must(core.entry_last(W223_ST, th, walk) == Some(10), "cold entry_last")
+  w223_must(core.entry_top(W223_ST, th, walk) == Some(10), "cold entry_top")
+  w223_must(w223_ran_count(s, at0, w223_last_sql()) == 1 && w223_ran_count(s, at0, w223_max_sql()) == 1, "cold walk ran 1 each")
+  let at1 = s.ran.length()
+  w223_must(core.entry_last(W223_ST, th, walk) == Some(10) && core.entry_top(W223_ST, th, walk) == Some(10), "hot walk")
+  w223_must(w223_ran_count(s, at1, w223_last_sql()) == 0 && w223_ran_count(s, at1, w223_max_sql()) == 0, "hot walk 0 SQL")
+
+  // Table writes invalidate walk.last / walk.maximum.
+  w223_must(w223_ok_int(db.run("UPDATE thread SET last = 12 WHERE station = ? AND id = ?", params=[base_codec::json_str(W223_ST), base_codec::json_int(th)]), "upd thread") == 1, "thread updated")
+  w223_must(w223_ok_int(w223_insert_entry(db, W223_ST, th, 11, "eleven"), "ins 11") == 1, "entry 11 inserted")
+  let at2 = s.ran.length()
+  w223_must(core.entry_last(W223_ST, th, walk) == Some(12) && core.entry_top(W223_ST, th, walk) == Some(11), "post-write walk")
+  w223_must(w223_ran_count(s, at2, w223_last_sql()) == 1 && w223_ran_count(s, at2, w223_max_sql()) == 1, "post-write ran SQL")
+
+  // soon_rollback observation window: gens unchanged, losses bumped -> re-runs SQL and refreshes guards.
+  let old_last_g = match walk.last { Some((g, _)) => g; None => panic("missing walk.last") }
+  let old_top_g = match walk.maximum { Some((g, _)) => g; None => panic("missing walk.maximum") }
+  let rb_walk_ok = [false]
+  w223_rollback_observe(db, old_top_g, "EntryWalk", fn() -> Unit {
+    w223_must(!old_last_g.is_current(db), "old walk.last guard invalid during rb")
+    let at_rb = s.ran.length()
+    w223_must(core.entry_last(W223_ST, th, walk) == Some(12), "rb entry_last")
+    w223_must(core.entry_top(W223_ST, th, walk) == Some(11), "rb entry_top")
+    w223_must(w223_ran_count(s, at_rb, w223_last_sql()) == 1 && w223_ran_count(s, at_rb, w223_max_sql()) == 1, "rb re-ran SQL")
+    match (walk.last, walk.maximum) {
+      (Some((gl, _)), Some((gt, _))) => {
+        w223_must(gl.losses == db.soon_rollback_count() && gt.losses == db.soon_rollback_count(), "rb refreshed guard losses")
+        rb_walk_ok[0] = true
+      }
+      _ => ()
+    }
+  })
+  w223_must(rb_walk_ok[0], "rb walk observer ran")
+
+  // Read-only does not reuse or cache walk.last / walk.maximum.
+  db.set_read_only(true)
+  let at_ro = s.ran.length()
+  w223_must(core.entry_last(W223_ST, th, walk) == Some(12) && core.entry_top(W223_ST, th, walk) == Some(11), "ro walk reads")
+  w223_must(w223_ran_count(s, at_ro, w223_last_sql()) == 1 && w223_ran_count(s, at_ro, w223_max_sql()) == 1, "ro walk ran SQL")
+  w223_must(walk.last.is_none() && walk.maximum.is_none(), "ro cleared walk caches")
+  db.set_read_only(false)
+
+  // Mid-read mutations for entry_last, entry_top, and empty-thread entry_max.
+  let sm = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sm, "w223-walk-mid")
+  let mid_mode = [""]
+  let mid_fired = [false]
+  let mid_ok = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let sh_m = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.answer(op, args)
+      if mid_mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        match (mid_mode[0], db_cell[0]) {
+          ("last", Some(d)) if q == w223_last_sql() => {
+            mid_mode[0] = ""
+            mid_fired[0] = true
+            if w223_ok_int(d.run("UPDATE thread SET last = 99 WHERE station = ? AND id = ?", params=[base_codec::json_str(W223_ST), base_codec::json_int(th)]), "mid upd") == 1 {
+              mid_ok[0] = true
+            }
+          }
+          ("top", Some(d)) if q == w223_max_sql() => {
+            mid_mode[0] = ""
+            mid_fired[0] = true
+            if w223_ok_int(w223_insert_entry(d, W223_ST, th, 25, "twenty-five"), "mid ins") == 1 {
+              mid_ok[0] = true
+            }
+          }
+          ("empty_max", Some(d)) if q == "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?" => {
+            mid_mode[0] = ""
+            mid_fired[0] = true
+            if w223_ok_int(w223_insert_entry(d, W223_ST, 88, 5, "first"), "mid empty ins") == 1 {
+              mid_ok[0] = true
+            }
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote_m = ChStation::new()
+  let core_m = w223_open_core(rt, sh_m, sm, "w223-walk-mid", remote_m)
+  let db_m = core_m.db
+  db_cell[0] = Some(db_m)
+  w223_seed_thread(db_m, W223_ST, th, 10)
+  w223_seed_entries(db_m, W223_ST, th, 1, 10)
+  let walk_m = core_m.entry_walk(W223_ST)
+
+  // entry_last mid-read mutation refuses caching old 10.
+  mid_mode[0] = "last"
+  mid_fired[0] = false
+  mid_ok[0] = false
+  w223_must(core_m.entry_last(W223_ST, th, walk_m) == Some(10), "mid last returned old 10")
+  w223_must(mid_fired[0] && mid_ok[0] && walk_m.last.is_none(), "mid last refused caching")
+  w223_must(core_m.entry_last(W223_ST, th, walk_m) == Some(99), "next last reads 99")
+
+  // entry_top mid-read mutation refuses caching old 10.
+  mid_mode[0] = "top"
+  mid_fired[0] = false
+  mid_ok[0] = false
+  w223_must(core_m.entry_top(W223_ST, th, walk_m) == Some(10), "mid top returned old 10")
+  w223_must(mid_fired[0] && mid_ok[0] && walk_m.maximum.is_none(), "mid top refused caching")
+  w223_must(core_m.entry_top(W223_ST, th, walk_m) == Some(25), "next top reads 25")
+
+  // empty-thread entry_max mid-read insert during entry_present does NOT cache None in entry_spans.
+  mid_mode[0] = "empty_max"
+  mid_fired[0] = false
+  mid_ok[0] = false
+  let _ = core_m.entry_max(W223_ST, 88)
+  w223_must(mid_fired[0] && mid_ok[0], "empty_max mid-read insert Ok(1)")
+  w223_must(core_m.entry_span_cached(W223_ST, 88).is_none(), "empty_max did not write None to entry_spans")
+  w223_must(core_m.entry_max(W223_ST, 88) == Some(5), "subsequent entry_max reads new entry 5")
+
+  // Closed handle invalidates existing walk guards and clears/refuses walk caches;
+  // empty-thread entry_span_cached is bypassed on read-only and closed handles.
+  let walk_cl = core.entry_walk(W223_ST)
+  w223_must(core.entry_last(W223_ST, th, walk_cl) == Some(12) && core.entry_top(W223_ST, th, walk_cl) == Some(11), "warm before close")
+  w223_must(core.entry_max(W223_ST, 99) == Some(-1) && core.entry_span_cached(W223_ST, 99) == Some(None), "empty thread cached None")
+  db.set_read_only(true)
+  let at_ro_empty = s.ran.length()
+  w223_must(core.entry_max(W223_ST, 99) == Some(-1) && w223_ran_count(s, at_ro_empty, w223_max_sql()) == 1, "read-only bypassed entry_span_cached")
+  db.set_read_only(false)
+  w223_must(core.entry_max(W223_ST, 99) == Some(-1) && core.entry_span_cached(W223_ST, 99) == Some(None), "re-cached empty thread None")
+  let cl_last_g = match walk_cl.last { Some((g, _)) => g; None => panic("missing cl last") }
+  let cl_top_g = match walk_cl.maximum { Some((g, _)) => g; None => panic("missing cl top") }
+  core.stop()
+  db.close()
+  w223_must(!cl_last_g.is_current(db) && !cl_top_g.is_current(db), "closed invalidates walk guards")
+  w223_must(core.entry_last(W223_ST, th, walk_cl).is_none() && core.entry_top(W223_ST, th, walk_cl).is_none(), "closed walk returns None")
+  w223_must(walk_cl.last.is_none() && walk_cl.maximum.is_none(), "closed walk cleared caches")
+  w223_must(core.entry_max(W223_ST, 99).is_none() && core.entry_top(W223_ST, 99, walk_cl).is_none(), "closed empty thread bypasses entry_span_cached")
+
+  db_cell[0] = None
+  w223_drain_remote(rt, remote_m)
+  core_m.stop()
+  db_m.close()
+  sm.dispose()
+  s.dispose()
+}
+
+test "w223 notice_entry_step re-checks entry_present after write, soon_rollback, and handle switch" {
+  let rt = effect::Runtime::new()
+  let (s, core, remote) = w223_open_plain(rt, "w223-notice")
+  let db = core.db
+  let th = 7
+  w223_seed_thread(db, W223_ST, th, 10)
+  w223_seed_entries(db, W223_ST, th, 1, 5)
+  let fence = (core.account_epoch, W223_WS, core.auth.workspace_auth_gen(W223_WS))
+  let present_sql = "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?"
+
+  // 1) Current walk.maximum skips entry_present lookup.
+  let walk = core.entry_walk(W223_ST)
+  w223_must(core.entry_top(W223_ST, th, walk) == Some(5), "warm walk.maximum")
+  let at0 = s.ran.length()
+  let res0 = core.notice_entry_step(Some((1L, None)), W223_ST, th, Some(8), 8, fence, walk)
+  rt.tick()
+  let _ = rt.run_ready()
+  let p0 = w223_ran_count(s, at0, present_sql)
+  w223_must(res0.is_none() && p0 == 0 && remote.asked.length() == 1, "current guard skipped entry_present: none=" + res0.is_none().to_string() + " present=" + p0.to_string() + " asked=" + remote.asked.length().to_string())
+
+  // 2) Entry write invalidates walk.maximum -> re-checks entry_present, sees n=8, returns Ok(null) without GET.
+  w223_must(w223_ok_int(w223_insert_entry(db, W223_ST, th, 8, "eight"), "ins 8") == 1, "inserted 8")
+  let at1 = s.ran.length()
+  let res1 = core.notice_entry_step(Some((2L, None)), W223_ST, th, Some(8), 8, fence, walk)
+  w223_must(res1 is Some(protocol::CoreEvent::Ok(2L, _, None)), "post-write found n=8")
+  w223_must(w223_ran_count(s, at1, present_sql) == 1 && remote.asked.length() == 1, "post-write re-checked entry_present with no GET")
+
+  // 3) soon_rollback observation window invalidates walk.maximum -> notice_entry_step runs entry_present.
+  let walk_rb = core.entry_walk(W223_ST)
+  w223_must(core.entry_top(W223_ST, th, walk_rb) == Some(8), "warm rb walk.maximum")
+  let g_rb = match walk_rb.maximum { Some((g, _)) => g; None => panic("missing rb max") }
+  let rb_notice_ok = [false]
+  w223_rollback_observe(db, g_rb, "notice_entry_step", fn() -> Unit {
+    let at_rb = s.ran.length()
+    let res_rb = core.notice_entry_step(Some((3L, None)), W223_ST, th, Some(8), 8, fence, walk_rb)
+    w223_must(res_rb is Some(protocol::CoreEvent::Ok(3L, _, None)), "rb found n=8")
+    w223_must(w223_ran_count(s, at_rb, present_sql) == 1, "rb re-checked entry_present")
+    rb_notice_ok[0] = true
+  })
+  w223_must(rb_notice_ok[0], "rb notice observer ran")
+
+  // 4) Independent SqliteShell handle switch causes notice_entry_step to reject stale walk with auth_stale.
+  let (s2, core2, _) = w223_open_plain(rt, "w223-notice-2")
+  w223_must(core.db.id == core2.db.id, "notice shells collide on db.id")
+  let walk_sw = core.entry_walk(W223_ST)
+  w223_must(core.entry_top(W223_ST, th, walk_sw) == Some(8), "warm sw walk.maximum")
+  let saved = core.db
+  core.db = core2.db
+  let res_sw = core.notice_entry_step(Some((4L, None)), W223_ST, th, Some(8), 8, fence, walk_sw)
+  w223_must(res_sw is Some(protocol::CoreEvent::Err(4L, _)), "handle switch rejected stale walk")
+  core.db = saved
+  w223_drain_remote(rt, remote)
+  core2.stop()
+  core2.db.close()
+  s2.dispose()
+
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 notice_entry_step closes point-miss race and pre-dispatch handle switch" {
+  let rt = effect::Runtime::new()
+  let sm = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sm, "w223-notice-race")
+  let mode = [""]
+  let fired = [false]
+  let ok_flag = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_db_cell : Array[Option[sql::Sql]] = [None]
+  let present_sql = "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?"
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.answer(op, args)
+      if mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if mode[0] == "insert_8" && q == present_sql {
+          mode[0] = ""
+          fired[0] = true
+          match db_cell[0] {
+            Some(d) => {
+              if w223_ok_int(w223_insert_entry(d, W223_ST, 12, 8, "eight"), "race ins 8") == 1 {
+                ok_flag[0] = true
+              }
+            }
+            None => ()
+          }
+        } else if mode[0] == "swap_last" && q == w223_last_sql() {
+          mode[0] = ""
+          fired[0] = true
+          match (core_cell[0], swap_db_cell[0]) {
+            (Some(c), Some(d_sw)) => {
+              c.db = d_sw
+              ok_flag[0] = true
+            }
+            _ => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, sm, "w223-notice-race", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  core_cell[0] = Some(core)
+  let fence = (core.account_epoch, W223_WS, core.auth.workspace_auth_gen(W223_WS))
+
+  // A) Thread 12 has 1..5 and 9..600 with last=600. Inserting n=8 right after entry_present(8) misses
+  //    forces recheck after entry_top, clears walk.maximum, answers Ok(null), and sends 0 GETs.
+  w223_seed_thread(db, W223_ST, 12, 600)
+  w223_seed_entries(db, W223_ST, 12, 1, 5)
+  w223_seed_entries(db, W223_ST, 12, 9, 600)
+  let walk_a = core.entry_walk(W223_ST)
+  mode[0] = "insert_8"
+  fired[0] = false
+  ok_flag[0] = false
+  let res_a = core.notice_entry_step(Some((1L, None)), W223_ST, 12, Some(8), 8, fence, walk_a)
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(fired[0] && ok_flag[0], "point-miss race insert Ok(1)")
+  w223_must(res_a is Some(protocol::CoreEvent::Ok(1L, _, None)), "point-miss race returned Ok(null)")
+  w223_must(walk_a.maximum.is_none() && remote.asked.length() == 0, "point-miss race cleared walk.maximum and sent 0 GETs")
+
+  // B) Handle switch during entry_last is intercepted before read_entries_page_k (Err, 0 GETs).
+  let (s_sw, core_sw, remote_sw) = w223_open_plain(rt, "w223-notice-race-sw")
+  swap_db_cell[0] = Some(core_sw.db)
+  w223_seed_thread(db, W223_ST, 13, 10)
+  w223_seed_entries(db, W223_ST, 13, 1, 5)
+  let walk_b = core.entry_walk(W223_ST)
+  mode[0] = "swap_last"
+  fired[0] = false
+  ok_flag[0] = false
+  let res_b = core.notice_entry_step(Some((2L, None)), W223_ST, 13, Some(8), 8, fence, walk_b)
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(fired[0] && ok_flag[0], "swap_last fired")
+  w223_must(res_b is Some(protocol::CoreEvent::Err(2L, _)) && remote.asked.length() == 0, "pre-dispatch switch returned Err with 0 GETs")
+  core.db = db
+
+  swap_db_cell[0] = None
+  core_cell[0] = None
+  db_cell[0] = None
+  w223_drain_remote(rt, remote_sw)
+  w223_drain_remote(rt, remote)
+  core_sw.stop()
+  core_sw.db.close()
+  s_sw.dispose()
+  core.stop()
+  db.close()
+  sm.dispose()
+}
+
+test "w223 said_mine_step refuses reusing stale planned page on mid-read entry write or soon_rollback" {
+  let rt = effect::Runtime::new()
+  let sm = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sm, "w223-said-mid")
+  let mode = [""]
+  let fired = [false]
+  let mutated = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let target_th = [7]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.answer(op, args)
+      if mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q.contains("FROM outbox") || q.contains("FROM chat") {
+          let act = mode[0]
+          mode[0] = ""
+          fired[0] = true
+          match db_cell[0] {
+            Some(d) => {
+              if act == "write" {
+                if w223_ok_int(w223_insert_entry(d, W223_ST, target_th[0], 4, "four"), "mid said ins") == 1 {
+                  mutated[0] = true
+                }
+              } else if act == "rollback" {
+                let rb0 = d.soon_rollback_count()
+                d.rollback_soon()
+                mutated[0] = d.soon_rollback_count() == rb0 + 1L
+              } else if act == "thread_update" {
+                match d.run("UPDATE thread SET last = 10 WHERE station = ? AND id = ?", params=[
+                  base_codec::json_str(W223_ST),
+                  base_codec::json_int(target_th[0]),
+                ]) {
+                  sql::SqlResult::Ok(1) => mutated[0] = true
+                  _ => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, sm, "w223-said-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  let gen = core.auth.workspace_auth_gen(W223_WS)
+
+  // 1) Mid-read entry insert (n=4): must NOT synchronously issue stale Range(1, 4); defers to entry_resume
+  //    and next turn requests updated Range(1, 3).
+  w223_seed_thread(db, W223_ST, 7, 7)
+  w223_seed_entries(db, W223_ST, 7, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 7
+  mode[0] = "write"
+  fired[0] = false
+  mutated[0] = false
+  let r1 = core.said_mine_step(1L, W223_ST, 7, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "said_mine mid-read entry INSERT Ok(1)")
+  w223_must(r1.is_none() && remote.asked.length() == 0, "mid-read write deferred via entry_resume instead of sync planned page")
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(remote.asked.length() == 1 && remote.asked[0].1 == "/threads/7/entries?from=1&to=3", "next turn replanned from=1&to=3, got: " + (if remote.asked.length() > 0 { remote.asked[0].1 } else { "none" }))
+
+  // 2) Mid-read soon_rollback drops uncommitted n=4 so next turn replans from=1&to=4 (distinct from old 1..3).
+  w223_seed_thread(db, W223_ST, 8, 7)
+  w223_seed_entries(db, W223_ST, 8, 5, 7)
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 8, 4, ?)", params=[
+      base_codec::json_str(W223_ST),
+      base_codec::json_str(w223_entry_json(4, "temp-4")),
+    ])
+  })
+  db.row_caches.clear()
+  target_th[0] = 8
+  mode[0] = "rollback"
+  fired[0] = false
+  mutated[0] = false
+  let r2 = core.said_mine_step(2L, W223_ST, 8, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "said_mine mid-read soon_rollback")
+  w223_must(r2.is_none() && remote.asked.length() == 1, "mid-read rollback deferred via entry_resume instead of sync planned page")
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(remote.asked.length() == 2 && remote.asked[1].1 == "/threads/8/entries?from=1&to=4", "next turn after rollback replanned from=1&to=4, got: " + (if remote.asked.length() > 1 { remote.asked[1].1 } else { "none" }))
+
+  // 3) Mid-read thread.last update (entry unchanged) refuses stale planned Range(1, 4) and asks After(7).
+  w223_seed_thread(db, W223_ST, 9, 7)
+  w223_seed_entries(db, W223_ST, 9, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 9
+  mode[0] = "thread_update"
+  fired[0] = false
+  mutated[0] = false
+  let r3 = core.said_mine_step(3L, W223_ST, 9, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "said_mine mid-read thread UPDATE Ok(1)")
+  w223_must(r3.is_none() && remote.asked.length() == 2, "mid-read thread update deferred via entry_resume")
+  rt.tick()
+  let _ = rt.run_ready()
+  let want_after = entries_path(9, TRead::After(7))
+  w223_must(remote.asked.length() == 3 && remote.asked[2].1 == want_after, "next turn after thread update asked " + want_after + ", got: " + (if remote.asked.length() > 2 { remote.asked[2].1 } else { "none" }))
+
+  db_cell[0] = None
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  sm.dispose()
+}
+
+test "w223 notice_entry_step on read-only handle runs entry_present only once" {
+  let rt = effect::Runtime::new()
+  let (s, core, remote) = w223_open_plain(rt, "w223-notice-ro")
+  let db = core.db
+  let th = 7
+  w223_seed_thread(db, W223_ST, th, 10)
+  w223_seed_entries(db, W223_ST, th, 1, 5)
+  let fence = (core.account_epoch, W223_WS, core.auth.workspace_auth_gen(W223_WS))
+  let present_sql = "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?"
+  db.set_read_only(true)
+  let walk = core.entry_walk(W223_ST)
+  let at0 = s.ran.length()
+  let res = core.notice_entry_step(Some((1L, None)), W223_ST, th, Some(8), 8, fence, walk)
+  rt.tick()
+  let _ = rt.run_ready()
+  let present_hits = w223_ran_count(s, at0, present_sql)
+  w223_must(res.is_none() && remote.asked.length() == 1, "read-only notice_entry_step dispatched 1 GET")
+  w223_must(present_hits == 1, "read-only handle ran entry_present exactly once, got " + present_hits.to_string())
+  w223_must(walk.maximum.is_none(), "read-only handle did not populate walk.maximum")
+  db.set_read_only(false)
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 said_mine_step detects entry_last and entry_top mid-read mutation before sync dispatch" {
+  let rt = effect::Runtime::new()
+  let sm = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sm, "w223-said-walk-mid")
+  let mode = [""]
+  let fired = [false]
+  let mutated = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let target_th = [7]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.answer(op, args)
+      if mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        match (mode[0], db_cell[0]) {
+          ("max_insert", Some(d)) if q == w223_max_sql() => {
+            mode[0] = ""
+            fired[0] = true
+            if w223_ok_int(w223_insert_entry(d, W223_ST, target_th[0], 4, "four"), "mid max ins") == 1 {
+              mutated[0] = true
+            }
+          }
+          ("last_update", Some(d)) if q == w223_last_sql() => {
+            mode[0] = ""
+            fired[0] = true
+            match d.run("UPDATE thread SET last = 10 WHERE station = ? AND id = ?", params=[
+              base_codec::json_str(W223_ST),
+              base_codec::json_int(target_th[0]),
+            ]) {
+              sql::SqlResult::Ok(1) => mutated[0] = true
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, sm, "w223-said-walk-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  let gen = core.auth.workspace_auth_gen(W223_WS)
+
+  // 1) Mutate entry inside entry_top (w223_max_sql): must defer instead of issuing stale Range(1, 4).
+  w223_seed_thread(db, W223_ST, 7, 7)
+  w223_seed_entries(db, W223_ST, 7, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 7
+  mode[0] = "max_insert"
+  fired[0] = false
+  mutated[0] = false
+  let r1 = core.said_mine_step(1L, W223_ST, 7, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "w223_max_sql insert fired")
+  w223_must(r1.is_none() && remote.asked.length() == 0, "entry_top mutation sent no sync request")
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(remote.asked.length() == 1 && remote.asked[0].1 == "/threads/7/entries?from=1&to=3", "next turn replanned from=1&to=3, got: " + (if remote.asked.length() > 0 { remote.asked[0].1 } else { "none" }))
+
+  // 2) Mutate thread.last inside entry_last (w223_last_sql): must defer and next turn asks After(7).
+  w223_seed_thread(db, W223_ST, 8, 7)
+  w223_seed_entries(db, W223_ST, 8, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 8
+  mode[0] = "last_update"
+  fired[0] = false
+  mutated[0] = false
+  let r2 = core.said_mine_step(2L, W223_ST, 8, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "w223_last_sql update fired")
+  w223_must(r2.is_none() && remote.asked.length() == 1, "entry_last mutation sent no sync request")
+  rt.tick()
+  let _ = rt.run_ready()
+  let want_after = entries_path(8, TRead::After(7))
+  w223_must(remote.asked.length() == 2 && remote.asked[1].1 == want_after, "next turn replanned " + want_after + ", got: " + (if remote.asked.length() > 1 { remote.asked[1].1 } else { "none" }))
+
+  db_cell[0] = None
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  sm.dispose()
+}
