@@ -992,7 +992,7 @@ fn slots_changed_now(sess : RuntimeSession, sliced : Bool = false, me_changed : 
     }
   }
   sync_shadow_subs(dev)
-  if !me_changed && !found && moved.length() == 0 && !settled_changed && !shape_changed {
+  if sliced && !me_changed && !found && moved.length() == 0 && !settled_changed && !shape_changed {
     return
   }
   if sliced {
