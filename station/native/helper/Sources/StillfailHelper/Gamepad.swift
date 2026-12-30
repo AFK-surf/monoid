@@ -88,6 +88,8 @@ final class Gamepads {
   private var wheel = (x: 0.0, y: 0.0)
   /// Where the pointer is driven to, between ticks (fractions of a point kept).
   private var at: CGPoint?
+  /// Admission sequence of the latest accepted `take(_:seq:)`; left-stick moves advance ordering strictly once, right-stick scroll does not.
+  private var lastOpSeq: UInt64 = 0
 
   init(input: ScreenInput, allowMouse: Bool = false) {
     self.input = input
@@ -99,74 +101,169 @@ final class Gamepads {
     ["gamepad": ["native": false, "driver": "unsupported", "mouse": allowMouse]]
   }
 
+  private static func buttonOnlyState(held: Int) -> PadState {
+    var kept = PadState()
+    kept.buttons = held
+    if held & (1 << PadButton.lt.rawValue) != 0 { kept.lt = 1.0 }
+    if held & (1 << PadButton.rt.rawValue) != 0 { kept.rt = 1.0 }
+    return kept
+  }
+
   /// Toggle mouse/keyboard emulation mode, releasing any held desktop buttons/keys when turning off.
-  func setMouse(_ on: Bool) {
+  func setMouse(_ on: Bool, seq: UInt64? = nil) {
+    let opSeq = seq ?? input.allocateInputSeq()
+    guard !input.coordinator.shouldDropPending(
+      owner: input.ownerID,
+      openedSeq: input.openedSeq,
+      isStopped: { self.input.isStopped },
+      isAborted: { self.input.isAborted }
+    ) else { return }
     if allowMouse == on {
       input.channel.sendJSON(4, statusEvent)
       return
     }
     if !on {
-      release()
+      release(post: true, seq: opSeq)
     }
     allowMouse = on
     input.channel.sendJSON(4, statusEvent)
   }
 
   /// One state (on the input's queue).
-  func take(_ op: [String: Any]) {
+  func take(_ op: [String: Any], seq: UInt64? = nil) {
+    let opSeq = seq ?? input.allocateInputSeq()
+    guard !input.isAborted else { return }
     guard allowMouse else { return }
     guard let index = (op["index"] as? NSNumber)?.intValue, (0...3).contains(index) else { return }
+    if lastOpSeq != 0 && input.coordinator.isSuperseded(owner: input.ownerID, seq: lastOpSeq) {
+      deactivateSticksAndTimer()
+    }
     let disconnected = op["connected"] as? Bool == false
     let was = pads[index] ?? PadState()
     let now = disconnected ? PadState() : PadState(op)
-    if disconnected { pads[index] = nil } else { pads[index] = now }
-    let otherHeld = pads.values.reduce(0) { $0 | $1.held }
-    for (button, down) in Gamepads.changes(from: was.held, to: now.held) {
-      if !down {
-        if (otherHeld & (1 << button.rawValue)) != 0 { continue }
-        if let key = Gamepads.keys.first(where: { $0.button == button }),
-           Gamepads.keys.contains(where: { $0.keycode == key.keycode && (otherHeld & (1 << $0.button.rawValue)) != 0 }) {
-          continue
-        }
-        let flags = CGEventSource.flagsState(.hidSystemState).rawValue & 0x1e0000
-        if button == .a || button == .b {
-          input.releaseOwnedGamepadMouse(button: button == .a ? .left : .right, flags: flags)
-        } else if let key = Gamepads.keys.first(where: { $0.button == button }) {
-          input.releaseOwnedGamepadKey(keycode: key.keycode, flags: key.flags | flags)
-        }
-        continue
+    let otherPadsHeld = pads.reduce(0) { acc, entry in entry.key == index ? acc : (acc | entry.value.held) }
+    if input.coordinator.shouldRejectPending(
+      owner: input.ownerID,
+      openedSeq: input.openedSeq,
+      seq: opSeq,
+      isStopped: { self.input.isStopped },
+      isAborted: { self.input.isAborted }
+    ) {
+      let keptHeld = disconnected ? 0 : (was.held & now.held)
+      if disconnected || keptHeld == 0 {
+        pads[index] = nil
+      } else {
+        pads[index] = Gamepads.buttonOnlyState(held: keptHeld)
       }
-      press(button)
+      if !pads.values.contains(where: { $0.moving }) {
+        timer?.cancel()
+        timer = nil
+        at = nil
+      }
+      for (button, down) in Gamepads.changes(from: was.held, to: keptHeld) where !down {
+        releaseIfUnheld(button, otherHeld: otherPadsHeld | keptHeld, seq: opSeq)
+      }
+      return
     }
-    let moving = pads.values.contains { $0.moving }
-    if moving && timer == nil {
-      let t = DispatchSource.makeTimerSource(queue: input.queue)
-      t.schedule(deadline: .now(), repeating: Gamepads.tick, leeway: .milliseconds(2))
-      t.setEventHandler { [weak self] in self?.move() }
-      t.resume()
-      timer = t
-    } else if !moving {
-      timer?.cancel()
-      timer = nil
-      at = nil
+
+    let retainedHeld = was.held & now.held
+    let releaseOtherHeld = otherPadsHeld | retainedHeld
+    for (button, down) in Gamepads.changes(from: was.held, to: now.held) where !down {
+      releaseIfUnheld(button, otherHeld: releaseOtherHeld, seq: opSeq)
+    }
+
+    var acceptedHeld = retainedHeld
+    var pressRejected = false
+    for (button, down) in Gamepads.changes(from: was.held, to: now.held) where down {
+      if press(button, seq: opSeq) {
+        acceptedHeld |= (1 << button.rawValue)
+      } else {
+        pressRejected = true
+        break
+      }
+    }
+
+    let (previousSuperseded, currentSuperseded) = input.coordinator.checkGamepadCommit(
+      owner: input.ownerID,
+      previousSeq: lastOpSeq,
+      opSeq: opSeq
+    )
+    let canCommitFull = !pressRejected
+      && !input.isStopped
+      && !input.isAborted
+      && !currentSuperseded
+    if canCommitFull {
+      if previousSuperseded {
+        deactivateSticksAndTimer()
+      }
+      pads[index] = disconnected ? nil : now
+      if now.moving {
+        lastOpSeq = opSeq
+      }
+      let moving = pads.values.contains { $0.moving }
+      if moving && timer == nil {
+        let t = DispatchSource.makeTimerSource(queue: input.queue)
+        t.schedule(deadline: .now(), repeating: Gamepads.tick, leeway: .milliseconds(2))
+        t.setEventHandler { [weak self] in self?.move() }
+        t.resume()
+        timer = t
+      } else if !moving {
+        timer?.cancel()
+        timer = nil
+        at = nil
+      }
+    } else {
+      if previousSuperseded {
+        deactivateSticksAndTimer()
+      }
+      if disconnected || acceptedHeld == 0 {
+        pads[index] = nil
+      } else {
+        pads[index] = Gamepads.buttonOnlyState(held: acceptedHeld)
+      }
+      if !pads.values.contains(where: { $0.moving }) {
+        timer?.cancel()
+        timer = nil
+        at = nil
+      }
+    }
+  }
+
+  private func releaseIfUnheld(_ button: PadButton, otherHeld: Int, seq: UInt64) {
+    if (otherHeld & (1 << button.rawValue)) != 0 { return }
+    if let key = Gamepads.keys.first(where: { $0.button == button }),
+       Gamepads.keys.contains(where: { $0.keycode == key.keycode && (otherHeld & (1 << $0.button.rawValue)) != 0 }) {
+      return
+    }
+    let flags = CGEventSource.flagsState(.hidSystemState).rawValue & 0x1e0000
+    if button == .a || button == .b {
+      input.releaseOwnedGamepadMouse(button: button == .a ? .left : .right, flags: flags, seq: seq)
+    } else if let key = Gamepads.keys.first(where: { $0.button == button }) {
+      input.releaseOwnedGamepadKey(keycode: key.keycode, flags: key.flags | flags, seq: seq)
     }
   }
 
   /// Every controller let go of (the view ended, or mouse emulation turned off).
-  func release(post: Bool = true) {
+  func release(post: Bool = true, seq: UInt64? = nil) {
     let held = pads.values.reduce(0) { $0 | $1.held }
     timer?.cancel()
     timer = nil
     at = nil
     pads.removeAll()
-    guard post else { return }
+    guard post, !input.coordinator.shouldDropPending(
+      owner: input.ownerID,
+      openedSeq: input.openedSeq,
+      isStopped: { self.input.isStopped },
+      isAborted: { self.input.isAborted }
+    ) else { return }
+    let opSeq = seq ?? lastOpSeq
     let flags = CGEventSource.flagsState(.hidSystemState).rawValue & 0x1e0000
     for bit in 0..<17 where held & (1 << bit) != 0 {
       guard let button = PadButton(rawValue: bit) else { continue }
       if button == .a || button == .b {
-        input.releaseOwnedGamepadMouse(button: button == .a ? .left : .right, flags: flags)
+        input.releaseOwnedGamepadMouse(button: button == .a ? .left : .right, flags: flags, seq: opSeq)
       } else if let key = Gamepads.keys.first(where: { $0.button == button }) {
-        input.releaseOwnedGamepadKey(keycode: key.keycode, flags: key.flags | flags)
+        input.releaseOwnedGamepadKey(keycode: key.keycode, flags: key.flags | flags, seq: opSeq)
       }
     }
   }
@@ -177,18 +274,33 @@ final class Gamepads {
     return (held & (1 << PadButton.a.rawValue) != 0 ? 1 : 0) | (held & (1 << PadButton.b.rawValue) != 0 ? 2 : 0)
   }
 
-  private func press(_ button: PadButton) {
+  private func press(_ button: PadButton, seq: UInt64) -> Bool {
     let flags = CGEventSource.flagsState(.hidSystemState).rawValue & 0x1e0000
     if button == .a || button == .b {
-      input.performGamepadMouseDown(button: button == .a ? .left : .right, flags: flags)
-      return
+      return input.performGamepadMouseDown(button: button == .a ? .left : .right, flags: flags, seq: seq)
     }
-    guard let key = Gamepads.keys.first(where: { $0.button == button }) else { return }
-    input.performGamepadKeyDown(keycode: key.keycode, flags: key.flags | flags)
+    guard let key = Gamepads.keys.first(where: { $0.button == button }) else { return true }
+    return input.performGamepadKeyDown(keycode: key.keycode, flags: key.flags | flags, seq: seq)
+  }
+
+  private func deactivateSticksAndTimer() {
+    timer?.cancel()
+    timer = nil
+    at = nil
+    wheel = (0.0, 0.0)
+    lastOpSeq = 0
+    for (idx, state) in pads {
+      let kept = Gamepads.buttonOnlyState(held: state.held)
+      pads[idx] = kept.held == 0 ? nil : kept
+    }
   }
 
   /// A tick: the pointer and the wheel as the sticks push them.
   func move() {
+    guard !input.isStopped, !input.isAborted, !input.coordinator.isSuperseded(owner: input.ownerID, seq: lastOpSeq) else {
+      deactivateSticksAndTimer()
+      return
+    }
     guard input.isInputAllowed() else { return }
     var total = (dx: 0.0, dy: 0.0, wx: 0.0, wy: 0.0)
     for s in pads.values {
@@ -199,20 +311,34 @@ final class Gamepads {
       let bounds = input.area()
       let from = at ?? input.current()
       let to = CGPoint(x: ScreenInput.below(min(max(from.x + total.dx, bounds.minX), bounds.maxX), bounds.maxX), y: ScreenInput.below(min(max(from.y + total.dy, bounds.minY), bounds.maxY), bounds.maxY))
+      let accepted = input.performGamepadMove(
+        to: to,
+        delta: { (dx: self.input.carry.x.take(total.dx), dy: self.input.carry.y.take(total.dy)) },
+        mouseMask: mouse,
+        seq: lastOpSeq
+      )
+      guard accepted else {
+        deactivateSticksAndTimer()
+        return
+      }
       at = to
-      let delta = (dx: input.carry.x.take(total.dx), dy: input.carry.y.take(total.dy))
-      input.performGamepadMove(to: to, delta: delta, mouseMask: mouse)
       input.pointer = to
     }
-    wheel.x += total.wx
-    wheel.y += total.wy
-    let wx = wheel.x.rounded(.towardZero), wy = wheel.y.rounded(.towardZero)
-    wheel.x -= wx
-    wheel.y -= wy
+    let nextWX = wheel.x + total.wx
+    let nextWY = wheel.y + total.wy
+    let wx = nextWX.rounded(.towardZero), wy = nextWY.rounded(.towardZero)
     if wx != 0 || wy != 0 {
-      let event = CGEvent(scrollWheelEvent2Source: input.source, units: .pixel, wheelCount: 2, wheel1: Int32(-wy), wheel2: Int32(-wx), wheel3: 0)
-      event?.location = at ?? input.current()
-      input.send(event, flags: 0)
+      guard input.performGamepadScroll(at: at, delta: (wx: Int32(wx), wy: Int32(wy)), seq: lastOpSeq) else {
+        deactivateSticksAndTimer()
+        return
+      }
+      wheel = (nextWX - wx, nextWY - wy)
+    } else {
+      guard !input.isStopped, !input.isAborted, !input.coordinator.isSuperseded(owner: input.ownerID, seq: lastOpSeq) else {
+        deactivateSticksAndTimer()
+        return
+      }
+      wheel = (nextWX, nextWY)
     }
   }
 }

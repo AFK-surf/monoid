@@ -265,6 +265,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   var tick = 0
   var ended = false
   private let stopLock = NSLock()
+  private var releaseScheduled = false
   /// Overridable seams for deterministic teardown unit tests.
   var releaseWaitTimeout: TimeInterval = 2
   var waitForRelease: (DispatchSemaphore, TimeInterval) -> DispatchTimeoutResult = {
@@ -453,6 +454,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       default: break
       }
     }
+    input.markStopped()
     clipboard.stop()
     stop()
   }
@@ -760,6 +762,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   func stop() {
+    input.markStopped()
     // (before `queue`: a callback under way waits for nothing of it)
     if following {
       CGDisplayRemoveReconfigurationCallback(displayChanged, Unmanaged.passUnretained(self).toOpaque())
@@ -768,12 +771,14 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     sound?.end()
     pointerLock.end()
     microphone.end()
-    let (needCurtain, needVirtualDisplay) = stopLock.withLock {
+    let (needCurtain, needVirtualDisplay, needRelease) = stopLock.withLock {
       let c = counted
       let v = onDisplayOfItsOwn
+      let r = !releaseScheduled
       counted = false
       onDisplayOfItsOwn = false
-      return (c, v)
+      releaseScheduled = true
+      return (c, v, r)
     }
     if needCurtain {
       ScreenView.unframedLock.lock()
@@ -784,36 +789,41 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       if needCurtain { self.endCurtain() }
       if needVirtualDisplay { self.endVirtualDisplay() }
     }
-    // (what its input and controllers hold let go of, after the input before it, before the curtain or display goes)
-    let releaseLock = NSLock()
-    var releaseDone = false
-    var teardownDeferred = false
-    let released = DispatchSemaphore(value: 0)
-    input.queue.async { [self] in
-      self.input.releaseAll()
-      let runTeardown = releaseLock.withLock {
-        releaseDone = true
-        return teardownDeferred
+    if needRelease {
+      // (what its input and controllers hold let go of, after the input before it, before the curtain or display goes)
+      let releaseLock = NSLock()
+      var releaseDone = false
+      var teardownDeferred = false
+      let released = DispatchSemaphore(value: 0)
+      input.queue.async { [self] in
+        self.input.releaseAll()
+        let runTeardown = releaseLock.withLock {
+          releaseDone = true
+          return teardownDeferred
+        }
+        released.signal()
+        if runTeardown { finishTeardown() }
       }
-      released.signal()
-      if runTeardown { finishTeardown() }
+      let runSyncTeardown: Bool
+      if Thread.isMainThread {
+        runSyncTeardown = releaseLock.withLock {
+          if releaseDone { return true }
+          teardownDeferred = true
+          return false
+        }
+      } else {
+        let waited = waitForRelease(released, releaseWaitTimeout)
+        runSyncTeardown = releaseLock.withLock {
+          if waited == .success || releaseDone { return true }
+          teardownDeferred = true
+          input.markAborted()
+          return false
+        }
+      }
+      if runSyncTeardown { finishTeardown() }
+    } else if needCurtain || needVirtualDisplay {
+      finishTeardown()
     }
-    let runSyncTeardown: Bool
-    if Thread.isMainThread {
-      runSyncTeardown = releaseLock.withLock {
-        if releaseDone { return true }
-        teardownDeferred = true
-        return false
-      }
-    } else {
-      let waited = waitForRelease(released, releaseWaitTimeout)
-      runSyncTeardown = releaseLock.withLock {
-        if waited == .success || releaseDone { return true }
-        teardownDeferred = true
-        return false
-      }
-    }
-    if runSyncTeardown { finishTeardown() }
     queue.sync {
       ended = true
       timer?.cancel()

@@ -19,6 +19,9 @@ final class Clipboard {
 
   let channel: Channel
   let input: ScreenInput
+  /// Target pasteboard and lock-screen check (overridable in tests).
+  var pasteboard: NSPasteboard = .general
+  var isScreenLocked: () -> Bool = { Status.screenLocked() }
   private var timer: DispatchSourceTimer?
   /// The changeCount last seen (or set here): a change after it is a copy made on the Mac.
   private var seen = 0
@@ -64,42 +67,80 @@ final class Clipboard {
     self.input = input
   }
 
+  /// Whether a queued clipboard `set` should be dropped under coordinator ordering and view lifecycle state.
+  static func shouldDropSet(input: ScreenInput, paste: Bool, seq: UInt64) -> Bool {
+    _ = paste
+    return input.coordinator.shouldRejectPending(
+      owner: input.ownerID,
+      openedSeq: input.openedSeq,
+      seq: seq,
+      isStopped: { input.isStopped },
+      isAborted: { input.isAborted }
+    )
+  }
+
+  private enum PreparedWrite {
+    case text(String)
+    case png(Data, tiff: Data?)
+  }
+
   /// Message 4: flags (bit 0: paste, bits 1..2 its mark), type (1 text, 2 PNG), the bytes. Set after the input before
   /// it, on its queue, then ⌘V where the focus is (or typed directly when the Mac is on its lock screen).
   func set(_ payload: Data) {
     guard payload.count >= 3 else { return }
+    guard !input.isStopped, !input.isAborted else { return }
     let bytes = [UInt8](payload)
     let (paste, mark) = Clipboard.flags(bytes[0])
     let type = bytes[1]
     let body = payload.subdata(in: payload.startIndex + 2..<payload.endIndex)
+    let seq = input.allocateInputSeq()
     input.queue.async {
-      if let text = Clipboard.lockedPasteText(paste: paste, type: type, body: body, locked: Status.screenLocked()) {
-        self.input.typeLocked(text)
+      if let text = Clipboard.lockedPasteText(paste: paste, type: type, body: body, locked: self.isScreenLocked()) {
+        self.input.typeLocked(text, seq: seq)
         return
       }
-      let done = DispatchQueue.main.sync { () -> Bool in
-        let board = NSPasteboard.general
-        switch type {
-        case 1:
-          guard body.count <= Clipboard.textMax, let text = String(data: body, encoding: .utf8) else { return false }
-          board.clearContents()
-          board.setString(text, forType: .string)
-        case 2:
-          guard body.count <= Clipboard.pngMax, let image = NSBitmapImageRep(data: body) else { return false }
-          board.clearContents()
-          board.setData(body, forType: .png)
-          // Apps that read only TIFF (older ones) find it too.
-          if let tiff = image.tiffRepresentation { board.setData(tiff, forType: .tiff) }
-        default:
-          return false
-        }
-        // (its mark as an empty item of its type: what clipboard managers look for)
-        if let marked = Clipboard.type(of: mark) { board.setData(Data(), forType: NSPasteboard.PasteboardType(marked)) }
-        self.seen = board.changeCount
-        self.last = Data([type]) + body
-        return true
+      guard !Clipboard.shouldDropSet(input: self.input, paste: paste, seq: seq) else { return }
+      let prepared: PreparedWrite
+      switch type {
+      case 1:
+        guard body.count <= Clipboard.textMax, let text = String(data: body, encoding: .utf8) else { return }
+        prepared = .text(text)
+      case 2:
+        guard body.count <= Clipboard.pngMax, let image = NSBitmapImageRep(data: body) else { return }
+        prepared = .png(body, tiff: image.tiffRepresentation)
+      default:
+        return
       }
-      if done && paste { self.input.paste() }
+      let markedType = Clipboard.type(of: mark).map { NSPasteboard.PasteboardType($0) }
+      // Lock order: `main.sync -> coordinator.lock -> ScreenInput.stateLock`.
+      let generation = DispatchQueue.main.sync { () -> UInt64? in
+        self.input.coordinator.commitClipboardWrite(
+          owner: self.input.ownerID,
+          openedSeq: self.input.openedSeq,
+          seq: seq,
+          isStopped: { self.input.isStopped },
+          isAborted: { self.input.isAborted }
+        ) {
+          let board = self.pasteboard
+          board.clearContents()
+          switch prepared {
+          case .text(let text):
+            board.setString(text, forType: .string)
+          case .png(let png, let tiff):
+            board.setData(png, forType: .png)
+            // Apps that read only TIFF (older ones) find it too.
+            if let tiff { board.setData(tiff, forType: .tiff) }
+          }
+          // (its mark as an empty item of its type: what clipboard managers look for)
+          if let markedType { board.setData(Data(), forType: markedType) }
+          self.seen = board.changeCount
+          self.last = Data([type]) + body
+          return true
+        }
+      }
+      if let generation, paste {
+        self.input.paste(seq: seq, expectedClipboardGeneration: generation)
+      }
     }
   }
 
