@@ -132,6 +132,20 @@ test "move-gone: out of a turn a request is asked once and the next one goes out
   })
 }
 
+test "move-gone: the log says what failed of an ask not answered and of any move.open, not of a refusal told as it is" {
+  let line = fn(method : String, end : (host_mesh::Reply) -> Unit) -> String {
+    let queue = host_mesh::ReplyQueue::new(1)
+    end(host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
+    match queue.recv() { Some(r) => failed_ask_line("0123456789abcdef", method, r).unwrap_or(""); None => panic("not told") }
+  }
+  let lost = fn(to : host_mesh::Reply) -> Unit { to.tell_unreached("its connection timed out") }
+  let refused = fn(to : host_mesh::Reply) -> Unit { to.tell_refused("no roster yet") }
+  debug_assert(line("handover.rows", lost) == "move: handover.rows asked of 0123456789ab failed: its connection timed out\n", "not answered")
+  debug_assert(line("move.open", refused) == "move: move.open asked of 0123456789ab failed: no roster yet\n", "said as out of reach")
+  debug_assert(line("handover.rows", refused) == "", "the refusal is told in its own words")
+  debug_assert(line("move.open", fn(to) { to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None))) }) == "", "answered")
+}
+
 // What `ask_open` says of the station: "ok", or why not.
 fn MgtCase::open(self : MgtCase) -> String {
   match ask_open(mgt_words(), self.plane, "ws1", "st-b", stop=host_runtime::CancelToken::new()) { Ok(_) => "ok"; Err(e) => e }
