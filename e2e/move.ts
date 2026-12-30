@@ -479,7 +479,8 @@ const moveT = (to: string, module = "chats", limit?: number) => ({ topic: "stati
 /// (what GET /move's `stopped` of its station says), saying why.
 async function say(key: string, text: string, prefix: string, ms = 120_000): Promise<string> {
   log(`  saying ${text.slice(0, 80)}, waiting for ${prefix}`);
-  const before = new Set(texts(await untilChat(key, (v) => v?.messages && v, 60_000)));
+  const msgKey = (m: J, i: number) => String(m?.seq ?? m?.id ?? m?.ts ?? i);
+  const before = new Set(((await untilChat(key, (v) => v?.messages && v, 60_000)).messages ?? []).map(msgKey));
   const stopped0 = await stoppedOf(key);
   if (stopped0 !== null) throw new Error(`no answer can come: the chat is ${stopped0} (${standings(key)})`);
   await a.call("chat.send", { station: A, session: key, text });
@@ -501,7 +502,10 @@ async function say(key: string, text: string, prefix: string, ms = 120_000): Pro
     };
     whenChanged(stations().map((n) => `${DATA[n]}/move`), () => over || void look(), ms + 5_000, () => "").catch(() => {});
   });
-  const answered = untilChat(key, (v) => texts(v).find((t) => t.startsWith(prefix) && !before.has(t)) ?? failedSend(v, text), ms);
+  const answered = untilChat(key, (v) => {
+    const hit = (v?.messages ?? []).find((m: J, i: number) => !before.has(msgKey(m, i)) && String(m.text ?? "").startsWith(prefix));
+    return hit !== undefined ? String(hit.text ?? "") : failedSend(v, text);
+  }, ms);
   const got = await Promise.race([answered, stops]).finally(() => void (over = true));
   if (typeof got !== "string") {
     if ("stopped" in got) throw new Error(`no answer can come: the chat is ${got.stopped} (${standings(key)})`);
