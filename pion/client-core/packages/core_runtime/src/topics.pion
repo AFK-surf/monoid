@@ -91,7 +91,7 @@ fn emit_me_changes(sess : RuntimeSession, sliced : Bool = false) -> Unit {
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
   slots_changed(sess, sliced=sliced, me_changed=me_changed)
   if changes.workspaces.length() == 0 {
-    if !me_changed {
+    if sliced && !me_changed {
       return
     }
     // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no

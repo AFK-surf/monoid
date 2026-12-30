@@ -84,9 +84,22 @@ test "PR-F P1-2: dual-account identical /v1/me 200 callback enqueues 0 refreshes
   let dev = x.dev()
   let other = dev.slots.others[0]
 
+  let ws_keys = dev.slots.owners_seen.keys()
+  prf_must(ws_keys.length() > 0, "expected owned workspace in dual-account scene")
+  let ws_a = ws_keys[0]
   let _ = x.subscribe("{\"topic\":\"workspaces\"}")
-  let _ = x.subscribe("{\"topic\":\"joinable\"}")
+  let _ = x.subscribe("{\"topic\":\"joinable\",\"workspace\":\"" + ws_a + "\"}")
   let _ = x.subscribe("{\"topic\":\"lockPrompts\"}")
+  let _ = x.subscribe("{\"topic\":\"usageRecap\",\"scope\":\"" + ws_a + "\",\"year\":2026}")
+  let sub_frames = x.take_frames()
+  prf_must(!sub_frames.contains("bad_message"), "unexpected bad_message on subscribe: " + sub_frames)
+  let mut active_cnt = 0
+  for name in ["workspaces", "joinable", "lockPrompts", "usageRecap"] {
+    let n = dev.core.router.active_subs_named(name).length()
+    prf_must(n > 0, "expected active subscription for " + name + ", got " + n.to_string())
+    active_cnt += 1
+  }
+  prf_must(active_cnt == 4, "expected 4 active subscriptions")
   let _ = drain_and_emit(dev)
   let _ = drain_and_emit(other)
   let _ = x.take_frames()
@@ -194,4 +207,69 @@ test "PR-F P1-2: cold start, error recovery, workspace order swap, and ownership
   slots_changed(dev, sliced=true, me_changed=false)
   prf_must(dev.core.auth.auth_gen_of(ws_topic) > gen_before, "(d) ownership move must bump auth gen synchronously")
   prf_must(frame_refreshes_left([dev]), "(d) ownership move must enqueue refresh")
+}
+
+// ── PR-G P1: Foreground same-state /v1/me 200 flushes queued background workspaces update before RPC Ok ──
+
+test "PR-G P1: foreground same-state /v1/me 200 after background commit emits workspaces strictly before decline Ok" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":701,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  prf_must(emitted("\"id\":701,\"value\"") == 1, "initial subscription answered before /v1/me")
+
+  b6c2e_events_connect(h, sess)
+  let f1 = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("expected initial /v1/me")
+  }
+  let inv_id = "01ARZ3NDEKTSV4RRFFQ69G5INV"
+  h.reply(f1, 200, wlsr_me_with_inv("u-a", [IT_WS1], [(inv_id, IT_WS2, "Invited Lab")]))
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = drain_and_emit(sess)
+  prf_must(emitted_text().contains(inv_id), "initial workspaces includes invitation")
+
+  // Background /v1/me 200 commits state B (invitation gone) with sliced=true and leaves refresh queued.
+  unsafe { pion_rt_test_emitted_clear() }
+  let me_b_str = wlsr_me_with_inv("u-a", [IT_WS1], [])
+  let me_b_json = match base_codec::json_parse(me_b_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let me_b = match sync::parse_cloud_me_strict(me_b_json) { Ok(m) => m; Err(e) => panic(e) }
+  let cs = match sess.cloud { Some(c) => c; None => panic("no cloud") }
+  let bg_cb = match cs.on_me_fetched_res { Some(f) => f; None => panic("no on_me_fetched_res") }
+  let bg_seq = sess.core.membership.cloud_commit_seq() + 1L
+  match bg_cb(me_b, bg_seq) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) on background /v1/me state B")
+  }
+  prf_must(frame_refreshes_left([sess]), "background /v1/me state B left workspaces refresh queued")
+
+  // Hold queued work and send foreground decline whose post-write /v1/me returns the exact same state B.
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  send(h, sess, "{\"id\":702,\"call\":\"invitation.decline\",\"params\":{\"account\":\"u-a\",\"id\":\"" + inv_id + "\"}}")
+  let decl_req = match h.take_fetch(IT_ORIGIN + "/v1/invitations/" + inv_id + "/decline") {
+    Some(c) => c
+    None => panic("expected decline POST")
+  }
+  h.reply(decl_req, 200, "{\"ok\":true}")
+  let f2 = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("expected post-decline /v1/me reread")
+  }
+  h.reply(f2, 200, me_b_str)
+  let _ = h.rt.run_ready()
+
+  // NO manual drain before asserting wire order!
+  let wire = emitted_text()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let sub_at = prf_find_str(wire, "\"id\":701,")
+  let rpc_at = prf_find_str(wire, "\"id\":702,")
+  prf_must(sub_at >= 0, "expected workspaces update for sub 701 on wire: " + wire)
+  prf_must(rpc_at >= 0, "expected RPC Ok for call 702 on wire: " + wire)
+  prf_must(sub_at < rpc_at, "expected workspaces update 701 BEFORE decline Ok 702, sub=" + sub_at.to_string() + " rpc=" + rpc_at.to_string() + " wire=" + wire)
+  let sub_frame = wire.slice(sub_at, rpc_at)
+  prf_must(!sub_frame.contains(inv_id), "workspaces update before RPC Ok must not contain declined invitation: " + sub_frame)
+  stop_runtime_session(sess)
 }
