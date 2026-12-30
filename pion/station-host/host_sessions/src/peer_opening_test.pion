@@ -60,7 +60,7 @@ test "peer opening: a chat opened there that could not be recorded here is told 
     )
   }
   match create(fn() -> Unit { debug_assert(station_sys::rename(store, away), "the store cannot be opened") }) {
-    Err(e) => debug_assert(e.starts_with("opened " + link + ", but it could not be recorded here: ") && e.ends_with(". Call chat_create again with the same key."), e)
+    Err(e) => debug_assert(e.starts_with("opened " + link + ", but it could not be recorded here: ") && e.ends_with(". Call chat_create again with the same key and station \"st-b\"."), e)
     Ok(s) => panic("not recorded, and told: " + s)
   }
   debug_assert(sent == 0, "nothing sent of a chat not recorded")

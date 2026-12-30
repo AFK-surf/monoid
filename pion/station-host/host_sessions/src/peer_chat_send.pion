@@ -174,11 +174,12 @@ fn PeerOpening::told(self : PeerOpening, got : base_codec::Json, again~ : Bool =
 }
 
 fn PeerOpening::unsent(self : PeerOpening, got : base_codec::Json, why : String) -> String {
-  opened_but(got,"its first message was not sent: "+why)
+  opened_but(got,"its first message was not sent: "+why,"the same key")
 }
 
-fn opened_but(got : base_codec::Json, what : String) -> String {
-  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but "+what+". Call chat_create again with the same key."
+// `again`: what the next call names, to find that chat and open no other.
+fn opened_but(got : base_codec::Json, what : String, again : String) -> String {
+  "opened "+optional(field(got,"link")).unwrap_or(field(got,"session"))+", but "+what+". Call chat_create again with "+again+"."
 }
 
 // Checks what is asked, and gives what it is asked of the station with.
@@ -274,7 +275,10 @@ fn PeerOpening::kept(self : PeerOpening, call : StationTool, got : base_codec::J
   let child = field(got,"session")
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
-  let unkept = fn(e : sql_db::SqlError) -> Result[Bool,String] { Err(opened_but(got,"it could not be recorded here: "+e.message)) }
+  // (with its station: where a chat asked for with none went is only in this process' memory until its record is kept)
+  let unkept = fn(e : sql_db::SqlError) -> Result[Bool,String] {
+    Err(opened_but(got,"it could not be recorded here: "+e.message,"the same key and station \""+station+"\""))
+  }
   let local = match attach_host_db(call.data+"/stillfail.db") { Ok(d) => d; Err(e) => return unkept(e) }
   let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
