@@ -677,6 +677,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["linkAt", opt("i64"), { client: opt("I54"), doc: "One about a profile: where in `words` (UTF-16 units) what went wrong begins, after its ：: the link to that\nprofile's page. Absent otherwise." }],
     ["profileAction", opt("String"), { said: true, doc: "The action label that opens the affected profile." }],
     ["proxyAction", opt("String"), { said: true, doc: "The action label that opens the station's agent environment variables to set a proxy." }],
+    ["pageAction", opt("String"), { said: true, doc: "The action label that opens the account, chat, or station settings mentioned by the notice." }],
+    ["pageActionKind", opt("String"), { doc: "Where `pageAction` navigates (`account`, `chat`, or `station`)." }],
     ["software", opt("NoticeSoftware"), { doc: "A failure about a runtime's installation or version: repairing or updating it on the station, its progress while\nthat runs, or opening the station's software settings. Absent otherwise." }],
     ["detail", opt("String"), { said: true, doc: "A failure's own words, as what failed said them (a provider's, a process's): shown when the notice is\nopened. Absent otherwise." }],
     ["lines", opt(vec("String")), { said: true, doc: "A chat's run changed: how it ran and how it runs, whole (before, now), shown when the notice is opened.\nAbsent otherwise." }],

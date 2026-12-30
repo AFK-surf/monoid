@@ -942,3 +942,40 @@ test "standing percent accepts 0..100 as Int64 and falls back to then outside ra
   let s_none = standing_of(Some(nt_msg(words="x", state="stopped", install=inst_no_then)), Option::None, nt_view())
   if s_none.goes != "" { panic("out-of-range without then got: " + s_none.goes) }
 }
+
+///|
+test "notice page actions open account, chat picker, station settings, and proxy settings" {
+  sf::set_words(sfbase::fill)
+  // 1. blocked reuses proxy action
+  let blocked = nt_msg(words="模型服务拦住了这台 station 的网络", failed=true, state="stopped", proxy_action="设置代理", note="换一个网络出口再继续")
+  let b_line = st_line(standing_of(Some(blocked), Option::None, nt_view()))
+  if b_line != "stopped: 模型服务拦住了这台 station 的网络 / 换一个网络出口再继续 [设置代理]" { panic("blocked: " + b_line) }
+  // 2. accountCapPaused with profile opens Route::Profile, without profile opens Route::Profiles
+  let cap_with = nt_msg(words="账号「Work」同时跑的任务满了，先排队", state="slot", then="空出来就开始", again=true, profile="p1", page_action="账号设置", page_action_kind="account")
+  let t1 = nt_new(390.0, nt_src(), fn() { cap_with }, platform=2, comma=true)
+  nt_click(t1, "账号设置")
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")) {
+    panic("accountCapPaused with profile did not open Route::Profile")
+  }
+  let cap_without = nt_msg(words="账号「Work」同时跑的任务满了，先排队", state="slot", then="空出来就开始", again=true, page_action="账号设置", page_action_kind="account")
+  let t2 = nt_new(390.0, nt_src(), fn() { cap_without }, platform=2, comma=true)
+  nt_click(t2, "账号设置")
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profiles("ws1/st1")) {
+    panic("accountCapPaused without profile did not open Route::Profiles")
+  }
+  // 3. exitedCageExhausted opens Route::Station
+  let cage = nt_msg(words="和沙箱服务的连接断了", failed=true, state="stopped", again=true, page_action="工作站设置", page_action_kind="station")
+  let t3 = nt_new(390.0, nt_src(), fn() { cage }, platform=2, comma=true)
+  nt_click(t3, "工作站设置")
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Station("ws1/st1")) {
+    panic("exitedCageExhausted did not open Route::Station")
+  }
+  // 4. modelLimit / reassignPinned opens the chat model picker (presented overlay)
+  let pinned = nt_msg(words="这个对话固定了账号，没自动换", failed=true, state="stopped", page_action="对话设置", page_action_kind="chat")
+  let t4 = nt_new(390.0, nt_src(), fn() { pinned }, platform=2, comma=true)
+  sf::close_all_presented()
+  nt_click(t4, "对话设置")
+  t4.run_for(ui::move_most_ms)
+  if !sf::presenting() { panic("对话设置 did not open the model picker") }
+  sf::close_all_presented()
+}

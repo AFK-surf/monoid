@@ -158,6 +158,8 @@ pub struct TypedNoticeShown {
   pub link_at : Option[Int64]
   pub profile_action : Option[String]
   pub proxy_action : Option[String]
+  pub page_action : Option[String]
+  pub page_action_kind : Option[String]
   pub software : Option[TypedNoticeSoftware]
   pub detail : Option[String]
   pub lines : Option[Rows[String]]
@@ -492,7 +494,7 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   if m.install.is_some() { return true }
   guard m.notice is Some(n) else { return false }
   if n.standing.is_some() || n.software.is_some() { return true }
-  let said = [n.note, n.said, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  let said = [n.note, n.said, n.proxy_action, n.page_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
   for v in said {
     if v.unwrap_or("") != "" { return true }
   }

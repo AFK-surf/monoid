@@ -50,7 +50,7 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", page_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -288,6 +288,16 @@ pub fn notice_from_code(
   }
   if action != "" {
     out.push((if entry.profile_action == "refused" { "proxyAction" } else { "profileAction" }, base_codec::json_str(action)))
+  }
+  let page_action_label = match entry.page_action {
+    "account" => i18n::tr_branded(lang, "core-views.notice.accountSettings", origin)
+    "chat" => i18n::tr_branded(lang, "core-views.notice.chatSettings", origin)
+    "station" => i18n::tr_branded(lang, "core-views.notice.stationSettings", origin)
+    _ => ""
+  }
+  if page_action_label != "" {
+    out.push(("pageAction", base_codec::json_str(page_action_label)))
+    out.push(("pageActionKind", base_codec::json_str(entry.page_action)))
   }
   if link_at >= 0 {
     out.push(("linkAt", base_codec::json_int(link_at)))

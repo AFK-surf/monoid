@@ -346,3 +346,38 @@ test "only a region refusal routes the profile action to the station environment
     ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") != "", "misrouted sign-in in " + lang)
   }
 }
+
+test "blocked and settings-directive notices emit their structured actions in coded and legacy forms" {
+  let blocked_coded = ncc_msg(1, "blocked", code="{\"key\":\"station.notice.blocked\",\"failed\":true}")
+  let blocked_legacy = ncc_msg(1, "⚠️ " + i18n::tr("en", "station.notice.blocked"))
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let bc = ncc_notice(ncc_chat([blocked_coded], lang)[0])
+    ncc_must(j_str(bc, "proxyAction") != "" && j_str(bc, "profileAction") == "", "blocked coded proxyAction in " + lang)
+    let bl = ncc_notice(ncc_chat([blocked_legacy], lang)[0])
+    ncc_same(j_str(bl, "proxyAction"), j_str(bc, "proxyAction"), "blocked legacy proxyAction in " + lang)
+  }
+  for key in ["station.notice.modelLimit", "station.notice.reassignNone", "station.notice.reassignBorrowNone", "station.notice.reassignPinned", "station.notice.reassignBorrowPinned", "station.notice.toolsOutOfReach"] {
+    let code = if key == "station.notice.modelLimit" {
+      "{\"key\":\"" + key + "\",\"failed\":true,\"args\":{\"model\":\"Opus\"}}"
+    } else if key == "station.notice.toolsOutOfReach" {
+      "{\"key\":\"" + key + "\",\"failed\":true,\"args\":{\"runtime\":\"Codex\",\"profile\":\"Work\"}}"
+    } else {
+      "{\"key\":\"" + key + "\",\"failed\":true}"
+    }
+    let n = ncc_notice(ncc_chat([ncc_msg(1, "msg", code=code)], "zh")[0])
+    ncc_same(j_str(n, "pageActionKind"), "chat", key + " kind")
+    ncc_same(j_str(n, "pageAction"), i18n::tr("zh", "core-views.notice.chatSettings"), key + " label")
+  }
+  let cage = ncc_notice(ncc_chat([ncc_msg(1, "cage", code="{\"key\":\"station.notice.exitedCageExhausted\",\"failed\":true}")], "zh")[0])
+  ncc_same(j_str(cage, "pageActionKind"), "station", "exitedCageExhausted kind")
+  ncc_same(j_str(cage, "pageAction"), i18n::tr("zh", "core-views.notice.stationSettings"), "exitedCageExhausted label")
+  for cap_key in ["station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused"] {
+    let code = "{\"key\":\"" + cap_key + "\",\"args\":{\"profile\":\"Work\",\"active\":1,\"cap\":1}}"
+    let n = ncc_notice(ncc_chat([ncc_msg(1, "cap", code=code, extra=",\"profile\":\"p1\"")], "zh")[0])
+    ncc_same(j_str(n, "pageActionKind"), "account", cap_key + " kind")
+    ncc_same(j_str(n, "pageAction"), i18n::tr("zh", "core-views.notice.accountSettings"), cap_key + " label")
+  }
+  let legacy_cap = ncc_notice(ncc_chat([ncc_msg(1, "Queued: account “Work” hit its concurrency limit (1/1); starts when a slot opens")], "en")[0])
+  ncc_same(j_str(legacy_cap, "pageActionKind"), "account", "legacy accountCap kind")
+  ncc_same(j_str(legacy_cap, "pageAction"), i18n::tr("en", "core-views.notice.accountSettings"), "legacy accountCap label")
+}

@@ -282,6 +282,8 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
     proxy_action: tv_str(j, "proxyAction"),
+    page_action: tv_str(j, "pageAction"),
+    page_action_kind: tv_str(j, "pageActionKind"),
     software: None,
     detail: tv_str(j, "detail"),
     lines: tv_rows_str(base_codec::json_get(j, "lines")),
@@ -397,9 +399,12 @@ pub fn settle_notices(
     }
     let profile_action = if was.profile_action.unwrap_or("") != "" && still("profile " + m.profile.unwrap_or("")) { was.profile_action } else { None }
     let proxy_action = if was.proxy_action.unwrap_or("") != "" && still("proxy") { was.proxy_action } else { None }
+    let page_kind = was.page_action_kind.unwrap_or("")
+    let page_key = if page_kind == "account" { "page account " + m.profile.unwrap_or("") } else { "page " + page_kind }
+    let (page_action, page_action_kind) = if was.page_action.unwrap_or("") != "" && page_kind != "" && still(page_key) { (was.page_action, was.page_action_kind) } else { (None, None) }
     let install = match m.install { Some(iv) if still("install " + iv.runtime) => Some(iv); _ => None }
     let software = match was.software { Some(sw) if still("software " + sw.runtime) => Some(sw); _ => None }
-    let mut notice = core_bus::TypedNoticeShown::{ ..was, then: None, profile_action, proxy_action, software }
+    let mut notice = core_bus::TypedNoticeShown::{ ..was, then: None, profile_action, proxy_action, page_action, page_action_kind, software }
     let offers = install.is_some() || notice_offers(notice)
     if stands {
       if (match notice.standing { Some(st) => st.state == "stopped"; None => false }) && !offers && notice.note.unwrap_or("") == "" {
@@ -416,7 +421,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.page_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false
@@ -817,7 +822,12 @@ pub fn is_non_unread_notice(m : core_bus::TypedChatMessage) -> Bool {
   if notice.opened_chat == Some(true) { return false }
   if m.install is Some(iv) && iv.action.unwrap_or("") != "" { return false }
   if notice.software is Some(sw) && sw.action != "" { return false }
-  let asks = core_bus::TypedNoticeShown::{ ..notice, software: None, profile_action: if m.profile.unwrap_or("") != "" { notice.profile_action } else { None } }
+  let asks = core_bus::TypedNoticeShown::{
+    ..notice,
+    software: None,
+    profile_action: if m.profile.unwrap_or("") != "" { notice.profile_action } else { None },
+    page_action: if notice.page_action_kind.unwrap_or("") != "account" { notice.page_action } else { None },
+  }
   !notice_offers(asks)
 }
 

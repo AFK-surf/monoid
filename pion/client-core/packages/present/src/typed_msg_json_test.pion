@@ -140,6 +140,8 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
     link_at: Some(1767605400100L),
     profile_action: Some("switch"),
     proxy_action: Some("Set proxy"),
+    page_action: Some("Account settings"),
+    page_action_kind: Some("account"),
     software: Some(core_bus::TypedNoticeSoftware::{
       runtime: "claude",
       kind: "update",
@@ -386,6 +388,8 @@ test "typed_msg_json: md and words edge cases including null handling and invali
     link_at: None,
     profile_action: None,
     proxy_action: None,
+    page_action: None,
+    page_action_kind: None,
     software: None,
     detail: None,
     lines: None,

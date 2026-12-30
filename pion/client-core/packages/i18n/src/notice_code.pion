@@ -8,13 +8,14 @@ import "base_codec"
 /// What a client does of a station notice of a key beside saying it (`client/i18n/notice-codes.json`): `external` the
 /// failure is not still.fail's to report (`"true"`, or the rule its `why` is judged by: `startReason`,
 /// `compactReason`, `codexUpdateReason`; `""` none), `profile_action` what a notice about a profile says to do (`auth`,
-/// `refused`), `software` the runtime a failure is about (`""` none) and whether repairing it comes before updating it,
+/// `refused`), `page_action` the page a notice opens (`account`, `chat`, `station`), `software` the runtime a failure is about (`""` none) and whether repairing it comes before updating it,
 /// `words` the key of what a client says happened (`""` the station's own words), `then` of how its agent goes on by
 /// itself from there, `note` of what else there is to know or do (`why`: its own reason), `quotes` whether what it quotes
 /// after its words is an agent's, shown apart, `mark` what its words begin with.
 pub struct NoticeCodeClass {
   pub external : String
   pub profile_action : String
+  pub page_action : String
   pub software : String
   pub prefer_repair : Bool
   pub words : String

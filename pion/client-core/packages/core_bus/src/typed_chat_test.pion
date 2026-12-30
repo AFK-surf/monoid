@@ -171,7 +171,7 @@ test "validate_chat_view rejects non-finite floats and out-of-range I54 integers
 let TCH_FACT : TypedNoticeShown = TypedNoticeShown::{
   failed: true, words: "w", note: None, then: None, said: None, said_md: None, standing: None, retry_session: None,
   reassign_session: None, again_session: None, continue_session: None, compact_session: None, link_at: None,
-  profile_action: None, proxy_action: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
+  profile_action: None, proxy_action: None, page_action: None, page_action_kind: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
   last_seq: Some(9L), opened_chat: None,
 }
 
@@ -207,6 +207,7 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     ("to go on", TypedNoticeShown::{ ..TCH_FACT, continue_session: Some("s1") }),
     ("to compact", TypedNoticeShown::{ ..TCH_FACT, compact_session: Some("s1") }),
     ("another account", TypedNoticeShown::{ ..TCH_FACT, reassign_session: Some("s1") }),
+    ("a settings page", TypedNoticeShown::{ ..TCH_FACT, page_action: Some("Account settings"), page_action_kind: Some("account") }),
     ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
   ]
   for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }

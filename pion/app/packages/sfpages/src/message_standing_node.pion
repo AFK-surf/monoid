@@ -152,6 +152,15 @@ fn standing_ways(n : sfbase::Message, state : String, goes_on : Bool) -> Array[S
   let mends = ways.length() > 0
   if n.notice_proxy_action != "" { ways.push(.Proxy(n.notice_proxy_action)) }
   if n.profile != "" && n.notice_profile_action != "" { ways.push(.Profile(n.notice_profile_action)) }
+  if n.notice_page_action != "" {
+    let target_session = match n.notice_standing { Some(st) => st.session; Option::None => "" }
+    match n.notice_page_action_kind {
+      "account" => ways.push(.Call(n.notice_page_action, "client.openAccount", n.profile))
+      "chat" => ways.push(.Call(n.notice_page_action, "client.openChatSettings", target_session))
+      "station" => ways.push(.Call(n.notice_page_action, "client.openStation", ""))
+      _ => ()
+    }
+  }
   if mends {
     ()
   } else if n.notice_compact_session != "" {
@@ -305,16 +314,21 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     }
   }
   let key_of = fn(call : String, session : String) { "notice/" + here.station + "/" + session + "/" + call }
+  let standing_page_call = fn(call : String) {
+    call == "client.openAccount" || call == "client.openChatSettings" || call == "client.openStation"
+  }
   // (a page it opens is there whatever the chat's station does)
   let opens_page = fn(a : StandingAct) {
     match a {
       .Profile(_) | .Proxy(_) => true
+      .Call(_, call, _) if standing_page_call(call) => true
       .Software(s) => s.kind == "settings"
       _ => false
     }
   }
   let busy = fn(a : StandingAct) -> Bool {
     match a {
+      .Call(_, call, _) if standing_page_call(call) => false
       .Call(_, call, session) => sfbase::doing(key_of(call, session)) || sfbase::core_doing(src, [call], [("station", at_station()), ("key", session)])
       .Install(i) => install_busy(src, at_station(), i)
       .DismissFailure(failure) => sfbase::doing(sfbase::failure_dismiss_key(failure))
@@ -338,7 +352,7 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
       ("at", codec::Json::Number(sw.at.to_double(), Option::None)),
     ]), sfbase::answer_unread)
   }
-  let press = fn(a : StandingAct, _ : Option[view::View]) {
+  let press = fn(a : StandingAct, at : Option[view::View]) {
     let still = signals::untracked(fn() {
       let now = offered()
       (now.main is Some(x) && x == a) || now.others.contains(a)
@@ -346,6 +360,24 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     guard still && !here_moving_refused(here) && !signals::untracked(fn() { busy(a) || off(a) }) else { return }
     let station = signals::untracked(at_station)
     match a {
+      .Call(_, "client.openAccount", _) =>
+      match signals::untracked(m) {
+        Some(n) => sfbase::open_page(.Setting(if n.profile != "" { settings::Route::Profile(station, n.profile) } else { settings::Route::Profiles(station) }))
+        Option::None => ()
+      }
+      .Call(_, "client.openChatSettings", session_key) => {
+        let v_now = signals::untracked(here.view)
+        let m_now = signals::untracked(m)
+        let target_key = match standing_agent(m_now, session_key, v_now) {
+          Some(ag) if ag.key != "" => ag.key
+          _ => here.session
+        }
+        if target_key != "" {
+          let anchor : sf::Anchor = match at { Some(btn) => .Node(btn), Option::None => .Unanchored }
+          open_session_model_picker(src, message_node_ref(here), target_key, anchor, side=.Bottom)
+        }
+      }
+      .Call(_, "client.openStation", _) => sfbase::open_page(.Setting(settings::Route::Station(station)))
       .Call(words, call, session) => {
         guard signals::untracked(m) is Some(n) else { return }
         sfbase::act(src, words, key_of(call, session), call, settings::obj([

@@ -513,7 +513,7 @@ pub fn notice_stands(m : Message) -> Bool {
   if !m.system {
     return false
   }
-  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
+  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || m.notice_proxy_action != "" || m.notice_page_action != "" || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
 }
 
 ///|
@@ -550,7 +550,7 @@ pub fn notice_fold_kind_raw(j : codec::Json) -> Int {
   if object(n, "standing") || object(n, "software") || object(s, "install") {
     return 0
   }
-  for key in ["note", "said", "proxyAction", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
+  for key in ["note", "said", "proxyAction", "pageAction", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
     if settings::text(n, key) != "" {
       return 0
     }

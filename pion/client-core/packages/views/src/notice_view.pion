@@ -633,15 +633,15 @@ let ACCOUNT_CAP_NOTICES : Array[AccountCap] = [
 ]
 
 /// An account at its cap, in the language the station said it in.
-fn account_cap_notice_of(words : String) -> Option[TextNotice] {
+fn account_cap_notice_of(words : String) -> Option[(TextNotice, String)] {
   for e in ACCOUNT_CAP_NOTICES {
     match nv_groups(e.re, words, 3) {
       Some(m) => {
         let cap = [("cap", m[3])]
-        return Some(TextNotice::{
+        return Some((TextNotice::{
           words: i18n::tr(e.lang, "core-views.notice.accountCap", [("profile", m[1])]),
           note: if e.protection { i18n::tr(e.lang, "core-views.notice.accountCapProtectionNote", cap) } else { i18n::tr(e.lang, "core-views.notice.accountCapNote", cap) },
-        })
+        }, e.lang))
       }
       None => ()
     }
@@ -759,13 +759,22 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
   let mut note = ""
   let mut action = ""
   let mut open_agent_env = false
+  let mut page_action = ""
+  let mut page_action_kind = ""
   let mut link_at = -1
   let said = if failed {
     None
   } else {
     match overage_notice_of(station_words) {
       Some(n) => Some(n)
-      None => account_cap_notice_of(station_words)
+      None => match account_cap_notice_of(station_words) {
+        Some((n, cap_lang)) => {
+          page_action = i18n::tr(cap_lang, "core-views.notice.accountSettings")
+          page_action_kind = "account"
+          Some(n)
+        }
+        None => None
+      }
     }
   }
   match said {
@@ -831,6 +840,10 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
   }
   if action != "" {
     out.push((if open_agent_env { "proxyAction" } else { "profileAction" }, base_codec::json_str(action)))
+  }
+  if page_action != "" {
+    out.push(("pageAction", base_codec::json_str(page_action)))
+    out.push(("pageActionKind", base_codec::json_str(page_action_kind)))
   }
   if link_at >= 0 {
     out.push(("linkAt", base_codec::json_int(link_at)))

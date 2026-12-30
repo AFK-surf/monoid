@@ -820,6 +820,7 @@ test "identical plain fact notices fold into one, while interactive, linked, str
     ("linkAt", with_notice(plain(2), "linkAt", base_codec::json_int(0))),
     ("profileAction", with_notice(plain(2), "profileAction", base_codec::json_str("sign_in"))),
     ("proxyAction", with_notice(plain(2), "proxyAction", base_codec::json_str("open"))),
+    ("pageAction", with_notice(plain(2), "pageAction", base_codec::json_str("Account settings"))),
     ("retrySession", with_notice(plain(2), "retrySession", base_codec::json_str("k"))),
     ("asked", nv_set(plain(2), "asked", base_codec::json_bool(true))),
     ("chats", nv_set(plain(2), "chats", base_codec::json_arr([base_codec::json_obj([("href", base_codec::json_str("https://app.still.fail/o/w/s/c1")), ("title", base_codec::json_str("c1"))])]))),
