@@ -1,0 +1,41 @@
+// A Mac whose desktop starts on demand: an L4ES macOS sandbox made with `SBX_XNU_DESKTOP=on-demand` boots with a display and
+// no login session, so it keeps the memory a desktop takes until someone opens it. Its system disk has the command that
+// starts one, and the rule that lets the station's user run it. The command also lets the app it is given record the
+// screen and control the system: nobody is at such a Mac to allow it. Node's station has no part of this.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+
+/// The rule is there only with a command that knows `start-desktop`.
+let DESKTOP_RULE : String = "/etc/sudoers.d/xnulinux-desktop"
+let DESKTOP_START : ImmArray[String] = ["/usr/bin/sudo", "-n", "/usr/local/libexec/xnulinux-session", "start-desktop"]
+/// Longer than the command itself waits for the desktop (120 s).
+let DESKTOP_START_MS : Int = 150000
+let DESKTOP_WAITS : String = "this Mac's desktop has not been started; open its screen to start it"
+let DESKTOP_NOT_UP : String = "this Mac's desktop did not start. Try again shortly. If it never starts, this station was made without a desktop: make a new one."
+
+fn desktop_starter(w : World) -> Option[ImmArray[String]] {
+  if fs_exists(w, DESKTOP_RULE) { Some(DESKTOP_START) } else { None }
+}
+
+/// Whether the Helper has no desktop to run on yet. What asks for it in the background is then refused at once: only
+/// someone opening the screen starts the desktop.
+fn DesktopHelper::desktop_waits(self : DesktopHelper) -> Bool {
+  self.desktop_starter is Some(_) && self.desktop_started.load() == 0 && !desktop_signed_in()
+}
+
+/// This Mac's desktop up, and the Helper let to show and drive it; at once where it is, or where none starts on demand.
+/// Two at a time are the command's to order.
+fn DesktopHelper::start_desktop(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+  let starter = match self.desktop_starter { Some(starter) if self.desktop_started.load() == 0 => starter; _ => return Ok(()) }
+  let args : Array[String] = []
+  for arg in starter { args.push(arg) }
+  args.push(self.bundle(w))
+  match host_upkeep::command(w, stop, args, DESKTOP_START_MS) {
+    Ok(_) => { self.desktop_started.store(1); Ok(()) }
+    Err(e) => {
+      host_upkeep::station_log_warn(w, "helper", "this Mac's desktop did not start", [("error", base_codec::json_str(e))])
+      Err(DESKTOP_NOT_UP)
+    }
+  }
+}
