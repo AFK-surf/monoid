@@ -493,13 +493,19 @@ fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : Desk
   with_mac_helper_frames(w,stop,helper,options,codec,fields,Helper,use)
 }
 
+fn simulator_view_fields(options : DesktopVideoOptions, codec : String, token : String, udid : String) -> Array[(String,base_codec::Json)] {
+  let fields = options.fields(codec)
+  fields.push(input_word("token",token))
+  fields.push(input_word("op","simulator.view"))
+  fields.push(input_word("udid",udid))
+  fields.push(input_word("buttonEpoch",sim_button_epoch()))
+  fields
+}
+
 fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   helper.ensure(w,stop)?
   let codec = options.choose(["h265","h264","jpeg"])?
-  let fields = options.fields(codec)
-  fields.push(input_word("token",helper.token()?))
-  fields.push(input_word("op","simulator.view"))
-  fields.push(input_word("udid",device.udid))
+  let fields = simulator_view_fields(options,codec,helper.token()?,device.udid)
   helper.asked_again(w,stop,0L,fn() -> Result[T,String] {
     let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
     with_mac_helper_frames(w,stop,helper,options,codec,fields,Simulator(input),use)

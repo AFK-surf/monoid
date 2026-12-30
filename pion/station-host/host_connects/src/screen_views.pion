@@ -30,6 +30,7 @@ struct OpenScreenView {
   agent : Bool
   taken : Bool
   changed_by : String
+  ever_drove : Bool
 }
 
 pub struct ScreenViews {
@@ -64,6 +65,8 @@ pub struct ScreenViews {
   human_control : Mutex[Map[String,(Int,String)]]
   /// Globally monotonic human-control epoch so `forget_screen` + re-add never reuses an old generation.
   human_control_epoch : AtomicInt
+  /// Per-simulator-screen held hardware button ownership so takeover drains on the new driver's pipe.
+  sim_buttons : Mutex[Map[String,SimButtonGate]]
 }
 
 pub enum ScreenReleaseTarget {
@@ -81,7 +84,7 @@ struct ScreenInputGate {
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0)}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0),input_gates:Mutex::new(Map::new()),input_epoch:AtomicInt::new(1),human_control:Mutex::new(Map::new()),human_control_epoch:AtomicInt::new(0),sim_buttons:Mutex::new(Map::new())}
 }
 
 fn ScreenViews::claim_browser_fit(self : ScreenViews, target : String) -> Int {
@@ -239,6 +242,7 @@ pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
         g.forgotten.store(1)
       }
     })
+    self.forget_sim_buttons_locked(screen, live)
   })
 }
 
@@ -512,7 +516,7 @@ pub fn ScreenViews::join(self : ScreenViews, screen : String, viewer : ScreenRea
         }
       }
       current.control.store(if control { 1 } else { 0 })
-      views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:""})
+      views.set(id,OpenScreenView::{viewer,view:current,screen,at,agent,taken,changed_by:"",ever_drove:control && !agent})
       if control && !agent {
         self.bump_input_gate_locked(screen, viewer.name)
         self.bump_human_control_locked(views, screen, viewer.name)
@@ -649,6 +653,7 @@ fn ScreenViews::leave_with_curtain(self : ScreenViews, id : String, mine : Int) 
       }
     }
     self.drop_input_gate_locked(left_screen, still_open)
+    self.drop_sim_buttons_locked(left_screen, still_open)
     (me is Some(_), passed, effective)
   })
   if left { self.changed() }
@@ -671,6 +676,7 @@ pub fn ScreenViews::leave(self : ScreenViews, id : String) -> Unit {
       }
     }
     self.drop_input_gate_locked(left_screen, still_open)
+    self.drop_sim_buttons_locked(left_screen, still_open)
     removed
   })
   if removed { self.changed() }
