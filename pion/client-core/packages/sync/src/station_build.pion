@@ -6,6 +6,7 @@
 // 426 itself (`station/src/api/oldest.ts` `coreTooOld`), which is that station's refusal as any other.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 
@@ -27,13 +28,12 @@ pub let INLINE_AGY_HEADER : String = "stillfail-inline-agy"
 /// The viewer's current UI language (`requests.ts:52` `LANG_HEADER`).
 pub let LANG_HEADER : String = "stillfail-lang"
 
-/// The oldest station build this core accepts (`oldest.ts` `OLDEST_STATION`). 0 means any build. Build 14485 sends
-/// `errorCode` for vault, agent, shared chat, and tasks-only project refusals, and takes a key ask with its approver.
-/// Build 16370 also sends `station.refused.memory.skillGone` for missing skills in memory edits (#13980).
-pub let OLDEST_STATION : Int = 16370
+/// The oldest station build this core accepts (`oldest.ts` `OLDEST_STATION`), its number core_bus's
+/// (station_floor.pion): the app reads the same one.
+pub let OLDEST_STATION : Int = core_bus::OLDEST_STATION
 
 /// A build under this is no release's count of commits and is held to no floor (`oldest.ts` `COUNTED_FROM`).
-pub let BUILD_COUNTED_FROM : Int = 1000
+pub let BUILD_COUNTED_FROM : Int = core_bus::BUILD_COUNTED_FROM
 
 /// The build in `0.<m>.<n>` (or `<n>`), none where it is no such word (`oldest.ts` `buildOf`, its words trimmed).
 pub fn build_of(said : Option[String]) -> Option[Int] {

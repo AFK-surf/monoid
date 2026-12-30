@@ -1,0 +1,12 @@
+// The oldest station build a client talks to, said once for the core that refuses an older one (`sync`'s
+// station_build.pion) and the app that brings its own machine's up to date (`sfbase`'s local_station.pion).
+
+///|
+/// The oldest station build the core accepts (`oldest.ts` `OLDEST_STATION`). 0 means any build. Build 14485 sends
+/// `errorCode` for vault, agent, shared chat, and tasks-only project refusals, and takes a key ask with its approver.
+/// Build 16370 also sends `station.refused.memory.skillGone` for missing skills in memory edits (#13980).
+pub let OLDEST_STATION : Int = 16370
+
+///|
+/// A build under this is no release's count of commits and is held to no floor (`oldest.ts` `COUNTED_FROM`).
+pub let BUILD_COUNTED_FROM : Int = 1000

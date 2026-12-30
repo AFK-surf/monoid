@@ -210,6 +210,14 @@ static void local_probe(station_probe *out) {
   char *app = g_build_filename(data, "app", NULL);
   if (g_file_test(app, G_FILE_TEST_IS_DIR)) g_string_append(o, ",\"installed\":true");
   g_free(app);
+  // which releases it follows (the installer's <data>/app/CHANNEL), for an update run unasked to keep
+  char *follows = g_build_filename(data, "app", "CHANNEL", NULL), *channel = NULL;
+  if (g_file_get_contents(follows, &channel, NULL, NULL)) {
+    g_strstrip(channel);
+    if (!strcmp(channel, "beta") || !strcmp(channel, "stable")) local_field(o, "channel", channel);
+  }
+  g_free(channel);
+  g_free(follows);
   // taken away here (stillfail uninstall, or 卸载本机 Station), its data kept: never brought back unasked
   char *gone = g_build_filename(data, "uninstalled", NULL);
   if (g_file_test(gone, G_FILE_TEST_EXISTS)) g_string_append(o, ",\"uninstalled\":true");

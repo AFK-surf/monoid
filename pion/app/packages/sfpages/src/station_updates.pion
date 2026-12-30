@@ -310,7 +310,11 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> c
   let state = fn() { it().state }
   su_row_node(row, fn(m) {
     sfbase::station_mark_at_node(m, fn() { station }, fn() { mark().0 }, fn() { mark().1 }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_updates.pion@stillfail")
-  }, fn() { it().name }, fn(line) {
+  }, fn() { it().name }, here=fn() {
+    // (read so the tag follows what the host says as it changes)
+    let _ = settings::local_station_said()
+    sfbase::is_this_machine(station)
+  }, fn(line) {
     line.box(fn(end) {
       su_end_node(end, fn() { state() != "updating" }, fn(b) {
         sf::button_node(b, fn() { sf::t(if state() == "failed" { "common.retry" } else { "web-main.versions.update" }) }, update, tone=.Plain, busy=fn() { station_update_busy(core, station) }, disabled=fn() { auto_busy() || !it().can_update }, in_turn=su_button_words, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
@@ -390,8 +394,9 @@ fn app_update_row_node(row : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// Keep the mark and action on the name's first line even when the text below wraps.
-fn su_row_node(row : view::View, mark : (view::View) -> Unit, name : () -> String, action : (view::View) -> Unit, under : (view::View) -> Unit) -> Unit {
+/// Keep the mark and action on the name's first line even when the text below wraps. `here`: the row is this machine's
+/// station, tagged 本机 after its name, as the stations' list tags it.
+fn su_row_node(row : view::View, mark : (view::View) -> Unit, name : () -> String, action : (view::View) -> Unit, under : (view::View) -> Unit, here? : () -> Bool) -> Unit {
   sf::item_row_node(row, fn(r) {
     r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
     sf::first_line_node(r, .Ui, leading=.L6, fn(m) {
@@ -405,7 +410,17 @@ fn su_row_node(row : view::View, mark : (view::View) -> Unit, name : () -> Strin
         sf::style_node(line, su_first_line, loc="src/sfpages/station_updates.pion@stillfail")
         line.box(fn(n) {
           n.grow(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
-          sf::words_node(n, name, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+          match here {
+            None => sf::words_node(n, name, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+            Some(is_here) => {
+              n.row(.Is(true), loc="src/sfpages/station_updates.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+              sf::words_node(n, name, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+              n.show(is_here, fn(t) {
+                t.shrink(.Is(0.0), loc="src/sfpages/station_updates.pion@stillfail").margin(.Is((8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+                sf::row_tag_node(t, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfpages/station_updates.pion@stillfail")
+              }, loc="src/sfpages/station_updates.pion@stillfail")
+            }
+          }
         }, loc="src/sfpages/station_updates.pion@stillfail")
         |> ignore
         action(line)

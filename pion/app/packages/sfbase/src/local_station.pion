@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "ui"
@@ -18,16 +19,21 @@ import "utf16"
 //   joined over the mesh instead: settings/local_station.mbt);
 // - 更新到最新版: the installer run without a token (`update`): the station here brought up to the latest release and
 //   run as a service as it is (one still.fail's desktop app ran, with none, becomes one), in the workspaces it is in.
+//   Run unasked too as the app opens, for the two stations here it could not otherwise use (local_station_carry_on).
 // How far it is goes on 本机 Station's page as it runs (settings/local_station.mbt).
 
 ///|
 /// What the installer is told (mac_app.m local_install): the cloud, the workspace's token (none: the station here as it
 /// is), with it the workspace lock's hash to pin (`lock`, "" none: not in safe mode; dropped, the station would go by
-/// the cloud's word and let members in unchecked), the release's channel (a beta app's, the beta's).
-fn local_install_ask(token : String, lock? : String) -> String {
+/// the cloud's word and let members in unchecked), the release's channel (`channel`; none said, a beta app's the beta's).
+fn local_install_ask(token : String, lock? : String, channel? : String) -> String {
   let lock = match lock { Some(v) => v, None => "" }
+  let channel = match channel {
+    Some(c) if c == "beta" || c == "stable" => c
+    _ => if ui::env("STILLFAIL_APP_BETA") == "1" { "beta" } else { "stable" }
+  }
 
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(if ui::env("STILLFAIL_APP_BETA") == "1" { "beta" } else { "stable" }))])
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("origin", codec::Json::String(cloud_origin())), ("channel", codec::Json::String(channel))])
   if token != "" {
     o.set("token", codec::Json::String(token))
     if lock != "" {
@@ -121,20 +127,26 @@ pub fn local_station_log() -> Unit {
 }
 
 ///|
-/// 更新到最新版: the station here brought up to the latest release and run as a service, as it is.
-fn local_station_update() -> Unit {
-  hostapi::app_tell("local_station_act", "update " + local_install_ask(""))
+/// 更新到最新版: the station here brought up to the latest release and run as a service, as it is (`channel`: its own,
+/// where it is to be kept; none, the app's).
+fn local_station_update(channel? : String) -> Unit {
+  let channel = match channel { Some(c) => c, None => "" }
+  hostapi::app_tell("local_station_act", "update " + local_install_ask("", channel=channel))
 }
 
 ///|
-/// The station still.fail's desktop app ran here carried on as this app takes that app's place (INVAR_OWN: built as
-/// it, its ids and data). That app ran the station it carried in its own bundle while it ran, never installed on its
-/// own; its bundle replaced by this one's, that station is gone, and the machine would drop out of its workspace. So a
-/// station only that app ran (its data in a workspace, not removed from it; no release of its own, `installed`, nor a
-/// service; nothing running it) is made a service as it is: the installer without a token, as 更新到最新版 runs it
-/// (the user, 2026-10-24: the app manages the station there is), how far on 本机 Station's page. Not one added anew:
-/// that is 添加这台 Mac's alone, nor one taken away here (`uninstalled`: its data kept, no release, no service either).
-/// Asked as the app starts; once it is a service, never again.
+/// Brought up to date as the app opens, unasked, the two stations here it could not otherwise use:
+/// - one still.fail's desktop app ran, this app built in its place (INVAR_OWN: its ids and data). That app ran the
+///   station it carried in its own bundle while it ran, never installed on its own; its bundle replaced by this one's,
+///   that station is gone, and the machine would drop out of its workspace. So a station only that app ran (its data in
+///   a workspace, not removed from it; no release of its own, `installed`, nor a service; nothing running it) is made a
+///   service as it is: the installer without a token, as 更新到最新版 runs it (the user, 2026-10-24: the app manages the
+///   station there is). Once it is a service, never again.
+/// - one running as its service on a release older than the core talks to (OLDEST_STATION: its every page refused as
+///   too old, this machine's own with them). Its own channel is kept: a beta app never moves a stable station here
+///   unasked.
+/// Not one added anew: that is 添加这台 Mac's alone, nor one taken away here (`uninstalled`: its data kept, no release,
+/// no service either). How far it is shows on 本机 Station's page.
 pub fn local_station_carry_on() -> Unit {
   if ui::env("INVAR_OWN") != "1" {
     return
@@ -144,18 +156,32 @@ pub fn local_station_carry_on() -> Unit {
     j => match codec::parse_json(j) { Ok(v) => Some(v), Err(_) => None }
   }
   let workspace = settings::field(s, "workspace")
-  let only_that_apps = settings::text(workspace, "id") != "" &&
+  // (in a workspace, not removed from it; not one this app runs itself, local_space.pion; not taken away here,
+  // 卸载本机 Station or stillfail uninstall: left so, never installed again unasked; nothing at work on it)
+  let ours = settings::text(workspace, "id") != "" &&
   !settings::flag(workspace, "removed") &&
-  settings::text(s, "runner") == "none" &&
-  settings::field(s, "service") is Option::None &&
-  !settings::flag(s, "installed") &&
-  // (nor one this app runs itself: local_space.pion)
   !settings::flag(s, "bundled") &&
-  // (taken away here, 卸载本机 Station or stillfail uninstall: left so, never installed again unasked)
   !settings::flag(s, "uninstalled") &&
   settings::text(s, "doing") == ""
+  if !ours {
+    return
+  }
+  let only_that_apps = settings::text(s, "runner") == "none" &&
+  settings::field(s, "service") is Option::None &&
+  !settings::flag(s, "installed")
   if only_that_apps {
     hostapi::log("local station: the one still.fail's desktop app ran, made a service")
     local_station_update()
+    return
+  }
+  // (running as its service, its release its own: one stopped by the person, or started by hand, is left as it is)
+  let build = update_build_of(settings::text(s, "version"))
+  let too_old = settings::text(s, "runner") == "service" &&
+  settings::flag(s, "installed") &&
+  build >= core_bus::BUILD_COUNTED_FROM &&
+  build < core_bus::OLDEST_STATION
+  if too_old {
+    hostapi::log("local station: build \{build} is older than this app talks to, updating it")
+    local_station_update(channel=settings::text(s, "channel"))
   }
 }

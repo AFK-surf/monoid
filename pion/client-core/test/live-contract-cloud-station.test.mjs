@@ -102,6 +102,7 @@ const memberReads = read("pion/station-host/host_sessions/src/member_reads.pion"
 const memberRoutes = read("pion/station-host/host_sessions/src/members.pion");
 const readsServe = read("pion/station/packages/reader_serve/src/proto.pion");
 const stationBuild = read("pion/client-core/packages/sync/src/station_build.pion");
+const stationFloor = read("pion/client-core/packages/core_bus/src/station_floor.pion");
 const stationReads = read("pion/client-core/packages/sync/src/cc_station_reads.pion");
 const stationReconnect = read("pion/client-core/packages/sync/src/station_events_reconnect.pion");
 const STATION = {
@@ -123,7 +124,7 @@ const STATION = {
 const openSession = /^\/sessions\/([^/]+)\/(peek|open)$/;
 const moveRoutes = read("pion/station-host/host_sessions/src/member_move.pion");
 const presetRoutes = read("pion/station-host/host_sessions/src/presets_routes.pion");
-const OLDEST_STATION = numberOf(stationBuild, "station_build.pion", "OLDEST_STATION");
+const OLDEST_STATION = numberOf(stationFloor, "station_floor.pion", "OLDEST_STATION");
 // How many chats one `POST /threads/batch-classify` takes (host_sessions' projects_batch.pion), and what a tidy's plan
 // may be asked with (projects_organize.pion; its body as the core holds it, cc_calls_organize.pion).
 const BATCH_CLASSIFY_MOST = numberOf(read("pion/station-host/host_sessions/src/projects_batch.pion"), "projects_batch.pion", "BATCH_CLASSIFY_MOST");
