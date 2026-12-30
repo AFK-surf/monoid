@@ -96,17 +96,25 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
   signals::untracked(fn() {
     let id = ask().id
     signin_card_made(id, true)
-    v.owns(fn() { signin_card_made(id, false) }) |> ignore
+    v.owns(fn() {
+      signin_card_made(id, false)
+      signin_gone(id, v.id())
+    })
+    |> ignore
     // (its message no longer waiting for a login (filling, a code asked, the person's step, left, over): a run of op
     // under way ended and what it read let go of, here as the message moves on, before its nodes leave)
     v.reacts(still, fn(waits) { if !waits { signals::untracked(fn() { signin_run_drop(id) }) } })
-    // (what is on its way is over as its message says how it went: looked at as the card is made too, where no other
-    // node of it was there to see that)
+    // (what is on its way is over as its message goes on, never as a node of it is made or gone: another of the same card
+    // may be ahead of it, or behind)
     let status = fn() { collections::opt_bind(collections::opt_bind(card(), fn(c) { c.signin }), fn(a) { a.status }).unwrap_or("") }
-    v.reacts(status, fn(now) { signals::untracked(fn() { signin_moved(id, now) }) }, at_start=signin_cards_here.get(id) == Some(1))
-    // (taken by the station, and not said to be filled in in 3 s: this device was away as it was)
+    let said = signals::ref_new(status())
+    v.reacts(status, fn(now) {
+      signals::untracked(fn() { signin_moved(id, v.id(), said.v, now) })
+      said.v = now
+    })
+    // (taken by the station, and no node of it told in 3 s that it is being filled in: this device was away as it was)
     let told = signals::ref_new(fn() { () })
-    v.reacts(fn() { signin_steps.get(id) == Some("sent") && status() != "filling" }, fn(waits) {
+    v.reacts(fn() { signin_steps.get(id) == Some("sent") && !(signin_runs.get(id) is Some(run) && !run.filling.get().is_empty()) }, fn(waits) {
       (told.v)()
       if waits { told.v = ui::after(v, 3000.0, fn() { signin_stop(id) }, later=true) }
     })
@@ -116,6 +124,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
   // none, once the sign-in is left)
   let comma = sf::comma_look_now()
   let body = fn(k : view::View) {
+    let step = fn() { signin_step(ask()) }
     let answers = fn() { core is Some(_) && mine_to_node(here, collections::opt_map(card(), fn(c) { c.assignee }).unwrap_or("")) }
     let who = fn() { collections::opt_bind(card(), fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status.unwrap_or("") != "done" }
@@ -139,12 +148,8 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
         head.show(top_cancel, fn(s) {
           match core {
             Some(core) => {
-              let id = fn() { ask().id }
-              let busy = fn() { signin_steps.get(id()).unwrap_or("") == "denying" }
-              let disabled = fn() {
-                let st = signin_steps.get(id()).unwrap_or("")
-                st == "denying" || st == "sending"
-              }
+              let busy = fn() { step() == "denying" }
+              let disabled = fn() { step() == "denying" || step() == "sending" }
               signin_cancel_node(s, here.tips, busy, disabled, fn() {
                 let th_st = match signals::untracked(here.view).thread_station { Some(st) if st != "" => st; _ => here.station }
                 signin_deny(core, th_st, signals::untracked(ask))
@@ -155,13 +160,19 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
         }, loc="src/sfpages/message_signin_node.pion@stillfail")
       }, loc="src/sfpages/message_signin_node.pion@stillfail")
       |> ignore
-      // (what it waits for said in the reason's place, as tall from the first as the tallest it says there: nothing under
-      // it moves)
+      // (what it waits for said in the reason's place, as tall from the first as the tallest it says there, and so till
+      // that came, a password manager found or gone meanwhile: nothing under it moves)
       what.show(fn() { ask().reason != "" }, fn(n) {
+        let all = signals::computed(fn(was : Option[Array[String]]) {
+          match was {
+            Some(says) if signin_at_work(step()) => says
+            _ => signin_reason_says(if answers() { core } else { Option::None }, here.station, ask())
+          }
+        }, loc="src/sfpages/message_signin_node.pion@stillfail")
         sf::note_in_turn_node(n, fn() {
-          let waits = signin_waits_words(ask(), signin_steps.get(ask().id).unwrap_or(""))
+          let waits = signin_waits_words(ask(), step())
           if waits == "" { ask().reason } else { waits }
-        }, fn() { signin_reason_says(if answers() { core } else { Option::None }, here.station, ask()) }, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.pion@stillfail")
+        }, fn() { all.get() }, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.pion@stillfail")
       }, loc="src/sfpages/message_signin_node.pion@stillfail")
     }, loc="src/sfpages/message_signin_node.pion@stillfail")
     |> ignore
@@ -264,7 +275,7 @@ enum SignInButtons {
 fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> core_bus::TypedSignInAsk, still : () -> Bool, answers : () -> Bool, comma? : Bool) -> Unit {
   let comma = match comma { Some(c) => c, None => false }
   let id = fn() { ask().id }
-  let step = fn() { signin_steps.get(id()).unwrap_or("") }
+  let step = fn() { signin_step(ask()) }
   let now = fn() { signals::untracked(ask) }
   // (what the card holds of the plugin while this node's core has not said yet what the plugin is: not shown, kept)
   let unknown = fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Unknown }
@@ -381,7 +392,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   }
   // (what the foot shows: as it stood while what one of its buttons asked is on its way, the line over them too, so
   // that button turns where it was pressed. A list of logins alone gives way to them as one is picked)
-  let at_work = fn() { signin_at_work(id()) }
+  let at_work = fn() { signin_at_work(step()) }
   let stands = signals::computed(fn(was : Option[(SignInButtons, String)]) {
     let (stood, said) = was.unwrap_or((SignInButtons::NoButtons, ""))
     match stood {
