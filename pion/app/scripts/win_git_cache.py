@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -19,6 +20,34 @@ INVAR = "https://github.com/AFK-surf/invar.git"
 LOCKS = ("pion/app/pion.lock", "pion/ui/pion.lock")
 TOOLCHAIN = "pion/app/TOOLCHAIN"
 ARCHIVES = {"invar": ("win-invar.tar", "win-invar"), "deps": ("win-deps.tar", "git")}
+DEFAULT_SIMD_FILES = (
+    "lib/libpionrt_simd.a",
+    "share/pion/runtime/pion_simd.c",
+    "share/pion/runtime/pion_simd_bytes.c",
+    "share/pion/runtime/pion_simd_crc32.c",
+    "share/pion/runtime/pion_simd_crc32c.c",
+    "share/pion/runtime/pion_simd_f32.c",
+    "share/pion/runtime/pion_simd_strip.c",
+)
+_SIMD_RE = re.compile(r"^share/pion/runtime/pion_simd_[a-z0-9_]+\.c$")
+_MSYS_PATH_RE = re.compile(r"^/([A-Za-z])(/.*)?$")
+PREFIX_NOT_READY_RC = 10
+
+
+def _normalize_path(raw: str) -> Path:
+    if os.name == "nt":
+        m = _MSYS_PATH_RE.match(raw)
+        if m:
+            rest = m.group(2) or "/"
+            return Path(f"{m.group(1).upper()}:{rest}")
+    return Path(raw)
+
+
+def _to_mingw_posix(path: Path) -> str:
+    s = path.as_posix()
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return f"/{s[0].lower()}{s[2:]}"
+    return s
 
 
 def tar_bin() -> str:
@@ -188,6 +217,96 @@ def unpack_one(root: Path, name: str, locks=LOCKS, tar: str | None = None) -> No
     print(f"Phase Windows unpack {name}: {time.monotonic() - started:.3f}s")
 
 
+def _is_regular_nonempty(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size > 0
+
+
+def _is_exec_nonempty(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+        return False
+    if os.name == "nt":
+        if not os.access(path, os.X_OK):
+            return False
+        if path.suffix.lower() in (".exe", ".bat", ".cmd", ".com"):
+            return True
+        try:
+            with path.open("rb") as fh:
+                return fh.read(2) in (b"#!", b"MZ")
+        except OSError:
+            return False
+    return bool(st.st_mode & 0o111)
+
+
+def _is_real_dir(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def prefix_ready(prefix: Path, exe: str = "") -> bool:
+    if not _is_exec_nonempty(prefix / "bin" / f"pionc{exe}"):
+        return False
+    if not _is_exec_nonempty(prefix / "bin" / f"qbe{exe}"):
+        return False
+    if not _is_regular_nonempty(prefix / "lib" / "libpionrt.a"):
+        return False
+    if not _is_regular_nonempty(prefix / "share/pion/runtime/pion_rt.c"):
+        return False
+    if not _is_regular_nonempty(prefix / "share/pion/runtime/pion_rt.h"):
+        return False
+    if not _is_real_dir(prefix / "share/pion/std/proc"):
+        return False
+    manifest = prefix / "share/pion/runtime/.simd-files"
+    if manifest.exists() or manifest.is_symlink():
+        try:
+            st = os.lstat(manifest)
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        try:
+            raw = manifest.read_bytes()
+        except OSError:
+            return False
+        if b"\x00" in raw or b"\r" in raw:
+            return False
+        if not raw:
+            return True
+        text = raw.decode("utf-8", errors="surrogateescape")
+        if text.endswith("\n"):
+            text = text[:-1]
+        lines = text.split("\n")
+        seen: set[str] = set()
+        has_lib = False
+        has_main = False
+        for line in lines:
+            if line not in ("lib/libpionrt_simd.a", "share/pion/runtime/pion_simd.c") and not _SIMD_RE.fullmatch(line):
+                return False
+            if line in seen:
+                return False
+            seen.add(line)
+            if not _is_regular_nonempty(prefix / line):
+                return False
+            if line == "lib/libpionrt_simd.a":
+                has_lib = True
+            elif line == "share/pion/runtime/pion_simd.c":
+                has_main = True
+        if lines and not (has_lib and has_main):
+            return False
+        return True
+    return all(_is_regular_nonempty(prefix / rel) for rel in DEFAULT_SIMD_FILES)
+
+
 def run_archives(root: Path, action: str, targets: list[str], locks=LOCKS) -> None:
     names = targets or list(ARCHIVES)
     if len(set(names)) != len(names) or any(n not in ARCHIVES for n in names):
@@ -331,6 +450,51 @@ def unpack_join(temp: Path, name: str) -> None:
     wait_pid(temp, f"{name}.unpack", f"unpack {name}")
 
 
+def _write_github_env(env_path: Path, prefix: Path, exe: str) -> None:
+    pionc = (prefix / "bin" / f"pionc{exe}").as_posix()
+    qbe = (prefix / "bin" / f"qbe{exe}").as_posix()
+    rt_lib = (prefix / "lib" / "libpionrt.a").as_posix()
+    rt_src_path = prefix / "share/pion/runtime/pion_rt.c"
+    rt_src = _to_mingw_posix(rt_src_path) if os.name == "nt" else rt_src_path.as_posix()
+    with env_path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(f"PIONC={pionc}\n")
+        fh.write(f"PION_QBE={qbe}\n")
+        fh.write(f"PION_RT_LIB={rt_lib}\n")
+        fh.write(f"PION_RT_SRC={rt_src}\n")
+
+
+def finish_warm(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="win_git_cache.py finish-warm")
+    ap.add_argument("--prefix", required=True)
+    ap.add_argument("--exe", default="")
+    ap.add_argument("--check-prefix", action="store_true")
+    ap.add_argument("--invar-hit", required=True)
+    ap.add_argument("--deps-matched-key", default="")
+    ap.add_argument("--github-env", default="")
+    args = ap.parse_args(argv)
+
+    prefix = _normalize_path(args.prefix)
+    if args.check_prefix and not prefix_ready(prefix, args.exe):
+        print("Phase Windows finish-warm: prefix not ready; falling back", flush=True)
+        return PREFIX_NOT_READY_RC
+
+    started = time.monotonic()
+    temp = _normalize_path(os.environ["RUNNER_TEMP"])
+    invar_hit = args.invar_hit == "true"
+    if invar_hit:
+        unpack_join(temp, "invar")
+    if args.deps_matched_key:
+        unpack_join(temp, "deps")
+    if not invar_hit:
+        join(temp)
+    move(Path.home() / ".cache/pion", False)
+    if args.github_env:
+        _write_github_env(_normalize_path(args.github_env), prefix, args.exe)
+    mode = "fast-path" if args.check_prefix else "complete"
+    print(f"Phase Windows finish-warm ({mode}): {time.monotonic() - started:.3f}s", flush=True)
+    return 0
+
+
 if __name__ == "__main__":
     command = sys.argv[1]
     if command == "keys":
@@ -351,5 +515,7 @@ if __name__ == "__main__":
         name = sys.argv[2]
         unpack_one(Path.home() / ".cache/pion", name)
         (Path(os.environ["RUNNER_TEMP"]) / f"{name}.unpack.ok").touch()
+    elif command == "finish-warm":
+        raise SystemExit(finish_warm(sys.argv[2:]))
     else:
         raise SystemExit(f"unknown command {command}")

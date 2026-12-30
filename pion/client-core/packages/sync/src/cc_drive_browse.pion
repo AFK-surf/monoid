@@ -6,6 +6,7 @@
 // holds is the device's while it runs, let go of with the account and, of a workspace's stations, with the workspace.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -100,7 +101,7 @@ fn ClientCore::browse_device(self : ClientCore) -> present::BrowseDevice {
 
 /// The `driveBrowse` topic: a folder as a place shows it.
 fn ClientCore::evaluate_drive_browse_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  Some(protocol::CoreEvent::Value(id, self.browse_held.view(topic.to_json(), self.browse_device()), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::DriveBrowse(self.browse_held.view_typed(topic.to_json(), self.browse_device()))))
 }
 
 /// The `driveBrowse` topics a change names, told again.

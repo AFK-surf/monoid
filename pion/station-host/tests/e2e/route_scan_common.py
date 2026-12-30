@@ -243,7 +243,7 @@ def line_of(text: str, offset: int) -> int:
 # Pion functions
 # ---------------------------------------------------------------------------------------------------------------------
 
-PION_FN_RE = re.compile(r"^(?:pub(?:\([a-z]+\))?\s+)?fn\s+([A-Za-z_][\w]*(?:::[A-Za-z_]\w*)?)\s*(?:\[[^\]]*\])?\s*\(", re.M)
+PION_FN_RE = re.compile(r"^(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*(?:::[A-Za-z_]\w*)?)\s*(?:\[[^\]]*\])?\s*\(", re.M)
 
 
 class PionFn:

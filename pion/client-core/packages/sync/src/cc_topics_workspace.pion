@@ -909,7 +909,7 @@ fn ClientCore::profile_rows_cached(
     memo,
   }
   if edits_empty && inputs_ok {
-    if cache.length() >= 8 && cache.get(ws).is_none() {
+    if cache.length() >= 32 && cache.get(ws).is_none() {
       let ks = cache.keys()
       if ks.length() > 0 { cache.remove(ks[0]) }
     }

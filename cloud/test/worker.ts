@@ -2,7 +2,16 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import { NO_CLOUD_ENTERPRISE, type CredentialDeviceContext, type DirectoryEnterprise } from "../src/enterprise";
+import {
+  NO_CLOUD_ENTERPRISE,
+  type CredentialDeviceContext,
+  type DirectoryEnterprise,
+  type OrgSsoFinalizeInput,
+  type OrgSsoFinalizeResult,
+  type OrgSsoLinkCandidate,
+  type OrgSsoLoginConfig,
+  type OrgSsoLoginResolution,
+} from "../src/enterprise";
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
@@ -419,6 +428,9 @@ export class LoginAttempt extends ProductionLoginAttempt {
   constructor(ctx: DurableObjectState, env: Env & { TEST_MAIL?: string }) {
     super(ctx, withTestMail(isolatedEnv(env)));
   }
+  protected override orgSsoEnabled(): boolean {
+    return (this.env as { TEST_SSO_ENABLED?: string }).TEST_SSO_ENABLED === "1" || super.orgSsoEnabled();
+  }
   /** The attempt as it is kept; put back as it was (an object ended before it wrote what it did), or gone (its alarm). */
   stored() {
     return this.ctx.storage.kv.get<object>("attempt");
@@ -485,6 +497,16 @@ export class Directory extends ProductionDirectory {
   #revokedSessions: Array<{ sub: string; sids: string[] | null }> = [];
   #hubFilterSids: Array<{ sub: string; sid?: string; requested: boolean; rows: string[] }> = [];
   #ssoChecks = 0;
+  #orgSsoLoginPolicy?: {
+    enabled: boolean;
+    configs: OrgSsoLoginConfig[];
+    hasOrgSsoThrow?: boolean;
+    resolve?: Record<string, OrgSsoLoginResolution>;
+    candidates?: Record<string, OrgSsoLinkCandidate>;
+    finalizeResult?: OrgSsoFinalizeResult;
+    finalizeThrow?: boolean;
+  };
+  #orgSsoFinalizes: OrgSsoFinalizeInput[] = [];
   // Delegate to super.createEnterprise so the enterprise overlay keeps its real DirectoryEnterprise in pre-deploy tests.
   protected override createEnterprise(...args: [never, never]): DirectoryEnterprise {
     testDirHosts.set(this, args[1] as unknown as { tell: (subs: Iterable<string>, ...events: any[]) => void });
@@ -540,7 +562,53 @@ export class Directory extends ProductionDirectory {
         }
         return base;
       },
+      hasOrgSsoLogin: () => {
+        if (!this.#orgSsoLoginPolicy) return enterprise.hasOrgSsoLogin?.() ?? false;
+        if (this.#orgSsoLoginPolicy.hasOrgSsoThrow) throw new Error("has_org_sso_boom");
+        return this.#orgSsoLoginPolicy.enabled && this.#orgSsoLoginPolicy.configs.length > 0;
+      },
+      lookupOrgSsoForLogin: (query) => {
+        if (!this.#orgSsoLoginPolicy) return enterprise.lookupOrgSsoForLogin?.(query) ?? null;
+        if (!this.#orgSsoLoginPolicy.enabled) return null;
+        if ("org" in query) {
+          return this.#orgSsoLoginPolicy.configs.find((c) => c.org === query.org) ?? null;
+        }
+        const at = query.email.toLowerCase().indexOf("@");
+        const dom = at > 0 ? query.email.toLowerCase().slice(at + 1) : "";
+        return this.#orgSsoLoginPolicy.configs.find((c) => c.domains.includes(dom)) ?? null;
+      },
+      resolveOrgSsoLogin: (input) => {
+        if (!this.#orgSsoLoginPolicy) return enterprise.resolveOrgSsoLogin?.(input) ?? { status: "refused", code: "org_sso_unavailable" };
+        const key = `${input.org}\0${input.issuer}\0${input.oidcSub}`;
+        return this.#orgSsoLoginPolicy.resolve?.[key] ?? { status: "refused", code: "org_sso_unavailable" };
+      },
+      checkOrgSsoLinkCandidate: (input) => {
+        if (!this.#orgSsoLoginPolicy) return enterprise.checkOrgSsoLinkCandidate?.(input) ?? { ok: false, code: "org_sso_unavailable" };
+        return this.#orgSsoLoginPolicy.candidates?.[input.email.toLowerCase()] ?? { ok: false, code: "not_org_member" };
+      },
+      finalizeOrgSsoLogin: (input) => {
+        if (!this.#orgSsoLoginPolicy) return enterprise.finalizeOrgSsoLogin?.(input) ?? { ok: false, code: "org_sso_unavailable" };
+        this.#orgSsoFinalizes.push(input);
+        if (this.#orgSsoLoginPolicy.finalizeThrow) throw new Error("finalize_boom");
+        return this.#orgSsoLoginPolicy.finalizeResult ?? { ok: true };
+      },
     };
+  }
+  setOrgSsoLoginPolicy(policy: {
+    enabled: boolean;
+    configs: OrgSsoLoginConfig[];
+    hasOrgSsoThrow?: boolean;
+    resolve?: Record<string, OrgSsoLoginResolution>;
+    candidates?: Record<string, OrgSsoLinkCandidate>;
+    finalizeResult?: OrgSsoFinalizeResult;
+    finalizeThrow?: boolean;
+  } | null) {
+    this.#orgSsoLoginPolicy = policy ?? undefined;
+  }
+  takeOrgSsoFinalizes() {
+    const out = this.#orgSsoFinalizes;
+    this.#orgSsoFinalizes = [];
+    return out;
   }
   setSsoPolicy(policy: { workspaces: Record<string, { org: string; label: string }>; verified: Record<string, string[]>; hubExpiresAt?: number } | null) {
     this.#ssoPolicy = policy ?? undefined;

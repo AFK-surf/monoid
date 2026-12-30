@@ -1,15 +1,98 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { EmailProof } from "./auth";
+import type { EmailProof, Identity } from "./auth";
 import type { DirectoryDb } from "./directory/db";
 import type { Delivery, OrgCaps, OutboxKind, Row } from "./directory/types";
 import type { RigView, Role, WorkspaceOrgRef } from "./types";
 import type { Env } from "./env";
 import type { AdminRouteScope } from "./admin";
+import type { OrgOidcAuthMethod } from "./org-oidc";
 
 type Enrollment = { into: "workspace"; by: string; org: string; workspace: string; name: string; actor: string };
 type Teams<T> = { paths: T; byId: Map<string, string> };
 
 export type SsoRequirement = { org: string; label: string };
+
+export type OrgSsoLoginConfig = {
+  org: string;
+  orgName: string;
+  label: string;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  authMethod: OrgOidcAuthMethod;
+  scopes?: string;
+  gen: number;
+  domains: string[];
+};
+
+export type OrgSsoLoginResolution =
+  | {
+      status: "linked";
+      org: string;
+      orgName: string;
+      label: string;
+      identity: Identity;
+    }
+  | {
+      status: "not_linked";
+      org: string;
+      orgName: string;
+      label: string;
+      domains: string[];
+      /** Prefilled only when IdP returned a valid email whose normalized domain is in `domains`. */
+      hintEmail?: string;
+    }
+  | {
+      status: "refused";
+      code:
+        | "org_sso_unavailable"
+        | "domain_not_allowed"
+        | "not_org_member"
+        | "member_suspended"
+        | "account_blocked"
+        | "sso_identity_mismatch";
+    };
+
+export type OrgSsoLinkCandidate =
+  | {
+      ok: true;
+      existing: true;
+      targetSub: string;
+      targetEmail: string;
+      targetName: string;
+      targetPicture: string;
+    }
+  | {
+      ok: true;
+      existing: false;
+      targetEmail: string;
+    }
+  | {
+      ok: false;
+      code:
+        | "org_sso_unavailable"
+        | "domain_not_allowed"
+        | "not_org_member"
+        | "member_suspended"
+        | "account_blocked"
+        | "sso_identity_taken"
+        | "sso_identity_mismatch";
+    };
+
+export type OrgSsoFinalizeInput = {
+  org: string;
+  gen: number;
+  issuer: string;
+  oidcSub: string;
+  oidcEmail?: string;
+  sub: string;
+  sid: string;
+  linkFirstTime: boolean;
+};
+
+export type OrgSsoFinalizeResult =
+  | { ok: true }
+  | { ok: false; code: string };
 
 export type CredentialDeviceContext = {
   device: string;
@@ -46,6 +129,11 @@ export interface DirectoryEnterprise {
    * - Must not schedule Durable Object alarms inside the SQLite transaction.
    */
   onSessionsRevokedTx?(sub: string, sids: string[] | null): void;
+  hasOrgSsoLogin?(): boolean;
+  lookupOrgSsoForLogin?(query: { org: string } | { email: string }): OrgSsoLoginConfig | null | Promise<OrgSsoLoginConfig | null>;
+  resolveOrgSsoLogin?(input: { org: string; gen: number; issuer: string; oidcSub: string; oidcEmail?: string }): OrgSsoLoginResolution;
+  checkOrgSsoLinkCandidate?(input: { org: string; gen: number; issuer: string; oidcSub: string; email: string }): OrgSsoLinkCandidate;
+  finalizeOrgSsoLogin?(input: OrgSsoFinalizeInput): OrgSsoFinalizeResult | Promise<OrgSsoFinalizeResult>;
   checkAdmits(workspace: string, emails: string[], subs: string[], role?: Role): void;
   checkMemberRoleChange(workspace: string, sub: string, role: Role): void;
   checkMemberRemoval(workspace: string, sub: string): { orgId: string | null };

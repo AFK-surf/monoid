@@ -96,6 +96,7 @@ pub struct TypedWorkspaceInvitation {
 
 /// An organization's device policy keeping this device out of its workspace, as the cloud refused it (`code`), by which
 /// of the device's keys (`key_kind`: "base" or "endpoint"); `checks`: how often it was asked again since.
+/// When `code == "sso_required"`, `org` and `label` name the organization SSO identity provider to verify with.
 #derive(Eq, Json)
 pub struct TypedDeviceBlocked {
   pub code : String
@@ -107,6 +108,8 @@ pub struct TypedDeviceBlocked {
   pub key_kind : String
   #json(default = 0)
   pub checks : Int
+  #json(default = "")
+  pub label : String
 }
 
 #derive(Eq, Json)

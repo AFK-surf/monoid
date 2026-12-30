@@ -1,0 +1,393 @@
+// Wave P5-PR11 review regressions:
+// - P1-1: swallowed error after partial emission + cand_chat_drifted must skip tid (0 dupes, exact count)
+// - P1-2: chat_hit thread with prefetched=Some([]) recovers wants_messages on mid-P1 Refreshed/Drifted
+// - ASCII cand_direct P2 refresh (same-connection and external-connection, asc and desc)
+// - :memory: store (reval_guard=None) drift safely falls back to full scan
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+fn p1r_group_info(raw : String, kind : String) -> (Array[String], Bool) {
+  match base_codec::json_parse("[" + raw + "]") {
+    Ok(Arr(gs)) => {
+      for g in gs {
+        match (base_codec::json_get(g, "kind"), base_codec::json_get(g, "hits"), base_codec::json_get(g, "more")) {
+          (Some(Str(k)), Some(Arr(hs)), Some(Bool(more))) if k == kind => {
+            let keys : Array[String] = []
+            for h in hs {
+              match base_codec::json_get(h, "key") {
+                Some(Str(s)) => keys.push(s)
+                _ => ()
+              }
+            }
+            return (keys, more)
+          }
+          _ => ()
+        }
+      }
+      ([], false)
+    }
+    _ => panic("invalid raw json: " + raw)
+  }
+}
+
+fn p1r_add_agent_entry(db : sql_db::Db, tid : Int64, n : Int64, text : String, at : Int64) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(?1,?2,'message',NULL,'agent','bot-no-rt',?3,'[]',?4)",
+      [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(text), sql_db::int64_to_json(at)],
+    ).is_ok(),
+    "insert agent entry",
+  )
+}
+
+test "search chat cand_direct P1-1: swallowed error after partial emit + drift has 0 dupes and exact count" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(same_batch : Bool) -> Unit {
+    let dir = sse_tmp("pr11-p11-" + same_batch.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    debug_assert(db.exec("DROP TRIGGER IF EXISTS sessions_original_runtime; ALTER TABLE sessions DROP COLUMN original_runtime").is_ok(), "drop original_runtime")
+    scc_insert_sess(db, "ps1", "plain1", "m", "mine")
+    scc_insert_sess(db, "ps2", "plain2", "m", "mine")
+    // Cross-batch: T1 title matches so it skips ≤4-block prefetch and yields at P1 after batch 1.
+    // Same-batch: T1 title does not match and has 5 hit blocks (> SIDECAR_STEP_BLOCKS=4).
+    let t1_title = if same_batch { "T1" } else { "p11tok T1" }
+    scc_insert_thread(db, 1L, "chat", Some(t1_title), None, Some("ps1"))
+    scc_insert_thread(db, 2L, "chat", Some("T2"), None, Some("ps2"))
+    scc_link(db, 1L, "ps1")
+    scc_link(db, 2L, "ps2")
+    if same_batch {
+      for n in 1..<280 {
+        if n == 1 {
+          sse_add_entry(db, 1L, 1L, "message", None, "p11tok first", "[]", 1L)
+        } else if n == 2 {
+          p1r_add_agent_entry(db, 1L, 2L, "p11tok agentboom", 2L)
+        } else if [75, 140, 205, 270].contains(n) {
+          sse_add_entry(db, 1L, n.to_int64(), "message", None, "p11tok b" + n.to_string(), "[]", n.to_int64())
+        } else {
+          sse_add_entry(db, 1L, n.to_int64(), "message", None, "filler " + n.to_string(), "[]", n.to_int64())
+        }
+      }
+    } else {
+      for n in 1..<301 {
+        if n == 1 {
+          sse_add_entry(db, 1L, 1L, "message", None, "p11tok first", "[]", 1L)
+        } else if n == 290 {
+          p1r_add_agent_entry(db, 1L, 290L, "p11tok agentboom", 290L)
+        } else {
+          sse_add_entry(db, 1L, n.to_int64(), "message", None, "filler " + n.to_string(), "[]", n.to_int64())
+        }
+      }
+    }
+    sse_add_entry(db, 2L, 1L, "message", None, "quiet", "[]", 500L)
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let mut injected = 0
+    let mut orig_rt_calls = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+      if sql.contains("original_runtime") { orig_rt_calls = orig_rt_calls + 1 }
+      if same_batch && injected == 0 && sql == "SAVEPOINT search_sidecar_blocks" {
+        injected = injected + 1
+        // Touch T1 so Refreshed clears sidecar_blocks (forces step_thread_batch), and rename T2 for cand_chat_drifted.
+        sse_add_entry(ext_db, 1L, 301L, "message", None, "filler late", "[]", 900L)
+        debug_assert(ext_db.exec("UPDATE threads SET title = 'p11tok renamed' WHERE id = 2").is_ok(), "rename T2")
+      }
+    }))
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("p11tok"), 50, 0,
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    let _ = sqlite_ffi::take_meter_json(take=true)
+    let mut finished = false
+    for _ in 0..<200 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Yielded => {
+          if !same_batch && injected == 0 {
+            // Confirm we paused at T1's P1 (m:1:1 emitted, original_runtime not yet queried), not P3.
+            let pre_keys = sse_hit_keys("[" + st.result_raw().join(",") + "]")
+            debug_assert(pre_keys == ["m:1:1"] && orig_rt_calls == 0, "expected P1 pause after m:1:1: " + pre_keys.join(","))
+            injected = injected + 1
+            debug_assert(ext_db.exec("UPDATE threads SET title = 'p11tok renamed' WHERE id = 2").is_ok(), "rename T2")
+          }
+        }
+        builders_search::ReadStepResult::Finished => { finished = true; break }
+        builders_search::ReadStepResult::Failed(e) => panic("p11 failed: " + e)
+      }
+    }
+    db.set_query_observer(None)
+    let snap = sqlite_ffi::take_meter_json(take=true)
+    let full_calls = scc_full_page_calls(snap)
+    debug_assert(injected == 1 && finished && !st.truncated_threads, "p11 injected once and finished")
+    debug_assert(orig_rt_calls >= 1, "original_runtime error actually triggered")
+    debug_assert(full_calls > 0L, "drifted fallback actually ran")
+    let raw = st.result_raw().join(",")
+    let sorted = srt_sorted_keys(sse_hit_keys("[" + raw + "]"))
+    scc_assert_no_dupes(sorted, "p11-" + same_batch.to_string())
+    let (chat_keys, chat_more) = p1r_group_info(raw, "chat")
+    let (msg_keys, msg_more) = p1r_group_info(raw, "message")
+    debug_assert(msg_keys == ["m:1:1"] && !msg_more && !st.pages.has_more_hits(), "exact message group: " + msg_keys.join(","))
+    // T1 errored in batch 2 before finish_thread() and was added to cand_skip_full because m:1:1 was already emitted.
+    debug_assert(chat_keys == ["c:2"] && !chat_more, "p11 chat keys: " + chat_keys.join(","))
+    ext_db.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_case(false)
+  run_case(true)
+}
+
+test "search chat cand_direct P1-1: build_hit error does not inflate list.count or more" (w : World) {
+  station_sys::set_world(w)
+  let run_lim = fn(limit : Int, cross_batch : Bool) -> Unit {
+    let dir = sse_tmp("pr11-cnt-" + limit.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    debug_assert(db.exec("DROP TRIGGER IF EXISTS sessions_original_runtime; ALTER TABLE sessions DROP COLUMN original_runtime").is_ok(), "drop original_runtime")
+    scc_insert_sess(db, "ls1", "plain1", "m", "mine")
+    scc_insert_sess(db, "ls2", "plain2", "m", "mine")
+    scc_insert_thread(db, 1L, "chat", Some("p11tok T1"), None, Some("ls1"))
+    scc_insert_thread(db, 2L, "chat", Some("T2"), None, Some("ls2"))
+    scc_link(db, 1L, "ls1")
+    scc_link(db, 2L, "ls2")
+    if cross_batch {
+      for n in 1..<301 {
+        if n == 290 { p1r_add_agent_entry(db, 1L, 290L, "p11tok agentboom", 290L) }
+        else { sse_add_entry(db, 1L, n.to_int64(), "message", None, "filler " + n.to_string(), "[]", n.to_int64()) }
+      }
+    } else {
+      p1r_add_agent_entry(db, 1L, 1L, "p11tok agentboom", 1L)
+    }
+    sse_add_entry(db, 2L, 1L, "message", None, "p11tok valid", "[]", 500L)
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("p11tok"), limit, 0,
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    let mut injected = false
+    let mut finished = false
+    for _ in 0..<200 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Yielded => {
+          if cross_batch && !injected {
+            injected = true
+            debug_assert(ext_db.exec("UPDATE threads SET title = 'p11tok renamed' WHERE id = 2").is_ok(), "rename T2")
+          }
+        }
+        builders_search::ReadStepResult::Finished => { finished = true; break }
+        builders_search::ReadStepResult::Failed(e) => panic("cnt failed: " + e)
+      }
+    }
+    debug_assert(finished && (!cross_batch || injected), "cnt finished")
+    let (msg_keys, msg_more) = p1r_group_info(st.result_raw().join(","), "message")
+    debug_assert(msg_keys == ["m:2:1"], "only m:2:1 valid, got " + msg_keys.join(","))
+    debug_assert(!msg_more && !st.pages.has_more_hits(), "more must be false on limit=" + limit.to_string())
+    ext_db.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_lim(2, true)
+  run_lim(1, false)
+}
+
+test "search chat cand_direct P1-2: chat_hit prefetched=[] recovers wants_messages on Refreshed and Drifted" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(bounded : Bool, do_drift : Bool) -> Unit {
+    let dir = sse_tmp("pr11-p12-" + bounded.to_string() + "-" + do_drift.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    scc_insert_sess(db, "cs1", "plain", "m", "mine")
+    scc_insert_thread(db, 1L, "chat", Some("p12chat title"), None, Some("cs1"))
+    scc_link(db, 1L, "cs1")
+    // Leave n=290 empty (for ascending) and n=10 empty (for descending) so batch 2 reads the newly inserted row.
+    let gap_n = if bounded { 10L } else { 290L }
+    for n in 1..<301 {
+      if n.to_int64() != gap_n {
+        sse_add_entry(db, 1L, n.to_int64(), "message", None, "filler " + n.to_string(), "[]", n.to_int64())
+      }
+    }
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("p12chat"), 50, 0,
+      until_ms=if bounded { Some(999999999L) } else { None },
+      now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    if bounded { debug_assert(st.step(db, client) is Yielded, "bounded P9") }
+    // Batch 1 reads message_times_sql (256 rows) and pauses at P1.
+    debug_assert(st.step(db, client) is Yielded, "P1 after message_times_sql batch 1")
+    sse_add_entry(ext_db, 1L, gap_n, "message", None, "p12chat late hit", "[]", 999L)
+    if do_drift {
+      // Update an existing filler row to fire search_sidecar_epoch_entries_update (real Drifted transition).
+      debug_assert(ext_db.exec("UPDATE entries SET text = 'filler mutated' WHERE thread = 1 AND n = 5").is_ok(), "update entry for drift")
+    }
+    let mut finished = false
+    for _ in 0..<50 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Finished => { finished = true; break }
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("p12 failed: " + e)
+      }
+    }
+    debug_assert(finished, "p12 finished")
+    if do_drift {
+      debug_assert(st.sidecar_telemetry().0 == "fallback:snapshot_changed", "expected real Drifted fallback, got " + st.sidecar_telemetry().0)
+    }
+    let raw = st.result_raw().join(",")
+    let sorted = srt_sorted_keys(sse_hit_keys("[" + raw + "]"))
+    scc_assert_no_dupes(sorted, "p12-" + bounded.to_string() + "-" + do_drift.to_string())
+    let want = srt_sorted_keys(["c:1", "m:1:" + gap_n.to_string()])
+    debug_assert(sorted == want, "p12 keys mismatch: got=" + sorted.join(",") + " want=" + want.join(","))
+    ext_db.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_case(false, false)
+  run_case(false, true)
+  run_case(true, false)
+  run_case(true, true)
+}
+
+test "search chat cand_direct: ASCII P2 refresh (same & ext conn, asc & desc)" (w : World) {
+  station_sys::set_world(w)
+  let run_p2 = fn(bounded : Bool, ext : Bool) -> Unit {
+    let dir = sse_tmp("pr11-ap2-" + bounded.to_string() + "-" + ext.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    let total = if bounded { 34 } else { 130 }
+    let gap_tid = if bounded { 2L } else { 129L }
+    for t in 1..<(total + 1) {
+      let s = "ap" + t.to_string()
+      scc_insert_sess(db, s, "plain", "m", "mine")
+      // Non-empty title="Cover" shadows auto_title="p2ascii", so chat_candidate_threads_sql queues 1..128 & 130
+      // (or 3..34 & 1 for bounded) while leaving gap_tid unqueued!
+      let auto = if t.to_int64() == gap_tid { "other" } else { "p2ascii" }
+      scc_insert_thread(db, t.to_int64(), "chat", Some("Cover"), Some(auto), Some(s))
+      scc_link(db, t.to_int64(), s)
+      sse_add_entry(db, t.to_int64(), 1L, "message", None, "filler " + t.to_string(), "[]", t.to_int64())
+    }
+    let _ = sse_build_sidecar(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let writer = if ext { match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) } } else { db }
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("p2ascii"), 20, 0,
+      until_ms=if bounded { Some(999999999L) } else { None },
+      now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    if bounded { debug_assert(st.step(db, client) is Yielded, "bounded P9") }
+    let _ = sqlite_ffi::take_meter_json(take=true)
+    debug_assert(st.step(db, client) is Yielded, "P2 yield before final queued thread")
+    let snap_p2 = sqlite_ffi::take_meter_json(take=true)
+    debug_assert(scc_full_page_calls(snap_p2) == 0L, "window 1 used cand_direct")
+    sse_add_entry(writer, gap_tid, 2L, "message", None, "p2ascii late", "[]", 999L)
+    let mut finished = false
+    for _ in 0..<50 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Finished => { finished = true; break }
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("ap2 failed: " + e)
+      }
+    }
+    debug_assert(finished && st.sidecar_telemetry().0 == "hit", "ap2 keeps sidecar hit")
+    let sorted = srt_sorted_keys(sse_hit_keys("[" + st.result_raw().join(",") + "]"))
+    debug_assert(sorted == ["m:" + gap_tid.to_string() + ":2"], "ap2 exact hit: " + sorted.join(","))
+    if ext { writer.close() }
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_p2(false, false)
+  run_p2(false, true)
+  run_p2(true, false)
+  run_p2(true, true)
+}
+
+test "search chat cand_direct: :memory: store (reval_guard=None) drift falls back safely" (w : World) {
+  station_sys::set_world(w)
+  // Main store is :memory: (external_write_token=None -> reval_guard=None). Sidecar uses a temp file.
+  let dir = sse_tmp("pr11-mem")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  scc_insert_sess(db, "ms1", "plain", "m", "mine")
+  scc_insert_sess(db, "ms2", "plain", "m", "mine")
+  scc_insert_thread(db, 1L, "chat", Some("M1"), None, Some("ms1"))
+  scc_insert_thread(db, 2L, "chat", Some("M2"), None, Some("ms2"))
+  scc_link(db, 1L, "ms1")
+  scc_link(db, 2L, "ms2")
+  for n in 1..<320 {
+    let hit = [10, 75, 140, 205, 270].contains(n)
+    sse_add_entry(db, 1L, n.to_int64(), "message", None, if hit { "memtok " + n.to_string() } else { "filler" }, "[]", n.to_int64())
+  }
+  sse_add_entry(db, 2L, 1L, "message", None, "quiet", "[]", 500L)
+  let sc_path = dir + "/sc.db"
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "epoch")
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  for _ in 0..<20 {
+    match b.step(db, sc_w, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      _ => panic("mem sidecar build failed")
+    }
+  }
+  let _ = sc_w.wal_checkpoint_passive()
+  sc_w.close()
+  builders_search::mark_sidecar_verified(sc_path, sql_db::file_id_of(sc_path).unwrap_or(""))
+  let sc_r = match builders_search::open_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("memtok"), 50, 0,
+    sidecar_db=Some(sc_r),
+  )
+  debug_assert(st.step(db, client) is Yielded, "P1 yield in :memory:")
+  // Same-connection title change with reval_guard=None must abort to full scan and find c:2.
+  debug_assert(db.exec("UPDATE threads SET title = 'memtok renamed' WHERE id = 2").is_ok(), "rename M2")
+  let mut finished = false
+  for _ in 0..<50 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { finished = true; break }
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("mem failed: " + e)
+    }
+  }
+  debug_assert(finished, "mem finished")
+  let sorted = srt_sorted_keys(sse_hit_keys("[" + st.result_raw().join(",") + "]"))
+  scc_assert_no_dupes(sorted, "mem")
+  debug_assert(sorted == ["c:2", "m:1:10", "m:1:140", "m:1:205", "m:1:270", "m:1:75"], "mem keys: " + sorted.join(","))
+  sc_r.close()
+  db.close()
+  sse_cleanup(dir)
+}

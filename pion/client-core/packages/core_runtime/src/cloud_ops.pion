@@ -199,6 +199,18 @@ fn runtime_cloud_op_k(
               Some(opt_inv_id) => reconcile_sibling_slots_for_invitation_action(sess, sub, opt_inv_id)
               None => ()
             }
+            match sso_finish_org_from_path(path) {
+              Some(org_id) => {
+                let target_s = if sub == sess.core.membership.effective_sub() { Some(sess) } else { slot_of(sess, sub) }
+                match target_s {
+                  // Do not clear gates or dial directly yet: bump unlock seq so stale 403s are ignored,
+                  // then let the forced `/v1/me?sso=1` reread restore real `transport_mode` / Hub routes.
+                  Some(ts) => { let _ = ts.core.sso_mark_org_finishing(org_id) }
+                  None => ()
+                }
+              }
+              None => ()
+            }
           }
           let reread_slot : Option[RuntimeSession] = if sub == sess.core.membership.effective_sub() {
             Some(sess)
@@ -235,6 +247,18 @@ fn runtime_cloud_op_k(
       fk(effect::Exit::Succeeded(()))
     })
   })
+}
+
+fn sso_finish_org_from_path(path : String) -> Option[String] {
+  let q = path.index_of("?")
+  let clean = if q >= 0 { path.slice(0, q) } else { path }
+  let parts = clean.split("/")
+  if parts.length() == 6 && parts[1] == "v1" && parts[2] == "orgs" &&
+  parts[3].length() > 0 && parts[4] == "sso" && parts[5] == "finish" {
+    Some(views::decode_uri_component(parts[3]).unwrap_or(parts[3]))
+  } else {
+    None
+  }
 }
 
 fn invitation_action_from_path(path : String) -> Option[Option[String]] {
@@ -643,34 +667,33 @@ fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
 }
 
 /// The pages the views of `wss` committed change told, each once: what each workspace's alone would tell
-/// (`emit_refresh_for` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
-fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
-  if wss.length() == 1 {
-    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(wss[0]))
-    return
+/// (`refresh_scoped` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
+/// Enqueued and coalesced onto the sliced frame refresh queue (`refresh_cloud_commit_later`) so background cloud
+/// commits yield between topics to foreground `client.focus` and user interactions; `FRAME_REFRESHES_MOST` (64) is
+/// the slice-yield threshold, and the shared placeholder token keeps consecutive cloud commits in one slot so
+/// length stays `<= FRAME_REFRESHES_MOST` after yielding (a cloud token arriving when 64 ordinary entries are already
+/// queued can transiently push length to 65 before the next yield).
+fn cloud_committed_refresh_later(sess : RuntimeSession, cause : sync::RefreshCause, wss : Option[Array[String]]) -> Unit {
+  // `CloudCommit` already includes unfiltered `"search"` and `"chatSearch"`; consume the flip flag there.
+  match cause {
+    sync::RefreshCause::CloudCommit => { let _ = sess.core.take_ui_config_changed_ws() }
+    _ => emit_archive_ui_config_changes(sess)
   }
-  let of : Map[String, Bool] = Map::new()
-  for ws in wss { of.set(ws, true) }
-  for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
-    if name == "workspace" {
-      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
-        match topic.param("workspace") {
-          Some(base_codec::Json::Str(ws)) => of.contains(ws)
-          _ => true
-        }
-      })
-    } else if name == "chats" {
-      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
-        match topic.param("scope") {
-          Some(base_codec::Json::Str(asked)) if asked != "" && asked != "all" => of.contains(asked)
-          _ => true
-        }
-      })
-    } else {
-      emit_topic_refresh(sess, name)
+  for name in sync::topics_for_refresh(cause) {
+    let ws_scope = match wss {
+      Some(list) if name == "workspace" || name == "chats" || name == "chatListPluginData" => Some(list)
+      _ => None
     }
+    refresh_cloud_commit_later(sess, name, wss=ws_scope)
   }
-  emit_archive_ui_config_changes(sess)
+  match cause {
+    sync::RefreshCause::CloudCommit => refresh_cloud_commit_later(sess, "archive", archive_moved=true)
+    _ => ()
+  }
+}
+
+fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
+  cloud_committed_refresh_later(sess, sync::RefreshCause::CloudCommit, Some(wss))
 }
 
 /// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a
@@ -756,7 +779,10 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
               }
             }
           }
-          effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 || herr.status == 404 {
+          effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 && herr.code == "sso_required" {
+            // Mark SSO-blocked instead of triggering `/v1/me` reconcile loops.
+            runtime_sso_required_http(sess, cs, ws, herr, req_seq=ws_seq)
+          } else if herr.status == 403 || herr.status == 404 {
             // Reconcile through `/v1/me`, never dropping the workspace here (as `cloud.sync`).
             cs.trigger_me_reconcile()
           } else if herr.status == 401 {

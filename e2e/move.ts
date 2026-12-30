@@ -479,7 +479,8 @@ const moveT = (to: string, module = "chats", limit?: number) => ({ topic: "stati
 /// (what GET /move's `stopped` of its station says), saying why.
 async function say(key: string, text: string, prefix: string, ms = 120_000): Promise<string> {
   log(`  saying ${text.slice(0, 80)}, waiting for ${prefix}`);
-  const before = new Set(texts(await untilChat(key, (v) => v?.messages && v, 60_000)));
+  const msgKey = (m: J, i: number) => String(m?.seq ?? m?.id ?? m?.ts ?? i);
+  const before = new Set(((await untilChat(key, (v) => v?.messages && v, 60_000)).messages ?? []).map(msgKey));
   const stopped0 = await stoppedOf(key);
   if (stopped0 !== null) throw new Error(`no answer can come: the chat is ${stopped0} (${standings(key)})`);
   await a.call("chat.send", { station: A, session: key, text });
@@ -501,7 +502,10 @@ async function say(key: string, text: string, prefix: string, ms = 120_000): Pro
     };
     whenChanged(stations().map((n) => `${DATA[n]}/move`), () => over || void look(), ms + 5_000, () => "").catch(() => {});
   });
-  const answered = untilChat(key, (v) => texts(v).find((t) => t.startsWith(prefix) && !before.has(t)) ?? failedSend(v, text), ms);
+  const answered = untilChat(key, (v) => {
+    const hit = (v?.messages ?? []).find((m: J, i: number) => !before.has(msgKey(m, i)) && String(m.text ?? "").startsWith(prefix));
+    return hit !== undefined ? String(hit.text ?? "") : failedSend(v, text);
+  }, ms);
   const got = await Promise.race([answered, stops]).finally(() => void (over = true));
   if (typeof got !== "string") {
     if ("stopped" in got) throw new Error(`no answer can come: the chat is ${got.stopped} (${standings(key)})`);
@@ -557,7 +561,7 @@ async function firstPass(key: string, t0: number, to: Name = "B"): Promise<J> {
     const o = outOf(key);
     if (o !== null && o.step === "files" && o.held === false && filesIn(to, o.id) > 0) return { o };
     return cannotCome(key, t0);
-  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`);
+  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`, 50);
   if ("why" in got) throw new Error(`no first pass can come: ${got.why}`);
   return got.o;
 }
@@ -3649,7 +3653,7 @@ try {
         answers.push({ key, said });
         log(`  ${phase}: ${key.slice(-8)} ${said.slice(0, 300)}`);
       }
-      const refusedA = answers.filter((x) => /409|已有一次迁移在进行|under way/.test(x.said));
+      const refusedA = answers.filter((x) => !/"restarting":\s*true/.test(x.said) && /409|已有一次迁移在进行|under way/.test(x.said));
       const unanswered = answers.filter((x) => x.said.startsWith("no answer"));
       tallies.push(`9a agent: ${answers.filter((x) => standing("B", x.key) === "live").length} of ${answers.length} on B after one call each, ${refusedA.length} answered as a move under way`);
       const status = await say(driver, `drill-move:${JSON.stringify({ action: "status", to: bId })}`, "drill-move: ", 300_000).catch((e) => `no answer: ${(e as Error).message}`);

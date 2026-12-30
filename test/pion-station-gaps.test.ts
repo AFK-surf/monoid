@@ -35,6 +35,13 @@ test("a function or constant only tests use, the first of a chain alone", () => 
   assert.deepEqual(gapsOf({ [more]: "// wanted(1) is called here\nfn wanted() -> Unit { () }\n", ...sessions("say(LATE);", 'say(LATE); say("wanted");') }), ["uncalled host_sessions::wanted"], "a comment or a string is no call");
 });
 
+test("an async function is an item of its own", () => {
+  const more = "pion/station-host/host_sessions/src/more.pion";
+  const source = "fn inner(x : Int) -> Bool { x > 1 }\nasync fn wanted(x : Int) -> Bool { inner(x) }\npub async fn asked() -> Bool { wanted(1).await }\n";
+  assert.deepEqual(gapsOf({ [more]: source, ...sessions("say(LATE);", "say(LATE); asked(k);") }), []);
+  assert.deepEqual(gapsOf({ [more]: source.replace("wanted(1).await", "true"), ...sessions("say(LATE);", "say(LATE); asked(k);") }), ["uncalled host_sessions::wanted"], "one nothing calls is told, its own calls with it");
+});
+
 test("a type nothing makes is one gap, and a method of a type in use is its own", () => {
   const more = "pion/station-host/host_sessions/src/more.pion";
   const source = "struct Box { n : Int }\nfn Box::new() -> Box { Box::{ n: 1 } }\nfn Box::size(self : Box) -> Int { self.n }\n";

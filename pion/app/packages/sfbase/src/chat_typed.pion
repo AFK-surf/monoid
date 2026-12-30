@@ -333,6 +333,10 @@ fn ct_card(c : core_bus::TypedMessageCard) -> Card {
     plugin: c.plugin_ask,
     enroll: c.enroll_ask,
     folder_organize: c.folder_organize_ask,
+    title: c.title.unwrap_or(""),
+    context: c.context.unwrap_or(""),
+    context_md: match c.context_md { Some(md) => md_json_parse(md.raw); None => Option::None },
+    quote: c.quote,
   }
 }
 

@@ -3,14 +3,19 @@
 
 import "json"
 
-#derive(Eq)
+pub fn typed_settings_valid(v : TypedSettingsView) -> Bool {
+  v.progress_minutes >= 0L && v.progress_minutes <= 4294967295L
+}
+
+#derive(Eq, Json)
 pub struct TypedGardenSuggests {
   pub origin : String
   pub tenant : String
   pub on : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedGitPersonalShown {
   pub git_name : String
   pub git_email : String
@@ -19,198 +24,22 @@ pub struct TypedGitPersonalShown {
   pub suggest_email : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedSettingsView {
+  #json(default = 0L)
   pub progress_minutes : Int64
+  #json(default = "")
   pub progress_strength : String
+  #json(default = false)
   pub progress_during_turn : Bool
+  #json(default = 0L)
   pub progress_seq : Int64
   pub reply_suggest : Option[Bool]
+  #json(default = false)
   pub reply_suggest_ask : Bool
+  #json(default = 0L)
   pub reply_suggest_seq : Int64
   pub garden_suggests : Option[TypedGardenSuggests]
   pub git_personal : Option[TypedGitPersonalShown]
-}
-
-fn ts_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
-  match v {
-    Some(s) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      json::write_json_string(sb, s)
-    }
-    None => ()
-  }
-}
-
-fn ts_read_opt_str(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_string(), k)?)) }
-}
-
-fn ts_read_opt_bool(r : json::Reader, k : String) -> Result[Option[Bool], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_bool(), k)?)) }
-}
-
-fn ts_read_u32_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
-  let v = read_exact_i64_key(r, k)?
-  if v < 0L || v > 4294967295L {
-    return Err(json::key_error(r.type_error("u32"), k))
-  }
-  Ok(v)
-}
-
-pub impl json::WriteJson for TypedGardenSuggests {
-  fn write_json(self : TypedGardenSuggests, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"origin\":")
-    json::write_json_string(sb, self.origin)
-    sb.write_string(",\"tenant\":")
-    json::write_json_string(sb, self.tenant)
-    sb.write_string(",\"on\":")
-    sb.write_string(if self.on { "true" } else { "false" })
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedGardenSuggests {
-  fn read_json(r : json::Reader) -> Result[TypedGardenSuggests, json::DecodeError] {
-    r.begin_object()?
-    let mut origin : Option[String] = None
-    let mut tenant : Option[String] = None
-    let mut on : Option[Bool] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "origin" => origin = Some(json::at_key(r.read_string(), k)?)
-        "tenant" => tenant = Some(json::at_key(r.read_string(), k)?)
-        "on" => on = Some(json::at_key(r.read_bool(), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let origin = match origin { Some(v) => v; None => return Err(r.missing_key("origin")) }
-    let tenant = match tenant { Some(v) => v; None => return Err(r.missing_key("tenant")) }
-    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
-    Ok(TypedGardenSuggests::{ origin, tenant, on })
-  }
-}
-
-pub impl json::WriteJson for TypedGitPersonalShown {
-  fn write_json(self : TypedGitPersonalShown, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"gitName\":")
-    json::write_json_string(sb, self.git_name)
-    sb.write_string(",\"gitEmail\":")
-    json::write_json_string(sb, self.git_email)
-    sb.write_string(",\"outdated\":")
-    self.outdated.write_json(sb)
-    ts_write_opt_str(sb, "suggestName", self.suggest_name)
-    ts_write_opt_str(sb, "suggestEmail", self.suggest_email)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedGitPersonalShown {
-  fn read_json(r : json::Reader) -> Result[TypedGitPersonalShown, json::DecodeError] {
-    r.begin_object()?
-    let mut git_name : Option[String] = None
-    let mut git_email : Option[String] = None
-    let mut outdated : Option[Rows[String]] = None
-    let mut suggest_name : Option[String] = None
-    let mut suggest_email : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "gitName" => git_name = Some(json::at_key(r.read_string(), k)?)
-        "gitEmail" => git_email = Some(json::at_key(r.read_string(), k)?)
-        "outdated" => outdated = Some(json::at_key(Rows::read_json(r), k)?)
-        "suggestName" => suggest_name = ts_read_opt_str(r, k)?
-        "suggestEmail" => suggest_email = ts_read_opt_str(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let git_name = match git_name { Some(v) => v; None => return Err(r.missing_key("gitName")) }
-    let git_email = match git_email { Some(v) => v; None => return Err(r.missing_key("gitEmail")) }
-    let outdated = match outdated { Some(v) => v; None => return Err(r.missing_key("outdated")) }
-    Ok(TypedGitPersonalShown::{ git_name, git_email, outdated, suggest_name, suggest_email })
-  }
-}
-
-pub impl json::WriteJson for TypedSettingsView {
-  fn write_json(self : TypedSettingsView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"progressMinutes\":")
-    self.progress_minutes.write_json(sb)
-    sb.write_string(",\"progressStrength\":")
-    json::write_json_string(sb, self.progress_strength)
-    sb.write_string(",\"progressDuringTurn\":")
-    sb.write_string(if self.progress_during_turn { "true" } else { "false" })
-    sb.write_string(",\"progressSeq\":")
-    self.progress_seq.write_json(sb)
-    match self.reply_suggest {
-      Some(b) => {
-        sb.write_string(",\"replySuggest\":")
-        sb.write_string(if b { "true" } else { "false" })
-      }
-      None => ()
-    }
-    sb.write_string(",\"replySuggestAsk\":")
-    sb.write_string(if self.reply_suggest_ask { "true" } else { "false" })
-    sb.write_string(",\"replySuggestSeq\":")
-    self.reply_suggest_seq.write_json(sb)
-    match self.garden_suggests {
-      Some(g) => {
-        sb.write_string(",\"gardenSuggests\":")
-        g.write_json(sb)
-      }
-      None => ()
-    }
-    match self.git_personal {
-      Some(gp) => {
-        sb.write_string(",\"gitPersonal\":")
-        gp.write_json(sb)
-      }
-      None => ()
-    }
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedSettingsView {
-  fn read_json(r : json::Reader) -> Result[TypedSettingsView, json::DecodeError] {
-    r.begin_object()?
-    let mut progress_minutes = 0L
-    let mut progress_strength = ""
-    let mut progress_during_turn = false
-    let mut progress_seq = 0L
-    let mut reply_suggest : Option[Bool] = None
-    let mut reply_suggest_ask = false
-    let mut reply_suggest_seq = 0L
-    let mut garden_suggests : Option[TypedGardenSuggests] = None
-    let mut git_personal : Option[TypedGitPersonalShown] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "progressMinutes" => progress_minutes = ts_read_u32_key(r, k)?
-        "progressStrength" => progress_strength = json::at_key(r.read_string(), k)?
-        "progressDuringTurn" => progress_during_turn = json::at_key(r.read_bool(), k)?
-        "progressSeq" => progress_seq = read_exact_i64_key(r, k)?
-        "replySuggest" => reply_suggest = ts_read_opt_bool(r, k)?
-        "replySuggestAsk" => reply_suggest_ask = json::at_key(r.read_bool(), k)?
-        "replySuggestSeq" => reply_suggest_seq = read_exact_i64_key(r, k)?
-        "gardenSuggests" => garden_suggests = if r.take_null() { None } else { Some(json::at_key(TypedGardenSuggests::read_json(r), k)?) }
-        "gitPersonal" => git_personal = if r.take_null() { None } else { Some(json::at_key(TypedGitPersonalShown::read_json(r), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    Ok(TypedSettingsView::{
-      progress_minutes,
-      progress_strength,
-      progress_during_turn,
-      progress_seq,
-      reply_suggest,
-      reply_suggest_ask,
-      reply_suggest_seq,
-      garden_suggests,
-      git_personal,
-    })
-  }
 }

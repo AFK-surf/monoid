@@ -396,7 +396,7 @@ fn relay_post_in(w : World, data : String, groups : host_connects::GroupBridge, 
     "slack" => match slack_post_in(w,v,channel,thread_ts,message,stop=stop) { Ok(ts) => Ok(RelayPosted::{ts,open_thread_id:"",message_position:""}); Err(e) => Err(e) }
     "group" => {
       let reply : Channel[Result[String,String]] = Channel::new(1)
-      let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:"",db_text:None,db_card_raw:None}
+      let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:"",db_text:None,db_card_raw:None,db_quotes_raw:None}
       let topic = host_connects::group_topic_of_thread(channel,thread_ts)
       if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Post(ws,channel,topic,message,None,[],meta,clock_monotonic_us() / 1000L + 60000L,AtomicInt::new(0),reply)) { return Err("the group connect is not connected") }
       match reply.recv_timeout(65000L) { Ok(Some(Ok(ts))) => Ok(RelayPosted::{ts,open_thread_id:"",message_position:""}); Ok(Some(Err(e))) => Err(e); _ => Err("the group connect did not answer") }
@@ -450,7 +450,7 @@ fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v 
       // (where the anchor takes no topic of the station's, the space's lobby)
       let at = match opened.recv_timeout(30000L) { Ok(Some(Ok(true))) => topic; Ok(Some(Ok(false))) => "lobby"; Ok(Some(Err(e))) => return Err(e); _ => return Err("the group connect did not answer") }
       let reply : Channel[Result[String,String]] = Channel::new(1)
-      let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:"",db_text:None,db_card_raw:None}
+      let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:"",db_text:None,db_card_raw:None,db_quotes_raw:None}
       let deadline = clock_monotonic_us() / 1000L + 60000L
       if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Post(ws,channel,at,message,None,[],meta,deadline,AtomicInt::new(0),reply)) { return Err("connect_refused: the group connect is not connected") }
       let ts = match reply.recv_timeout(65000L) { Ok(Some(Ok(t))) => t; Ok(Some(Err(e))) => return Err(e); _ => return Err("group begin timed out") }

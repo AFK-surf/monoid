@@ -63,6 +63,14 @@ fn clear_relay_opening(tid : Int64, session : String, ts : String) -> Unit {
   })
 }
 
+fn clear_relay_opening_for(tid : Int64, session : String) -> Unit {
+  if tid <= 0L { return }
+  let key = relay_opening_key(tid, session)
+  HUB_OPENINGS.with_lock(fn(m : Map[String,PendingOpening]) -> Unit {
+    let _ = m.remove(key)
+  })
+}
+
 fn unclaim_relay_opening(tid : Int64, session : String, ts : String) -> Unit {
   if tid <= 0L { return }
   let key = relay_opening_key(tid, session)

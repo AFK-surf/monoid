@@ -36,8 +36,8 @@ test "personal folders: 201 migrated records, manual limit, pagination and conve
   let doc = b::json_obj([("folders",b::json_obj(rows))])
   gp_must(core.folder_take(OPS_WS,doc).is_some(),"migration")
   let all = folder_summaries(core.folder_doc(OPS_WS),"")
-  let page = folder_page(b::json_obj([]),"items",all,0)
-  gp_must(all.length() == 201 && j_has(page,"nextCursor") && b::json_stringify(page).to_bytes().length() <= 32000,"bounded")
+  let page = folder_page(all,0)
+  gp_must(all.length() == 201 && page.next_cursor.is_some() && core_bus::view_text(core_bus::TypedView::Folders(page)).1.to_bytes().length() <= 32000,"bounded")
   let answer = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"name\":\"Another\"}")
   gp_must(gp_code(answer) == "invalid_params","manual only " + b::json_stringify(answer))
   gp_must(legacy_folder_id("设计📚") == "p_c5265a7230ed","utf8")
@@ -129,12 +129,14 @@ test "personal folders: detail pages retain references before sessions within th
   for _ in 0..<8 { text = text + text }
   for i in 0..<50 { refs.push(b::json_str(text + i.to_string())) }
   let record = b::json_obj([("refs",b::json_arr(refs))])
-  let sessions = [b::json_str("ws/st/key")]
-  let first = folder_detail(record,sessions,0)
-  let start = present::cj_arr(first,"refs").length()
-  let last = folder_detail(record,sessions,start)
-  gp_must(j_str(first,"nextCursor") == start.to_string() && b::json_stringify(first).to_bytes().length() <= 32000,"detail limit")
-  gp_must(start + present::cj_arr(last,"refs").length() == 50 && present::cj_arr(last,"sessions").length() == 1,"no omissions")
+  let sessions = ["ws/st/key"]
+  let first = folder_detail("f_refs",record,sessions,0)
+  let first_refs = match first.refs { Some(r) => r.length(); None => 0 }
+  let last = folder_detail("f_refs",record,sessions,first_refs)
+  let last_refs = match last.refs { Some(r) => r.length(); None => 0 }
+  let last_sessions = match last.sessions { Some(s) => s.length(); None => 0 }
+  gp_must(first.next_cursor == Some(first_refs.to_string()) && core_bus::view_text(core_bus::TypedView::Folder(first)).1.to_bytes().length() <= 32000,"detail limit")
+  gp_must(first_refs + last_refs == 50 && last_sessions == 1,"no omissions")
 }
 
 test "personal folders: organize a classified chat and undo only the unchanged pin" {

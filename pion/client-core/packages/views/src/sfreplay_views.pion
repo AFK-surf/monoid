@@ -378,7 +378,7 @@ pub fn project_chat_row_of_record(
       let (card, options) = project_card(raw_card, lang=lang)
       let message = base_codec::json_get(waiting, "message").unwrap_or(base_codec::json_null())
       let dismissed = if j_bool(waiting, "dismissed") { Some(true) } else { None }
-      let text = if dismissed.is_some() { None } else { Some(decision_line(j_str(message, "text"), lang)) }
+      let text = if dismissed.is_some() { None } else { Some(card_decision_line(raw_card, j_str(message, "text"), lang)) }
       Some(core_bus::TypedRowDecision::{
         seq: j_opt_int64(waiting, "seq").unwrap_or(0L),
         options: match options { Some(rs) => rs; None => core_bus::Rows::of([]) },

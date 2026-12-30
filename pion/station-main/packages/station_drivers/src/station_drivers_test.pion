@@ -510,6 +510,10 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   expect(station_common::str_contains(cx_cfg, "\"sandbox\":\"danger-full-access\""), "codex top-level sandbox")
   expect(station_common::str_contains(cx_cfg, "\"bypass_hook_trust\":true"), "codex bypass_hook_trust")
   expect(station_common::str_contains(cx_cfg, "http://127.0.0.1:9000/mcp"), "codex thread MCP URL")
+  let no_suggestions = "\"features.tool_suggest\":false"
+  expect(station_common::str_contains(cx_cfg, no_suggestions), "codex starts without plugin install offers")
+  let resumed = codex_thread_config_json(OpenOptions::{ ..o_cx, resume: Some("thread-1") })
+  expect(station_common::str_contains(resumed, no_suggestions), "codex resumes without plugin install offers")
 
   // 3) Agy (ACP)
   let p_agy = Profile::default("p-agy", Some(RuntimeKind::Agy), "/homes/agy")

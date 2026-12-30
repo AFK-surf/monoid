@@ -1,0 +1,332 @@
+// Unit tests for `sidecar_codec.pion` covering both `SEARCH_POSTING_SPEC` and `HISTORY_POSTING_SPEC`:
+// spec constant parity, list/bitmap thresholds (256/257 and 48/49), CRC32 tamper detection,
+// varint canonicality differences, `bid == 0` and empty-bitmap rules, `max_bid` upper bounds,
+// all intersection modes, `append_bids` branches, `crc32_bytes_range`, `str_hash64`, and helpers.
+
+fn sc_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sidecar_codec_test: " + msg)
+  }
+}
+
+fn sc_seq(start : Int, count : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<count {
+    out.push(start + i)
+  }
+  out
+}
+
+fn sc_seal_raw(gram : Int, chunk : Int64, payload : Array[Byte]) -> Bytes {
+  let plen = payload.length()
+  let out = Bytes::new(plen + SIDECAR_CRC_BYTES)
+  for i in 0..<plen {
+    out[i] = payload[i]
+  }
+  let crc = posting_salted_crc32(gram, chunk, out, plen)
+  write_u32_le(out, plen, crc)
+  out
+}
+
+fn sc_expect_corrupt_err_unit(res : Result[(Int, Int64), String], msg : String) -> Unit {
+  match res {
+    Err("corrupt_posting") => ()
+    Err(e) => panic("sidecar_codec_test: " + msg + ": expected corrupt_posting, got " + e)
+    Ok(_) => panic("sidecar_codec_test: " + msg + ": expected Err(corrupt_posting), got Ok")
+  }
+}
+
+fn sc_expect_corrupt_both(
+  spec : SidecarPostingSpec,
+  gram : Int,
+  chunk : Int64,
+  data : Bytes,
+  msg : String,
+) -> Unit {
+  match spec_posting_decode(spec, gram, chunk, data) {
+    Err("corrupt_posting") => ()
+    Err(e) => panic("sidecar_codec_test: " + msg + " decode: expected corrupt_posting, got " + e)
+    Ok(_) => panic("sidecar_codec_test: " + msg + " decode: expected Err(corrupt_posting), got Ok")
+  }
+  match spec_posting_parse(spec, gram, chunk, data, false) {
+    Err("corrupt_posting") => ()
+    Err(e) => panic("sidecar_codec_test: " + msg + " parse(false): expected corrupt_posting, got " + e)
+    Ok(_) => panic("sidecar_codec_test: " + msg + " parse(false): expected Err(corrupt_posting), got Ok")
+  }
+}
+
+fn sc_seal_list_seq(gram : Int, chunk : Int64, start : Int, count : Int) -> Bytes {
+  let raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  let mut prev = 0
+  for i in 0..<count {
+    let v = start + i
+    push_varint(raw, if i == 0 { v } else { v - prev })
+    prev = v
+  }
+  sc_seal_raw(gram, chunk, raw)
+}
+
+fn sc_crc32_ref(b : Bytes, off : Int, len : Int) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  for i in off..<(off + len) {
+    c = crc32_update_byte(c, (b[i].to_int() & 0xFF).to_int64())
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+test "sidecar_codec: spec constants match sidecar exports" {
+  sc_expect(SEARCH_POSTING_SPEC.chunk_shift == SIDECAR_CHUNK_SHIFT, "search shift")
+  sc_expect(SEARCH_POSTING_SPEC.max_local.to_int64() == SIDECAR_CHUNK_MASK, "search max_local")
+  sc_expect(SEARCH_POSTING_SPEC.list_max == SIDECAR_LIST_MAX, "search list_max")
+  sc_expect(SEARCH_POSTING_SPEC.bitmap_payload_bytes == SIDECAR_BITMAP_PAYLOAD_BYTES, "search bitmap payload")
+  sc_expect(SEARCH_POSTING_SPEC.bitmap_bytes == SIDECAR_BITMAP_BYTES, "search bitmap bytes")
+  sc_expect(SEARCH_POSTING_SPEC.max_bid == SIDECAR_MAX_BID, "search max_bid")
+  sc_expect(!SEARCH_POSTING_SPEC.canonical_varint, "search keeps legacy varint rule")
+  sc_expect(!SEARCH_POSTING_SPEC.forbid_zero_bid, "search keeps decode zero-bid rule")
+  sc_expect(!SEARCH_POSTING_SPEC.forbid_empty_bitmap, "search keeps decode empty-bitmap rule")
+  sc_expect(!SEARCH_POSTING_SPEC.check_list_local_bounds, "search keeps list append bid-only bounds")
+
+  sc_expect(HISTORY_POSTING_SPEC.chunk_shift == HISTORY_CHUNK_SHIFT, "history shift")
+  sc_expect(HISTORY_POSTING_SPEC.max_local.to_int64() == HISTORY_CHUNK_MASK, "history max_local")
+  sc_expect(HISTORY_POSTING_SPEC.list_max == HISTORY_LIST_MAX, "history list_max")
+  sc_expect(HISTORY_POSTING_SPEC.bitmap_payload_bytes == HISTORY_BITMAP_PAYLOAD_BYTES, "history bitmap payload")
+  sc_expect(HISTORY_POSTING_SPEC.bitmap_bytes == HISTORY_BITMAP_BYTES, "history bitmap bytes")
+  sc_expect(HISTORY_POSTING_SPEC.max_bid == HISTORY_SIDECAR_MAX_BID, "history max_bid")
+  sc_expect(HISTORY_POSTING_SPEC.canonical_varint, "history enforces canonical varint")
+  sc_expect(HISTORY_POSTING_SPEC.forbid_zero_bid, "history forbids bid 0")
+  sc_expect(HISTORY_POSTING_SPEC.forbid_empty_bitmap, "history forbids empty bitmap")
+  sc_expect(HISTORY_POSTING_SPEC.check_list_local_bounds, "history enforces list local bounds")
+}
+
+test "sidecar_codec: list/bitmap thresholds, CRC tamper, and strictness divergence" {
+  let gram = 0x616263
+
+  // SEARCH_POSTING_SPEC threshold: 256 -> List, 257 -> 517B Bitmap.
+  let (s256, scrc256) = spec_posting_encode(SEARCH_POSTING_SPEC, gram, 3L, sc_seq(0, 256))
+  sc_expect((s256[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "search 256 stays list")
+  match spec_posting_parse(SEARCH_POSTING_SPEC, gram, 3L, s256, true) {
+    Ok((crc, Some(xs))) => sc_expect(crc == scrc256 && xs.length() == 256 && xs[0] == 0 && xs[255] == 255, "search 256 roundtrip")
+    _ => panic("search 256 parse failed")
+  }
+  let (s257, scrc257) = spec_posting_encode(SEARCH_POSTING_SPEC, gram, 3L, sc_seq(0, 257))
+  sc_expect((s257[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG && s257.length() == 517, "search 257 bitmap 517B")
+  match spec_posting_verify_crc(SEARCH_POSTING_SPEC, gram, 3L, s257) {
+    Ok((plen, crc)) => sc_expect(plen == 513 && crc == scrc257, "search 257 crc ok")
+    Err(e) => panic("search 257 verify: " + e)
+  }
+  sc_expect(spec_posting_verify_crc(SEARCH_POSTING_SPEC, gram + 1, 3L, s257).is_err(), "search tamper gram")
+  sc_expect(spec_posting_verify_crc(SEARCH_POSTING_SPEC, gram, 4L, s257).is_err(), "search tamper chunk")
+  let s_flip = clone_bytes(s257)
+  s_flip[516] = ((s_flip[516].to_int() & 0xFF) ^ 0x80) as Byte
+  sc_expect_corrupt_err_unit(spec_posting_verify_crc(SEARCH_POSTING_SPEC, gram, 3L, s_flip), "search tamper crc byte")
+
+  // HISTORY_POSTING_SPEC threshold: 48 -> List, 49 -> 69B Bitmap.
+  let (h48, hcrc48) = spec_posting_encode(HISTORY_POSTING_SPEC, gram, 2L, sc_seq(0, 48))
+  sc_expect((h48[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "history 48 stays list")
+  match spec_posting_parse(HISTORY_POSTING_SPEC, gram, 2L, h48, false) {
+    Ok((crc, None)) => sc_expect(crc == hcrc48, "history 48 verify-only ok")
+    _ => panic("history 48 parse(false) failed")
+  }
+  let (h49, _) = spec_posting_encode(HISTORY_POSTING_SPEC, gram, 2L, sc_seq(0, 49))
+  sc_expect((h49[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG && h49.length() == 69, "history 49 bitmap 69B")
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram + 1, 2L, h49, "history tamper gram")
+
+  // Cross-family bitmap length rejection using valid-CRC bitmaps (avoids zero-CRC false greens).
+  sc_expect_corrupt_err_unit(spec_posting_verify_crc(SEARCH_POSTING_SPEC, gram, 2L, h49), "search rejects valid-CRC 69B bitmap")
+  sc_expect_corrupt_err_unit(spec_posting_verify_crc(HISTORY_POSTING_SPEC, gram, 3L, s257), "history rejects valid-CRC 517B bitmap")
+
+  // Valid-CRC over-long lists (chunk=1L, start=1 avoids chunk=0, loc=0 short-circuit).
+  let s_list_256 = sc_seal_list_seq(gram, 1L, 1, 256)
+  sc_expect(spec_posting_decode(SEARCH_POSTING_SPEC, gram, 1L, s_list_256).is_ok(), "search allows 256-item list")
+  sc_expect(spec_posting_parse(SEARCH_POSTING_SPEC, gram, 1L, s_list_256, false).is_ok(), "search verify allows 256-item list")
+  let s_list_257 = sc_seal_list_seq(gram, 1L, 1, 257)
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, s_list_257, "search rejects valid-CRC 257-item list")
+
+  let h_list_48 = sc_seal_list_seq(gram, 1L, 1, 48)
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, h_list_48).is_ok(), "history allows 48-item list")
+  sc_expect(spec_posting_parse(HISTORY_POSTING_SPEC, gram, 1L, h_list_48, false).is_ok(), "history verify allows 48-item list")
+  let h_list_49 = sc_seal_list_seq(gram, 1L, 1, 49)
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, h_list_49, "history rejects valid-CRC 49-item list")
+
+  // Non-canonical 2-byte varint (`0x81, 0x00` for value 1): search accepts (legacy), history rejects.
+  let nonmin = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x81 as Byte, 0x00 as Byte])
+  match spec_posting_decode(SEARCH_POSTING_SPEC, gram, 1L, nonmin) {
+    Ok(ChunkPosting::List(xs)) => sc_expect(xs.length() == 1 && xs[0] == 1, "search keeps legacy 2B varint")
+    _ => panic("search should accept legacy non-canonical varint")
+  }
+  sc_expect(spec_posting_parse(HISTORY_POSTING_SPEC, gram, 1L, nonmin, false).is_err(), "history rejects non-canonical 2B varint")
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, nonmin).is_err(), "history decode rejects non-canonical 2B varint")
+
+  // 3-byte varint: search allows shift <= 14 (value 1), history rejects; 4-byte varint rejected by both.
+  let v3 = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x81 as Byte, 0x80 as Byte, 0x00 as Byte])
+  match spec_posting_decode(SEARCH_POSTING_SPEC, gram, 1L, v3) {
+    Ok(ChunkPosting::List(xs)) => sc_expect(xs.length() == 1 && xs[0] == 1, "search keeps shift<=14 3B varint")
+    _ => panic("search should accept shift==14 3B varint")
+  }
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, v3).is_err(), "history rejects 3B varint")
+  let v4 = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x81 as Byte, 0x80 as Byte, 0x80 as Byte, 0x00 as Byte])
+  sc_expect(spec_posting_decode(SEARCH_POSTING_SPEC, gram, 1L, v4).is_err(), "search rejects 4B varint")
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, v4).is_err(), "history rejects 4B varint")
+
+  // chunk=0, loc=0: history rejects both list and bitmap; search decode accepts (append_bids rejects bid<1).
+  let (c0_list, _) = spec_posting_encode(SEARCH_POSTING_SPEC, gram, 0L, [0, 7])
+  sc_expect(spec_posting_decode(SEARCH_POSTING_SPEC, gram, 0L, c0_list).is_ok(), "search decode allows chunk=0 loc=0")
+  let (hc0_list, _) = spec_posting_encode(HISTORY_POSTING_SPEC, gram, 0L, [0, 7])
+  sc_expect(spec_posting_parse(HISTORY_POSTING_SPEC, gram, 0L, hc0_list, false).is_err(), "history rejects chunk=0 loc=0 list")
+  let (hc0_bm, _) = spec_posting_encode(HISTORY_POSTING_SPEC, gram, 0L, sc_seq(0, 50))
+  sc_expect(spec_posting_parse(HISTORY_POSTING_SPEC, gram, 0L, hc0_bm, false).is_err(), "history rejects chunk=0 loc=0 bitmap")
+  let (hc1_list, _) = spec_posting_encode(HISTORY_POSTING_SPEC, gram, 1L, [0, 511])
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, hc1_list).is_ok(), "history allows chunk=1 loc=0")
+
+  // All-zero bitmap: history rejects; search decode keeps legacy acceptance.
+  let s_empty_bm = Bytes::new(SEARCH_POSTING_SPEC.bitmap_bytes)
+  s_empty_bm[0] = SIDECAR_BITMAP_TAG as Byte
+  let s_empty_crc = posting_salted_crc32(gram, 1L, s_empty_bm, SEARCH_POSTING_SPEC.bitmap_payload_bytes)
+  write_u32_le(s_empty_bm, SEARCH_POSTING_SPEC.bitmap_payload_bytes, s_empty_crc)
+  sc_expect(spec_posting_decode(SEARCH_POSTING_SPEC, gram, 1L, s_empty_bm).is_ok(), "search keeps legacy empty bitmap decode")
+
+  let h_empty_bm = Bytes::new(HISTORY_POSTING_SPEC.bitmap_bytes)
+  h_empty_bm[0] = SIDECAR_BITMAP_TAG as Byte
+  let h_empty_crc = posting_salted_crc32(gram, 1L, h_empty_bm, HISTORY_POSTING_SPEC.bitmap_payload_bytes)
+  write_u32_le(h_empty_bm, HISTORY_POSTING_SPEC.bitmap_payload_bytes, h_empty_crc)
+  sc_expect(spec_posting_parse(HISTORY_POSTING_SPEC, gram, 1L, h_empty_bm, false).is_err(), "history rejects empty bitmap verify")
+  sc_expect(spec_posting_decode(HISTORY_POSTING_SPEC, gram, 1L, h_empty_bm).is_err(), "history rejects empty bitmap decode")
+
+  // Shared negative cases: invalid tag, empty list, local > max_local, zero delta, truncated varint.
+  // Verify BOTH `spec_posting_decode` and `spec_posting_parse(..., false)` return exact Err("corrupt_posting").
+  let bad_tag = sc_seal_raw(gram, 1L, [0x03 as Byte, 1 as Byte])
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, bad_tag, "search rejects invalid tag")
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, bad_tag, "history rejects invalid tag")
+  let empty_list = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte])
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, empty_list, "search rejects empty list")
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, empty_list, "history rejects empty list")
+  let s_oob_loc = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x80 as Byte, 0x20 as Byte])
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, s_oob_loc, "search rejects loc=4096")
+  let h_oob_loc = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x80 as Byte, 0x04 as Byte])
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, h_oob_loc, "history rejects loc=512")
+  let zero_delta = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 5 as Byte, 0 as Byte])
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, zero_delta, "search rejects zero delta")
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, zero_delta, "history rejects zero delta")
+  let trunc_v = sc_seal_raw(gram, 1L, [SIDECAR_LIST_TAG as Byte, 0x85 as Byte])
+  sc_expect_corrupt_both(SEARCH_POSTING_SPEC, gram, 1L, trunc_v, "search rejects truncated varint")
+  sc_expect_corrupt_both(HISTORY_POSTING_SPEC, gram, 1L, trunc_v, "history rejects truncated varint")
+
+  // Independent golden encoding vector shared by both specs:
+  // gram=0x616263, chunk=1L, locals=[0, 128, 511] -> 01 00 80 01 ff 02 21 73 44 9d
+  let want_vec : Array[Int] = [0x01, 0x00, 0x80, 0x01, 0xFF, 0x02, 0x21, 0x73, 0x44, 0x9D]
+  let (sv, _) = spec_posting_encode(SEARCH_POSTING_SPEC, 0x616263, 1L, [0, 128, 511])
+  let (hv, _) = spec_posting_encode(HISTORY_POSTING_SPEC, 0x616263, 1L, [0, 128, 511])
+  sc_expect(sv.length() == want_vec.length() && hv.length() == want_vec.length(), "golden vector len")
+  for i in 0..<want_vec.length() {
+    sc_expect((sv[i].to_int() & 0xFF) == want_vec[i], "search golden vector byte")
+    sc_expect((hv[i].to_int() & 0xFF) == want_vec[i], "history golden vector byte")
+  }
+}
+
+test "sidecar_codec: intersections, append_bids bounds, and max_bid edges" {
+  // History intersections: list x list, list x bitmap, bitmap x list, bitmap x bitmap, disjoint.
+  let (hbm1_b, _) = spec_posting_encode(HISTORY_POSTING_SPEC, 1, 1L, sc_seq(10, 60))
+  let (hbm2_b, _) = spec_posting_encode(HISTORY_POSTING_SPEC, 2, 1L, sc_seq(60, 60))
+  let (hbm3_b, _) = spec_posting_encode(HISTORY_POSTING_SPEC, 3, 1L, sc_seq(200, 60))
+  let hbm1 = match spec_posting_decode(HISTORY_POSTING_SPEC, 1, 1L, hbm1_b) { Ok(p) => p; Err(e) => panic(e) }
+  let hbm2 = match spec_posting_decode(HISTORY_POSTING_SPEC, 2, 1L, hbm2_b) { Ok(p) => p; Err(e) => panic(e) }
+  let hbm3 = match spec_posting_decode(HISTORY_POSTING_SPEC, 3, 1L, hbm3_b) { Ok(p) => p; Err(e) => panic(e) }
+  let hl = ChunkPosting::List([5, 10, 60, 69, 511])
+
+  let out : Array[Int64] = []
+  match spec_posting_intersect(HISTORY_POSTING_SPEC, hl, ChunkPosting::List([10, 69, 70])) {
+    Some(p) => sc_expect(spec_posting_append_bids(HISTORY_POSTING_SPEC, 1L, p, out) && out.length() == 2 && out[0] == 522L && out[1] == 581L, "h list x list")
+    None => panic("expected h list x list")
+  }
+  out.clear()
+  match spec_posting_intersect(HISTORY_POSTING_SPEC, hl, hbm1) {
+    Some(p) => sc_expect(spec_posting_append_bids(HISTORY_POSTING_SPEC, 1L, p, out) && out.length() == 3 && out[0] == 522L && out[2] == 581L, "h list x bm")
+    None => panic("expected h list x bm")
+  }
+  out.clear()
+  match spec_posting_intersect(HISTORY_POSTING_SPEC, hbm1, hl) {
+    Some(p) => sc_expect(spec_posting_append_bids(HISTORY_POSTING_SPEC, 1L, p, out) && out.length() == 3, "h bm x list")
+    None => panic("expected h bm x list")
+  }
+  out.clear()
+  match spec_posting_intersect(HISTORY_POSTING_SPEC, hbm1, hbm2) {
+    Some(p) => sc_expect(spec_posting_append_bids(HISTORY_POSTING_SPEC, 1L, p, out) && out.length() == 10 && out[0] == 572L && out[9] == 581L, "h bm x bm")
+    None => panic("expected h bm x bm")
+  }
+  sc_expect(spec_posting_intersect(HISTORY_POSTING_SPEC, hbm1, hbm3).is_none(), "h disjoint bm")
+
+  // posting_has_local on list and bitmap.
+  sc_expect(posting_has_local(hl, 5) && posting_has_local(hl, 511) && !posting_has_local(hl, 6), "posting_has_local list")
+  sc_expect(posting_has_local(hbm1, 10) && posting_has_local(hbm1, 69) && !posting_has_local(hbm1, 70), "posting_has_local bitmap")
+
+  // append_bids divergence & error branches:
+  // - search keeps baseline list behavior (checks final bid range only: List([1, 4096]) -> [1L, 4096L])
+  // - history enforces local bounds (List([1, 512]) -> false, partial push [1L])
+  // - short bitmap check is the sole intentional OOB safety guard hardening
+  out.clear()
+  sc_expect(
+    spec_posting_append_bids(SEARCH_POSTING_SPEC, 0L, ChunkPosting::List([1, 4096]), out) &&
+    out.length() == 2 && out[0] == 1L && out[1] == 4096L,
+    "search list checks final bid range only",
+  )
+  out.clear()
+  sc_expect(!spec_posting_append_bids(SEARCH_POSTING_SPEC, 0L, ChunkPosting::List([0]), out), "search list bid=0 rejected")
+  sc_expect(!spec_posting_append_bids(SEARCH_POSTING_SPEC, 0L, ChunkPosting::List([-1]), out), "search list loc<0 rejected")
+  out.clear()
+  sc_expect(
+    !spec_posting_append_bids(HISTORY_POSTING_SPEC, 0L, ChunkPosting::List([1, 512]), out) &&
+    out.length() == 1 && out[0] == 1L,
+    "history list rejects loc=512 after pushing valid prefix",
+  )
+  out.clear()
+  sc_expect(!spec_posting_append_bids(HISTORY_POSTING_SPEC, 1L, ChunkPosting::Bitmap(Bytes::new(10)), out), "history short bitmap rejected")
+  sc_expect(!spec_posting_append_bids(SEARCH_POSTING_SPEC, 1L, ChunkPosting::Bitmap(Bytes::new(65)), out), "search short bitmap safely rejected (OOB hardening)")
+  let c0_bm = Bytes::new(SEARCH_POSTING_SPEC.bitmap_payload_bytes)
+  c0_bm[0] = SIDECAR_BITMAP_TAG as Byte
+  c0_bm[1] = 1 as Byte
+  sc_expect(!spec_posting_append_bids(SEARCH_POSTING_SPEC, 0L, ChunkPosting::Bitmap(c0_bm), out), "search bitmap bid=0 rejected")
+
+  // Exact max_bid edge for both specs.
+  let s_max_ch = SEARCH_POSTING_SPEC.max_bid >> SEARCH_POSTING_SPEC.chunk_shift
+  out.clear()
+  sc_expect(spec_posting_append_bids(SEARCH_POSTING_SPEC, s_max_ch, ChunkPosting::List([4095]), out) && out[0] == SEARCH_POSTING_SPEC.max_bid, "search exact max_bid")
+  out.clear()
+  sc_expect(!spec_posting_append_bids(SEARCH_POSTING_SPEC, s_max_ch + 1L, ChunkPosting::List([0]), out), "search max_bid+1 rejected")
+
+  let h_max_ch = HISTORY_POSTING_SPEC.max_bid >> HISTORY_POSTING_SPEC.chunk_shift
+  out.clear()
+  sc_expect(spec_posting_append_bids(HISTORY_POSTING_SPEC, h_max_ch, ChunkPosting::List([511]), out) && out[0] == HISTORY_POSTING_SPEC.max_bid, "history exact max_bid")
+  out.clear()
+  sc_expect(!spec_posting_append_bids(HISTORY_POSTING_SPEC, h_max_ch + 1L, ChunkPosting::List([0]), out), "history max_bid+1 rejected")
+}
+
+test "sidecar_codec: crc32_bytes_range, u32_le, str_hash64, and posting_row_hash64" {
+  let vec = "123456789".to_bytes()
+  sc_expect(crc32_bytes_range(vec, 0, vec.length()) == 0xCBF43926L, "IEEE CRC32 vector")
+  let data = Bytes::new(40)
+  for i in 0..<40 {
+    data[i] = ((i * 37 + 13) & 0xFF) as Byte
+  }
+  let offs = [0, 1, 3, 7]
+  let lens = [0, 1, 7, 8, 9, 15, 16, 23, 32]
+  for off in offs {
+    for len in lens {
+      sc_expect(crc32_bytes_range(data, off, len) == sc_crc32_ref(data, off, len), "crc32_bytes_range matches ref")
+    }
+  }
+  sc_expect(crc32_bytes_range(data, 3, 23) == 0x53AA7B36L, "crc32_bytes_range golden slice")
+
+  let u32_buf = Bytes::new(8)
+  write_u32_le(u32_buf, 2, 0xDEADBEEFL)
+  sc_expect(read_u32_le(u32_buf, 2) == 0xDEADBEEFL, "u32_le roundtrip")
+
+  sc_expect(str_hash64(1L, "") == 4010945558014848326L, "str_hash64 empty golden")
+  sc_expect(str_hash64(1L, "abc") == 1369883051949020433L, "str_hash64 abc seed=1 golden")
+  sc_expect(str_hash64(2L, "abc") == -5192263202693105304L, "str_hash64 abc seed=2 golden")
+  sc_expect(str_hash64(1L, "12345678") == 3449879670185490614L, "str_hash64 8B golden")
+  sc_expect(str_hash64(1L, "123456789") == -3640880116689456690L, "str_hash64 9B golden")
+
+  sc_expect(posting_row_hash64(0x616263, 1L, 0x11223344L) == -526032458306828825L, "posting_row_hash64 golden 1")
+  sc_expect(posting_row_hash64(0x616263, 1L, 0x11223345L) == 3710868199217779922L, "posting_row_hash64 golden 2")
+  sc_expect(posting_row_hash64(0x616263, 2L, 0x11223344L) == 400092540111672635L, "posting_row_hash64 golden 3")
+}

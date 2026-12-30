@@ -3597,7 +3597,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt_id == queries.q_update_chat_set_json_where_station_and_archived || stmt_id == queries.q_sql_chat_json_put_station_2_and_archived {
+  } else if stmt_id == queries.q_update_chat_set_json_where_station_and_archived || stmt_id == queries.q_sql_chat_json_put_station_2_and_archived || stmt_id == queries.q_update_chat_json_hidden_made || stmt_id == queries.q_update_chat_json_made {
     let new_j = p_str(p, 0)
     let key = p_str(p, 1) + ":" + p_int(p, 2).to_string() + ":" + p_str(p, 3)
     match self.chats.get(key) {
@@ -4165,7 +4165,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt_id == queries.q_sql_chat_json_put_pinned_at_2_station {
+  } else if stmt_id == queries.q_sql_chat_json_put_pinned_at_2_station || stmt_id == queries.q_update_chat_json_pin_made {
     let pinned_at : Option[Int64] = match p[1] {
       base_codec::Json::Num(n, _) => Some(n.to_int64())
       _ => None
@@ -8307,6 +8307,8 @@ struct SimAnswerQueries {
   q_select_archived_id_json_unread_from_chat_where : Int
   q_update_chat_set_json_where_station_and_archived : Int
   q_sql_chat_json_put_station_2_and_archived : Int
+  q_update_chat_json_hidden_made : Int
+  q_update_chat_json_made : Int
   q_select_min_i_max_i_count_from_transcript : Int
   q_select_select_i_from_transcript_where_station_1 : Int
   q_select_i_json_from_transcript_where_station_and : Int
@@ -8354,6 +8356,7 @@ struct SimAnswerQueries {
   q_select_hidden_known_muted_known_from_shared_meta : Int
   q_select_kind_k_v_from_shared_mark_where : Int
   q_sql_chat_json_put_pinned_at_2_station : Int
+  q_update_chat_json_pin_made : Int
   q_sql_search_chat_threads : Int
   q_sql_search_chat_threads_last_active : Int
   q_sql_chat_by_thread : Int
@@ -8633,6 +8636,8 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_archived_id_json_unread_from_chat_where: add("SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?"),
       q_update_chat_set_json_where_station_and_archived: add("UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?"),
       q_sql_chat_json_put_station_2_and_archived: add(store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4")),
+      q_update_chat_json_hidden_made: add("UPDATE chat SET json = ?1, hidden = " + store::chat_column_of("hidden", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"),
+      q_update_chat_json_made: add("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"),
       q_select_min_i_max_i_count_from_transcript: add("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?"),
       q_select_select_i_from_transcript_where_station_1: add("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)"),
       q_select_i_json_from_transcript_where_station_and: add("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i"),
@@ -8680,6 +8685,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_hidden_known_muted_known_from_shared_meta: add("SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?"),
       q_select_kind_k_v_from_shared_mark_where: add("SELECT kind, k, v FROM shared_mark WHERE station = ?"),
       q_sql_chat_json_put_pinned_at_2_station: add(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5")),
+      q_update_chat_json_pin_made: add("UPDATE chat SET json = ?1, pinned_at = ?2, pin_folder = " + store::chat_column_of("pin_folder", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?3 AND archived = ?4 AND id = ?5"),
       q_sql_search_chat_threads: add(store::sql_search_chat_threads()),
       q_sql_search_chat_threads_last_active: add(store::sql_search_chat_threads_last_active()),
       q_sql_chat_by_thread: add(store::sql_chat_by_thread()),

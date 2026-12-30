@@ -5,22 +5,11 @@ fn expect(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "seek_table encodes skippable seekable footer and round-trips through table_length and frames_in" {
+test "seek_table encodes empty and 32-bit boundary tables as exact bytes" {
   // Empty table: 8 + 0 + 9 = 17 bytes.
   let empty = seek_table([])
   expect(empty.length() == 17, "empty table length")
   expect(base_codec::hex_encode(empty) == "5e2a4d18090000000000000000b1ea928f", "empty table exact bytes")
-
-  match table_length(17.to_int64(), empty.slice(8, 17)) {
-    Some((len, entry)) => {
-      expect(len == 17.to_int64() && entry == 8.to_int64(), "empty table_length")
-      match frames_in(17.to_int64(), empty, entry) {
-        Some(fs) => expect(fs.length() == 0, "empty frames_in")
-        None => panic("expected empty frames_in")
-      }
-    }
-    None => panic("expected empty table_length")
-  }
 
   // Non-empty table including 32-bit unsigned boundary values (0xffffffff, 0xfffffffe).
   let max32 = u32_const(0xFFFF, 0xFFFF)
@@ -31,66 +20,10 @@ test "seek_table encodes skippable seekable footer and round-trips through table
   ]
   let tbl = seek_table(frames_spec)
   expect(tbl.length() == 8 + 16 + 9, "2-frame table length")
-  let total_file_size = max32 + 1.to_int64() + tbl.length().to_int64()
-  let foot = tbl.slice(tbl.length() - FOOTER, tbl.length())
-  match table_length(total_file_size, foot) {
-    Some((len, entry)) => {
-      expect(len == tbl.length().to_int64() && entry == 8.to_int64(), "2-frame table_length")
-      match frames_in(total_file_size, tbl, entry) {
-        Some(fs) => {
-          expect(fs.length() == 2, "2 frames")
-          expect(fs[0].at == 0.to_int64() && fs[0].packed == max32 && fs[0].from == 0.to_int64() && fs[0].size == 0.to_int64(), "frame 0")
-          expect(fs[1].at == max32 && fs[1].packed == 1.to_int64() && fs[1].from == 0.to_int64() && fs[1].size == max32_minus1, "frame 1")
-        }
-        None => panic("expected 2 frames")
-      }
-    }
-    None => panic("expected table_length for 2 frames")
-  }
-
-  // Off-by-one file size rejected by frames_in.
-  match frames_in(total_file_size - 1.to_int64(), tbl, 8.to_int64()) {
-    None => ()
-    Some(_) => panic("expected None when frame sizes do not add up")
-  }
-}
-
-test "table_length rejects reserved bits, short files, and checksummed 12-byte entry detection" {
-  let tbl = seek_table([(5.to_int64(), 3.to_int64())])
-  let foot = tbl.slice(tbl.length() - FOOTER, tbl.length())
-  // Reserved bit 0x01 set in descriptor -> None.
-  let bad_foot = Bytes::new(FOOTER)
-  for i in 0..<FOOTER {
-    bad_foot[i] = foot[i]
-  }
-  bad_foot[4] = 0x01 as Byte
-  match table_length(100.to_int64(), bad_foot) {
-    None => ()
-    Some(_) => panic("expected None on reserved descriptor bit")
-  }
-
-  // Checksum flag 0x80 set -> 12-byte entry size.
-  let csum_foot = Bytes::new(FOOTER)
-  for i in 0..<FOOTER {
-    csum_foot[i] = foot[i]
-  }
-  csum_foot[4] = 0x80 as Byte
-  match table_length(100.to_int64(), csum_foot) {
-    Some((len, entry)) => expect(len == (8 + 12 + FOOTER).to_int64() && entry == 12.to_int64(), "12-byte entry")
-    None => panic("expected Some for checksummed footer")
-  }
-}
-
-test "stored detects 0.1.6800-0.1.6802 stored frame header" {
-  let h = Bytes::new(5)
-  put32(h, 0, frame_magic())
-  h[4] = 0xe0 as Byte
-  expect(stored(h), "stored frame header")
-
-  h[4] = 0x60 as Byte
-  expect(!stored(h), "compressed frame header")
-
-  expect(!stored(Bytes::new(4)), "short header")
+  expect(
+    base_codec::hex_encode(tbl) == "5e2a4d1819000000ffffffff0000000001000000feffffff0200000000b1ea928f",
+    "2-frame table exact bytes",
+  )
 }
 
 test "answer_table validates frames and encodes exact hex" {
@@ -312,5 +245,53 @@ test "ok_response and error_response preserve arbitrary JSON ids" {
   match base_codec::json_get(parsed_err, "error") {
     Some(base_codec::Json::Str(s)) => expect(s == "no such ask", "err message")
     _ => panic("missing error")
+  }
+}
+
+test "retired legacy ops return no such ask while table still succeeds" {
+  let no_shell = fn(
+    op : String,
+    _args : Array[(String, base_codec::Json)],
+  ) -> Result[base_codec::Json, String] {
+    panic("shell must not be called for " + op)
+  }
+  let retired = ["pack", "check", "segment", "restore", "segmented", "frames"]
+  for i in 0..<retired.length() {
+    let op = retired[i]
+    let id = "ret-" + i.to_string()
+    let line = "{\"id\":\"" + id + "\",\"op\":\"" + op + "\",\"path\":\"/a\",\"source\":\"/a\",\"temp\":\"/b\"}"
+    let ask = parse_ask_line(line)
+    match answer_with(ask, no_shell) {
+      Err(msg) => expect(msg == "no such ask", op + " answer_with must return no such ask, got: " + msg)
+      Ok(_) => panic(op + " answer_with must fail as retired")
+    }
+    let resp = handle_line_with(line, no_shell)
+    let parsed = match base_codec::json_parse(resp) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("parse handle_line_with response for " + op)
+    }
+    match base_codec::json_get(parsed, "id") {
+      Some(base_codec::Json::Str(got_id)) => expect(got_id == id, op + " preserves id")
+      _ => panic(op + " missing id")
+    }
+    match base_codec::json_get(parsed, "error") {
+      Some(base_codec::Json::Str(err)) => expect(err == "no such ask", op + " handle_line_with error must be no such ask")
+      _ => panic(op + " missing error")
+    }
+  }
+
+  let tbl_resp = handle_line_with("{\"id\":\"tbl-1\",\"op\":\"table\",\"frames\":[[9,0],[1,2]]}", no_shell)
+  let parsed_tbl = match base_codec::json_parse(tbl_resp) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse table response")
+  }
+  let want = base_codec::hex_encode(seek_table([(9.to_int64(), 0.to_int64()), (1.to_int64(), 2.to_int64())]))
+  match base_codec::json_get(parsed_tbl, "id") {
+    Some(base_codec::Json::Str("tbl-1")) => ()
+    _ => panic("table missing id")
+  }
+  match base_codec::json_get(parsed_tbl, "table") {
+    Some(base_codec::Json::Str(s)) => expect(s == want, "table hex match via handle_line_with")
+    _ => panic("table missing hex payload")
   }
 }

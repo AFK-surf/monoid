@@ -316,6 +316,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
+    hub_sso_asked_for: None,
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
     autodial_waiting: Map::new(),
@@ -892,6 +893,8 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   let dev = slot_dev(slot)
   slot.stopped = true
   slot.telemetry.clear(slot.core.client_trace_generation())
+  slot.refreshes.let_go()
+  clear_chat_stamps(slot)
   wal_hidden_let_go(slot)
   // (approving face to face is the account's: its connections closed, one that waited for this device's keys too, which
   // no reading's end tells a slot let go of)

@@ -483,7 +483,16 @@ fn validate_admin_job_start(db : sql_db::Db, owner : TurnOwner, sess : String, c
   None
 }
 
-fn spawn_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
+fn spawn_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool, sleep_plane~ : Option[host_mesh::PlaneInbox] = None) -> host_http::Reply {
+  let gated = match sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        return reply(503, "{\"error\":\"the station is going to sleep; try again shortly\"}")
+      }
+      true
+    }
+    None => false
+  }
   let now = clock_now_ms(w)
   let req = station_jobs::JobStartRequest::{session:sess,name:name,command:cmd,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
   match jobs.start(req, now) {
@@ -491,20 +500,28 @@ fn spawn_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       let saved = saved_job(j)
       match station_store::insert_job(db, saved) {
         Ok(_) => {
+          if gated { match sleep_plane { Some(p) => { p.note_job_running(); p.end_begin_work() }; None => () } }
           note_job_committed(jobs, j.id, prev_running=Some(false))
           reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
         }
-        Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
+        Err(e) => {
+          let _ = jobs.stop(j.id, now, true)
+          if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+          reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
+        }
       }
     }
-    Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => {
+      if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+      reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    }
   }
 }
 
 fn finish_admin_job_start(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, sess : String, name : String, cmd : String, cwd : String, port : Option[Int], watch : Bool) -> host_http::Reply {
   match validate_admin_job_start(db, owner, sess, cwd, port) {
     Some(err) => err
-    None => spawn_admin_job_start(w, db, jobs, sess, name, cmd, cwd, port, watch)
+    None => spawn_admin_job_start(w, db, jobs, sess, name, cmd, cwd, port, watch, sleep_plane=owner.notices.sleep_plane)
   }
 }
 
@@ -517,5 +534,5 @@ fn admin_start_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
     schedule.pending_starts.push(PendingJobStart::Admin(sess, name, cmd, cwd, port, watch, done))
     return None
   }
-  Some(spawn_admin_job_start(w, db, jobs, sess, name, cmd, cwd, port, watch))
+  Some(spawn_admin_job_start(w, db, jobs, sess, name, cmd, cwd, port, watch, sleep_plane=owner.notices.sleep_plane))
 }

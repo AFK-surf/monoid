@@ -554,7 +554,7 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
   }
 }
 
-// Dispatches `station_move`: self moves and remote targets spawn off `front` via `spawn_move_tool` so `status`/`stop` never block.
+// Dispatches `station_move`: local non-card `move`/`back` and remote targets spawn off `front` via `spawn_move_tool` so `status`/`stop` never block.
 fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], session : String, ws : String, raw : String, rid : String, done : host_http::Pending) -> Unit {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => { answer(rid,Err("invalid arguments"),done); return } }
   let asked_station = field(args,"station").trim()
@@ -582,14 +582,17 @@ fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : hos
       return
     }
   }
-  // A local move (self-move or light move) can wait on its own caller or actor. Release the tool
-  // and send the outcome off-thread without blocking the front thread.
+  // A local non-card `move`/`back` waits for its outcome off-thread via `spawn_move_tool` so the
+  // front thread stays free for `status`/`stop` and the caller receives the real outcome (up to soon_ms).
   let light = match tool_moves_light(args) {
     Ok(l) => l
     Err(e) => { answer(rid,Err(e),done); return }
   }
   let action = field(args,"action").trim()
-  if light || (action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session) {
+  let all = base_codec::json_get(args,"all") is Some(Bool(true))
+  let mod_name = field(args,"module").trim()
+  let local_wait = light || ((action == "move" || action == "back") && !(action == "move" && all) && mod_name != "accounts")
+  if local_wait {
     let (_,home) = here_of(plane)
     self.spawn_move_tool(w,s,lang,data,plane,box,if ws == "" { home } else { ws },"","",action,raw,session,rid,done)
     return

@@ -74,20 +74,6 @@ fn read_asked_write(b : sql::Burst, all : Array[ReadAsked]) -> sql::SqlResult[Un
   }
 }
 
-/// How far station `st` took the viewer's read of `thread`, as written down here: its summary's position and the
-/// viewer's mark, whichever is further (both written only as the station says them).
-fn read_taken_in(b : sql::Burst, st : String, thread : Int) -> Int {
-  let summary = match b.all(store::sql_thread_one(), params=[base_codec::json_str(st), base_codec::json_int(thread)]) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => match sql::col_opt_int64(rows[0], 2) { Some(v) => v.to_int(); None => 0 }
-    _ => 0
-  }
-  let mark = match read_shared_mark_in_burst(b, st, "read", thread.to_string()) {
-    Some(v) => base_codec::parse_int64_str(v).unwrap_or(0L).to_int()
-    None => 0
-  }
-  if mark > summary { mark } else { summary }
-}
-
 /// The rows of `thread` a read up to `n` covers shown read now, those it cleared kept to put back (`readRows`), and so
 /// made as the station's rows come meanwhile (`StationEvents::shown_read_mark`). Answers whether any row of the thread
 /// is shown so (cleared now or before) along with the chat ids cleared in this call.
@@ -287,7 +273,7 @@ fn ClientCore::undo_read_asked(self : ClientCore, only : Option[(String, Int)] =
       self.undo_read_asked_if(fn(s : String, t : Int) -> Bool { s == st && t == th })
     }
     None => if left_over {
-      self.undo_read_asked_if(fn(s : String, t : Int) -> Bool { self.read_recovery.asked.get(rr_thread_key(s, t)).is_none() })
+      self.undo_read_asked_if(fn(s : String, t : Int) -> Bool { self.read_recovery.asked.get(rr_thread_key(s, t)).is_none() }, left_over=true)
     } else {
       self.undo_read_asked_if(fn(_s : String, _t : Int) -> Bool { true })
     }
@@ -317,8 +303,25 @@ pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : 
   })
 }
 
-fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Bool) -> Array[(String, Int)] {
+fn read_shared_mark_int_in_burst(b : sql::Burst, station : String, thread : Int) -> sql::SqlResult[Option[Int]] {
+  match store::row_typed(
+    b.db,
+    "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?",
+    [sql::SqlParam::Text(station), sql::SqlParam::Text("read"), sql::SqlParam::Text(thread.to_string())],
+    fn(r : sql::SqlRow) -> String { r.col_text(0) },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => match base_codec::parse_int64_str(v) {
+      Some(n) => sql::SqlResult::Ok(Some(n.to_int()))
+      None => sql::SqlResult::Ok(None)
+    }
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+  }
+}
+
+fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Bool, left_over : Bool = false) -> Array[(String, Int)] {
   let undone : Array[(String, Int)] = []
+  let advance_confirmed : Array[(String, Int, Int)] = []
   // (`chat` as the first row is put back, and how many statements wrote it)
   let db_entry = self.db
   if db_entry.is_read_only() || db_entry.is_closed() {
@@ -344,7 +347,19 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
         rest.push(a)
         continue
       }
-      let taken = read_taken_in(b, a.station, a.thread)
+      // ReadAsked is only written by station PUT paths: roll back strictly against station-confirmed progress
+      // (`max(confirmed_reads, shared_mark)`), never lagging/leading unconfirmed disk `thread.read`.
+      let mk = rr_mark_key(a.station, a.thread)
+      let mem_conf = if left_over { 0 } else { self.read_recovery.confirmed_reads.get(mk).unwrap_or(0) }
+      let disk_mark = match read_shared_mark_int_in_burst(b, a.station, a.thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(n)) => n
+        sql::SqlResult::Ok(None) => 0
+      }
+      if !left_over && disk_mark > mem_conf {
+        advance_confirmed.push((a.station, a.thread, disk_mark))
+      }
+      let taken = if disk_mark > mem_conf { disk_mark } else { mem_conf }
       for r in a.rows {
         if !physical_equal(db_entry, b.db) || !physical_equal(db_entry, self.db) || b.db.is_read_only() || b.db.is_closed() {
           return sql::SqlResult::Err(shell::ShellError::{ message: "undo read-asked handle invalidated" })
@@ -413,6 +428,13 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
           // Same handle after rollback or unusable state: mark dirty without advancing any cache, and return empty.
           self.opened_over_undo_unread(restored, undone_rows, -1L, -1L, observed, again[0])
           return []
+        }
+      }
+      for adv in advance_confirmed {
+        let mk = rr_mark_key(adv.0, adv.1)
+        let cur = self.read_recovery.confirmed_reads.get(mk).unwrap_or(0)
+        if adv.2 > cur {
+          self.read_recovery.confirmed_reads.set(mk, adv.2)
         }
       }
       for u in undone {

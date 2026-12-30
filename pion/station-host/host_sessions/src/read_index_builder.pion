@@ -20,6 +20,8 @@ import "station_store"
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_SCHEDULE_UNBOUND_INDEX : String = "\u{0}schedule_unbound_index"
 let KEY_SCHEDULE_SESSION_INDEX : String = "\u{0}schedule_session_index"
+let KEY_THREADS_LIVE_INDEX : String = "\u{0}threads_live_index"
+let KEY_OPENED_CHATS_LED_WAITING_INDEX : String = "\u{0}opened_chats_led_waiting_index"
 let KEY_JOB_ENDED_TIME : String = "\u{0}job_ended_time"
 let KEY_JOB_WORKLOAD_ENDED : String = "\u{0}job_workload_ended"
 let KEY_TURN_WORKLOAD_ENDED : String = "\u{0}turn_workload_ended"
@@ -297,7 +299,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR]
+  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_THREADS_LIVE_INDEX, KEY_OPENED_CHATS_LED_WAITING_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -483,6 +485,8 @@ enum ReadIndexWork {
   SandboxNames
   ScheduleUnboundIndex
   ScheduleSessionIndex
+  ThreadsLiveIndex
+  OpenedChatsLedWaitingIndex
   JobEnds
   JobEndedTime
   JobWorkloadEnded
@@ -640,6 +644,10 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                         ReadIndexWork::ScheduleUnboundIndex
                                       } else if p.contains(KEY_SCHEDULE_SESSION_INDEX) {
                                         ReadIndexWork::ScheduleSessionIndex
+                                      } else if p.contains(KEY_THREADS_LIVE_INDEX) {
+                                        ReadIndexWork::ThreadsLiveIndex
+                                      } else if p.contains(KEY_OPENED_CHATS_LED_WAITING_INDEX) {
+                                        ReadIndexWork::OpenedChatsLedWaitingIndex
                                       } else if p.contains(KEY_JOB_ENDS) {
                                         ReadIndexWork::JobEnds
                                       } else if p.contains(KEY_JOB_ENDED_TIME) {
@@ -777,7 +785,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    ScheduleUnboundIndex | ScheduleSessionIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
+    ScheduleUnboundIndex | ScheduleSessionIndex | ThreadsLiveIndex | OpenedChatsLedWaitingIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
     _ => false
   }
   if is_bg_lane {
@@ -831,6 +839,14 @@ fn ReadIndexBuilder::run_work_with(
       Err(e) => Err(builders_core::StepError::Sql(e))
     }
     ScheduleSessionIndex => match job_runs::install_schedule_by_session_index(db) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(builders_core::StepError::Sql(e))
+    }
+    ThreadsLiveIndex => match station_store::install_threads_live_index(db) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(builders_core::StepError::Sql(e))
+    }
+    OpenedChatsLedWaitingIndex => match station_store::install_opened_chats_led_waiting_index(db) {
       Ok(_) => Ok(true)
       Err(e) => Err(builders_core::StepError::Sql(e))
     }

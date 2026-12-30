@@ -134,6 +134,8 @@ def self_test() -> int:
         ("fn MemberMove::hand_on(self : MemberMove) -> Option[host_http::Reply]", True),
         ("fn MemberCopies::run(self : MemberCopies, w : World) -> Unit", True),
         ("fn some_route(ask : host_mesh::MemberAsk) -> Bool", True),
+        ("async fn Plane::member_ask(self : Plane, frame : Frame) -> Unit", True),
+        ("pub async fn some_route(ask : host_mesh::MemberAsk) -> Bool", True),
         ("fn HubInbox::remember(self : HubInbox, id : String) -> Unit", False),
     ):
         got = [f"{w['method']} {w['path']}" for w in member_words([("f.pion", sig + tells)])]

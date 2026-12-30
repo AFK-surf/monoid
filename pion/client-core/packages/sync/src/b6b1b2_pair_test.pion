@@ -11,6 +11,7 @@ fn answer_timing_pair(station_mode : String, cloud_answers : Bool) -> Unit {
   let prompts = match w.trusted.handle_request(protocol::CoreRequest::Subscribe(
     20L, protocol::Topic::{ name: "lockPrompts", params: [] }, false, None, None, protocol::SubGen::none(),
   )) {
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("the trusted device did not show its pairing prompts")
   }

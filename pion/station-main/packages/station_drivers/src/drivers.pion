@@ -469,7 +469,9 @@ pub fn codex_thread_start_params_json(
   host_skills_off : Array[String],
   existing_mcp_servers : Array[(String, Option[String], Option[String])],
 ) -> String {
-  let config_entries : Array[(String, base_codec::Json)] = []
+  // The station cannot handle plugin install offers. Skip the catalog scan on each request (openai/codex#68694).
+  // Set this on start and resume. Changing the app-server arguments would replace it at station handover.
+  let config_entries : Array[(String, base_codec::Json)] = [("features.tool_suggest", base_codec::json_bool(false))]
   if opts.text_only {
     config_entries.push(("features.shell_tool", base_codec::json_bool(false)))
     config_entries.push(("features.unified_exec", base_codec::json_bool(false)))

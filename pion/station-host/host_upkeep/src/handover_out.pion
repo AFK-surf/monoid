@@ -419,10 +419,11 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   let held : Array[String] = []
   let undo = fn(why : String, begun : Bool) -> Result[Unit,String] {
     if begun {
+      let was_held = !held.is_empty()
       match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
-        Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why))]) }
+        Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("held",base_codec::json_bool(was_held))]) }
         // (owed until it is answered: asked again as this station starts)
-        Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true))]) }
+        Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true)),("held",base_codec::json_bool(was_held))]) }
       }
     }
     for k in held { (hooks.release)(k) }
@@ -451,7 +452,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       }
     }
     let out_accounts = match accounts_of_full(o.data,o.here,db,o.keys,ws=o.ws,to=o.to) { Ok(v) => v; Err(e) => return undo(e,false) }
-    match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
+    match note_out(w,o,"files",[("held",base_codec::json_bool(false))]) { Err(e) => return undo(e,false); Ok(_) => () }
     tell("begin")
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
@@ -491,7 +492,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
     }
-    match note_out(w,o,"held",[]) { Err(e) => return undo(e,true); Ok(_) => () }
+    match note_out(w,o,"held",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
     match told { Some(t) => (t.held)(); None => () }
     match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }

@@ -3,7 +3,15 @@
 
 import "json"
 
-#derive(Eq)
+pub fn typed_terminals_valid(v : TypedTerminalsView) -> Bool {
+  for t in v.terminals.items {
+    if !t.at.is_finite() { return false }
+  }
+  true
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedTerminalItem {
   pub id : String
   pub by : String
@@ -13,10 +21,11 @@ pub struct TypedTerminalItem {
   pub chat : Option[String]
   pub typing : Option[String]
   pub looking : Rows[String]
+  #json(default = false)
   pub ended : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedTerminalsView {
   pub terminals : Rows[TypedTerminalItem]
   pub outdated : Bool
@@ -24,163 +33,4 @@ pub struct TypedTerminalsView {
   pub known : Bool
   pub confirmed : Bool
   pub denied : Option[Bool]
-}
-
-fn ti_write_double(sb : StringBuilder, d : Double) -> Unit {
-  if !d.is_finite() {
-    sb.write_string("null")
-  } else if d == 0.0 {
-    sb.write_char('0')
-  } else if d >= -9007199254740991.0 && d <= 9007199254740991.0 {
-    let iv = d.to_int64()
-    if iv.to_double() == d {
-      iv.write_json(sb)
-    } else {
-      d.write_json(sb)
-    }
-  } else {
-    d.write_json(sb)
-  }
-}
-
-fn ti_read_opt_string(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
-  if r.take_null() {
-    Ok(None)
-  } else {
-    Ok(Some(json::at_key(r.read_string(), k)?))
-  }
-}
-
-pub impl json::WriteJson for TypedTerminalItem {
-  fn write_json(self : TypedTerminalItem, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"by\":")
-    json::write_json_string(sb, self.by)
-    match self.by_email {
-      Some(s) => {
-        sb.write_string(",\"byEmail\":")
-        json::write_json_string(sb, s)
-      }
-      None => ()
-    }
-    sb.write_string(",\"at\":")
-    ti_write_double(sb, self.at)
-    sb.write_string(",\"cwd\":")
-    json::write_json_string(sb, self.cwd)
-    match self.chat {
-      Some(s) => {
-        sb.write_string(",\"chat\":")
-        json::write_json_string(sb, s)
-      }
-      None => ()
-    }
-    match self.typing {
-      Some(s) => {
-        sb.write_string(",\"typing\":")
-        json::write_json_string(sb, s)
-      }
-      None => ()
-    }
-    sb.write_string(",\"looking\":")
-    self.looking.write_json(sb)
-    sb.write_string(",\"ended\":")
-    sb.write_string(if self.ended { "true" } else { "false" })
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedTerminalItem {
-  fn read_json(r : json::Reader) -> Result[TypedTerminalItem, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut by : Option[String] = None
-    let mut by_email : Option[String] = None
-    let mut at : Option[Double] = None
-    let mut cwd : Option[String] = None
-    let mut chat : Option[String] = None
-    let mut typing : Option[String] = None
-    let mut looking : Option[Rows[String]] = None
-    let mut ended = false
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => id = Some(json::at_key(r.read_string(), k)?)
-        "by" => by = Some(json::at_key(r.read_string(), k)?)
-        "byEmail" => by_email = ti_read_opt_string(r, k)?
-        "at" => {
-          let d = json::at_key(r.read_double(), k)?
-          if !d.is_finite() {
-            return Err(json::key_error(r.type_error("finite number"), k))
-          }
-          at = Some(d)
-        }
-        "cwd" => cwd = Some(json::at_key(r.read_string(), k)?)
-        "chat" => chat = ti_read_opt_string(r, k)?
-        "typing" => typing = ti_read_opt_string(r, k)?
-        "looking" => looking = Some(json::at_key(Rows::read_json(r), k)?)
-        "ended" => ended = json::at_key(r.read_bool(), k)?
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let by = match by { Some(v) => v; None => return Err(r.missing_key("by")) }
-    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
-    let cwd = match cwd { Some(v) => v; None => return Err(r.missing_key("cwd")) }
-    let looking = match looking { Some(v) => v; None => return Err(r.missing_key("looking")) }
-    Ok(TypedTerminalItem::{ id, by, by_email, at, cwd, chat, typing, looking, ended })
-  }
-}
-
-pub impl json::WriteJson for TypedTerminalsView {
-  fn write_json(self : TypedTerminalsView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"terminals\":")
-    self.terminals.write_json(sb)
-    sb.write_string(",\"outdated\":")
-    sb.write_string(if self.outdated { "true" } else { "false" })
-    sb.write_string(",\"open\":")
-    sb.write_string(if self.open { "true" } else { "false" })
-    sb.write_string(",\"known\":")
-    sb.write_string(if self.known { "true" } else { "false" })
-    sb.write_string(",\"confirmed\":")
-    sb.write_string(if self.confirmed { "true" } else { "false" })
-    match self.denied {
-      Some(b) => {
-        sb.write_string(",\"denied\":")
-        sb.write_string(if b { "true" } else { "false" })
-      }
-      None => ()
-    }
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedTerminalsView {
-  fn read_json(r : json::Reader) -> Result[TypedTerminalsView, json::DecodeError] {
-    r.begin_object()?
-    let mut terminals : Option[Rows[TypedTerminalItem]] = None
-    let mut outdated : Option[Bool] = None
-    let mut open : Option[Bool] = None
-    let mut known : Option[Bool] = None
-    let mut confirmed : Option[Bool] = None
-    let mut denied : Option[Bool] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "terminals" => terminals = Some(json::at_key(Rows::read_json(r), k)?)
-        "outdated" => outdated = Some(json::at_key(r.read_bool(), k)?)
-        "open" => open = Some(json::at_key(r.read_bool(), k)?)
-        "known" => known = Some(json::at_key(r.read_bool(), k)?)
-        "confirmed" => confirmed = Some(json::at_key(r.read_bool(), k)?)
-        "denied" => denied = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let terminals = match terminals { Some(v) => v; None => return Err(r.missing_key("terminals")) }
-    let outdated = match outdated { Some(v) => v; None => return Err(r.missing_key("outdated")) }
-    let open = match open { Some(v) => v; None => return Err(r.missing_key("open")) }
-    let known = match known { Some(v) => v; None => return Err(r.missing_key("known")) }
-    let confirmed = match confirmed { Some(v) => v; None => return Err(r.missing_key("confirmed")) }
-    Ok(TypedTerminalsView::{ terminals, outdated, open, known, confirmed, denied })
-  }
 }

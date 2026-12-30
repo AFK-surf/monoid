@@ -8,6 +8,35 @@ on:
   schedule:
     - cron: "17 */4 * * *"
   workflow_dispatch:
+    inputs:
+      part:
+        description: "Single side part to run (default all)"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - all
+          - core-abi
+          - rust
+          - station
+          - station-pion
+          - pion-scale
+          - locks
+          - locks-moved
+          - locks-as-moved
+          - rigs
+          - rigs-as-moved
+          - pair
+          - move
+          - tasks
+          - cloud
+          - side-mac-pion
+          - x11
+      move_only:
+        description: "Space-separated e2e/move.ts parts for E2E_MOVE_ONLY (default 1 2 7)"
+        type: string
+        required: false
+        default: ""
 concurrency:
   # (a run by hand is its branch's own: it waits for no other branch's, and no other cancels it as it waits)
   group: ${{ github.event_name == 'workflow_dispatch' && format('side-{0}', github.ref) || 'side' }}
@@ -19,13 +48,14 @@ env:
   GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
 jobs:
   side:
+    if: github.event_name != 'workflow_dispatch' || (inputs.part != 'side-mac-pion' && inputs.part != 'x11')
     strategy:
       fail-fast: false
       # Each part has a runner to itself, so none slows another's round trips, clouds, relays or stations. Six at once end
       # a round in some 15 minutes and leave the runners a branch's own checks wait for.
       max-parallel: 6
       matrix:
-        part: [core-abi, rust, station, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, pair, move, tasks, cloud]
+        part: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.part != '' && inputs.part != 'all' && inputs.part != 'side-mac-pion' && inputs.part != 'x11') && format('["{0}"]', inputs.part) || '["core-abi","rust","station","station-pion","pion-scale","locks","locks-moved","locks-as-moved","rigs","rigs-as-moved","pair","move","tasks","cloud"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -110,11 +140,14 @@ jobs:
       # (E2E_MOVE_ONLY: the move drill's parts that fit this job's 10-minute limit. A single-chat move never auto-lends
       # an unshared login (`station.move.why.accountNeedsShare`): part 2 checks the refusal and then shares the login,
       # part 2k moves its non-shareable login first, and each positive single-chat move part that needs the target
-      # station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7` (including `2k`),
-      # and the other parts run by hand with `sh scripts/side.sh move`. E2E_MOVE_LIMIT: past it the drill fails saying
-      # what it waited for, and what it kept is uploaded; a job cut at its own limit leaves neither)
+      # station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7` (including `2k`)
+      # unless overridden by workflow_dispatch input `move_only`, and the other parts run by hand with
+      # `sh scripts/side.sh move`. E2E_MOVE_LIMIT: past it the drill fails saying what it waited for, and what it kept
+      # is uploaded; a job cut at its own limit leaves neither)
       - name: side (${{ matrix.part }})
-        env: { E2E_MOVE_ONLY: "1 2 7", E2E_MOVE_LIMIT: "420" }
+        env:
+          E2E_MOVE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.move_only != '' && inputs.move_only || '1 2 7' }}
+          E2E_MOVE_LIMIT: "420"
         run: sh scripts/side.sh ${{ matrix.part }}
       # (what a failed locks, rigs, move or tasks kept before its down, scripts/e2e-local.sh `kept`: the cloud's, the relay's and
       # each station's logs apart, each device's record of its links, the stations' locks; run 42815367472's device E was
@@ -135,6 +168,7 @@ jobs:
   # The full Pion station's real-machine E2E suite on macOS, with the prebuilt `station-pion` binary via
   # scripts/native.ts.
   side-mac-pion:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'all' || inputs.part == 'side-mac-pion'
     runs-on: macos-26
     timeout-minutes: 5
     steps:
@@ -155,6 +189,7 @@ jobs:
   # The station's X11 screens on a real X server (Xvfb, ffmpeg's x11grab, xdotool): a display that would not open
   # failed main's check once (Cannot open display :99, 41459527166), so here, not on every push.
   x11:
+    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'all' || inputs.part == 'x11'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

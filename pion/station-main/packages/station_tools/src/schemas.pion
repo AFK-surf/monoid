@@ -206,13 +206,20 @@ fn chat_post_decl() -> ToolDecl {
     ],
     ["question", "options"],
   )
+  let quote_item = s_obj(
+    [
+      ("ts", s_str("")),
+      ("text", s_str("")),
+    ],
+    ["ts"],
+  )
   let card_prop = base_codec::json_obj(
     [
       ("type", base_codec::json_str("object")),
       (
         "description",
         base_codec::json_str(
-          "What people answer this message with, in the chat and in their 待处理: options, text (a value they type) or login (one the login tool started). It does not end your turn: end need_human. A newer card replaces the previous one. A person's next message closes it, a decision or not: ask again with a new card if still needed.",
+          "What people answer this message with, in the chat and in their 待处理: options, questions, text or login. Does not end your turn: end need_human. A newer card replaces the previous one; any person reply closes it.", // non-ui: tool schema for agents
         ),
       ),
       (
@@ -220,6 +227,20 @@ fn chat_post_decl() -> ToolDecl {
         base_codec::json_obj(
           [
             ("type", s_str_enum(["options", "questions", "text", "login"], "")),
+            ("title", s_str("Optional single-line title (<=120).")),
+            ("context", s_str("Optional context Markdown (<=600).")),
+            (
+              "quote",
+              base_codec::json_obj(
+                [
+                  ("type", base_codec::json_str("object")),
+                  ("description", base_codec::json_str("Source msg {ts,text?} in this thread.")),
+                  ("properties", base_codec::json_obj([("ts", s_str("")), ("text", s_str(""))])),
+                  ("required", base_codec::json_arr([base_codec::json_str("ts")])),
+                  ("additionalProperties", base_codec::json_bool(false)),
+                ],
+              ),
+            ),
             ("login", s_str("Login card (required): id from login start.")),
             ("station", s_str("Other station's key (login card).")),
             (
@@ -243,12 +264,7 @@ fn chat_post_decl() -> ToolDecl {
                 ],
               ),
             ),
-            (
-              "assignee",
-              s_str(
-                "The email of the person who must decide, from the conversation: the card is in their 待处理 alone. Always set it.",
-              ),
-            ),
+            ("assignee", s_str("Email of the person who must decide (always set so it shows in their 待处理).")), // non-ui: tool schema for agents
             ("placeholder", s_str("Text card placeholder (sk_test_…).")),
           ],
         ),
@@ -265,22 +281,32 @@ fn chat_post_decl() -> ToolDecl {
         ("to", s_str("CHANNEL/THREAD_TS, or Feishu chat_id (oc_…), open_id (ou_…) or email.")),
         ("send", s_str("Held post id to send as written (give only to, send and turn state).")),
         ("withdraw", s_str("Message ts of your card to withdraw once resolved/obsolete (with to alone: nothing sent, turn continues).")),
-        ("text", s_str("Message body as written. With a card: what it asks and the facts needed to answer it alone.")),
+        ("text", s_str("Message body. With a card: what it asks and the facts needed to answer it alone.")),
         (
           "kind",
           s_str_enum(
             ["all_done", "need_human", "waiting"],
-            "Omit for progress. all_done: nothing left (give done). waiting: your own work brings you back (give for, seconds, watch). need_human: person must act or answer a card (give need). A factual answer alone needs no follow-up question.",
+            "Omit for progress. all_done: nothing left (give done). waiting: own work brings you back (give for, seconds, watch). need_human: person must act or answer a card (give need).",
           ),
         ),
-        ("need", s_str("For need_human (required): what the person has to give, do or decide, in one sentence in their language (要 Stripe 的测试 key); to verify something, where, how and what to look at; work of yours still running, after the ask (选统计口径；CI 还在跑).")),
+        ("need", s_str("For need_human (req): what person must give/do/decide in one sentence in their language (要 Stripe 测试 key); where to verify; running work after the ask.")), // non-ui: tool schema for agents
         ("for", s_str("")),
         ("seconds", s_int("")),
         ("watch", s_bool("")),
         ("about", s_str("With kind: message ts the state is about (all_done: result; need_human: ask, default pending card or this post). Lists jump to it.")),
-        ("done", s_str("For all_done (required): why nothing in the chat is left, in their language: what was finished and where it landed or how it was confirmed, naming the evidence (已合进 main 82f108a5，测试版 1389 已发). Not just 做完了 or done: that is refused.")),
+        ("done", s_str("For all_done (required): what finished and evidence in their language (已合进 main 82f108a5，测试版 1389 已发). Not just done.")), // non-ui: tool schema for agents
         ("files", s_str_arr("Up to 10 absolute local file paths (<=50 MB each); shown below unless placed by name.")),
-        ("title", s_str("The conversation's name in still.fail lists (not Slack's): a few words on its subject, in their language, at most 30 characters. Rename only when the chat has moved to something else, never to reword it nor over a name people gave.")),
+        (
+          "quotes",
+          base_codec::json_obj(
+            [
+              ("type", base_codec::json_str("array")),
+              ("description", base_codec::json_str("Quote <=6 msgs in thread ({ts,text?}).")),
+              ("items", quote_item),
+            ],
+          ),
+        ),
+        ("title", s_str("Chat name in still.fail (not Slack): <=30 chars in their language. Rename only on topic change, never over a user-set name.")), // brand: tool schema for agents
         ("reply_to", s_str("Feishu: a message ts to answer in its thread.")),
         ("card", card_prop),
       ],

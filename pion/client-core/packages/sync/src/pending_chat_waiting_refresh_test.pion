@@ -1,0 +1,698 @@
+// Regression tests for stuck "waiting for agent" status after delivery:
+// 1. `new:...` pending chat topics must key `chat_agents`, `chat_reads`, and `chat_accounts` by the subscriber's
+//    real `chat_ident` (not the synthetic `made_topic(th)` ident), so `SessionPendingChanged` refreshes open
+//    `new:...` chats and closing them cleans up all state; `chat_reads_touched` also resolves `new:...` ->
+//    `(eff_st, made_key)` fail-open before `sent_elsewhere_of` has run (including auto-placed `eff_st != st`
+//    and bare station IDs).
+// 2. When `thread_rec` is absent, `project_chat_by_params` must pull updated `pending`/`waits`/`process`/`running`/
+//    `lastTurn` from `session.summary` / `detail_session` instead of leaving stale `chat_doc.agents` values, while
+//    preserving `handoffStage` and supporting partial fixture objects without `key`.
+// 3. `apply_sse_session_pending` must fall back to `store::session_detail_session` when `session_detail_put`
+//    created a `session` row with `summary = NULL` (no volatile overlay), so `session-pending` is not dropped.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn pwr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pending_chat_waiting_refresh_test failed: " + msg)
+  }
+}
+
+fn pwr_host() -> TopicHost {
+  TopicHost::{
+    now_ms: 1700000010000L,
+    utc_offset_min: 0,
+    lang: "en",
+    viewer_email: "lin@example.com",
+    is_online: None,
+  }
+}
+
+fn pwr_new_topic(station : String, session : String) -> protocol::Topic {
+  protocol::Topic::{
+    name: "chat",
+    params: [
+      ("station", base_codec::json_str(station)),
+      ("session", base_codec::json_str(session)),
+    ],
+  }
+}
+
+fn pwr_made_topic(station : String, thread : Int) -> protocol::Topic {
+  protocol::Topic::{
+    name: "chat",
+    params: [
+      ("station", base_codec::json_str(station)),
+      ("thread", base_codec::json_int(thread)),
+    ],
+  }
+}
+
+fn pwr_seed_thread(core : ClientCore, st : String, th : Int, sess_key : String) -> Unit {
+  let _ = core.db.run(
+    sql_thread_upsert(),
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_int(th),
+      base_codec::json_int(1),
+      base_codec::json_int(1),
+      base_codec::json_int(1),
+      base_codec::json_int(0),
+      base_codec::json_int64(2000L),
+      base_codec::json_int64(2000L),
+      base_codec::json_str("chat"),
+      base_codec::json_str(sess_key),
+      base_codec::json_str("{\"id\":" + th.to_string() + ",\"surface\":\"chat\",\"channel\":\"CHAT\",\"threadTs\":\"1.0\",\"sessions\":[{\"session\":\"" + sess_key + "\"}]}"),
+    ],
+  )
+}
+
+fn pwr_seed_person_entry(core : ClientCore, st : String, th : Int, n : Int = 1) -> Unit {
+  let entry_json = "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"ping " + n.to_string() + "\",\"at\":" + (1999 + n).to_string() + ",\"ts\":\"1." + n.to_string() + "\"}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)",
+    params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(entry_json)],
+  )
+}
+
+fn pwr_seed_chat_row(core : ClientCore, st : String, id : String, th : Int, agents_json : String) -> Unit {
+  let nil = base_codec::json_null()
+  let zero = base_codec::json_int(0)
+  let row_json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() + ",\"title\":\"Pending Chat\",\"lastActiveAt\":2000,\"agents\":" + agents_json + "}"
+  let res = core.db.run(
+    sql_chat_upsert(),
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_str(id),
+      zero,
+      base_codec::json_int(1),
+      base_codec::json_int(th),
+      base_codec::json_str(id),
+      nil,
+      base_codec::json_int64(2000L),
+      zero,
+      zero,
+      zero,
+      zero,
+      nil,
+      zero,
+      zero,
+      base_codec::json_str(row_json),
+      nil,
+      zero,
+      zero,
+    ],
+  )
+  match res {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("pending_chat_waiting_refresh_test failed: seed chat row: " + e.to_string())
+  }
+}
+
+fn pwr_seed_pending_made(core : ClientCore, st : String, new_key : String, made_key : String, th : Int) -> Unit {
+  let made_json = "{\"station\":\"" + st + "\",\"ask\":{\"runtime\":\"claude\"},\"createdAt\":1700000001000,\"queue\":[],\"failed\":null,\"made\":[\"" + made_key + "\"," + th.to_string() + "],\"listed\":false,\"making\":false}"
+  let res = core.db.run(
+    sql_pending_put(),
+    params=[base_codec::json_str(new_key), base_codec::json_str(st), base_codec::json_str(made_json)],
+  )
+  pwr_must(res is sql::SqlResult::Ok(_), "seed pending row ok")
+  core.local_outbox.load_pending_and_changing()
+}
+
+fn pwr_chat_waiting(core : ClientCore, id : Int64, topic : protocol::Topic) -> Bool {
+  match core.answer_chat_topic(id, topic, pwr_host(), for_sub=true) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => {
+      pwr_must(v.messages.items.length() == 1, "expected 1 message, got " + v.messages.items.length().to_string())
+      v.messages.items[0].waiting
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("answer_chat_topic err: " + e.code + " " + e.message)
+    Some(protocol::CoreEvent::Waiting(_)) => panic("answer_chat_topic waiting")
+    _ => panic("answer_chat_topic returned unexpected event")
+  }
+}
+
+fn pwr_apply_and_tally_pending(core : ClientCore, evs : StationEvents, made_key : String, pending : Int) -> Bool {
+  let _ = ems_ok(evs.apply_sse_batch([ssh_pending(made_key, pending)]))
+  let emitted = core.outbox.take(most=Some(1000))
+  let mut saw_pending = false
+  let st = StationTally::new()
+  let ct = ChatTally::new()
+  for ev in emitted {
+    if ev is CoreEvent::SessionPendingChanged(s, k) && s == evs.station && k == made_key {
+      saw_pending = true
+    }
+    let _ = core.tally_station_event(st, ct, ev)
+  }
+  saw_pending
+}
+
+fn pwr_touched_matches_chat(core : ClientCore, topic : protocol::Topic) -> Bool {
+  let mut matched = false
+  for told in core.touched_refresh() {
+    if told.0 == "chat" && (told.1)(topic) {
+      matched = true
+    }
+  }
+  matched
+}
+
+test "pending_chat_waiting_refresh: new: pending chat refreshes on SessionPendingChanged and cleans up all idents on hide" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "pwr-new-ident")
+  let st = TS_ST
+  let new_key = "new:pwr-1"
+  let made_key = "chat:c-pwr-1"
+  let th = 42
+
+  pwr_seed_pending_made(core, st, new_key, made_key, th)
+  pwr_seed_thread(core, st, th, made_key)
+  pwr_seed_person_entry(core, st, th)
+  pwr_seed_chat_row(
+    core,
+    st,
+    made_key,
+    th,
+    "[{\"key\":\"" + made_key + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"model\":\"claude-sonnet-4-6\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]},\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":1000,\"endedAt\":1500}}]",
+  )
+  let init_sum = "{\"key\":\"" + made_key + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"model\":\"claude-sonnet-4-6\",\"process\":\"warm\",\"running\":false,\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]},\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":1000,\"endedAt\":1500}}"
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "session", data: init_sum }]))
+  // Seed an external Slack thread membership + utterance + detail so `elsewhere_reads` genuinely populates `chat_reads[sub_ident]`.
+  mt_run(
+    core.db,
+    "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 99, 0, 1, 1, 0, 2001, 2001, 'slack', ?, '{\"id\":99,\"surface\":\"slack\",\"channel\":\"C1\",\"threadTs\":\"1.0\"}')",
+    params=[base_codec::json_str(st), base_codec::json_str(made_key)],
+  )
+  mt_run(
+    core.db,
+    "INSERT INTO thread_member (station, thread, session) VALUES (?, 99, ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(made_key)],
+  )
+  mt_run(
+    core.db,
+    "INSERT INTO slack_said (station, session, i, k, out, user, who, at, dest, text) VALUES (?, ?, 1, 0, 0, 'U1', 'Lin', 2001, 'C1/1.0', 'hi')",
+    params=[base_codec::json_str(st), base_codec::json_str(made_key)],
+  )
+  let _ = store::session_detail_put(core.db, st, made_key, cue_json("{\"session\":" + init_sum + ",\"turns\":[],\"threads\":[{\"id\":99,\"surface\":\"slack\",\"channel\":\"C1\",\"threadTs\":\"1.0\"}],\"jobs\":[]}"))
+  // Seed a profile so `switch_station_view` marks `chat_accounts.reading` and populates `chat_accounts.shown[sub_ident]`.
+  let _ = store::upsert_station_doc(
+    core.db,
+    st,
+    "overview",
+    "{\"version\":\"v1\",\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]}",
+    confirmed=Some(1000L),
+  )
+  let _ = core.outbox.take(most=Some(1000))
+  let _ = core.touched_refresh()
+
+  let sub_topic = pwr_new_topic(st, new_key)
+  let synth_ident = chat_ident(pwr_made_topic(st, th))
+  let sub_ident = chat_ident(sub_topic)
+  pwr_must(synth_ident != sub_ident, "synthetic made_topic ident differs from subscriber ident")
+
+  // Initial render shows waiting=true and populates chat_agents and chat_reads under sub_ident (not synth_ident).
+  pwr_must(pwr_chat_waiting(core, 1L, sub_topic), "initial new: chat message must be waiting=true")
+  pwr_must(core.transcripts.chat_agents.contains(sub_ident), "chat_agents keyed by subscriber ident")
+  pwr_must(!core.transcripts.chat_agents.contains(synth_ident), "chat_agents must not leak under synthetic made_topic ident")
+  pwr_must(core.transcripts.chat_reads.get(sub_ident).is_some(), "chat_reads populated under subscriber ident before hide")
+  pwr_must(core.transcripts.chat_reads.get(synth_ident).is_none(), "chat_reads must not leak under synthetic made_topic ident")
+
+  // Inject real SSE session-pending { key: made_key, pending: 0 } -> tally -> touched_refresh().
+  pwr_must(pwr_apply_and_tally_pending(core, core.events, made_key, 0), "SessionPendingChanged emitted")
+  pwr_must(pwr_touched_matches_chat(core, sub_topic), "touched_refresh must match open new: chat topic")
+
+  // Re-rendering updates waiting=false.
+  pwr_must(!pwr_chat_waiting(core, 1L, sub_topic), "re-rendered new: chat message must be waiting=false after session-pending=0")
+
+  // Now with pending=0 and process=warm on the rate_limit-failed turn, re-render so `stuck_refills_at` genuinely
+  // populates `chat_accounts.shown[sub_ident]` (not `synth_ident`), then verify `chat_reads_hidden` clears all three.
+  let stuck_sum = "{\"key\":\"" + made_key + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"model\":\"claude-sonnet-4-6\",\"process\":\"warm\",\"running\":false,\"pending\":0,\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":1000,\"endedAt\":1500}}"
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "session", data: stuck_sum }]))
+  pwr_seed_chat_row(
+    core,
+    st,
+    made_key,
+    th,
+    "[{\"key\":\"" + made_key + "\",\"runtime\":\"claude\",\"profile\":\"p1\",\"model\":\"claude-sonnet-4-6\",\"process\":\"warm\",\"pending\":0,\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":1000,\"endedAt\":1500}}]",
+  )
+  pwr_must(!pwr_chat_waiting(core, 1L, sub_topic), "stuck chat with pending=0 remains waiting=false")
+  pwr_must(core.transcripts.chat_reads.get(sub_ident).is_some(), "chat_reads still populated under subscriber ident before hide")
+  pwr_must(core.transcripts.chat_accounts.shown.contains(sub_ident), "chat_accounts.shown populated under subscriber ident before hide")
+  pwr_must(!core.transcripts.chat_accounts.shown.contains(synth_ident), "chat_accounts.shown must not leak under synthetic made_topic ident")
+
+  // Hiding the subscriber clears chat_agents, chat_reads, and chat_accounts with no synthetic leak.
+  core.chat_reads_hidden(sub_topic)
+  pwr_must(!core.transcripts.chat_agents.contains(sub_ident) && !core.transcripts.chat_agents.contains(synth_ident), "chat_agents fully cleared")
+  pwr_must(core.transcripts.chat_reads.get(sub_ident).is_none() && core.transcripts.chat_reads.get(synth_ident).is_none(), "chat_reads fully cleared")
+  pwr_must(!core.transcripts.chat_accounts.shown.contains(sub_ident) && !core.transcripts.chat_accounts.shown.contains(synth_ident), "chat_accounts fully cleared")
+  core.stop()
+}
+
+test "pending_chat_waiting_refresh: chat_reads_touched resolves auto-placed new: chat and bare station ID before sent_elsewhere_of runs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "pwr-new-auto")
+  let st_a = TS_ST
+  let st_b = CO_WS + "/st-b"
+  let slash = st_a.index_of("/")
+  let bare_a = if slash >= 0 { st_a.slice(slash + 1, st_a.length()) } else { st_a }
+  let _ = core.membership.bind_station(CO_WS, st_b)
+  let _ = store::upsert_station_doc(core.db, st_b, "overview", kd_overview("v1"), confirmed=Some(1000L))
+
+  let new_key = "new:pwr-auto-1"
+  let made_key = "chat:c-pwr-auto-1"
+  let th = 77
+
+  // Simulate auto-placement move from st_a -> st_b, with op.made already settled on st_b,
+  // before answer_chat_view / sent_elsewhere_of has ever populated chat_agents.
+  mt_run(
+    core.db,
+    "INSERT INTO moved (station, session, there_station, at, came) VALUES (?, ?, ?, 1, 1)",
+    params=[base_codec::json_str(st_a), base_codec::json_str(new_key), base_codec::json_str(st_b)],
+  )
+  pwr_seed_pending_made(core, st_b, new_key, made_key, th)
+  pwr_must(core.transcripts.chat_agents.length() == 0, "chat_agents intentionally empty before first render")
+
+  let sub_topic = pwr_new_topic(st_a, new_key)
+  let bare_topic = pwr_new_topic(bare_a, new_key)
+  pwr_must(
+    core.chat_reads_touched(sub_topic, [(st_b, made_key)], [], Map::new()),
+    "chat_reads_touched resolves auto-placed new: key to (eff_st, made_key)",
+  )
+  pwr_must(
+    core.chat_reads_touched(bare_topic, [(st_b, made_key)], [], Map::new()),
+    "chat_reads_touched normalizes bare station ID before resolving new: key",
+  )
+  pwr_must(
+    !core.chat_reads_touched(sub_topic, [(st_b, "chat:other")], [], Map::new()),
+    "unrelated made key does not match",
+  )
+  // Also test fallback via resolve_made_pending_session when local_outbox has no in-memory op.
+  let _ = core.local_outbox.remove_queued_pending(st_b, new_key)
+  pwr_must(
+    core.chat_reads_touched(sub_topic, [(st_b, made_key)], [], Map::new()),
+    "chat_reads_touched resolves via resolve_made_pending_session when pending op not in memory",
+  )
+  core.stop()
+}
+
+test "pending_chat_waiting_refresh: project_chat_by_params uses updated session.summary when thread_rec is absent" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "pwr-no-thread")
+  let st = TS_ST
+  let key = "chat:c-pwr-nothread"
+  let th = 19
+
+  // No thread row! Only chat row (with stale pending: 1 and waits), entry n=1, and updated session row (pending: 0 + handoffStage).
+  pwr_seed_person_entry(core, st, th)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key,
+    th,
+    "[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}}]",
+  )
+  let updated_sum = "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"running\":true,\"pending\":0,\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO session (station, key, listed, ord, process, summary) VALUES (?, ?, 1, 0, 'running', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(updated_sum)],
+  )
+
+  let handoff_cell : Array[base_codec::Json] = []
+  let res = views::project_chat_by_params(
+    core.db,
+    st,
+    Some(th),
+    Some(key),
+    false,
+    "lin@example.com",
+    1700000010000L,
+    lang="en",
+    out_handoff=Some(handoff_cell),
+  )
+  match res {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 1, "expected 1 message")
+      pwr_must(!v.messages.items[0].waiting, "full session.summary pending=0 must clear waiting even without thread_rec")
+      pwr_must(handoff_cell.length() == 1, "handoffStage must still be emitted")
+    }
+    sql::SqlResult::Err(e) => panic("project_chat_by_params err: " + e.to_string())
+  }
+
+  // Also cover partial fixture objects (no key field):
+  // (a) pending=0 clears stale waits + handoffStage preserved;
+  // (b) pending=1 with waits={"19":[2]} overwrites stale waits={"19":[1]} on message 1 vs message 2;
+  // (c) pending=1 with waits=null clears stale waits.
+  pwr_seed_person_entry(core, st, th, n=2)
+  let partial_sum = "{\"pending\":0,\"process\":\"running\",\"handoffStage\":{\"stage\":\"activating\",\"done\":2,\"total\":2,\"toName\":\"Maple\"}}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO session (station, key, listed, ord, process, summary) VALUES (?, ?, 1, 0, 'running', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(partial_sum)],
+  )
+  let handoff_partial : Array[base_codec::Json] = []
+  let res_partial = views::project_chat_by_params(
+    core.db,
+    st,
+    Some(th),
+    Some(key),
+    false,
+    "lin@example.com",
+    1700000010000L,
+    lang="en",
+    out_handoff=Some(handoff_partial),
+  )
+  match res_partial {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 2, "expected 2 messages (partial)")
+      pwr_must(!v.messages.items[0].waiting && !v.messages.items[1].waiting, "partial session.summary pending=0 must clear stale waits even without thread_rec")
+      pwr_must(handoff_partial.length() == 1 && j_str(handoff_partial[0], "stage") == "activating", "partial fixture handoffStage stage=activating must still be emitted")
+    }
+    sql::SqlResult::Err(e) => panic("project_chat_by_params partial err: " + e.to_string())
+  }
+
+  let partial_waits_override = "{\"pending\":1,\"waits\":{\"19\":[2]},\"process\":\"running\",\"handoffStage\":{\"stage\":\"activating\",\"done\":2,\"total\":2,\"toName\":\"Maple\"}}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO session (station, key, listed, ord, process, summary) VALUES (?, ?, 1, 0, 'running', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(partial_waits_override)],
+  )
+  match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 2, "expected 2 messages (partial waits override)")
+      pwr_must(!v.messages.items[0].waiting && v.messages.items[1].waiting, "partial waits=[2] must replace stale waits=[1]")
+    }
+    sql::SqlResult::Err(e) => panic("project_chat_by_params partial waits override err: " + e.to_string())
+  }
+
+  let partial_waits_empty = "{\"pending\":1,\"waits\":{\"19\":[]},\"process\":\"running\"}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO session (station, key, listed, ord, process, summary) VALUES (?, ?, 1, 0, 'running', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(partial_waits_empty)],
+  )
+  match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 2, "expected 2 messages (partial waits empty)")
+      pwr_must(!v.messages.items[0].waiting && !v.messages.items[1].waiting, "partial waits=[] must clear stale waits even when pending=1")
+    }
+    sql::SqlResult::Err(e) => panic("project_chat_by_params partial waits empty err: " + e.to_string())
+  }
+
+  // With waits=null and pending=1, stale waits={"19":[1]} is stripped so legacy fallback marks newest message (n=2), never stale n=1.
+  let partial_waits_null = "{\"pending\":1,\"waits\":null,\"process\":\"running\"}"
+  mt_run(
+    core.db,
+    "INSERT OR REPLACE INTO session (station, key, listed, ord, process, summary) VALUES (?, ?, 1, 0, 'running', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(partial_waits_null)],
+  )
+  match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 2, "expected 2 messages (partial waits null)")
+      pwr_must(!v.messages.items[0].waiting && v.messages.items[1].waiting, "partial waits=null strips stale waits=[1] and falls back to newest message")
+    }
+    sql::SqlResult::Err(e) => panic("project_chat_by_params partial waits null err: " + e.to_string())
+  }
+  core.stop()
+}
+
+test "pending_chat_waiting_refresh: apply_sse_session_pending falls back to session_detail_session when session.summary is NULL" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, sh, "pwr-detail-null")
+  let st = TS_ST
+  let key = "chat:c-pwr-detail"
+  let th = 31
+
+  pwr_seed_thread(core, st, th, key)
+  pwr_seed_person_entry(core, st, th)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key,
+    th,
+    "[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}}]",
+  )
+  // Seed detail before any session summary arrives -> session_detail_put inserts session row with summary = NULL.
+  let detail_json = cue_json(
+    "{\"session\":{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}},\"turns\":[],\"threads\":[],\"jobs\":[]}",
+  )
+  pwr_must(store::session_detail_put(core.db, st, key, detail_json), "session_detail_put inserted")
+  let before_rows = mt_rows(core.db, "SELECT summary FROM session WHERE station = '" + st + "' AND key = '" + key + "'")
+  pwr_must(before_rows.length() == 1 && before_rows[0][0] is base_codec::Json::Null, "session.summary starts NULL")
+
+  // Initial projection sees waiting=true from detail_session.
+  let v0 = match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("initial project err: " + e.to_string())
+  }
+  pwr_must(v0.messages.items.length() == 1 && v0.messages.items[0].waiting, "initial waiting=true from detail_session")
+
+  // Apply session-pending { pending: 0 } -> must emit SessionPendingChanged and clear waiting=false on re-projection.
+  let saw_pending = pwr_apply_and_tally_pending(core, core.events, key, 0)
+  pwr_must(saw_pending, "SessionPendingChanged must be emitted even when session.summary was NULL")
+
+  let v1 = match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("after project err: " + e.to_string())
+  }
+  pwr_must(v1.messages.items.length() == 1 && !v1.messages.items[0].waiting, "waiting=false after session-pending=0 over NULL summary")
+
+  // Archived detail with NULL summary must remain listed=0 after session-pending even when sessions list is known.
+  let arch_key = "chat:c-pwr-detail-arch"
+  mt_run(core.db, "INSERT OR IGNORE INTO list (station, list) VALUES (?, 'sessions')", params=[base_codec::json_str(st)])
+  core.events.rd.hot_sessions.list_known = Some(true)
+  let arch_detail = cue_json(
+    "{\"session\":{\"key\":\"" + arch_key + "\",\"runtime\":\"claude\",\"process\":\"idle\",\"archivedAt\":1700000000000,\"pending\":1,\"waits\":{\"99\":[1]}},\"turns\":[],\"threads\":[],\"jobs\":[]}",
+  )
+  pwr_must(store::session_detail_put(core.db, st, arch_key, arch_detail), "archived detail put")
+  pwr_must(pwr_apply_and_tally_pending(core, core.events, arch_key, 0), "archived SessionPendingChanged emitted")
+  let arch_rows = mt_rows(core.db, "SELECT listed FROM session WHERE station = '" + st + "' AND key = '" + arch_key + "'")
+  pwr_must(arch_rows.length() == 1 && sql::col_int(arch_rows[0], 0) == 0, "archived session stays listed=0 after session-pending")
+  core.stop()
+}
+
+test "pending_chat_waiting_refresh: in-flight session_detail_read preserves earlier session-pending and recovers on next message" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pwr-detail-inflight")
+  let h = match store::open_account_db(sh.sh, "pwr-detail-inflight") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let held_detail : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, path, _hs, _b, k) -> Unit {
+      if path.starts_with("/sessions/") && path.contains("turns=0") {
+        held_detail.push(k)
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ClientCore::new(CO_WS, TS_ST, rt, h.db, tr, fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, TS_ST)
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, TS_ST, "overview", kd_overview("v1"), confirmed=Some(1000L))
+  core.events.viewer_email = "lin@example.com"
+  core.events.shared_viewer = Some(SharedViewer::{ me: "lin@example.com", selves: ["lin@example.com"], hidden_known: true, muted_known: true })
+  core.events.marks_pending = false
+
+  let st = TS_ST
+  let key = "chat:c-pwr-inflight"
+  let th = 51
+  pwr_seed_thread(core, st, th, key)
+  pwr_seed_person_entry(core, st, th, n=1)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key,
+    th,
+    "[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}}]",
+  )
+  // No session row yet! Start in-flight GET /sessions/<key>?turns=0&jobs=now.
+  core.session_detail_read(st, key)
+  let _ = rt.run_ready()
+  pwr_must(held_detail.length() == 1, "detail request is held in flight")
+  pwr_must(core.events.handoff.detail_left.contains(key), "detail_left tracks in-flight key")
+
+  // SSE session-pending=0 arrives while GET /sessions/<key> is still in flight (no session row on disk yet).
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("e1.1"), name: "session-pending", data: "{\"key\":\"" + key + "\",\"pending\":0}" }]))
+  let _ = core.outbox.take(most=Some(1000))
+
+  // Stale detail response arrives with pending=1, waits={51:[1]} and no watermark header.
+  let stale_body = "{\"session\":{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}},\"turns\":[],\"threads\":[],\"jobs\":[]}"
+  (held_detail[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: stale_body.to_bytes() }))
+  let _ = rt.run_ready()
+  pwr_must(!core.events.handoff.detail_left.contains(key), "detail_left cleared after callback")
+
+  // With NO further events, re-projecting must show waiting=false (not stuck on stale pending=1!).
+  match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 1 && !v.messages.items[0].waiting, "stale in-flight detail must not resurrect waiting=true after session-pending=0")
+    }
+    sql::SqlResult::Err(e) => panic("project after stale detail err: " + e.to_string())
+  }
+
+  // Subsequent message's session-pending=1 with waits={51:[2]} must restore waiting=true normally.
+  pwr_seed_person_entry(core, st, th, n=2)
+  let ev_next = wire::Event::{ id: Some("e1.2"), name: "session-pending", data: "{\"key\":\"" + key + "\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[2]}}" }
+  let _ = ems_ok(core.events.apply_sse_batch([ev_next]))
+  let emitted = core.outbox.take(most=Some(1000))
+  let mut saw_next = false
+  for ev in emitted {
+    if ev is CoreEvent::SessionPendingChanged(s, k) && s == st && k == key { saw_next = true }
+  }
+  pwr_must(saw_next, "next session-pending=1 emitted SessionPendingChanged")
+  match views::project_chat_by_params(core.db, st, Some(th), Some(key), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => {
+      pwr_must(v.messages.items.length() == 2 && !v.messages.items[0].waiting && v.messages.items[1].waiting, "next message waiting=true recovered normally")
+    }
+    sql::SqlResult::Err(e) => panic("project after next pending err: " + e.to_string())
+  }
+
+  let key_a = "chat:c-pwr-inflight-dc-a"
+  let th_a = 52
+  pwr_seed_thread(core, st, th_a, key_a)
+  pwr_seed_person_entry(core, st, th_a, n=1)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key_a,
+    th_a,
+    "[{\"key\":\"" + key_a + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th_a.to_string() + "\":[1]}}]",
+  )
+  core.session_detail_read(st, key_a)
+  let _ = rt.run_ready()
+  pwr_must(held_detail.length() == 2 && core.events.handoff.detail_left.contains(key_a), "dc-a detail request held")
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("e2.1"), name: "session-pending", data: "{\"key\":\"" + key_a + "\",\"pending\":0}" }]))
+  let _ = core.outbox.take(most=Some(1000))
+  // Disconnect between session-pending=0 and stale detail arrival must NOT clear detail_left.
+  core.events.end_live_stream()
+  pwr_must(core.events.handoff.detail_left.contains(key_a), "dc-a detail_left survives end_live_stream")
+  let stale_a = "{\"session\":{\"key\":\"" + key_a + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th_a.to_string() + "\":[1]}},\"turns\":[],\"threads\":[],\"jobs\":[]}"
+  (held_detail[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: stale_a.to_bytes() }))
+  let _ = rt.run_ready()
+  pwr_must(!core.events.handoff.detail_left.contains(key_a), "dc-a detail_left cleared after callback")
+  match views::project_chat_by_params(core.db, st, Some(th_a), Some(key_a), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => pwr_must(v.messages.items.length() == 1 && !v.messages.items[0].waiting, "dc-a stale detail after reconnect must not resurrect waiting=true")
+    sql::SqlResult::Err(e) => panic("dc-a project err: " + e.to_string())
+  }
+  pwr_seed_person_entry(core, st, th_a, n=2)
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("e2.2"), name: "session-pending", data: "{\"key\":\"" + key_a + "\",\"pending\":1,\"waits\":{\"" + th_a.to_string() + "\":[2]}}" }]))
+  let _ = core.outbox.take(most=Some(1000))
+  match views::project_chat_by_params(core.db, st, Some(th_a), Some(key_a), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => pwr_must(v.messages.items.length() == 2 && !v.messages.items[0].waiting && v.messages.items[1].waiting, "dc-a next message waiting=true recovered")
+    sql::SqlResult::Err(e) => panic("dc-a next project err: " + e.to_string())
+  }
+
+  let key_b = "chat:c-pwr-inflight-dc-b"
+  let th_b = 53
+  pwr_seed_thread(core, st, th_b, key_b)
+  pwr_seed_person_entry(core, st, th_b, n=1)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key_b,
+    th_b,
+    "[{\"key\":\"" + key_b + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th_b.to_string() + "\":[1]}}]",
+  )
+  core.session_detail_read(st, key_b)
+  let _ = rt.run_ready()
+  pwr_must(held_detail.length() == 3 && core.events.handoff.detail_left.contains(key_b), "dc-b detail request held")
+  // Disconnect BEFORE session-pending=0 arrives on the resumed stream.
+  core.events.end_live_stream()
+  pwr_must(core.events.handoff.detail_left.contains(key_b), "dc-b detail_left survives end_live_stream before SSE")
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("e3.1"), name: "session-pending", data: "{\"key\":\"" + key_b + "\",\"pending\":0}" }]))
+  let _ = core.outbox.take(most=Some(1000))
+  let stale_b = "{\"session\":{\"key\":\"" + key_b + "\",\"runtime\":\"claude\",\"process\":\"warm\",\"pending\":1,\"waits\":{\"" + th_b.to_string() + "\":[1]}},\"turns\":[],\"threads\":[],\"jobs\":[]}"
+  (held_detail[2])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: stale_b.to_bytes() }))
+  let _ = rt.run_ready()
+  pwr_must(!core.events.handoff.detail_left.contains(key_b), "dc-b detail_left cleared after callback")
+  match views::project_chat_by_params(core.db, st, Some(th_b), Some(key_b), false, "lin@example.com", 1700000010000L, lang="en") {
+    sql::SqlResult::Ok(v) => pwr_must(v.messages.items.length() == 1 && !v.messages.items[0].waiting, "dc-b stale detail after resumed SSE must not resurrect waiting=true")
+    sql::SqlResult::Err(e) => panic("dc-b project err: " + e.to_string())
+  }
+  core.stop()
+}
+
+test "pending_chat_waiting_refresh: sessions_read notifies open chat when pending/waits change" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pwr-sessions-read")
+  let h = match store::open_account_db(sh.sh, "pwr-sessions-read") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let st = TS_ST
+  let key = "chat:c-pwr-list"
+  let th = 63
+  let list_body = "[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"running\":true,\"pending\":0}]"
+  let tr = StationTransport::{
+    request_k: fn(_m, path, _hs, _b, k) -> Unit {
+      if path == "/sessions" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: list_body.to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ClientCore::new(CO_WS, st, rt, h.db, tr, fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, st)
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, st, "overview", kd_overview("v1"), confirmed=Some(1000L))
+  core.events.viewer_email = "lin@example.com"
+  core.events.shared_viewer = Some(SharedViewer::{ me: "lin@example.com", selves: ["lin@example.com"], hidden_known: true, muted_known: true })
+  core.events.marks_pending = false
+
+  pwr_seed_thread(core, st, th, key)
+  pwr_seed_person_entry(core, st, th, n=1)
+  pwr_seed_chat_row(
+    core,
+    st,
+    key,
+    th,
+    "[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}}]",
+  )
+  let init_sum = "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"running\":true,\"pending\":1,\"waits\":{\"" + th.to_string() + "\":[1]}}"
+  let _ = ems_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "session", data: init_sum }]))
+  let _ = core.outbox.take(most=Some(1000))
+  let _ = core.touched_refresh()
+
+  let topic = pwr_made_topic(st, th)
+  let _ = store::session_detail_put(core.db, st, key, cue_json("{\"session\":" + init_sum + ",\"turns\":[],\"threads\":[],\"jobs\":[]}"))
+  pwr_must(pwr_chat_waiting(core, 1L, topic), "initial open chat waiting=true")
+  pwr_must(core.transcripts.chat_agents.contains(chat_ident(topic)), "open chat registered in chat_agents")
+
+  // Drain any work triggered by the first render and prove touched_refresh is completely quiet before sessions_read.
+  let _ = rt.run_ready()
+  let _ = core.outbox.take(most=Some(1000))
+  pwr_must(!pwr_touched_matches_chat(core, topic), "open chat must not already be dirty before sessions_read")
+
+  // sessions_read brings pending=0 -> must notify open chat via touched_refresh.
+  core.sessions_read(st)
+  let _ = rt.run_ready()
+  pwr_must(pwr_touched_matches_chat(core, topic), "sessions_read pending=0 change must match open chat in touched_refresh")
+  pwr_must(!pwr_chat_waiting(core, 1L, topic), "open chat waiting=false after sessions_read")
+
+  // Same-value session-pending=0 arriving afterwards leaves waiting=false.
+  let _ = ems_ok(core.events.apply_sse_batch([ssh_pending(key, 0)]))
+  let _ = core.outbox.take(most=Some(1000))
+  pwr_must(!pwr_chat_waiting(core, 1L, topic), "waiting remains false after duplicate session-pending=0")
+  core.stop()
+}

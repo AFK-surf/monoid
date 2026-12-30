@@ -410,7 +410,7 @@ fn w6_phone_ask(id : String, to : Option[String], at : Int) -> base_codec::Json 
 fn w6_prompted(core : ClientCore) -> Int {
   let mut n = 0
   for r in core.vault_asks_rows() {
-    if base_codec::json_stringify(r).contains(vs_phone_device()) {
+    if r.device == vs_phone_device() {
       n += 1
     }
   }

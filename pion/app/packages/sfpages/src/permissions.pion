@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -21,9 +22,12 @@ import "view"
 /// and the way to give it; each as the core says it now.
 pub fn permissions_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let state = fn() {
-    let notify = (core.topic)("notify", collections::ordered_map_new()).get().value
-    match settings::text(notify, "permission") {
-      "granted" | "denied" | "default" => settings::text(notify, "permission")
+    let perm = match sfbase::notify_view((core.topic)("notify", collections::ordered_map_new()).get().value) {
+      Some(n) => n.permission
+      None => ""
+    }
+    match perm {
+      "granted" | "denied" | "default" => perm
       _ => "unknown"
     }
   }

@@ -679,6 +679,7 @@ fn Plane::end_exchange(
   if q.pooled {
     self.pool_release_outbound(q, now)
   } else if !self.pool_release_inbound(q, now) && q.connection >= 0L {
+    if !q.background { self.inbox.busy.note_activity() }
     self.inbox.peer_rtts.on_conn_close(q.connection)
     self.release_accepted_conn(q.connection); let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
   }

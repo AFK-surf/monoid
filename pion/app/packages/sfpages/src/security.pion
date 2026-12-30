@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -52,7 +53,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   // (what the person's own trusted devices are at odds about, the core's `vaults`: said here too, where one looking
   // for 安全模式 looks, never on 密钥 alone: to people there is one safe mode)
   let vaults = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
-  let prompts = fn() { (core.topic)("lockPrompts", collections::ordered_map_new()).get().value }
+  let prompts = fn() { settings::lock_prompts_now(core) }
   // (which of their blocks show, in one word that changes only as they do: the page's list reads this alone, so the
   // vaults coming, or changing in what is nothing to this page, never makes its blocks out again in one frame)
   let own_keys = signals::computed(fn(_) { own_devices_keys(vaults().value).join(",") }, same=fn(a, b) { a == b }, loc="src/sfpages/security.pion@stillfail")
@@ -699,26 +700,31 @@ fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
 }
 
 ///|
-fn pending_approval_keys(p : Option[codec::Json], out : Array[String]) -> Unit {
-  let rows = settings::items(p, "pendingApprovals")
+fn pending_approval_keys(p : Option[core_bus::TypedLockPromptsView], out : Array[String]) -> Unit {
+  let rows = match p {
+    Some(lp) => lp.pending_approvals.items.to_array()
+    None => []
+  }
   if rows.length() > 0 {
     out.push("pending-approvals")
     for r in rows {
-      let id = settings::text(Some(r), "id")
-      if id != "" {
-        out.push("pending-approval:" + id)
+      if r.id != "" {
+        out.push("pending-approval:" + r.id)
       }
     }
   }
 }
 
 ///|
-fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts : () -> Option[codec::Json], id : String) -> Unit {
-  let last : signals::Ref[(sf::CardPiece, Option[codec::Json])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
+fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts : () -> Option[core_bus::TypedLockPromptsView], id : String) -> Unit {
+  let last : signals::Ref[(sf::CardPiece, Option[core_bus::TypedLockPendingApproval])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
   let now = fn() {
-    let rows = settings::items(prompts(), "pendingApprovals")
+    let rows = match prompts() {
+      Some(lp) => lp.pending_approvals.items.to_array()
+      None => []
+    }
     for j, r in rows {
-      if settings::text(Some(r), "id") == id {
+      if r.id == id {
         last.v = (sf::card_piece_of(j, rows.length()), Some(r))
       }
     }
@@ -728,13 +734,18 @@ fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts
   sf::card_piece_node(parent, fn() { now().0 }, wide_card=true, wide_gap=sec_rows_gap, fn(k) {
     let pv = fn() { now().1 }
     let note = fn() {
-      let code = settings::text(pv(), "deviceCode")
-      let until = settings::text(pv(), "untilText")
-      if code != "" && until != "" { code + " · " + until } else if code != "" { code } else { until }
+      match pv() {
+        Some(r) => {
+          let code = r.device_code.unwrap_or("")
+          let until = r.until_text
+          if code != "" && until != "" { code + " · " + until } else if code != "" { code } else { until }
+        }
+        None => ""
+      }
     }
     sec_said_line_node(
       k,
-      fn() { settings::text(pv(), "deviceText") },
+      fn() { match pv() { Some(r) => r.device_text; None => "" } },
       fn() { "wait" },
       fn() { sf::theme().p.muted },
       note=note,
@@ -745,13 +756,13 @@ fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts
           fn() {
             match signals::untracked(pv) {
               // (its approval under way: not asked again till it is answered)
-              Some(item) => if !settings::is_doing(core, ["lockPrompt.approvePending"], [("id", settings::text(Some(item), "id"))]) {
+              Some(item) => if !settings::is_doing(core, ["lockPrompt.approvePending"], [("id", item.id)]) {
                 settings::open_pending_approval(core, item)
               }
               None => ()
             }
           },
-          fn() { settings::is_doing(core, ["lockPrompt.approvePending"], [("id", settings::text(pv(), "id"))]) },
+          fn() { match pv() { Some(r) => settings::is_doing(core, ["lockPrompt.approvePending"], [("id", r.id)]); None => false } },
         )
       },
       acts_shown=fn() { pv() is Some(_) },
@@ -1249,8 +1260,8 @@ fn turn_off_node(parent : view::View, core : settings::Core, ws : () -> String, 
 pub fn security_open_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let ws = fn() { here().workspace }
   let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
-  let draft = fn() { topic().value }
-  let read = fn() { !(draft() is None || settings::flag(draft(), "loading")) }
+  let draft = fn() { sfbase::lock_draft_view(topic().value) }
+  let read = fn() { match draft() { Some(d) => !d.loading; None => false } }
   let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
   sf::page_node(v, fn() { if org() != "" { sf::t("web-pages.security.title") } else { sf::t("web-pages.security.openTitle") } }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if org() != "" { sf::t("web-pages.security.lead") } else { sf::t("web-pages.security.openLead") } }, fn() {
     if org() != "" { return ["org"] }
@@ -1277,64 +1288,78 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
 }
 
 ///|
+/// Pair each item of `items` with its index for keyed `each` rows.
+fn indexed_imm[T](items : ImmArray[T]) -> Array[(Int, T)] {
+  let out : Array[(Int, T)] = []
+  for i in 0..<items.length() {
+    out.push((i, items[i]))
+  }
+  out
+}
+
+///|
 /// A block of what turning the lock on would sign (`draft`, the core's `lockDraft`, as it is now), by its key: its
 /// members, the devices, the stations (each ticked in or out), 签名并开启 at its foot.
-fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String, draft : () -> Option[codec::Json], key : String) -> Unit {
+fn open_block_node(parent : view::View, core : settings::Core, ws : () -> String, draft : () -> Option[core_bus::TypedLockDraftView], key : String) -> Unit {
   let toggle = fn(id : String) {
     settings::act(core, sf::t("web-pages.security.turnOn"), "lock.toggle", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("id", settings::str(id))]))
   }
-  // (each a row ticked in or out, a card's choice row (choice_row_node: round as its place on the card says, at every
-  // width) with its tick before its name (check_mark_node: in from the card's corner as the ladder says), the row
-  // pressed turns it, but where it is fixed, its tick dimmed then)
-  let checks = fn(g : view::View, list : () -> Array[codec::Json], name : String, note : (Option[codec::Json]) -> String) {
-    g.each(fn() { indexed(list()) }, fn(e) { e.0 }, fn(row, e) {
-      let sv = fn() { Some(e.get().1) }
-      let fixed = fn() { settings::flag(sv(), "fixed") }
-      sf::choice_row_node(row, fn() { settings::text(sv(), name) }, fn() { false }, press=fn() {
-        if !signals::untracked(fixed) {
-          toggle(settings::text(signals::untracked(sv), "id"))
-        }
-      }, note=fn() { note(sv()) }, disabled=fixed, lead=fn(l) { sf::check_mark_node(l, fn() { settings::flag(sv(), "on") }, dimmed=fixed, loc="src/sfpages/security.pion@stillfail") }, loc="src/sfpages/security.pion@stillfail")
-    }, loc="src/sfpages/security.pion@stillfail")
+  let check_row = fn(row : view::View, label : () -> String, note : () -> String, on : () -> Bool, fixed : () -> Bool, id : () -> String) {
+    sf::choice_row_node(row, label, fn() { false }, press=fn() {
+      if !signals::untracked(fixed) {
+        toggle(signals::untracked(id))
+      }
+    }, note=note, disabled=fixed, lead=fn(l) { sf::check_mark_node(l, on, dimmed=fixed, loc="src/sfpages/security.pion@stillfail") }, loc="src/sfpages/security.pion@stillfail")
   }
   match key {
-    "members" =>
-    sf::section_node(parent, fn() { sf::t("web-pages.security.members") }, note=fn() { sf::t("web-pages.security.peopleCount", args=[("n", settings::items(draft(), "members").length().to_string())]) }, fn(s) {
-      sf::group_node(s, fn(g) {
-        g.each(fn() { indexed(settings::items(draft(), "members")) }, fn(e) { e.0 }, fn(row, e) {
-          let mv = fn() { Some(e.get().1) }
-          sf::link_row_node(row, fn() { settings::text(mv(), "nameText") }, fn() { }, note=fn() { settings::text(mv(), "email") }, value=fn() { settings::text(mv(), "roleText") }, goes=false, chevron=false, loc="src/sfpages/security.pion@stillfail")
+    "members" => {
+      let members = fn() { match draft() { Some(d) => d.members.items; None => ImmArray::new() } }
+      sf::section_node(parent, fn() { sf::t("web-pages.security.members") }, note=fn() { sf::t("web-pages.security.peopleCount", args=[("n", members().length().to_string())]) }, fn(s) {
+        sf::group_node(s, fn(g) {
+          g.each(fn() { indexed_imm(members()) }, fn(e) { e.0 }, fn(row, e) {
+            sf::link_row_node(row, fn() { e.get().1.name_text }, fn() { }, note=fn() { e.get().1.email }, value=fn() { e.get().1.role_text }, goes=false, chevron=false, loc="src/sfpages/security.pion@stillfail")
+          }, loc="src/sfpages/security.pion@stillfail")
         }, loc="src/sfpages/security.pion@stillfail")
       }, loc="src/sfpages/security.pion@stillfail")
-    }, loc="src/sfpages/security.pion@stillfail")
-    "devices" =>
-    sf::section_node(parent, fn() { sf::t("web-pages.security.devices") }, note=fn() { sf::t("web-pages.security.devicesWhich") }, fn(s) { sf::group_node(s, fn(g) { checks(g, fn() { settings::items(draft(), "devices") }, "nameText", fn(dv) { settings::text(dv, "howText") }) }, loc="src/sfpages/security.pion@stillfail") }, loc="src/sfpages/security.pion@stillfail")
-    "stations" =>
-    sf::section_node(parent, fn() { "Station" }, fn(s) {
-      sf::group_node(s, fn(g) {
-        checks(g, fn() { settings::items(draft(), "stations") }, "name", fn(sv) {
-          match (settings::text(sv, "stateText"), settings::text(sv, "version")) {
-            ("", v) => v
-            (why, "") => why
-            (why, v) => why + " · " + v
-          }
-        })
+    }
+    "devices" => {
+      let devices = fn() { match draft() { Some(d) => d.devices.items; None => ImmArray::new() } }
+      sf::section_node(parent, fn() { sf::t("web-pages.security.devices") }, note=fn() { sf::t("web-pages.security.devicesWhich") }, fn(s) {
+        sf::group_node(s, fn(g) {
+          g.each(fn() { indexed_imm(devices()) }, fn(e) { e.0 }, fn(row, e) {
+            check_row(row, fn() { e.get().1.name_text }, fn() { e.get().1.how_text }, fn() { e.get().1.on }, fn() { e.get().1.fixed }, fn() { e.get().1.id })
+          }, loc="src/sfpages/security.pion@stillfail")
+        }, loc="src/sfpages/security.pion@stillfail")
       }, loc="src/sfpages/security.pion@stillfail")
-      sf::page_note_node(s, fn() { sf::t("web-pages.security.unprotectedNote") }, loc="src/sfpages/security.pion@stillfail")
-    }, loc="src/sfpages/security.pion@stillfail")
-    // what signing it means for a web page, cancel, 签名并开启 (foot)
+    }
+    "stations" => {
+      let stations = fn() { match draft() { Some(d) => d.stations.items; None => ImmArray::new() } }
+      sf::section_node(parent, fn() { "Station" }, fn(s) {
+        sf::group_node(s, fn(g) {
+          g.each(fn() { indexed_imm(stations()) }, fn(e) { e.0 }, fn(row, e) {
+            check_row(row, fn() { e.get().1.name }, fn() {
+              let sv = e.get().1
+              let why = sv.state_text.unwrap_or("")
+              let ver = sv.version.unwrap_or("")
+              if why == "" { ver } else if ver == "" { why } else { why + " · " + ver }
+            }, fn() { e.get().1.on }, fn() { e.get().1.fixed }, fn() { e.get().1.id })
+          }, loc="src/sfpages/security.pion@stillfail")
+        }, loc="src/sfpages/security.pion@stillfail")
+        sf::page_note_node(s, fn() { sf::t("web-pages.security.unprotectedNote") }, loc="src/sfpages/security.pion@stillfail")
+      }, loc="src/sfpages/security.pion@stillfail")
+    }
     // what signing it means for a web page, cancel, 签名并开启 (foot)
     _ => {
       let opening = fn() { settings::is_doing(core, ["lock.open"], [("workspace", ws())]) }
       sf::page_foot_bar_node(parent, wrap_gap=sec_open_foot_gap, fn(f) {
-        sf::words_node(f, fn() { sf::t(if settings::flag(draft(), "canSign") { "web-pages.security.webExpiry" } else { "web-pages.security.webCannotSign" }) }, fn() { sec_open_foot_note }, loc="src/sfpages/security.pion@stillfail")
+        sf::words_node(f, fn() { sf::t(if match draft() { Some(d) => d.can_sign; None => false } { "web-pages.security.webExpiry" } else { "web-pages.security.webCannotSign" }) }, fn() { sec_open_foot_note }, loc="src/sfpages/security.pion@stillfail")
         |> ignore
         f.box(fn(a) {
           sf::style_node(a, fn() { sec_actions() }, loc="src/sfpages/security.pion@stillfail")
           sf::button_node(a, fn() { sf::t("common.cancel") }, fn() { (core.pop)() }, tone=.Ghost, loc="src/sfpages/security.pion@stillfail") |> ignore
           sf::button_node(a, fn() { sf::t("web-pages.security.signAndTurnOn") }, fn() {
             settings::act(core, sf::t("web-pages.security.turnOn"), "lock.open", settings::obj([("workspace", settings::str(signals::untracked(ws)))]), done=sf::t("web-pages.security.turnedOn"), then=fn(_) { (core.pop)() })
-          }, tone=.Primary, busy=opening, disabled=fn() { !(settings::flag(draft(), "ready") && settings::flag(draft(), "owner") && settings::flag(draft(), "canSign")) }, loc="src/sfpages/security.pion@stillfail")
+          }, tone=.Primary, busy=opening, disabled=fn() { !match draft() { Some(d) => d.ready && d.owner && d.can_sign; None => false } }, loc="src/sfpages/security.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/security.pion@stillfail")
         |> ignore
@@ -1354,11 +1379,27 @@ pub fn remove_dialog(core : settings::Core, ws : String, device : String, name :
 ///|
 /// What turning the lock on would sign, made up, for what its page shows while it is read (open_blocks in its bones):
 /// three people, two devices, two stations.
-fn open_sample() -> codec::Json {
-  let line = fn(i : Int, name : Int, note : Int) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("sample" + i.to_string())), ("nameText", codec::Json::String(sf::sample_words(name))), ("name", codec::Json::String(sf::sample_words(name))), ("email", codec::Json::String(sf::sample_words(note))), ("howText", codec::Json::String(sf::sample_words(note))), ("roleText", codec::Json::String(sf::sample_words(2)))]))
+fn open_sample() -> core_bus::TypedLockDraftView {
+  let member = fn(i : Int, name : Int, note : Int) -> core_bus::TypedLockDraftMember {
+    let shown = sf::sample_words(name)
+    core_bus::TypedLockDraftMember::{ sub: "sample" + i.to_string(), email: sf::sample_words(note), name: shown, role: "", name_text: shown, role_text: sf::sample_words(2) }
   }
-  codec::Json::Object(collections::ordered_map_from_array([("members", codec::Json::Array([line(0, 3, 12), line(1, 4, 14), line(2, 3, 10)])), ("devices", codec::Json::Array([line(3, 6, 9), line(4, 5, 11)])), ("stations", codec::Json::Array([line(5, 4, 0), line(6, 5, 0)]))]))
+  let device = fn(i : Int, name : Int, note : Int) -> core_bus::TypedLockDraftDevice {
+    core_bus::TypedLockDraftDevice::{ id: "sample" + i.to_string(), person: "", kind: "", label: "", older: false, current: false, last_seen: 0L, on: false, fixed: false, name_text: sf::sample_words(name), how_text: sf::sample_words(note), time: Option::None }
+  }
+  let station = fn(i : Int, name : Int) -> core_bus::TypedLockDraftStation {
+    core_bus::TypedLockDraftStation::{ id: "sample" + i.to_string(), name: sf::sample_words(name), version: Option::None, state: "", on: false, fixed: false, state_text: Option::None }
+  }
+  core_bus::TypedLockDraftView::{
+    available: true,
+    loading: true,
+    can_sign: false,
+    owner: false,
+    ready: false,
+    members: core_bus::Rows::of([member(0, 3, 12), member(1, 4, 14), member(2, 3, 10)]),
+    devices: core_bus::Rows::of([device(3, 6, 9), device(4, 5, 11)]),
+    stations: core_bus::Rows::of([station(5, 4), station(6, 5)]),
+  }
 }
 
 ///|

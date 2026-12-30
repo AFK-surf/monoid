@@ -112,7 +112,7 @@ test "notices: a station's first rows are where it starts from; what changes aft
   nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "", 4, true, "agent", "all  done\\nnow")])
   ch_must(nr_kinds(core) == "done;", "done: " + nr_kinds(core))
   let n = core.notices_items(None)[0]
-  ch_must(n.body == "Opus 5.5: all done now" && n.title == "Deploy" && n.seq == Some(4) && n.thread == Some(8), "its words: " + n.body)
+  ch_must(n.body == "Opus 5.5: all done now" && n.title == "Deploy" && n.seq == Some(4L) && n.thread == Some(8L), "its words: " + n.body)
   ch_must(n.url == "/o/" + CH_WS + "/st1/c2?message=4" && n.tag == CH_WS + "/st1/c2" && n.id.starts_with("n-"), "its link: " + n.url)
   ch_must(nr_shown(core) == "done:c2;", "shown with no page in front: " + nr_shown(core))
   ch_must(nr_pushed(core, 90, "\"kind\":\"done\""), "the notices topic told")
@@ -121,7 +121,7 @@ test "notices: a station's first rows are where it starts from; what changes aft
   let carded = card.slice(0, card.length() - 1) + ",\"decision\":{\"seq\":5,\"options\":[{\"label\":\"A\"}],\"message\":{\"seq\":5,\"text\":\"**Ship it?**\\nmore\"}}}"
   nr_told(core, [("chat-shared", carded)])
   ch_must(nr_kinds(core) == "done;wait;", "a card: " + nr_kinds(core))
-  ch_must(core.notices_items(Some(CH_WS))[1].body.contains("Ship it?") && core.notices_items(Some(CH_WS))[1].seq == Some(5), "what it asks")
+  ch_must(core.notices_items(Some(CH_WS))[1].body.contains("Ship it?") && core.notices_items(Some(CH_WS))[1].seq == Some(5L), "what it asks")
   ch_must(nr_shown(core) == "done:c2;wait:c1;", "both shown: " + nr_shown(core))
   // the same card told again: not again
   nr_told(core, [("chat-shared", carded)])
@@ -256,7 +256,7 @@ test "notices: a burst telling many rows, and one row many times, tells each onc
   ])
   ch_must(had == 50 && core.notices_items(None)[48].id == told_before, "one notice of the three: " + nr_kinds(core))
   let last = core.notices_items(None)[core.notices_items(None).length() - 1]
-  ch_must(last.session == "c1" && last.seq == Some(7) && last.body.ends_with(": c"), "told once, its last: " + last.body)
+  ch_must(last.session == "c1" && last.seq == Some(7L) && last.body.ends_with(": c"), "told once, its last: " + last.body)
 }
 
 test "notices: a row whose unread the station says as 1 is unread as the database holds it" {
@@ -316,14 +316,14 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
   nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "", 3, true, "alice@example.com", "ping muted", true, true, 3))])
   ch_must(nr_shown(core) == "message:c-muted;" && core.notices_items(None).length() == 1, "muted mention notifies: " + nr_shown(core))
   ch_must(!nr_inbox_has(core, "c-muted"), "muted mention must NOT enter inbox")
-  ch_must(core.notices_items(None)[0].seq == Some(3) && core.notices_items(None)[0].url.contains("?message=3"), "notice seq/url must point to mentionedSeq=3")
+  ch_must(core.notices_items(None)[0].seq == Some(3L) && core.notices_items(None)[0].url.contains("?message=3"), "notice seq/url must point to mentionedSeq=3")
 
   // 3) Duplicate same mentionedSeq=3 must NOT fire again; second mention n=5 after read=3 MUST fire
   nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "run", 3, true, "alice@example.com", "ping muted", true, true, 3))])
   ch_must(core.notices_items(None).length() == 1, "same mentionedSeq=3 must not re-fire")
   nr_told(core, [("read", "{\"thread\":11,\"n\":3}")])
   nr_told(core, [("chat-shared", nr_mention_row("c-muted", 11, "", 5, true, "alice@example.com", "ping again", true, true, 5, read_seq=3))])
-  ch_must(core.notices_items(None).length() == 2 && core.notices_items(None)[1].seq == Some(5), "second mention n=5 after read=3 must fire once")
+  ch_must(core.notices_items(None).length() == 2 && core.notices_items(None)[1].seq == Some(5L), "second mention n=5 after read=3 must fire once")
 
   // 4) Non-participating chat (!mine): standalone `mentioned` SSE after row notifies via tell_row merge
   nr_told(core, [("chat-shared", nr_mention_row("c-other", 12, "", 4, true, "alice@example.com", "ping other", false, false, 0))])
@@ -350,7 +350,7 @@ test "notices: mentioned watermark fires once for muted/non-participating, handl
   nr_told(core, [("mentioned", "{\"thread\":15,\"n\":6}")])
   ch_must(core.notices_items(None).length() == 6, "mentioned SSE ahead of last.seq fires once")
   let gap_n = core.notices_items(None)[5]
-  ch_must(gap_n.seq == Some(6) && gap_n.url.contains("?message=6"), "gap notice links to mentionedSeq=6")
+  ch_must(gap_n.seq == Some(6L) && gap_n.url.contains("?message=6"), "gap notice links to mentionedSeq=6")
   ch_must(!gap_n.body.contains("unrelated msg 3"), "gap notice must not impersonate unrelated msg 3: " + gap_n.body)
   // When chat-shared for seq=6 arrives later, must NOT double-fire
   nr_told(core, [("chat-shared", nr_mention_row("c-gap", 15, "", 6, true, "alice@example.com", "actual msg 6", false, true, 6))])

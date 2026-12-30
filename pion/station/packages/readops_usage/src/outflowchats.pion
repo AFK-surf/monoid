@@ -418,12 +418,19 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         }
         options.push(base_codec::json_obj(m))
       }
-      return Some(
-        base_codec::json_obj([
-          ("type", base_codec::json_str("options")),
-          ("options", base_codec::json_arr(options)),
-        ]),
-      )
+      let out : Array[(String, base_codec::Json)] = [
+        ("type", base_codec::json_str("options")),
+        ("options", base_codec::json_arr(options)),
+      ]
+      match readops_core::json_val(c, "title") {
+        Some(base_codec::Json::Str(t)) if !readops_chats::js_blank(t) => out.push(("title", base_codec::json_str(readops_chats::take_chars(jscase::trim(t), 120))))
+        _ => ()
+      }
+      match readops_core::json_val(c, "context") {
+        Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
+        _ => ()
+      }
+      return Some(base_codec::json_obj(out))
     }
     Some(base_codec::Json::Str("questions")) => {
       let raw_qs = match readops_core::json_val(c, "questions") {
@@ -496,12 +503,19 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         qm.push(("options", base_codec::json_arr(opts)))
         questions.push(base_codec::json_obj(qm))
       }
-      return Some(
-        base_codec::json_obj([
-          ("type", base_codec::json_str("questions")),
-          ("questions", base_codec::json_arr(questions)),
-        ]),
-      )
+      let out : Array[(String, base_codec::Json)] = [
+        ("type", base_codec::json_str("questions")),
+        ("questions", base_codec::json_arr(questions)),
+      ]
+      match readops_core::json_val(c, "title") {
+        Some(base_codec::Json::Str(t)) if !readops_chats::js_blank(t) => out.push(("title", base_codec::json_str(readops_chats::take_chars(jscase::trim(t), 120))))
+        _ => ()
+      }
+      match readops_core::json_val(c, "context") {
+        Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
+        _ => ()
+      }
+      return Some(base_codec::json_obj(out))
     }
     Some(base_codec::Json::Str("text")) => {
       let m : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("text"))]
@@ -511,6 +525,14 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
             m.push(("placeholder", base_codec::json_str(readops_chats::take_chars(jscase::trim(ph), 200))))
           }
         }
+        _ => ()
+      }
+      match readops_core::json_val(c, "title") {
+        Some(base_codec::Json::Str(t)) if !readops_chats::js_blank(t) => m.push(("title", base_codec::json_str(readops_chats::take_chars(jscase::trim(t), 120))))
+        _ => ()
+      }
+      match readops_core::json_val(c, "context") {
+        Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => m.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
       }
       return Some(base_codec::json_obj(m))

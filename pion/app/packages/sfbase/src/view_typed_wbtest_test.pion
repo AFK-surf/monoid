@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core_bus"
 import "signals"
+import "ui"
 
 fn vt_json(agent : Int) -> codec::Json {
   let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
@@ -933,4 +934,373 @@ test "settings_view reads native mark, last_said, and wire JSON without losing d
       panic("non-settings mark returned seq")
     }
   })
+}
+
+test "folders_view_of and folder_view_of read native mark, last_said, wire JSON, explicit nulls, and reject invalid shapes" {
+  let raw_list = "{\"items\":[{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"rev\":2,\"updatedAt\":1791277200000}],\"nextCursor\":\"1\"}"
+  let raw_detail = "{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"prompt\":\"Keep clean\",\"refs\":[\"https://example.com\"],\"rev\":2,\"updatedAt\":1791277200000,\"sessions\":[\"ws1/st1/s1\"]}"
+  guard folders_view_of(Some(tt_codec(raw_list))) is Some(lv) else { panic("wire folders not decoded") }
+  guard folder_view_of(Some(tt_codec(raw_detail))) is Some(dv) else { panic("wire folder not decoded") }
+  if lv.items.length() != 1 || lv.items.items[0].id != "f_1" || lv.items.items[0].icon != Some("glyph:folder:blue") || lv.next_cursor != Some("1") {
+    panic("folders fields mismatch")
+  }
+  if dv.id != "f_1" || dv.name != Some("Design") || dv.prompt != Some("Keep clean") || dv.rev != Some(2L) {
+    panic("folder fields mismatch")
+  }
+  let mark_l = codec::Json::String("view folders 1")
+  let mark_d = codec::Json::String("view folder 1")
+  guard core_bus::view_read("folders", raw_list) is Some(view_l) else { panic("folders view_read") }
+  guard core_bus::view_read("folder", raw_detail) is Some(view_d) else { panic("folder view_read") }
+  if core_bus::view_is_sensitive(view_l) || core_bus::view_is_sensitive(view_d) { panic("must not be sensitive") }
+  guard dl_marked(mark_l, view_l, fn() { folders_view_of(Some(mark_l)) }) == Some(lv) else { panic("native folders mark mismatch") }
+  guard dl_marked(mark_d, view_d, fn() { folder_view_of(Some(mark_d)) }) == Some(dv) else { panic("native folder mark mismatch") }
+  let last = last_said.v
+  last_said.v = [
+    LastSaid::{ source: made_source(), name: "folders", params: collections::ordered_map_new(), key: "kl", value: mark_l, version: -2, typed: Some(view_l) },
+    LastSaid::{ source: made_source(), name: "folder", params: collections::ordered_map_new(), key: "kd", value: mark_d, version: -2, typed: Some(view_d) },
+  ]
+  let kept_l = folders_view_of(Some(mark_l))
+  let kept_d = folder_view_of(Some(mark_d))
+  last_said.v = last
+  guard kept_l == Some(lv) && kept_d == Some(dv) else { panic("last_said mismatch") }
+  guard folder_view_of(Some(tt_codec("{\"id\":\"f_del\",\"gone\":true}"))) is Some(gd) && gd.gone == Some(true) && gd.refs is None && gd.sessions is None else {
+    panic("gone folder rejected")
+  }
+  guard folder_view_of(Some(tt_codec("{\"id\":\"f_n\",\"refs\":null,\"sessions\":null,\"rev\":-0.0,\"updatedAt\":1e2}"))) is Some(nd) && nd.refs is None && nd.sessions is None && nd.rev == Some(0L) && nd.updated_at == Some(100L) else {
+    panic("explicit null / exact i64 folder rejected")
+  }
+  for bad in ["{}", "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1}]}", "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1.5,\"updatedAt\":0}]}"] {
+    if folders_view_of(Some(tt_codec(bad))) is Some(_) { panic("invalid folders accepted: " + bad) }
+  }
+  for bad in ["{}", "{\"id\":\"f\",\"refs\":\"bad\"}", "{\"id\":\"f\",\"sessions\":[1]}", "{\"id\":\"f\",\"rev\":1.5}"] {
+    if folder_view_of(Some(tt_codec(bad))) is Some(_) { panic("invalid folder accepted: " + bad) }
+  }
+  if folders_view_of(Option::None).is_some() || folders_view_of(Some(codec::Json::Null)).is_some() { panic("none expected for folders") }
+  if folder_view_of(Option::None).is_some() || folder_view_of(Some(codec::Json::Null)).is_some() { panic("none expected for folder") }
+  // Policy check: folders/folder are SWR (`kept` + `show_kept`), never `lasting` (`last_said`).
+  let list_p = codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let detail_p = codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("id", codec::Json::String("f_1"))]))
+  for policy in [true, false] {
+    if topic_policy_lasting_by("folders", list_p, policy) || topic_policy_keep_by("folders", list_p, true, policy) != 8 || !topic_policy_show_kept_by("folders", list_p, true, policy) {
+      panic("folders SWR policy mismatch")
+    }
+    if topic_policy_lasting_by("folder", detail_p, policy) || topic_policy_keep_by("folder", detail_p, true, policy) != 16 || !topic_policy_show_kept_by("folder", detail_p, true, policy) {
+      panic("folder SWR policy mismatch")
+    }
+  }
+}
+
+test "file_peek_view decodes wire JSON, native view_mark, extra keys, nulls, and rejects invalid/overflow shapes" {
+  let raw = "{\"kind\":\"text\",\"path\":\"/w/a.pion\",\"name\":\"a.pion\",\"size\":42,\"mtime\":1000,\"type\":\"text/plain\",\"lines\":{\"start\":1,\"text\":[\"hi\"],\"at\":1},\"extra\":true}"
+  guard file_peek_view(Some(tt_codec(raw))) is Some(v) else { panic("file_peek_view wire failed") }
+  if v.kind != "text" || v.name != "a.pion" || v.size != 42L || v.mtime != 1000L || v.mime_type != "text/plain" {
+    panic("file_peek_view fields mismatch")
+  }
+  guard v.lines is Some(ls) && ls.start == 1L && ls.at == Some(1L) && ls.text.items.length() == 1 && ls.text.items[0] == "hi" else {
+    panic("file_peek_view lines mismatch")
+  }
+  if core_bus::view_is_sensitive(core_bus::TypedView::FilePeek(v)) { panic("filePeek must not be sensitive") }
+  let mark = codec::Json::String("view fp-native")
+  let saved = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(x) {
+    if physical_equal(x, mark) { Some(core_bus::TypedView::FilePeek(v)) } else { Option::None }
+  }
+  let got_native = file_peek_view(Some(mark))
+  chats_typed_lookup.v = saved
+  guard got_native is Some(nv) && physical_equal(nv, v) else { panic("native file_peek_view must return marked struct") }
+  let nulls = "{\"kind\":\"binary\",\"path\":\"/w/b\",\"name\":\"b\",\"size\":0,\"mtime\":0,\"type\":\"\",\"lines\":null,\"image\":null,\"entries\":null,\"count\":null,\"time\":null}"
+  guard file_peek_view(Some(tt_codec(nulls))) is Some(bv) && bv.lines is None && bv.image is None && bv.entries is None && bv.count is None && bv.time is None else {
+    panic("file_peek_view nulls failed")
+  }
+  for bad in [
+    "{}",
+    "{\"kind\":\"text\",\"path\":\"/w/b\",\"name\":\"b\",\"size\":0,\"type\":\"\"}",
+    "{\"kind\":\"text\",\"path\":\"/w/b\",\"name\":\"b\",\"size\":1.5,\"mtime\":0,\"type\":\"\"}",
+    "{\"kind\":\"text\",\"path\":\"/w/b\",\"name\":\"b\",\"size\":9223372036854775808,\"mtime\":0,\"type\":\"\"}",
+    "{\"kind\":\"text\",\"path\":\"/w/b\",\"name\":\"b\",\"size\":0,\"mtime\":0,\"type\":\"\",\"lines\":{\"start\":1,\"text\":[1]}}",
+  ] {
+    if file_peek_view(Some(tt_codec(bad))) is Some(_) { panic("invalid filePeek accepted: " + bad) }
+  }
+  if file_peek_view(Option::None) is Some(_) || file_peek_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "drive_browse_view is live non-lasting, decodes native mark and wire JSON with u32 max width, and rejects bad shapes" {
+  let raw = "{\"arrangement\":{\"by\":\"size\",\"down\":true,\"hidden\":true},\"folders\":{\"\":[\"src\",\"a.txt\"]},\"countText\":\"1 folder · 1 file\",\"chosen\":{\"folder\":\"\",\"names\":[\"src\"],\"anchor\":\"src\",\"lead\":\"src\"},\"open\":[\"src\"],\"widths\":{\"\":4294967295},\"keys\":[\"ArrowDown\",\"mod+a\"]}"
+  guard drive_browse_view(Some(tt_codec(raw))) is Some(v) else { panic("wire driveBrowse not decoded") }
+  if v.arrangement != (core_bus::TypedDriveArrangement::{ by: "size", down: true, hidden: true }) || v.count_text != Some("1 folder · 1 file") || v.width_of("") != Some(4294967295L) || !v.is_open("src") || !v.has_key("ArrowDown") {
+    panic("decoded driveBrowse mismatch")
+  }
+  let params = browse_where("page", "p1", "columns", "ws1/st1", "/", "")
+  if topic_policy_keep_by("driveBrowse", codec::Json::Object(params), true, true) != 0 || topic_policy_show_kept_by("driveBrowse", codec::Json::Object(params), true, true) || topic_policy_lasting_by("driveBrowse", codec::Json::Object(params), true) {
+    panic("driveBrowse must be live non-lasting")
+  }
+  let mark = codec::Json::String("driveBrowse mark 1")
+  guard core_bus::view_read("driveBrowse", raw) is Some(view) else { panic("driveBrowse view_read") }
+  if core_bus::view_is_sensitive(view) { panic("driveBrowse must not be sensitive") }
+  guard dl_marked(mark, view, fn() { drive_browse_view(Some(mark)) }) == Some(v) else { panic("driveBrowse native mark mismatch") }
+  guard dl_marked(mark, view, fn() { browse_view_of(Some(mark)) }) is Some(bv) else { panic("browse_view_of native mark mismatch") }
+  if collections::ordered_map_get_mapkey(bv.widths, "") != Some(4294967295.0) || bv.count_text != Some("1 folder · 1 file") || bv.arrangement.by != "size" {
+    panic("browse_view_of converted fields mismatch")
+  }
+  let src_live : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src_live, "driveBrowse", params) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting driveBrowse kept in last_said") }
+  for bad in [
+    "{}",
+    "{\"arrangement\":{\"by\":\"date\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":-1},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":4294967296},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":1.5},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{}}",
+  ] {
+    if drive_browse_view(Some(tt_codec(bad))) is Some(_) { panic("invalid driveBrowse accepted: " + bad) }
+  }
+  if drive_browse_view(Option::None) is Some(_) || drive_browse_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "lock_draft_view and lock_live_view decode typed values and enforce sensitivity" {
+  let raw = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"owner\",\"nameText\":\"Lin\",\"roleText\":\"Owner\"}],\"devices\":[{\"id\":\"d1\",\"person\":\"Lin\",\"kind\":\"app\",\"label\":\"Mac\",\"older\":false,\"current\":true,\"last_seen\":42,\"on\":true,\"fixed\":true,\"nameText\":\"Lin · This\",\"howText\":\"App\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"version\":\"0.1.9\",\"state\":\"ok\",\"on\":true,\"fixed\":false}]}"
+  guard lock_draft_view(Some(tt_codec(raw))) is Some(d) else { panic("lock_draft_view failed") }
+  if !d.available || d.loading || !d.ready || d.devices.items[0].last_seen != 42L || !core_bus::view_is_sensitive(core_bus::TypedView::LockDraft(d)) {
+    panic("lock_draft_view mismatch")
+  }
+  if lock_draft_view(Option::None).is_some() || lock_draft_view(Some(codec::Json::Null)).is_some() { panic("empty lockDraft accepted") }
+  if lock_live_view(Some(codec::Json::True)) != Some(true) || lock_live_view(Some(codec::Json::False)) != Some(false) { panic("lock_live_view bool mismatch") }
+  if lock_live_view(Option::None).is_some() || lock_live_view(Some(codec::Json::Null)).is_some() || lock_live_view(Some(codec::Json::String("true"))).is_some() {
+    panic("invalid lockLive accepted")
+  }
+  if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
+}
+
+///|
+test "share_in_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"s-c4\",\"session\":\"s-c4\",\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"\",\"maker\":{\"id\":\"openai\"}}],\"last\":{\"seq\":1,\"preview\":\"done\"},\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"time\":{\"lastActiveAt\":{\"ago\":\"20m\",\"full\":\"\"}}}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"s-c4\",\"text\":\"last here\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}],\"newOn\":\"ws1/st1\",\"loading\":false,\"note\":\"pick one\"}"
+  guard share_in_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire shareIn not decoded") }
+  if sv.site != Some("youtube.com") || sv.items.length() != 1 || sv.stations.length() != 1 || sv.new_on != Some("ws1/st1") || sv.loading || sv.note != Some("pick one") {
+    panic("shareIn top fields mismatch")
+  }
+  guard sv.kept is Some(k) && k.station == "ws1/st1" && k.id == "s-c4" && k.text == "last here" else { panic("shareIn kept mismatch") }
+  if sv.items.items[0].title != "Video" || sv.items.items[0].agents.length() != 1 { panic("shareIn item mismatch") }
+  let mark = codec::Json::String("shareIn mark 1")
+  guard core_bus::view_read("shareIn", raw) is Some(view) else { panic("shareIn view_read") }
+  if core_bus::view_is_sensitive(view) { panic("shareIn must not be sensitive") }
+  guard dl_marked(mark, view, fn() { share_in_view(Some(mark)) }) == Some(sv) else { panic("shareIn native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "shareIn", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = share_in_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(sv) else { panic("shareIn last_said mismatch") }
+  let null_opt = "{\"site\":null,\"items\":[],\"kept\":null,\"stations\":[],\"newOn\":null,\"loading\":true,\"note\":null}"
+  guard share_in_view(Some(tt_codec(null_opt))) is Some(nv) && nv.site is None && nv.kept is None && nv.new_on is None && nv.loading && nv.note is None else {
+    panic("shareIn explicit null optionals rejected")
+  }
+  let omitted = "{\"items\":[],\"stations\":[],\"loading\":false}"
+  guard share_in_view(Some(tt_codec(omitted))) is Some(ov) && ov.site is None && ov.kept is None && ov.new_on is None && !ov.loading && ov.note is None else {
+    panic("shareIn omitted optionals rejected")
+  }
+  let legacy = "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c3\",\"session\":\"s3\",\"title\":\"Legacy\",\"agents\":[{\"runtime\":\"codex\",\"model\":\"o3\"}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"thread\":1}],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}],\"loading\":false}"
+  guard share_in_view(Some(tt_codec(legacy))) is Some(lgv) && lgv.items.length() == 1 && lgv.items.items[0].agents.length() == 1 && lgv.items.items[0].agents.items[0].runtime == "codex" && lgv.items.items[0].agents.items[0].agent_text == "" else {
+    panic("legacy shareIn missing agentText rejected")
+  }
+  for s in [
+    "{}",
+    "{\"items\":null,\"stations\":[],\"loading\":false}",
+    "{\"items\":[],\"stations\":null,\"loading\":false}",
+    "{\"items\":[],\"stations\":[],\"loading\":null}",
+    "{\"items\":[{\"id\":\"c1\"}],\"stations\":[],\"loading\":false}",
+    "{\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"T\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":null}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\"}],\"stations\":[],\"loading\":false}",
+  ] {
+    if share_in_view(Some(tt_codec(s))) is Some(_) { panic("invalid shareIn accepted: " + s) }
+  }
+  if share_in_view(Option::None) is Some(_) || share_in_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "notify_view is non-lasting, preserves native view_mark and JSON wire round-trip, defaults, and rejects invalid shapes" {
+  let raw = "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true,\"failed\":true,\"done\":\"away\",\"message\":true,\"billed\":false},\"preview\":true,\"muted\":[],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"on\":true}],\"permission\":\"granted\",\"dndUntil\":1798628000000,\"suppressWhenActive\":false,\"withdraw\":{\"seq\":2,\"tags\":[\"ws1/st1/s0\"]},\"show\":[]}"
+  guard notify_view(Some(tt_codec(raw))) is Some(nv) else { panic("wire notify not decoded") }
+  if !nv.on || nv.asked || !nv.push || nv.dnd_until != 1798628000000L || nv.suppress_when_active || nv.withdraw.seq != 2L {
+    panic("decoded notify mismatch")
+  }
+  let empty = collections::ordered_map_new()
+  if topic_policy_lasting_by("notify", codec::Json::Object(empty), true) { panic("notify must not be lasting") }
+  if topic_policy_keep_by("notify", codec::Json::Object(empty), true, true) != 0 || topic_policy_show_kept_by("notify", codec::Json::Object(empty), true, true) {
+    panic("notify must be keep=0 show_kept=false")
+  }
+  let mark = codec::Json::String("notify mark 1")
+  guard core_bus::view_read("notify", raw) is Some(view) else { panic("notify view_read") }
+  if core_bus::view_is_sensitive(view) { panic("notify must not be sensitive") }
+  guard dl_marked(mark, view, fn() { notify_view(Some(mark)) }) == Some(nv) else { panic("native mark mismatch") }
+  let src_kept : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() {
+    read_topic_state(src_kept, "notify", empty) |> ignore
+    if last_said.v.length() != 0 { panic("non-lasting notify must not enter last_said via read_topic_state") }
+  })
+  // Defaults accepted when defaulted keys omitted.
+  let min_raw = "{\"on\":false,\"asked\":true,\"push\":false,\"show\":[]}"
+  guard notify_view(Some(tt_codec(min_raw))) is Some(minv) else { panic("minimal notify rejected") }
+  if minv.preview || minv.suppress_when_active || minv.permission != "" || minv.dnd_until != 0L || minv.withdraw.seq != 0L || minv.kinds.wait || minv.kinds.failed || minv.kinds.done != "" || minv.kinds.message || minv.kinds.billed {
+    panic("notify defaults mismatch")
+  }
+  for bad in [
+    "{}",
+    "{\"on\":true,\"asked\":true,\"push\":true}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":1.5,\"show\":[]}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":null,\"show\":[]}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":9223372036854775808,\"show\":[]}",
+  ] {
+    if notify_view(Some(tt_codec(bad))) is Some(_) { panic("invalid notify accepted: " + bad) }
+  }
+  if notify_view(Option::None) is Some(_) || notify_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "notices_said_node cancels withdrawn secondary notifications from global notify while viewing B" {
+  let prev_host = notice_host.v
+  let prev_picked = app.picked.get()
+  notices_reset()
+  let shown : Array[String] = []
+  let cancelled : Array[String] = []
+  let claimed : Array[String] = []
+  let tag_b = "ws-b/st-b/s-b"
+  notice_host.v = NoticeHost::{
+    show: fn(tag, _title, _body, _url) { shown.push(tag) },
+    cancel: fn(tag) { cancelled.push(tag) },
+    permission: fn() { "granted" },
+    permission_state: fn() { (false, "granted") },
+    ask: fn() { false },
+    answer: fn() { Option::None },
+    opened: fn() { "" },
+    token: fn() { "" },
+    service: fn() { "" },
+  }
+  let global_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_b_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[{\"id\":\"n-b1\",\"kind\":\"done\",\"station\":\"ws-b/st-b\",\"workspace\":\"ws-b\",\"stationId\":\"st-b\",\"session\":\"s-b\",\"title\":\"T\",\"body\":\"B\",\"tag\":\"ws-b/st-b/s-b\",\"url\":\"/o/ws-b/st-b/s-b\",\"at\":100}],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_a_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_list = tt_codec("[{\"account\":{\"sub\":\"u1\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws-a\",\"name\":\"A\",\"role\":\"owner\",\"stations\":1,\"members\":1}],\"loaded\":true},{\"account\":{\"sub\":\"u2\",\"email\":\"bob@example.com\",\"name\":\"Bob\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws-b\",\"name\":\"B\",\"role\":\"owner\",\"stations\":1,\"members\":1}],\"loaded\":true}]")
+  let empty_obj = tt_codec("{}")
+  let src : Source = Source::{
+    ..made_source(),
+    topic_read: fn(name, params) {
+      let topic_val : Option[codec::Json] = if name == "workspaces" {
+        Some(ws_list)
+      } else if name == "prefs" {
+        Some(empty_obj)
+      } else if name == "notify" {
+        match collections::ordered_map_get_mapkey(params, "workspace") {
+          Some(codec::Json::String("ws-b")) => ws_b_notify.get()
+          Some(codec::Json::String("ws-a")) => ws_a_notify.get()
+          _ => global_notify.get()
+        }
+      } else {
+        Option::None
+      }
+      Topic::{ value: topic_val, error: Option::None, version: 1 }
+    },
+    call: fn(name, params, done) {
+      if name == "notice.claim" {
+        match params {
+          codec::Json::Object(fs) => match collections::ordered_map_get_mapkey(fs, "id") {
+            Some(codec::Json::String(id)) => claimed.push(id)
+            _ => ()
+          }
+          _ => ()
+        }
+        done(Ok(tt_codec("{\"show\":true}")))
+      } else {
+        done(Ok(empty_obj))
+      }
+    },
+  }
+  app.picked.set("ws-b")
+  let t = ui::Tester::tree(fn(root) {
+    notices_said_node(root, src)
+  })
+  t.draw()
+  // Step 1: While staying on B, global notify advances to seq=1 with tag_b while B workspace notify stays at seq=0.
+  global_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  t.draw()
+  let mut err = ""
+  if claimed.length() != 1 || claimed[0] != "n-b1" {
+    err = "expected claim n-b1, got " + claimed.length().to_string()
+  } else if shown.length() != 1 || shown[0] != tag_b {
+    err = "expected shown " + tag_b + ", got " + shown.length().to_string()
+  } else if cancelled.length() != 2 || cancelled[0] != tag_b || cancelled[1] != tag_b + "#urgent" {
+    err = "expected global withdraw to cancel tag and tag#urgent while viewing B, got len=" + cancelled.length().to_string()
+  }
+  // Step 2: Switching back to A (which also sees seq=1) must NOT cancel again.
+  ws_a_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  app.picked.set("ws-a")
+  t.draw()
+  if err == "" && cancelled.length() != 2 {
+    err = "switching back to A repeated cancellation, got len=" + cancelled.length().to_string()
+  }
+  // Dispose reactive tree and restore global state unconditionally before asserting.
+  t.dispose()
+  app.picked.set(prev_picked)
+  notices_reset()
+  notice_host.v = prev_host
+  if err != "" { panic(err) }
+}
+
+///|
+test "lock_prompts_view reads native mark and wire JSON, is sensitive and non-lasting, and rejects invalid shapes" {
+  let raw = "{\"pairing\":[{\"device\":\"dev-1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Pixel 9\",\"code\":\"482915\",\"deviceText\":\"Pixel 9\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"WS\"}],\"created_at\":100,\"until\":200,\"untilText\":\"14:05\"}],\"asks\":[],\"pendingApprovals\":[]}"
+  guard lock_prompts_view(Some(tt_codec(raw))) is Some(v) else { panic("lock_prompts_view json") }
+  if v.pairing.length() != 1 || v.pairing.items[0].code != "482915" { panic("lock_prompts_view fields") }
+  let empty_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  if topic_policy_keep_by("lockPrompts", codec::Json::Object(empty_params), true, true) != 0 || topic_policy_show_kept_by("lockPrompts", codec::Json::Object(empty_params), true, true) || topic_policy_lasting_by("lockPrompts", codec::Json::Object(empty_params), true) {
+    panic("lockPrompts must be sensitive non-lasting")
+  }
+  let mark = codec::Json::String("lockPrompts mark 1")
+  guard core_bus::view_read("lockPrompts", raw) is Some(view) else { panic("lockPrompts view_read") }
+  if !core_bus::view_is_sensitive(view) { panic("lockPrompts must be sensitive") }
+  guard dl_marked(mark, view, fn() { lock_prompts_view(Some(mark)) }) == Some(v) else { panic("lockPrompts native mark mismatch") }
+  let src_live : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src_live, "lockPrompts", empty_params) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive lockPrompts entered last_said") }
+  for bad in [
+    "{}",
+    "{\"pairing\":null}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":4294967296,\"at\":1,\"atText\":\"a\"}]}",
+  ] {
+    if lock_prompts_view(Some(tt_codec(bad))) is Some(_) { panic("invalid lockPrompts accepted: " + bad) }
+  }
+  if lock_prompts_view(Option::None) is Some(_) || lock_prompts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "station_rates_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20},{\"key\":\"k2\",\"rate\":12.5}]}"
+  guard station_rates_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire stationRates not decoded") }
+  if !sv.online || !sv.supported || sv.items.length() != 2 || sv.items.items[0].key != "k1" || sv.items.items[0].rate != 20.0 || sv.items.items[1].rate != 12.5 {
+    panic("stationRates fields mismatch")
+  }
+  let mark = codec::Json::String("stationRates mark 1")
+  guard core_bus::view_read("stationRates", raw) is Some(view) else { panic("stationRates view_read") }
+  if core_bus::view_is_sensitive(view) { panic("stationRates must not be sensitive") }
+  guard dl_marked(mark, view, fn() { station_rates_view(Some(mark)) }) == Some(sv) else { panic("stationRates native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "stationRates", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = station_rates_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(sv) else { panic("stationRates last_said mismatch") }
+  for s in [
+    "{}",
+    "{\"online\":null,\"supported\":true,\"items\":[]}",
+    "{\"online\":true,\"supported\":null,\"items\":[]}",
+    "{\"online\":true,\"supported\":true,\"items\":null}",
+    "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":null}]}",
+  ] {
+    if station_rates_view(Some(tt_codec(s))) is Some(_) { panic("invalid stationRates accepted: " + s) }
+  }
+  for s in [
+    "{\"online\":true,\"online\":false,\"supported\":true,\"items\":[]}",
+    "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":1,\"rate\":2}]}",
+  ] {
+    if core_bus::view_read("stationRates", s) is Some(_) { panic("duplicate stationRates key accepted: " + s) }
+  }
+  if station_rates_view(Option::None) is Some(_) || station_rates_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }

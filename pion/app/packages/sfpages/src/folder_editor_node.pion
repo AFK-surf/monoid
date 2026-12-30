@@ -72,14 +72,19 @@ pub fn open_folder_editor(src : sfbase::Source, ws : String, name : Option[Strin
     match name {
       Some(n) => {
         body.reacts(fn() { sfbase::folder_record(src, ws, n) }, fn(d) {
-          if settings::flag(d, "gone") { err.set(sf::t("web-main.projects.save_failed")); filled.set(false); return }
-          if d.is_some() && !filled.untracked() {
-            note_was.v = settings::text(d, "prompt")
-            icon_was.v = settings::text(d, "icon")
-            if !icon_touched.v { icon.set(icon_was.v) }
-            note_field.set(note_was.v)
-            note_len.set(utf16::len(note_was.v))
-            filled.set(true)
+          match d {
+            Some(f) => {
+              if f.gone == Some(true) { err.set(sf::t("web-main.projects.save_failed")); filled.set(false); return }
+              if !filled.untracked() {
+                note_was.v = f.prompt.unwrap_or("")
+                icon_was.v = f.icon.unwrap_or("")
+                if !icon_touched.v { icon.set(icon_was.v) }
+                note_field.set(note_was.v)
+                note_len.set(utf16::len(note_was.v))
+                filled.set(true)
+              }
+            }
+            None => ()
           }
         })
       }

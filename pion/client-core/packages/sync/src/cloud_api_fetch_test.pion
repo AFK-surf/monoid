@@ -205,7 +205,7 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
   })
   let _ = h.rt.run_ready()
   let r1 = h.take_fetch()
-  caf_must(r1.method == "GET" && r1.url == CAF_ORIGIN + "/v1/me", "fetch_me_k GET /v1/me")
+  caf_must(r1.method == "GET" && r1.url == CAF_ORIGIN + "/v1/me?sso=1", "fetch_me_k GET /v1/me?sso=1")
   h.reply(r1.id, 200, body)
   caf_must(out1 == ["lin@example.com|https://relay-a.example,https://relay-b.example"], "persist=false result: " + out1.join(";"))
   caf_must(caf_writes_since(h.s, w1) == 0, "persist=false performs no SQLite writes")

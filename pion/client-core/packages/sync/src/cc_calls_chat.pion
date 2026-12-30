@@ -299,9 +299,19 @@ fn card_quote(asked : base_codec::Json, lang : String) -> Option[base_codec::Jso
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
   }
-  let text = match proto_str(message, "text") {
+  let card_title = match base_codec::json_get(asked, "card") {
+    Some(c) => match proto_str(c, "title") {
+      Some(t) if t.trim().length() > 0 => Some(t.trim())
+      _ => None
+    }
+    None => None
+  }
+  let text = match card_title {
     Some(t) => t
-    None => ""
+    None => match proto_str(message, "text") {
+      Some(t) => t
+      None => ""
+    }
   }
   let author = match base_codec::json_get(message, "agentIdentity") {
     Some(base_codec::Json::Obj(fs)) => {

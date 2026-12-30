@@ -150,3 +150,11 @@ pub let trace_switches : Array[String] = [// (#5227: what the places of the bar 
 
 // origin: vault_oauth.mbt:8:1:103:122
 let oauth_login : signals::Ref[Option[(hostapi::BrowserLogin, (String) -> Unit, (Result[String, String]) -> Unit)]] = signals::ref_new(Option::None)
+
+let sso_turn : signals::Ref[Int] = signals::ref_new(0)
+
+let sso_expected_state : signals::Ref[String] = signals::ref_new("")
+
+let sso_login : signals::Ref[Option[(hostapi::BrowserLogin, Int, (String) -> Unit, (Result[String, String]) -> Unit)]] = signals::ref_new(Option::None)
+
+let sso_mobile_pending : signals::Ref[Option[(Int, String, String, String, String, (Result[String, String]) -> Unit)]] = signals::ref_new(Option::None)

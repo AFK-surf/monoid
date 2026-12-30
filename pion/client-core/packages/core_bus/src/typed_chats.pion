@@ -83,7 +83,10 @@ pub enum TypedView {
   Connection(TypedConnectionView)
   BoardDrafts(TypedBoardDraftsView)
   MessagePeek(TypedMessagePeekView)
+  FilePeek(TypedFilePeekView)
   WorkspaceWays(TypedWorkspaceWaysView)
+  Folders(TypedPersonalFoldersView)
+  Folder(TypedPersonalFolderView)
   ChatRow(TypedChatItem)
   ChatPeek(TypedChatItem)
   Terminals(TypedTerminalsView)
@@ -94,6 +97,13 @@ pub enum TypedView {
   DrivePlace(TypedDrivePlace)
   Fonts(TypedFontsView)
   Settings(TypedSettingsView)
+  DriveBrowse(TypedDriveBrowseView)
+  LockDraft(TypedLockDraftView)
+  LockLive(Bool)
+  ShareIn(TypedShareInView)
+  Notify(TypedNotifyView)
+  LockPrompts(TypedLockPromptsView)
+  StationRates(TypedStationRatesView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -625,7 +635,10 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Connection(x), TypedView::Connection(y)) => x == y
     (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
     (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
+    (TypedView::FilePeek(x), TypedView::FilePeek(y)) => x == y
     (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
+    (TypedView::Folders(x), TypedView::Folders(y)) => x == y
+    (TypedView::Folder(x), TypedView::Folder(y)) => x == y
     (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
     (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
     (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y
@@ -636,6 +649,13 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::DrivePlace(x), TypedView::DrivePlace(y)) => x == y
     (TypedView::Fonts(x), TypedView::Fonts(y)) => x == y
     (TypedView::Settings(x), TypedView::Settings(y)) => x == y
+    (TypedView::DriveBrowse(x), TypedView::DriveBrowse(y)) => x == y
+    (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
+    (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
+    (TypedView::ShareIn(x), TypedView::ShareIn(y)) => x == y
+    (TypedView::Notify(x), TypedView::Notify(y)) => x == y
+    (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
+    (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
     _ => false
   }
 }

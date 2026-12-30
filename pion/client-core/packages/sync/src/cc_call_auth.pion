@@ -275,6 +275,11 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
       _ => call_target(false, None)
     }
   }
+  if name == "org.sso.start" || name == "org.sso.finish" {
+    let acc = ca_str(params, "account")
+    let ws = ca_str(params, "workspace")
+    return CallAuthTarget::{ ..call_target(true, ws), account: acc }
+  }
   match name {
     // (the calls of a kind of their own that an operation of the same name would otherwise be: `parseCall` first)
     "workspace.renameStation" | "workspace.connectL4es" | "workspace.finishL4es" | "workspace.deleteL4es" | "workspace.connectGarden" | "workspace.finishGarden" | "workspace.deleteGarden" | "workspace.setGardenFiles" | "workspace.addServerless" | "workspace.deleteServerless" | "workspace.setRelays" | "workspace.setWay" | "preset.add" | "preset.put" | "preset.delete" | "preset.copy" | "widget.state" | "widget.setState" =>

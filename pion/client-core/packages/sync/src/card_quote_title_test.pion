@@ -1,0 +1,30 @@
+// Verifies `card_quote` prefers `card.title` over raw message markdown.
+
+import "base_codec"
+
+fn cqt_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn cqt_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "card_quote prefers card.title and falls back to message.text" {
+  let with_title = cqt_json("{\"seq\":10,\"card\":{\"type\":\"options\",\"title\":\"Roll out v2?\"},\"message\":{\"ts\":\"100.1\",\"authorName\":\"Claude\",\"text\":\"1. Very long **markdown** explanation\"}}")
+  match card_quote(with_title, "en") {
+    Some(q) => {
+      cqt_must(proto_str(q, "text") == Some("Roll out v2?"), "should quote card.title")
+      cqt_must(proto_str(q, "ts") == Some("100.1"), "should preserve ts")
+    }
+    None => panic("expected quote")
+  }
+  let without_title = cqt_json("{\"seq\":11,\"card\":{\"type\":\"options\"},\"message\":{\"ts\":\"100.2\",\"authorName\":\"Claude\",\"text\":\"Original message line\"}}")
+  match card_quote(without_title, "en") {
+    Some(q) => cqt_must(proto_str(q, "text") == Some("Original message line"), "fallback to message.text")
+    None => panic("expected quote")
+  }
+}

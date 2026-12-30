@@ -368,7 +368,7 @@ test("a Directory as it was first made is given each index and trigger a new one
   await d.start();
   await d.start();
   // (those on tables without rows are there at once)
-  assert.deepEqual(LATE_NAMES.filter((name) => !d.made().includes(name)), ["revocations_by_at", "enrollments_by_creator", "workspace_l4es_unsealed", "workspaces_sign_in_joins", "workspaces_hub_enabled"]);
+  assert.deepEqual(LATE_NAMES.filter((name) => !d.made().includes(name)), ["revocations_by_at", "enrollments_by_creator", "workspace_l4es_unsealed", "workspaces_sign_in_joins", "workspaces_hub_enabled", "workspaces_by_creator_cloud"]);
   await d.toTheEnd();
   assert.deepEqual(rows("token"), before);
   d.asNew();

@@ -1535,6 +1535,18 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
   }))
 }
 
+fn remote_proc_exit_code(exit_file : Option[Int], status : station_sys::ExitStatus) -> Option[Int] {
+  match exit_file {
+    Some(c) => Some(c)
+    None =>
+    if status.code < 0 && status.signal > 0 {
+      Some(128 + status.signal)
+    } else {
+      Some(status.code)
+    }
+  }
+}
+
 // A system event of a task's process: its end told to `#jobs` (the exit its shell wrote, else the process's).
 fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
   if self.logins.on_sys(id,bytes) { self.logins_said(); return true }
@@ -1552,7 +1564,7 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
       if let Some(j) = self.jobs.get(p.id) {
         self.invalidate_room_path(j.cwd)
       }
-      let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
+      let code = remote_proc_exit_code(self.jobs.read_exit_file(p.id), status)
       let duration_ms = remote_now() - p.ran_at
       if station_sys::os_name() == "win32" {
         let _ = p.child.kill(station_sys::SIG_KILL, true)

@@ -158,6 +158,16 @@ pub struct Card {
   pub plugin : Option[core_bus::TypedPluginAsk]
   pub enroll : Option[core_bus::TypedEnrollAsk]
   pub folder_organize : Option[core_bus::TypedFolderOrganizeAsk]
+  pub title : String
+  pub context : String
+  pub context_md : Option[codec::Json]
+  pub quote : Option[core_bus::TypedQuote]
+}
+
+///|
+/// Whether a conversational decision card carries its own heading, context, or quote.
+pub fn card_has_context(c : Card) -> Bool {
+  c.title != "" || c.context != "" || c.quote is Some(_)
 }
 
 ///|
@@ -348,7 +358,12 @@ fn message_read(m : codec::Json) -> Message {
 pub fn message_of(m : codec::Json) -> Message {
   let made = message_of_typed(msg_typed_from_json(msg_without_trees(m)), Option::None)
   let notice = settings::field(Some(m), "notice")
-  Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd") }
+  let card_raw = settings::field(Some(m), "card")
+  let card_out = match (made.card, settings::field(card_raw, "contextMd")) {
+    (Some(c), Some(md)) => Some(Card::{ ..c, context_md: Some(md) })
+    _ => made.card
+  }
+  Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd"), card: card_out }
 }
 
 ///|
@@ -365,6 +380,11 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
     nc.remove("said")
     nc.remove("saidMd")
     c.set("notice", codec::Json::Object(nc))
+  }
+  if collections::ordered_map_get_mapkey(o, "card") is Some(.Object(cd)) {
+    let cdc = cd.copy()
+    cdc.remove("contextMd")
+    c.set("card", codec::Json::Object(cdc))
   }
   codec::Json::Object(c)
 }
