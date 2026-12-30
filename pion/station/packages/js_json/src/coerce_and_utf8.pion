@@ -325,22 +325,10 @@ pub fn JValue::to_json(self : JValue) -> base_codec::Json {
 }
 
 // Wave 8 `js_json` additions:
-// - `write_utf8` / `write_utf8_with_num`: streaming lossless UTF-16 JSON serialization to a
-//   `StringBuilder` with U+2028/U+2029 escaped (1:1 `station/mb/src/jsjson/jsjson.mbt:608`).
 // - `js_string` / `js_string_with` / `js_string_u16` / `js_string_u16_with`: `String(v)` on `JValue`
 //   (1:1 `jsjson.mbt:731`, including lossless UTF-16 variant preserving lone surrogates).
 // - `jval_from_json`: convert `base_codec::Json` to `JValue` with last-write-wins duplicate key
 //   deduplication (matching MoonBit `Map` semantics).
-
-/// Write `v` as UTF-8 JSON bytes into `out` with U+2028/U+2029 escaped and custom number formatter.
-/// 1:1 aligned with `station/mb/src/jsjson/jsjson.mbt:608` (`write_utf8`).
-pub fn write_utf8_with_num(
-  out : StringBuilder,
-  v : JValue,
-  fmt_num : (Double) -> String,
-) -> Unit {
-  write_value(out, v, true, fmt_num)
-}
 
 /// Lossless UTF-16 `String(v)` on `JValue` preserving lone surrogates (`jsjson.mbt:731`).
 pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int] {

@@ -1,5 +1,4 @@
-// Shared SQLite lexical static raw-transaction guard for `pion/station/packages/*/src/*.pion`.
-// Extracted from `builders-index-pion-switch.test.ts` for reuse by `W8-E1` (`sessions_actors`) and `W8-F`.
+// SQLite lexical static raw-transaction guard for a Pion source, or a package's `src/*.pion`.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

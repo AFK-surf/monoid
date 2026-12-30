@@ -11,8 +11,7 @@ test "ActorsHost timer min-heap: ordering, overwrite, cancel, tie-break, and com
       }
       true
     },
-    post_agent: fn(_ : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_ : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_ : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_ : (Int) -> Unit) -> Unit { () },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
@@ -20,23 +19,17 @@ test "ActorsHost timer min-heap: ordering, overwrite, cancel, tie-break, and com
   }
   let host = ActorsHost::new(transport, fn() -> Int64 { now_box[0] })
   let send_after = fn(id : Int, ms : Int64) -> Unit {
-    host.on_transport_frame(SaidFrame::{
-      head: base_codec::json_obj([
-        ("active", base_codec::json_int(1)),
-        ("after", base_codec::json_int(id)),
-        ("ms", base_codec::json_int64(ms)),
-      ]),
-      body: None,
-    })
+    host.on_transport_frame(base_codec::json_obj([
+      ("active", base_codec::json_int(1)),
+      ("after", base_codec::json_int(id)),
+      ("ms", base_codec::json_int64(ms)),
+    ]))
   }
   let send_cancel = fn(id : Int) -> Unit {
-    host.on_transport_frame(SaidFrame::{
-      head: base_codec::json_obj([
-        ("active", base_codec::json_int(1)),
-        ("cancel", base_codec::json_int(id)),
-      ]),
-      body: None,
-    })
+    host.on_transport_frame(base_codec::json_obj([
+      ("active", base_codec::json_int(1)),
+      ("cancel", base_codec::json_int(id)),
+    ]))
   }
 
   expect(host.next_timer_delay(1000L) == -1L, "empty heap returns -1")

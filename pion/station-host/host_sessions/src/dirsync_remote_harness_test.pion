@@ -14,7 +14,6 @@ import "host_runtime"
 import "host_shim"
 import "js_json"
 import "nodepath"
-import "sessions_actors"
 import "sessions_core"
 import "sql_db"
 import "station_jobs"
@@ -236,19 +235,18 @@ fn ds_open_station(
     ..live,
     now_ms: fn() -> Int64 { clock_ref0[0] },
     attach_db: fn(path : String, _ : Int) -> Result[sql_db::Db, sql_db::SqlError] { attach_host_db(path) },
-    exit_process: fn(_ : Int) -> Unit { () },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       last_op[0] = op + "#" + id.to_string()
       pending_shell.set(id, op)
       host_shim::shell_call(id + off, op, json, bytes)
     },
   }
-  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(base.now_ms), base, "/", sessions_actors::default_sql_store_db, js_json::num_text)
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(base.now_ms), base, "/", js_json::num_text)
   tr.start()
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, data: data, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db {
     Some(d) => d
     None => panic("db missing for " + id)

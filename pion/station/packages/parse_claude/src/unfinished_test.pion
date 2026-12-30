@@ -7,16 +7,15 @@ test "parse_claude: unfinished thinking ends once at the next message" {
   let live = Live::new()
   let _ = live.feed_with(message, now, claude_fmt_num)
   let _ = live.feed_with(start, now, claude_fmt_num)
-  let again = Live::of_state(live.state())
   assert_eq_str(
-    jstr_out(js_json::JValue::Arr(again.feed_with(message, now, claude_fmt_num))),
+    jstr_out(js_json::JValue::Arr(live.feed_with(message, now, claude_fmt_num))),
     "[{\"kind\":\"end\",\"id\":\"m:0\"},{\"kind\":\"phase\",\"phase\":\"responding\"}]",
     "missing stop",
   )
-  let _ = again.feed_with(start, now, claude_fmt_num)
+  let _ = live.feed_with(start, now, claude_fmt_num)
   let stop = jparse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_stop\",\"index\":0}}")
-  assert_eq_str(jstr_out(js_json::JValue::Arr(again.feed_with(stop, now, claude_fmt_num))), "[{\"kind\":\"end\",\"id\":\"m:0\"}]", "normal stop")
-  assert_eq_str(jstr_out(js_json::JValue::Arr(again.feed_with(message, now, claude_fmt_num))), "[{\"kind\":\"phase\",\"phase\":\"responding\"}]", "no duplicate")
+  assert_eq_str(jstr_out(js_json::JValue::Arr(live.feed_with(stop, now, claude_fmt_num))), "[{\"kind\":\"end\",\"id\":\"m:0\"}]", "normal stop")
+  assert_eq_str(jstr_out(js_json::JValue::Arr(live.feed_with(message, now, claude_fmt_num))), "[{\"kind\":\"phase\",\"phase\":\"responding\"}]", "no duplicate")
 }
 
 test "parse_claude: a subagent request leaves the main phase alone" {

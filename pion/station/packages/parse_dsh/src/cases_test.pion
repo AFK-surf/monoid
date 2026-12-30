@@ -130,7 +130,7 @@ fn same_dsh(what : String, at : Int, got : js_json::JValue, said : String) -> Un
 }
 
 test "parse_dsh: each line as the TypeScript read it" {
-  let mut s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+  let mut s = Session::new(Turn::{ busy: false, prompted: false, aborting: false }, Live::new())
   let steps = steps_said()
   for at in 0..<steps.length() {
     let (line, events, node, turn, state) = steps[at]
@@ -138,7 +138,7 @@ test "parse_dsh: each line as the TypeScript read it" {
     let mut got : Array[js_json::JValue] = []
     let mut read = false
     match v.get("$new") {
-      Some(_) => s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+      Some(_) => s = Session::new(Turn::{ busy: false, prompted: false, aborting: false }, Live::new())
       None => {
         match v.get("$prompt") {
           Some(_) => got = s.prompted()
@@ -170,30 +170,8 @@ test "parse_dsh: each line as the TypeScript read it" {
   }
 }
 
-test "parse_dsh: what a crash reads again as the TypeScript read it" {
-  let replays = replays_said()
-  for at in 0..<replays.length() {
-    let (lines, result) = replays[at]
-    let replay = Replay::new()
-    match expand_dsh(parsed_dsh(lines)) {
-      js_json::JValue::Arr(all) => {
-        for i in 0..<all.length() {
-          replay.line_with(all[i], dsh_fmt_num)
-        }
-      }
-      _ => panic("not lines")
-    }
-    let got = live_wire::obj([
-      ("session", live_wire::opt_str_json_u16(replay.session)),
-      ("turn", replay.turn.json()),
-      ("live", replay.live.state()),
-    ])
-    same_dsh("replay", at, got, result)
-  }
-}
-
 test "parse_dsh: lone surrogate round-trip preserves distinct \\ud800 and \\ud801" {
-  let s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+  let s = Session::new(Turn::{ busy: false, prompted: false, aborting: false }, Live::new())
   let _ = s.prompted()
   let _ = s.line_with(
     parsed_dsh("{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{\"callId\":\"c\\ud800\",\"name\":\"bash\",\"arguments\":\"{\\\"k\\\":\\\"\\udc00\\\"}\"}}"),
@@ -203,14 +181,11 @@ test "parse_dsh: lone surrogate round-trip preserves distinct \\ud800 and \\ud80
     parsed_dsh("{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{\"callId\":\"c\\ud801\",\"name\":\"bash\",\"arguments\":\"{}\"}}"),
     dsh_fmt_num,
   )
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, s.live.state(), dsh_fmt_num)
-  let state_s = sb.to_string()
+  let state_s = js_json::stringify_with_num(s.live.state(), dsh_fmt_num)
   if state_s != "{\"open\":[[\"c\\ud800\",\"tool\"],[\"c\\ud801\",\"tool\"]],\"calls\":[],\"phase\":\"working\"}" {
     panic("unexpected dsh state: " + state_s)
   }
-  let again = Session::new(Turn::of_json(s.turn.json()), Live::of_state(parsed_dsh(state_s)))
-  let res = again.line_with(
+  let res = s.line_with(
     parsed_dsh("{\"ev\":\"event\",\"type\":\"tool/result\",\"data\":{\"message\":{\"toolCallId\":\"c\\ud800\",\"content\":[{\"text\":\"res\\udc00\"}]}}}"),
     dsh_fmt_num,
   )
@@ -218,7 +193,7 @@ test "parse_dsh: lone surrogate round-trip preserves distinct \\ud800 and \\ud80
   if ev_s != "[{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"c\\ud800\",\"field\":\"output\",\"text\":\"res\\udc00\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"c\\ud800\"}}]" {
     panic("unexpected dsh end1: " + ev_s)
   }
-  if again.live.open.length() != 1 {
+  if s.live.open.length() != 1 {
     panic("expected c\\ud801 still open")
   }
 }

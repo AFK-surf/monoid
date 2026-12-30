@@ -132,12 +132,6 @@ fn FakeTurn::say_answer(self : FakeTurn, text : String) -> Unit {
   }
 }
 
-fn FakeTurn::say_notice(self : FakeTurn, text : String) -> Unit {
-  if self.sessions.send(host_sessions::Request::Notice(self.key, self.turn, text)) {
-    host_sessions::wake()
-  }
-}
-
 fn FakeTurn::emit_live(self : FakeTurn, payload : String) -> Unit {
   if self.sessions.send(host_sessions::Request::LiveEvent(self.key, payload)) {
     host_sessions::wake()

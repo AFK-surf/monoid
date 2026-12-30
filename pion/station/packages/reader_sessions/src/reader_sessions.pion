@@ -1,108 +1,40 @@
-// Production `--sessions` assembly (`reader_sessions`), wiring `sessions_actors`,
-// `sessions_jobs_live`, `sessions_remote`, and `sessions_agents` with ZERO stubs.
-// 1:1 aligned with `station/mb/src/reader/actors.mbt:522-960` and `wave8-plan.md` v5.
+// A station's `#jobs`, `#live` and `#remote` as one app: the generation they run in, made anew on every `{"db": place}`,
+// and which of them each message of its host's is for (`station/mb/src/reader/actors.mbt` 522-960, without the actors of
+// that program's chats: pion/station-host `host_sessions` runs a chat's turns itself). pion/station-main
+// `station_sessions_host` drives it in the station's own process.
 
 import "base_codec"
 import "effect"
-import "host_shim"
-import "js_json"
-import "sessions_actors"
-import "sessions_agents"
 import "sessions_core"
 import "sessions_jobs_live"
 import "sessions_remote"
 
-/// Indirection cell for generation-scoped subsystems (`#jobs`, `#live`, `#remote`, `ActorsGen`).
+/// Indirection cell for the programs of one generation that others of them ask (`#jobs`, `#remote`).
 /// Cleared synchronously on `{"db": place}` rotation and on `SessionsApp::close()` so
 /// cross-subsystem `SessionDispatch` closures never retain an RC cycle across generations.
 struct GenSubsystems {
   mut jobs : Option[sessions_jobs_live::JobsCtx]
-  mut live : Option[sessions_jobs_live::LiveCtx]
   mut remote : Option[sessions_remote::RemoteCtx]
-  mut actors_gen : Option[sessions_actors::ActorsGen]
 }
 
 fn GenSubsystems::clear(self : GenSubsystems) -> Unit {
   self.jobs = None
-  self.live = None
   self.remote = None
-  self.actors_gen = None
-}
-
-/// Process-lifetime indirection pointing to the active generation's `LiveCtx` for `ActorLiveHooks`.
-/// Updated on every `{"db": place}` rotation and cleared on `SessionsApp::close()`.
-struct ActiveLiveRef {
-  mut ctx : Option[sessions_jobs_live::LiveCtx]
-}
-
-fn build_live_hooks(active_live : ActiveLiveRef) -> sessions_actors::ActorLiveHooks {
-  sessions_actors::ActorLiveHooks::{
-    live_event: fn(key : String, ev : base_codec::Json) -> Unit {
-      match active_live.ctx {
-        Some(l) => l.live_event(key, ev)
-        None => ()
-      }
-    },
-    live_turn_end_k: fn(key : String, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      match active_live.ctx {
-        Some(l) => l.live_turn_end_k(key, k)
-        None => k(effect::Exit::Succeeded(()))
-      }
-    },
-    live_ended_k: fn(n : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      match active_live.ctx {
-        Some(l) => l.live_ended_k(n, k)
-        None => k(effect::Exit::Succeeded(()))
-      }
-    },
-  }
 }
 
 fn build_gen_subsystems(
   host : sessions_core::SessionHost,
   gen : sessions_core::HubGen,
   sep : String,
-  actors_gen : sessions_actors::ActorsGen,
-  agents : sessions_agents::Agents,
   fmt_num : (Double) -> String,
 ) -> (
   GenSubsystems,
   sessions_jobs_live::JobsCtx,
   sessions_jobs_live::LiveCtx,
   sessions_remote::RemoteCtx,
-  sessions_core::SessionDispatch,
 ) {
-  let sub = GenSubsystems::{
-    jobs: None,
-    live: None,
-    remote: None,
-    actors_gen: Some(actors_gen),
-  }
+  let sub = GenSubsystems::{ jobs: None, remote: None }
   let dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: fn(key : String) -> Unit {
-      match sub.actors_gen {
-        Some(ag) => ag.mirror_by_key(key)
-        None => ()
-      }
-    },
-    live_event: fn(key : String, ev : base_codec::Json) -> Unit {
-      match sub.live {
-        Some(l) => l.live_event(key, ev)
-        None => ()
-      }
-    },
-    live_end: fn(key : String) -> Int {
-      match sub.live {
-        Some(l) => l.live_end(key)
-        None => 0
-      }
-    },
-    live_called: fn(id : Double, method : String, args : Array[base_codec::Json]) -> Unit {
-      match sub.live {
-        Some(l) => l.live_called(id, method, args)
-        None => ()
-      }
-    },
     jobs_called_k: fn(
       method : String,
       args : Array[base_codec::Json],
@@ -122,16 +54,6 @@ fn build_gen_subsystems(
         None => k(effect::Exit::Interrupted)
       }
     },
-    remote_called_k: fn(
-      method : String,
-      args : Array[base_codec::Json],
-      k : (effect::Exit[base_codec::Json]) -> Unit,
-    ) -> Unit {
-      match sub.remote {
-        Some(r) => r.remote_called_k(method, args, k)
-        None => k(effect::Exit::Interrupted)
-      }
-    },
     remote_changed_k: fn(id : String, _status : String) -> Unit {
       match sub.remote {
         Some(r) => r.remote_changed(id)
@@ -147,40 +69,6 @@ fn build_gen_subsystems(
         None => k(effect::Exit::Interrupted)
       }
     },
-    agents_told: fn(line : String) -> Unit {
-      agents.told(line)
-    },
-    agents_take: fn(n : Int, k : Int) -> Option[(Array[js_json::JValue], Int64)] {
-      agents.take(n, k)
-    },
-    handle_due: fn(due_id : Int) -> Bool {
-      match sub.jobs {
-        Some(j) => {
-          if j.handle_due(due_id) {
-            return true
-          }
-        }
-        None => ()
-      }
-      match sub.live {
-        Some(l) => {
-          if l.handle_due(due_id) {
-            return true
-          }
-        }
-        None => ()
-      }
-      match sub.remote {
-        Some(r) => {
-          if r.handle_due(due_id) {
-            return true
-          }
-        }
-        None => ()
-      }
-      false
-    },
-    is_stub: false,
   }
   let jobs_state = sessions_jobs_live::JobsState::new()
   let live_state = sessions_jobs_live::LiveState::new()
@@ -189,7 +77,6 @@ fn build_gen_subsystems(
   let live = sessions_jobs_live::LiveCtx::new(host, gen, live_state, dispatch)
   let remote = sessions_remote::RemoteCtx::new_default(host, gen, sep, remote_state, dispatch)
   sub.jobs = Some(jobs)
-  sub.live = Some(live)
   sub.remote = Some(remote)
   // Break all cross-subsystem references and retire generation state when this HubGen retires.
   gen.resources.add_retire_hook(fn() -> Unit {
@@ -198,70 +85,41 @@ fn build_gen_subsystems(
     live_state.retire()
     remote_state.retire()
   })
-  (sub, jobs, live, remote, dispatch)
+  (sub, jobs, live, remote)
 }
 
 pub struct SessionsApp {
   pub host : sessions_core::SessionHost
   pub sep : String
-  pub actors : sessions_actors::Actors
-  pub agents : sessions_agents::Agents
+  mut current : sessions_core::HubGen
   mut jobs : sessions_jobs_live::JobsCtx
   mut live : sessions_jobs_live::LiveCtx
   mut remote : sessions_remote::RemoteCtx
   mut sub : GenSubsystems
-  mut dispatch : sessions_core::SessionDispatch
-  active_live : ActiveLiveRef
   fmt_num : (Double) -> String
 }
 
 pub fn SessionsApp::new_with(
   host : sessions_core::SessionHost,
   sep : String,
-  store_db_provider : (sessions_core::HubGen) -> Option[sessions_actors::StoreDb],
   fmt_num : (Double) -> String,
 ) -> SessionsApp {
-  let active_live = ActiveLiveRef::{ ctx: None }
-  let handlers = sessions_actors::ActorRunHandlers::real_with_live(build_live_hooks(active_live))
-  let init_gen = sessions_core::HubGen::new(host, 0)
-  let actors = sessions_actors::Actors::new_with_store_provider(
-    host,
-    init_gen,
-    sep,
-    handlers,
-    store_db_provider,
-  )
-  let agents = sessions_agents::Agents::new_with(host, fmt_num)
-  let (sub, jobs, live, remote, dispatch) = build_gen_subsystems(
-    host,
-    init_gen,
-    sep,
-    actors.current,
-    agents,
-    fmt_num,
-  )
-  active_live.ctx = Some(live)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let (sub, jobs, live, remote) = build_gen_subsystems(host, gen, sep, fmt_num)
   SessionsApp::{
     host: host,
     sep: sep,
-    actors: actors,
-    agents: agents,
+    current: gen,
     jobs: jobs,
     live: live,
     remote: remote,
     sub: sub,
-    dispatch: dispatch,
-    active_live: active_live,
     fmt_num: fmt_num,
   }
 }
 
-pub fn SessionsApp::has_stubs(self : SessionsApp) -> Bool {
-  self.dispatch.is_stub || self.actors.has_stubs()
-}
-
 pub fn SessionsApp::gen(self : SessionsApp) -> sessions_core::HubGen {
-  self.actors.gen()
+  self.current
 }
 
 pub fn SessionsApp::jobs_ctx(self : SessionsApp) -> sessions_jobs_live::JobsCtx {
@@ -276,156 +134,160 @@ pub fn SessionsApp::remote_ctx(self : SessionsApp) -> sessions_remote::RemoteCtx
   self.remote
 }
 
-pub fn SessionsApp::dispatch_ref(self : SessionsApp) -> sessions_core::SessionDispatch {
-  self.dispatch
+/// Say that nothing is under way, where nothing is (after each message handled).
+pub fn SessionsApp::quiet(self : SessionsApp) -> Unit {
+  self.current.quiet()
 }
 
-/// Tear down process-level agents, active generation subsystems, and release all indirection cells.
+/// Tear down the active generation and its subsystems, and release all indirection cells.
 pub fn SessionsApp::close(self : SessionsApp) -> Unit {
-  self.active_live.ctx = None
-  self.sub.clear()
-  self.jobs.state.reset()
-  self.live.state.retire()
-  self.remote.state.retire()
-  self.agents.close()
-  let gen = self.actors.gen()
+  let gen = self.current
+  self.let_go_subsystems()
+  gen.counters.sealed = true
   let epoch = gen.counters.epoch
-  self.actors.current.retire_all()
   self.host.abandon_hub_asked(epoch)
-  self.host.abandon_hub_timers(epoch)
   self.host.abandon_hub_waiters(epoch)
   gen.resources.retire()
   gen.fibers.close_now()
 }
 
-fn SessionsApp::maybe_rotate_gen(self : SessionsApp, prev_epoch : Int) -> Unit {
-  if self.actors.gen().counters.epoch != prev_epoch {
-    let prev_root = self.remote.state.root
-    self.sub.clear()
-    self.jobs.state.reset()
-    self.live.state.retire()
-    self.remote.state.retire()
-    let new_gen = self.actors.gen()
-    let (sub, jobs, live, remote, dispatch) = build_gen_subsystems(
-      self.host,
-      new_gen,
-      self.sep,
-      self.actors.current,
-      self.agents,
-      self.fmt_num,
-    )
-    if prev_root != "" {
-      remote.state.root = prev_root
-    }
-    self.sub = sub
-    self.jobs = jobs
-    self.live = live
-    self.remote = remote
-    self.dispatch = dispatch
-    self.active_live.ctx = Some(live)
+fn SessionsApp::let_go_subsystems(self : SessionsApp) -> Unit {
+  self.sub.clear()
+  self.jobs.state.reset()
+  self.live.state.retire()
+  self.remote.state.retire()
+}
+
+/// `{"db": place}`: a new generation on the store there, `#remote`'s root kept.
+fn SessionsApp::rotate(self : SessionsApp, place : base_codec::Json) -> Unit {
+  let new_gen = sessions_core::rotate_hub_gen(self.host, self.current, place)
+  let prev_root = self.remote.state.root
+  self.let_go_subsystems()
+  let (sub, jobs, live, remote) = build_gen_subsystems(self.host, new_gen, self.sep, self.fmt_num)
+  if prev_root != "" {
+    remote.state.root = prev_root
   }
+  self.current = new_gen
+  self.sub = sub
+  self.jobs = jobs
+  self.live = live
+  self.remote = remote
 }
 
-/// Handle one actors-routed JSON line (`actors.mbt:793-953`).
-pub fn SessionsApp::heard(self : SessionsApp, line : String) -> Unit {
-  let prev_epoch = self.actors.gen().counters.epoch
-  self.actors.heard(line, self.dispatch)
-  self.maybe_rotate_gen(prev_epoch)
+/// Whether `id` is a timer of one of the programs, which is run then (`{"due": id}`).
+fn SessionsApp::handle_due(self : SessionsApp, id : Int) -> Bool {
+  self.jobs.handle_due(id) || self.live.handle_due(id) || self.remote.handle_due(id)
 }
 
-/// Handle one actors-routed message directly in-process (zero JSON stringify/parse).
+/// Handle one message of the host's (`actors.mbt:793-953`): `{"db": place}`, `{"answer": id}`, `{"due": id}`, or
+/// `{"call": id, "actor": key, "method", "args"}`, each with the host's clock (`now`).
 pub fn SessionsApp::heard_json(self : SessionsApp, said : base_codec::Json) -> Unit {
-  let prev_epoch = self.actors.gen().counters.epoch
-  self.actors.heard_json(said, self.dispatch)
-  self.maybe_rotate_gen(prev_epoch)
-}
-
-/// Handle one agents-routed message directly in-process (zero JSON stringify/parse).
-pub fn SessionsApp::told_agent_json(self : SessionsApp, said : base_codec::Json) -> Unit {
-  self.agents.told_jval(js_json::jval_from_json(said))
-}
-
-/// Main `--sessions` fiber (`actors.mbt:522-536`):
-/// 1. Emit `{"ready":true}` (NEVER includes `active`/`seen`).
-/// 2. Drive `host.line_k` via `sessions_core::iter_sync_k` (zero `pause_k`).
-/// 3. Route each line by `actors_line(line)` -> `heard` + `quiet`, else `agents.told`.
-/// 4. On EOF (`None` from `QueueShutdown`), close app, flush stdout, and exit 0 immediately;
-///    on abnormal exit (`Failed`/`Interrupted`), still close app so zero timers/cycles remain.
-pub fn serve_sessions_k(
-  app : SessionsApp,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  app.host.say("{\"ready\":true}")
-  sessions_core::iter_sync_k(
-    fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
-      app.host.line_k(fn(ex : effect::Exit[Option[String]]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(Some(line)) => {
-            if sessions_core::actors_line(line) {
-              app.heard(line)
-              app.actors.quiet()
-            } else {
-              app.agents.told(line)
-            }
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
-          }
-          effect::Exit::Succeeded(None) => {
-            app.close()
-            app.host.exit(0)
-            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
-          }
-          effect::Exit::Failed(e) => {
-            app.close()
-            sk(effect::Exit::Failed(e))
-          }
-          effect::Exit::Interrupted => {
-            app.close()
-            sk(effect::Exit::Interrupted)
-          }
-        }
-      })
-    },
-    k,
-  )
-}
-
-/// Run `--sessions` over an injected `SessionHost` and store/number providers (used by pure-Pion tests).
-pub fn run_sessions_with_host_and(
-  host : sessions_core::SessionHost,
-  sep : String,
-  store_db_provider : (sessions_core::HubGen) -> Option[sessions_actors::StoreDb],
-  fmt_num : (Double) -> String,
-) -> Int {
-  let app = SessionsApp::new_with(host, sep, store_db_provider, fmt_num)
-  sessions_core::run_host_loop(host, fn(_h : sessions_core::SessionHost, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    serve_sessions_k(app, k)
-  })
-}
-
-/// Run `--sessions` over an injected `SessionHost` (used by production `run_sessions`).
-pub fn run_sessions_with_host(
-  host : sessions_core::SessionHost,
-  sep : String,
-) -> Int {
-  run_sessions_with_host_and(host, sep, sessions_actors::default_sql_store_db, js_json::num_text)
-}
-
-/// Production `--sessions <n> --data <dir> [--sep <sep>]` entrypoint (`reader/main.mbt:1252-1253`).
-pub fn run_sessions(world : World, data_dir : String, sep : String) -> Int {
-  let shell_dir = data_dir + "/shell"
-  if !host_shim::start(shell_dir, true) {
-    let _ = host_shim::write_stderr_line("the shell did not start")
-    return 1
+  let gen = self.current
+  gen.counters.seen = gen.counters.seen + 1
+  match sessions_core::num_of(sessions_core::jget(said, "now")) {
+    Some(now) => gen.counters.now = now
+    None => ()
   }
-  let worker = sessions_remote::DedupWorker::new()
-  let transport = worker.transport(sessions_core::HostTransport::live())
-  let host = sessions_core::SessionHost::new(effect::Runtime::live(transport.now_ms), transport)
-  let mut code = 1
-  scope(world, fn(s : Scope) -> Unit {
-    worker.start(s)
-    code = run_sessions_with_host(host, sep)
-    worker.stop()
+  match sessions_core::jget(said, "db") {
+    Some(place) => {
+      self.rotate(place)
+      return
+    }
+    None => ()
+  }
+  match sessions_core::jget(said, "answer") {
+    Some(base_codec::Json::Num(id, _)) => {
+      gen.handle_answer(self.host, id.to_int(), said)
+      return
+    }
+    _ => ()
+  }
+  match sessions_core::jget(said, "due") {
+    Some(base_codec::Json::Num(id, _)) => {
+      let _ = self.handle_due(id.to_int())
+      return
+    }
+    _ => ()
+  }
+  let (id, method) = match (sessions_core::jget(said, "call"), sessions_core::str_of(sessions_core::jget(said, "method"))) {
+    (Some(base_codec::Json::Num(id, _)), Some(method)) => (id, method)
+    _ => return
+  }
+  let args = match sessions_core::jget(said, "args") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  match sessions_core::str_of(sessions_core::jget(said, "actor")) {
+    Some(key) if key == sessions_jobs_live::live_key => {
+      let counters = gen.counters
+      counters.active = counters.active + 1
+      self.live.live_called(id, method, args)
+      if !counters.sealed {
+        counters.active = counters.active - 1
+        counters.quiet()
+      }
+    }
+    Some(key) if key == sessions_jobs_live::jobs_key => {
+      let jobs = self.jobs
+      answer_call(gen, id, fn(k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit { jobs.jobs_called_k(method, args, k) })
+    }
+    Some(key) if key == sessions_remote::remote_key => {
+      let remote = self.remote
+      answer_call(gen, id, fn(k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit { remote.remote_called_k(method, args, k) })
+    }
+    _ => ()
+  }
+}
+
+/// Run `work_k`, the call `id` of the host's, as work of `gen`, and tell the host what came of it (`{"returned": id}`,
+/// `actors.mbt:919-933`): nothing where the generation was replaced meanwhile.
+fn answer_call(
+  gen : sessions_core::HubGen,
+  id : Double,
+  work_k : ((effect::Exit[base_codec::Json]) -> Unit) -> Unit,
+) -> Unit {
+  let counters = gen.counters
+  gen.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if counters.sealed {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    work_k(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      if counters.sealed {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(value) => {
+          counters.say_node([("returned", sessions_core::jnum(id)), ("value", value)])
+          k(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Failed(e) => {
+          counters.say_node(returned_error(id, e))
+          k(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Interrupted => {
+          counters.say_node([
+            ("returned", sessions_core::jnum(id)),
+            ("error", sessions_core::jstr("interrupted")),
+            ("value", base_codec::json_null()),
+          ])
+          k(effect::Exit::Interrupted)
+        }
+      }
+    })
   })
-  host_shim::stop()
-  code
+}
+
+fn returned_error(id : Double, e : effect::EffectError) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = [
+    ("returned", sessions_core::jnum(id)),
+    ("error", sessions_core::jstr(sessions_core::error_message(e))),
+  ]
+  match sessions_core::decode_asked_error(e) {
+    Some(asked) => out.push(("cause", asked.cause))
+    None => ()
+  }
+  out.push(("value", base_codec::json_null()))
+  out
 }

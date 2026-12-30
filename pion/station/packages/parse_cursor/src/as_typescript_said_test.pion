@@ -1,5 +1,5 @@
 // What the TypeScript station made of Cursor's bridge's lines (station/test/reference/live.ts), written by
-// station/test/runtime-cases.ts. Do not edit: run `node test/runtime-cases.ts` in station/.
+// station/test/runtime-cases.ts, which went with that station: take a case out whole, never change one.
 
 fn steps_said_chunk_0(out : Array[(String, String, String, String, String)]) -> Unit {
   out.push(("{\"$new\":{}}", "[]", "false", "{\"busy\":false,\"aborting\":false}", "{\"open\":[],\"said\":null,\"n\":0,\"phase\":null}"))
@@ -69,16 +69,5 @@ fn steps_said() -> Array[(String, String, String, String, String)] {
   let out : Array[(String, String, String, String, String)] = []
   steps_said_chunk_0(out)
   steps_said_chunk_1(out)
-  out
-}
-
-fn replays_said_chunk_0(out : Array[(String, String)]) -> Unit {
-  out.push(("[{\"id\":\"open\",\"session\":\"agent-1\"},{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]},\"run_id\":\"r\"}},{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c1\",\"status\":\"running\",\"name\":\"shell\",\"args\":{}}}]", "{\"session\":\"agent-1\",\"turn\":{\"busy\":true,\"aborting\":false},\"live\":{\"open\":[[\"c1\",\"tool\"]],\"said\":null,\"n\":1,\"phase\":\"working\"}}"))
-  out.push(("[{\"id\":\"open\",\"session\":\"agent-1\"},{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}},{\"ev\":\"end\",\"status\":\"finished\"}]", "{\"session\":\"agent-1\",\"turn\":{\"busy\":false,\"aborting\":false},\"live\":{\"open\":[],\"said\":null,\"n\":1,\"phase\":null}}"))
-}
-
-fn replays_said() -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  replays_said_chunk_0(out)
   out
 }

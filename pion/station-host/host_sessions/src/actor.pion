@@ -944,7 +944,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let mut written_ids_prune_left = true
       let mut written_ids_prune_errs = 0
       starting.say(w)
-      while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
+      while !host_runtime::cancelled(stop) && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
@@ -2379,7 +2379,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(GoingOn(ticket,going)) => machine.going_on(w,s,db,owner,waits,remoting.events,ticket,going)
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
-              Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
               Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
