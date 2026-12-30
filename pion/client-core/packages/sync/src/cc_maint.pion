@@ -845,6 +845,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   let keep_least = match t.job {
     MaintJob::ChatFind => self.chat_find_at_least()
     MaintJob::Prune => t.prune.at_least()
+    MaintJob::Keep => keep_least_before || match self.maint.keep { Some(r) => r.at >= r.logs.length(); None => false }
     _ => keep_least_before
   }
   self.maint.last = self.rt.now()
@@ -1224,7 +1225,12 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     run.left = store::transcripts_used(self.db)
   }
   if run.at >= run.logs.length() {
-    let asked = store::transcripts_by_use(self.db, run.most)
+    let asked = match store::transcripts_by_use_within(self.db, b, run.most) {
+      sql::Within::Done(rows) => rows
+      sql::Within::Out(_) => return store::MaintStepped::Out
+      sql::Within::Refused(r) => return store::MaintStepped::Refused(r)
+      sql::Within::Failed(e) => return store::maint_failed(e)
+    }
     let logs : Array[(String, String)] = []
     for l in asked {
       if !run.gone.contains(tk(l.0, l.1)) && !self.transcript_read_now(l.0, l.1) {

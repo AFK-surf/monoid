@@ -76,7 +76,7 @@ fn rr_db(h : Harness) -> RrDb {
     if stmt == "SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = ? AND id = ?" {
       return one(base_codec::json_int64(bytes_of(sk)))
     }
-    if stmt.starts_with("WITH RECURSIVE x(station, session)") {
+    if stmt.starts_with("WITH RECURSIVE x(station, session)") || stmt.starts_with("SELECT lb.station, lb.id FROM log_bytes lb") {
       let all = sessions()
       // (least recently opened first, then by station and session)
       let at = fn(s : String) -> Int64 { d.opened.get(s).unwrap_or(0L) }

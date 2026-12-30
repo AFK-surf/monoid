@@ -615,18 +615,41 @@ pub fn db_used(db : sql::Sql) -> Int64 {
   db.local_used_bytes()
 }
 
+fn room_all_within(db : sql::Sql, b : Option[sql::Budget], stmt : String, params : Array[base_codec::Json]) -> sql::Within[Array[Array[base_codec::Json]]] {
+  match b {
+    Some(budget) => match db.all_within(budget, stmt, params=params) {
+      sql::Within::Refused(why) => if why == MAINT_NO_BUDGETS { room_all_within(db, None, stmt, params) } else { sql::Within::Refused(why) }
+      w => w
+    }
+    None => match db.all(stmt, params=params) { sql::SqlResult::Ok(rows) => sql::Within::Done(rows); sql::SqlResult::Err(e) => sql::Within::Failed(e) }
+  }
+}
+
+/// `transcriptsByUse` under budget `b`: reads `log_bytes` once every station is counted, else falls back to the recursive scan.
+pub fn transcripts_by_use_within(db : sql::Sql, b : Option[sql::Budget], limit : Int) -> sql::Within[Array[(String, String)]] {
+  let got = match room_all_within(db, b, "SELECT 1 FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''", []) {
+    sql::Within::Done(rs) => {
+      let q = if rs.length() > 0 {
+        "SELECT lb.station, lb.id FROM log_bytes lb\nLEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = lb.station AND u.id = lb.id\nLEFT JOIN session s ON s.station = lb.station AND s.key = lb.id\nWHERE lb.tbl = 'transcript'\nORDER BY max(coalesce(u.opened, 0), coalesce(s.last_active, 0)), lb.station, lb.id LIMIT ?"
+      } else {
+        "WITH RECURSIVE x(station, session) AS (\n           SELECT station, session FROM (SELECT station, session FROM transcript ORDER BY station, session LIMIT 1)\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station = x.station AND z.session > x.session\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           )\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station > x.station\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           ) WHERE NOT EXISTS (SELECT 1 FROM transcript z WHERE z.station = x.station AND z.session > x.session)\n         )\n         SELECT x.station, x.session FROM x\n         LEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = x.station AND u.id = x.session\n         LEFT JOIN session s ON s.station = x.station AND s.key = x.session\n         ORDER BY max(coalesce(u.opened, 0), coalesce(s.last_active, 0)), x.station, x.session LIMIT ?"
+      }
+      room_all_within(db, b, q, [base_codec::json_int(limit)])
+    }
+    w => w
+  }
+  match got {
+    sql::Within::Done(rows) => { let out : Array[(String, String)] = []; for r in rows { out.push((sql::col_text(r, 0), sql::col_text(r, 1))) }; sql::Within::Done(out) }
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Refused(r) => sql::Within::Refused(r)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
+  }
+}
+
 /// `transcriptsByUse`: the transcripts held, least recently used first (their history last opened here or their
 /// agent last active, whichever is later), each session sought in the key.
 pub fn transcripts_by_use(db : sql::Sql, limit : Int) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  for r in room_rows(
-    db,
-    "WITH RECURSIVE x(station, session) AS (\n           SELECT station, session FROM (SELECT station, session FROM transcript ORDER BY station, session LIMIT 1)\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station = x.station AND z.session > x.session\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           )\n           UNION ALL\n           SELECT t.station, t.session FROM x JOIN transcript t ON (t.station, t.session, t.i) = (\n             SELECT z.station, z.session, z.i FROM transcript z WHERE z.station > x.station\n             ORDER BY z.station, z.session, z.i LIMIT 1\n           ) WHERE NOT EXISTS (SELECT 1 FROM transcript z WHERE z.station = x.station AND z.session > x.session)\n         )\n         SELECT x.station, x.session FROM x\n         LEFT JOIN log_use u ON u.kind = 'transcript' AND u.station = x.station AND u.id = x.session\n         LEFT JOIN session s ON s.station = x.station AND s.key = x.session\n         ORDER BY max(coalesce(u.opened, 0), coalesce(s.last_active, 0)), x.station, x.session LIMIT ?",
-    [base_codec::json_int(limit)],
-  ) {
-    out.push((sql::col_text(r, 0), sql::col_text(r, 1)))
-  }
-  out
+  match transcripts_by_use_within(db, None, limit) { sql::Within::Done(rows) => rows; _ => [] }
 }
 
 /// The most of a transcript's items let go of in one step of `room.keep` (`transcript_evict_chunk_in`).
