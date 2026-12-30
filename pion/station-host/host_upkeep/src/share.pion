@@ -526,9 +526,11 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
 
 fn Sharing::ask(self : Sharing, peer : String, ws : Option[String], request : base_codec::Json, what : Asked) -> Unit {
   self.next += 1L
+  if is_tell_backoff_ask(what) {
+    self.ask_tell_gen.set(self.next,self.tell_clear_gen)
+  }
   self.asks.set(self.next,what)
   self.slots.ask_reach_seq.set(self.next,(peer,self.slots.host_reach_seq))
-  self.ask_tell_gen.set(self.next,self.tell_clear_gen)
   let _ = self.plane.ask_to(ws,peer,request,None,host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
 }
 
@@ -786,7 +788,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   for p in self.tell_retry.keys() { if !self.rosters.of.contains(p) { let _ = self.tell_retry.remove(p) } }
   for tok in self.ask_tell_gen.keys() { if !self.asks.contains(tok) { let _ = self.ask_tell_gen.remove(tok) } }
   for p in self.peer_tell_clear_gen.keys() {
-    if !self.rosters.of.contains(p) && !self.has_inflight_ask_for(p) {
+    if !self.rosters.of.contains(p) && !self.has_inflight_tell_ask_for(p) {
       let _ = self.peer_tell_clear_gen.remove(p)
     }
   }
@@ -940,13 +942,16 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
         None => ("", self.slots.host_reach_seq)
       }
       let tell_gen = match self.ask_tell_gen.get(r.token) {
-        Some(g) => { let _ = self.ask_tell_gen.remove(r.token); g }
-        None => self.tell_clear_gen
+        Some(g) => { let _ = self.ask_tell_gen.remove(r.token); Some(g) }
+        None => None
       }
       let reached = asked_peer != "" && direct_peer_replied(r.result, r.refused)
-      let tell_reached = asked_peer != "" && (match r.result { Ok(a) => !jtrue(a.json(), "queued"); Err(_) => false })
+      let tell_reached = reached && !(r.refused && is_tell_backoff_ask(a))
       let stale_reply = asked_peer != "" && started_seq < self.slots.host_last_reached.get(asked_peer).unwrap_or(0L)
-      let tell_stale = asked_peer != "" && tell_gen < self.tell_clear_gen_for(asked_peer)
+      let tell_stale = match tell_gen {
+        Some(g) => asked_peer != "" && (g < self.all_tell_clear_gen || (!r.refused && g < self.peer_tell_clear_gen.get(asked_peer).unwrap_or(0L)))
+        None => false
+      }
       let mut wake_peer = false
       if reached {
         self.note_host_reachability_seq(asked_peer, false, started_seq)
@@ -955,7 +960,7 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
         wake_peer = self.note_peer_reached(asked_peer, sh_now(w))
       }
       self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached, stale_reply=stale_reply, tell_stale=tell_stale)
-      if asked_peer != "" && !self.rosters.of.contains(asked_peer) && !self.has_inflight_ask_for(asked_peer) {
+      if asked_peer != "" && self.peer_tell_clear_gen.contains(asked_peer) && !self.rosters.of.contains(asked_peer) && !self.has_inflight_tell_ask_for(asked_peer) {
         let _ = self.peer_tell_clear_gen.remove(asked_peer)
       }
       if wake_peer {
@@ -1175,13 +1180,16 @@ fn Sharing::note_tell_failed(self : Sharing, peer : String, now : Int64) -> Unit
   }
 }
 
-fn Sharing::tell_clear_gen_for(self : Sharing, peer : String) -> Int64 {
-  let peer_gen = self.peer_tell_clear_gen.get(peer).unwrap_or(0L)
-  if self.all_tell_clear_gen > peer_gen { self.all_tell_clear_gen } else { peer_gen }
+fn is_tell_backoff_ask(a : Asked) -> Bool {
+  match a {
+    Tell(_, _, _) | AutoTold(_) | SkillTold(_, _, _) | MovedTold(_, _) => true
+    _ => false
+  }
 }
 
-fn Sharing::has_inflight_ask_for(self : Sharing, peer : String) -> Bool {
-  for tok in self.asks.keys() {
+fn Sharing::has_inflight_tell_ask_for(self : Sharing, peer : String) -> Bool {
+  for tok in self.ask_tell_gen.keys() {
+    if !self.asks.contains(tok) { continue }
     match self.slots.ask_reach_seq.get(tok) {
       Some((p, _)) if p == peer => return true
       _ => ()
@@ -1207,8 +1215,10 @@ fn Sharing::note_tell_failed_or_stale(self : Sharing, peer : String, now : Int64
 }
 
 fn Sharing::note_peer_reached(self : Sharing, peer : String, now : Int64) -> Bool {
-  self.tell_clear_gen += 1L
-  self.peer_tell_clear_gen.set(peer, self.tell_clear_gen)
+  if self.has_inflight_tell_ask_for(peer) {
+    self.tell_clear_gen += 1L
+    self.peer_tell_clear_gen.set(peer, self.tell_clear_gen)
+  }
   match self.tell_retry.get(peer) {
     Some((retry_at, _)) => {
       let _ = self.tell_retry.remove(peer)
