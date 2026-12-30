@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "present"
+import "shell"
 import "sql"
 import "store"
 
@@ -124,6 +125,10 @@ struct KeepRun {
   mut logs : Array[(String, String)]
   mut at : Int
   mut chunk : Int
+  mut scan_after : Option[(String, String)]
+  mut scan_n : Int
+  scan_cand : Array[(Int64, String, String)]
+  mut recounted : Bool
 }
 
 /// The register of the database mounted (`Maint`): its tasks in order, each one's step size, what is kept of each whole
@@ -385,7 +390,7 @@ fn ClientCore::maint_keep(self : ClientCore, epoch : Int64) -> Unit {
   if !store::transcripts_counted(self.db) {
     self.maint_count_logs()
   }
-  self.maint.keep = Some(KeepRun::{ epoch, begun: false, to: 0L, left: None, most: 50, gone: Map::new(), logs: [], at: 0, chunk: store::TRANSCRIPT_EVICT_CHUNK })
+  self.maint.keep = Some(KeepRun::{ epoch, begun: false, to: 0L, left: None, most: 50, gone: Map::new(), logs: [], at: 0, chunk: store::TRANSCRIPT_EVICT_CHUNK, scan_after: None, scan_n: store::TRANSCRIPT_SCAN_PAGE, scan_cand: [], recounted: false })
   self.maint_add(maint_task("room.keep", MaintJob::Keep))
 }
 
@@ -600,6 +605,12 @@ fn ClientCore::maint_ended(self : ClientCore, t : MaintTask, spec : store::Maint
   if t.name == "usage.rollup" && (outcome == "failed" || outcome == "refused") {
     self.usage_memo.rollup_backfill_failed = true
     self.queue_view_refresh(fn(topic) { topic.name == "usage" || topic.name == "fleet" })
+  }
+  if t.job is MaintJob::Keep && outcome != "done" {
+    match self.maint.keep {
+      Some(r) => if r.epoch == self.transcripts.epoch { self.transcripts.room.keeping = false; self.maint.keep = None }
+      None => ()
+    }
   }
   self.maint_told(t, forced, outcome, kind)
   self.maint.spent.remove(t.name)
@@ -836,8 +847,8 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   // (the room's keeping halves its own part as it runs out, its size always its least: stuck only at one item a step;
   // `chat.find` likewise cuts the part a row too big for its budget is written in, stuck only where it could not)
   let keep_least_before = match t.job {
-    MaintJob::Keep => match self.maint.keep { Some(r) => r.chunk <= 1; None => false }
-    _ => true
+    MaintJob::Keep => match self.maint.keep { Some(r) => (r.scan_n <= 1, r.chunk <= 1); None => (false, false) }
+    _ => (true, true)
   }
   let step_start_us = self.spent_now_us()
   let stepped = self.maint_step(t, b, size.n)
@@ -845,7 +856,8 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   let keep_least = match t.job {
     MaintJob::ChatFind => self.chat_find_at_least()
     MaintJob::Prune => t.prune.at_least()
-    _ => keep_least_before
+    MaintJob::Keep => match self.maint.keep { Some(r) => if r.at >= r.logs.length() { keep_least_before.0 } else { keep_least_before.1 }; None => false }
+    _ => keep_least_before.0
   }
   self.maint.last = self.rt.now()
   let was = self.maint.spent.get(t.name).unwrap_or((0, 0, 0L))
@@ -1224,24 +1236,29 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     run.left = store::transcripts_used(self.db)
   }
   if run.at >= run.logs.length() {
-    let asked = store::transcripts_by_use(self.db, run.most)
-    let logs : Array[(String, String)] = []
-    for l in asked {
-      if !run.gone.contains(tk(l.0, l.1)) && !self.transcript_read_now(l.0, l.1) {
-        logs.push(l)
+    let page = match store::transcripts_by_use_page_within(self.db, b, run.scan_after, run.scan_n) {
+      sql::Within::Done(p) => p
+      sql::Within::Out(_) => { run.scan_n = if run.scan_n > 1 { run.scan_n / 2 } else { 1 }; return store::MaintStepped::Out }
+      sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
+      sql::Within::Failed(e) => return store::maint_failed(e)
+    }
+    match page {
+      None => {
+        run.scan_after = None; run.scan_cand.clear(); run.scan_n = store::TRANSCRIPT_SCAN_PAGE
+        if !run.recounted { run.recounted = true; self.maint_count_logs(); return store::MaintStepped::More(true) }
+        return store::maint_failed(shell::ShellError::{ message: "log_bytes uncounted" })
+      }
+      Some((rows, next_after, has_more)) => {
+        for r in rows { if !run.gone.contains(tk(r.0, r.1)) && !self.transcript_read_now(r.0, r.1) { store::transcript_cand_push(run.scan_cand, r.2, r.0, r.1, run.most) } }
+        if has_more { run.scan_after = next_after; return store::MaintStepped::More(true) }
+        let logs : Array[(String, String)] = []
+        for c in run.scan_cand { logs.push((c.1, c.2)) }
+        run.scan_after = None; run.scan_cand.clear(); run.scan_n = store::TRANSCRIPT_SCAN_PAGE
+        if logs.length() == 0 { self.transcript_keep_ended(run.epoch, true); self.maint.keep = None; return store::MaintStepped::More(false) }
+        run.logs = logs
+        run.at = 0
       }
     }
-    if logs.length() == 0 {
-      if asked.length() >= run.most {
-        run.most = run.most * 4
-        return store::MaintStepped::More(true)
-      }
-      self.transcript_keep_ended(run.epoch, true)
-      self.maint.keep = None
-      return store::MaintStepped::More(false)
-    }
-    run.logs = logs
-    run.at = 0
   }
   let (st, key) = run.logs[run.at]
   // (a chat may have opened since the batch was read)
@@ -1256,35 +1273,26 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     Some(_) => store::transcript_bytes(self.db, st, key)
     None => 0L
   }
-  let still = match store::transcript_evict_chunk_step(self.db, b, st, key, limit=run.chunk) {
-    store::MaintStepped::More(m) => m
-    store::MaintStepped::Out => {
-      run.chunk = if run.chunk > 1 { run.chunk / 2 } else { 1 }
-      return store::MaintStepped::Out
-    }
-    other => return other
+  let ev = match store::transcript_evict_chunk_state_step(self.db, b, st, key, limit=run.chunk) {
+    sql::Within::Done(s) => s
+    sql::Within::Out(_) => { run.chunk = if run.chunk > 1 { run.chunk / 2 } else { 1 }; return store::MaintStepped::Out }
+    sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
+    sql::Within::Failed(e) => return store::maint_failed(e)
   }
   let k = tk(st, key)
-  // (marked let go of with its first part: what is held of it in memory goes with it)
-  self.transcripts.timelines.remove(k)
-  self.transcripts.spans.remove(k)
-  self.transcripts.ends.remove(k)
-  self.transcripts.unbroken.remove(k)
-  self.transcripts.probing.remove(k)
-  self.transcripts.room.evicted.set(k, true)
-  self.transcripts.room.evicted_checked.set(k, true)
-  run.left = match run.left {
-    Some(n) => Some(n - (bytes_before - store::transcript_bytes(self.db, st, key)))
-    None => None
+  if ev == 0 {
+    run.gone.set(k, true)
+  } else {
+    // (marked let go of with its first part: what is held of it in memory goes with it)
+    self.transcripts.timelines.remove(k); self.transcripts.spans.remove(k); self.transcripts.ends.remove(k); self.transcripts.unbroken.remove(k); self.transcripts.probing.remove(k)
+    self.transcripts.room.evicted.set(k, true); self.transcripts.room.evicted_checked.set(k, true)
+    run.left = match run.left { Some(n) => Some(n - (bytes_before - store::transcript_bytes(self.db, st, key))); None => None }
+    if ev == 2 { return store::MaintStepped::More(true) }
+    run.gone.set(k, true)
+    self.transcripts.room.gone.push(k)
   }
-  if still {
-    return store::MaintStepped::More(true)
-  }
-  // (the size of a transcript's items is its own: the next is let go of a whole part a step again)
   run.chunk = store::TRANSCRIPT_EVICT_CHUNK
   run.at += 1
-  run.gone.set(k, true)
-  self.transcripts.room.gone.push(k)
   let within = match run.left {
     Some(n) => n <= run.to
     None => !self.transcripts_past(run.to)
