@@ -11,6 +11,79 @@ let STATION_FIT_BATCH_PUT : String = "INSERT INTO station_fit (address, shapes, 
 "ON CONFLICT(address, shapes) DO UPDATE SET readable = excluded.readable " +
 "WHERE station_fit.readable IS NOT excluded.readable"
 
+struct SplitFitState {
+  expected : Int64
+  mut seen : Int64
+  mut all_ok : Bool
+}
+
+fn parse_ascii_nonneg_i64(s : String, start : Int, end : Int) -> Option[Int64] {
+  if start >= end { return None }
+  let mut acc = 0L
+  let max_div10 = 922337203685477580L
+  for i in start..<end {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if acc > max_div10 || (acc == max_div10 && d > 7L) { return None }
+    acc = acc * 10L + d
+  }
+  Some(acc)
+}
+
+fn has_escaped_profiles_key_before(raw : String, marker_first : Int) -> Bool {
+  let limit = marker_first - 11
+  if limit <= 1 { return false }
+  let mut has_esc = false
+  let mut i = 1
+  while i < limit {
+    if raw.code_unit_at(i) == 92 && i + 1 < limit && raw.code_unit_at(i + 1) == 117 {
+      has_esc = true
+      break
+    }
+    i += 1
+  }
+  if !has_esc { return false }
+  let mut depth = 1
+  let mut expect_key = true
+  i = 1
+  while i < limit {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
+      let start = i
+      let mut esc = false
+      i += 1
+      while i < limit && raw.code_unit_at(i) != 34 {
+        if raw.code_unit_at(i) == 92 {
+          esc = true
+          i += 1
+        }
+        i += 1
+      }
+      let end = if i + 1 <= raw.length() { i + 1 } else { raw.length() }
+      if depth == 1 && expect_key && esc {
+        if base_codec::json_parse(raw.slice(start, end)) is base_codec::JsonParseResult::Ok(base_codec::Json::Str("profiles")) {
+          return true
+        }
+      }
+      expect_key = false
+      i = end
+      continue
+    }
+    if c == 123 || c == 91 {
+      depth += 1
+      expect_key = c == 123
+    } else if c == 125 || c == 93 {
+      depth -= 1
+      expect_key = false
+    } else if depth == 1 && c == 44 {
+      expect_key = true
+    }
+    i += 1
+  }
+  false
+}
+
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   let d = self.db
   if !d.verified_tables.contains("station_fit") { return true }
@@ -56,20 +129,101 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
   let ft : Array[(String, Bool)] = []
   if nf.length() > 0 {
     let sp = store::has_overview_profiles(d)
+    let legacy = d.verified_tables.contains("station_overview_profiles")
     let hf = store::has_overview_fields(d)
-    let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(d) + "," +
-    (if sp { store::overview_profiles_sql(d) } else { "NULL" }) +
-    " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
     let clk = fit_clock(self.lang)
-    if d.query_each(fill, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(nf)))], fn(r) {
-      let a = r.col_text(0)
-      let raw = store::merge_overview_fields_and_profiles_json(r.col_text(1), if hf { r.col_opt_text(2) } else { None }, if sp { r.col_opt_text(3) } else { None })
-      if base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(v) {
-        ft.push((a, present::overview_fits(v, clk, a)))
-        cl.push((a, store::station_page_clean_mask(v)))
+    let nf_param = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(nf)))]
+    if sp && !legacy {
+      let fill = "SELECT s.address,s.json,s.made," + store::overview_fields_json_sql(d) +
+      " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+      let split_need : Map[String, SplitFitState] = Map::new()
+      let split_addrs : Array[base_codec::Json] = []
+      if d.query_each(fill, nf_param, fn(r) {
+        let a = r.col_text(0)
+        let shell_raw = store::merge_overview_fields_json(r.col_text(1), if hf { r.col_opt_text(3) } else { None })
+        let shell_v = match base_codec::json_parse(shell_raw) {
+          base_codec::JsonParseResult::Ok(v) => v
+          _ => return true
+        }
+        cl.push((a, store::station_page_clean_mask(shell_v)))
+        let split_count = match r.col_opt_int64(2) {
+          Some(2L) | Some(-2L) => match store::overview_profiles_marker(shell_raw) {
+            Some((first, last)) =>
+            if has_escaped_profiles_key_before(shell_raw, first) {
+              None
+            } else {
+              parse_ascii_nonneg_i64(shell_raw, first, last)
+            }
+            None => None
+          }
+          _ => None
+        }
+        match split_count {
+          Some(expected) =>
+          if !present::overview_shell_fits(shell_v, clk) {
+            ft.push((a, false))
+          } else {
+            split_need.set(a, SplitFitState::{ expected, seen: 0L, all_ok: true })
+            split_addrs.push(base_codec::json_str(a))
+          }
+          None => ft.push((a, present::overview_fits(shell_v, clk, a)))
+        }
+        true
+      }) is sql::SqlResult::Err(_) { return false }
+      if split_addrs.length() > 0 {
+        let pq = "SELECT sp.address,sp.json FROM json_each(?1) AS a CROSS JOIN station_profile sp ON sp.address=a.value"
+        let p_addrs = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(split_addrs)))]
+        let mut last_addr = ""
+        let mut last_state : Option[SplitFitState] = None
+        if d.query_each(pq, p_addrs, fn(r) {
+          let a = r.col_text(0)
+          let st_opt = if a == last_addr && last_state.is_some() {
+            last_state
+          } else {
+            let found = split_need.get(a)
+            last_addr = a
+            last_state = found
+            found
+          }
+          match st_opt {
+            Some(st) => {
+              st.seen += 1L
+              if !st.all_ok || st.seen > st.expected {
+                st.all_ok = false
+                return true
+              }
+              match base_codec::json_parse(r.col_text(1)) {
+                base_codec::JsonParseResult::Ok(p) => if !present::overview_profile_fits(p, clk) { st.all_ok = false }
+                _ => st.all_ok = false
+              }
+            }
+            None => ()
+          }
+          true
+        }) is sql::SqlResult::Err(_) { return false }
+        for jv in split_addrs {
+          if jv is base_codec::Json::Str(a) {
+            match split_need.get(a) {
+              Some(st) => ft.push((a, st.all_ok && st.seen == st.expected))
+              None => ()
+            }
+          }
+        }
       }
-      true
-    }) is sql::SqlResult::Err(_) { return false }
+    } else {
+      let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(d) + "," +
+      (if sp { store::overview_profiles_sql(d) } else { "NULL" }) +
+      " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+      if d.query_each(fill, nf_param, fn(r) {
+        let a = r.col_text(0)
+        let raw = store::merge_overview_fields_and_profiles_json(r.col_text(1), if hf { r.col_opt_text(2) } else { None }, if sp { r.col_opt_text(3) } else { None })
+        if base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(v) {
+          ft.push((a, present::overview_fits(v, clk, a)))
+          cl.push((a, store::station_page_clean_mask(v)))
+        }
+        true
+      }) is sql::SqlResult::Err(_) { return false }
+    }
   }
   if cl.length() == 0 && ft.length() == 0 { return fresh() }
   let rows : Array[base_codec::Json] = []
