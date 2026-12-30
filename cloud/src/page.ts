@@ -20,7 +20,7 @@ const STYLE = [
   "button:hover,a.button:hover{background:var(--primary-hover)}",
   "button.secondary,a.button.secondary{background:var(--chip);color:var(--text)}",
   "button.secondary:hover,a.button.secondary:hover{background:var(--chip-hover)}",
-  "button svg{flex:none}",
+  "button svg,a.button svg{flex:none}",
   "input{box-sizing:border-box;width:100%;height:48px;margin:0;padding:0 20px;border:1px solid var(--edge);border-radius:999px;background:var(--field);color:inherit;font:inherit;outline:none;scroll-margin-block:24px 160px;transition:border-color .15s}",
   "input:hover,input:focus{border-color:var(--edge-hover)}",
   "input::placeholder{color:var(--muted)}",

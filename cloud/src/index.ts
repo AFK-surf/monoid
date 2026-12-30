@@ -424,7 +424,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (ofBeta && !path.startsWith("/v1/auth/") && (await notBeta(request, env))) return notBetaReply(env, request);
   }
   if (onConsole) {
-    if ((path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start") && request.method === "GET") return toPublic(env, url);
+    if ((path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/sso\/org_[0-9A-HJKMNP-TV-Z]{26}\/login$/.test(path)) && request.method === "GET") return toPublic(env, url);
     if (path.startsWith("/v1/admin/")) {
       const supplied = bearerToken(request);
       if (supplied?.startsWith("sfa_")) return adminKeyApi(request, env, path, supplied);
@@ -433,7 +433,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!CONSOLE_CALLS.has(path)) return notFound();
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || path === "/v1/auth/sso/callback" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || path === "/v1/auth/sso/callback" || /^\/v1\/auth\/sso\/org_[0-9A-HJKMNP-TV-Z]{26}\/login$/.test(path) || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
   }
@@ -466,6 +466,36 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // The sign-in page's forms and same-origin reload path (Google, or a code sent to an email: login.ts `choose`).
   const choice = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})$/.exec(path);
   if (choice && (request.method === "GET" || request.method === "POST")) return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
+  const ssoGo = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})\/sso$/.exec(path);
+  if (ssoGo && request.method === "GET") {
+    if (!cloudEnterprise().ssoEnabled) return notFound();
+    return env.LOGINS.getByName(ssoGo[1]!).orgSsoGo(ssoGo[1]!, request);
+  }
+  const ssoOrgLogin = /^\/v1\/auth\/sso\/(org_[0-9A-HJKMNP-TV-Z]{26})\/login$/.exec(path);
+  if (ssoOrgLogin && request.method === "GET") {
+    if (!cloudEnterprise().ssoEnabled) return notFound();
+    const dest = new URL("/login", env.PUBLIC_ORIGIN);
+    dest.searchParams.set("org", ssoOrgLogin[1]!);
+    const rt = url.searchParams.get("return_to");
+    if (rt && rt.startsWith("/") && !rt.startsWith("//") && !rt.includes("\\")) {
+      try {
+        const parsed = new URL(rt, "https://return.invalid");
+        if (parsed.origin === "https://return.invalid" && !parsed.pathname.startsWith("//") && !parsed.pathname.startsWith("/auth/") && !parsed.pathname.startsWith("/login")) {
+          dest.searchParams.set("return_to", parsed.pathname + parsed.search + parsed.hash);
+        }
+      } catch {
+        // Ignore malformed return_to.
+      }
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: dest.href,
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  }
   const device = /^\/v1\/auth\/device\/([A-Za-z0-9_-]{43})$/.exec(path);
   if (device && (request.method === "GET" || request.method === "POST")) {
     return env.LOGINS.getByName(device[1]).authorizeDevice(device[1], request);
@@ -510,7 +540,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     return path.endsWith("/revoke") ? login.revokeApproval(body.code_challenge, token, claims.sub) : login.approveDevice(body.code_challenge, token, claims.sub);
   }
   if (path === "/v1/auth/sso/callback" && request.method === "GET") {
-    return orgSsoCallback(url, env);
+    return orgSsoCallback(url, env, request);
+  }
+  if (path === "/v1/auth/sso/login/callback" && request.method === "GET") {
+    if (!cloudEnterprise().ssoEnabled) return notFound();
+    const state = url.searchParams.get("state");
+    if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
+    return env.LOGINS.getByName(state).orgSsoLoginCallback(state, request);
   }
   if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
     const state = url.searchParams.get("state");

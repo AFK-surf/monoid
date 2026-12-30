@@ -163,6 +163,7 @@ export type PersonLockAsk = { sub: string; root?: string; genesis?: string; afte
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
+  hasOrgSsoLogin: "signin", lookupOrgSsoForLogin: "signin", resolveOrgSsoLogin: "signin", checkOrgSsoLinkCandidate: "signin", finalizeOrgSsoLogin: "signin",
   me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
   billingUserEnv: "me", billingCustomer: "me", billingSetCustomer: "me", billingUserInfo: "me", billingStatusData: "me", billingApplyStripeSync: "me", billingSubscriptionVersion: "me", billingPendingCheckout: "me", billingReserveCheckout: "me", billingFinalizePendingCheckout: "me", billingReleasePendingCheckout: "me", billingClearPendingCheckout: "me", billingClearPendingCheckoutBySession: "me", billingDeleteContext: "me", activePaidPlan: "me", hasActiveSubscription: "me", hasBlockingSubscription: "me", hasBlockingSubscriptionAnyEnv: "me", hasUnexpiredPendingCheckout: "me", hasUnexpiredPendingCheckoutAnyEnv: "me", afkDeleteTargets: "me", afkCanDelete: "me",
   isBeta: "beta",
