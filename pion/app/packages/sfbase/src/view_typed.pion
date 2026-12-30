@@ -488,3 +488,8 @@ pub fn settings_progress_seq(v : Option[codec::Json]) -> Option[Int64] {
 pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
   settings_seq_of(v, "replySuggestSeq", fn(s) { s.reply_suggest_seq })
 }
+
+/// A folder of a station's drive as a place on this device shows it (`driveBrowse`, live, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveBrowseView] {
+  match view_said("driveBrowse", v) { Some(core_bus::TypedView::DriveBrowse(x)) => Some(x); _ => Option::None }
+}

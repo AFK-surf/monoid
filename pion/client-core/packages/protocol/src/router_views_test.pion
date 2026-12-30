@@ -1865,3 +1865,70 @@ test "router views: filePeek goes Value without view tag then Delta on off-bus w
     _ => rv_must(false, "native bus must receive TypedView::FilePeek")
   }
 }
+
+test "router views: driveBrowse normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("driveBrowse", false), "driveBrowse must normalize unkeyed")
+  rv_must(wire_delta_view("driveBrowse", true), "driveBrowse must normalize keyed")
+  let make_browse = fn(by : String, width : Int64, lead : Option[String]) -> core_bus::TypedView {
+    core_bus::TypedView::DriveBrowse(core_bus::TypedDriveBrowseView::{
+      arrangement: core_bus::TypedDriveArrangement::{ by, down: false, hidden: false },
+      folders: core_bus::Rows::of([
+        core_bus::TypedDriveBrowseFolder::{ folder: "", names: core_bus::Rows::of(["alpha-long-folder-name", "beta-long-file-name.txt", "gamma-long-file-name.md"]) },
+      ]),
+      count_text: Some("1 folder · 2 files"),
+      chosen: core_bus::TypedDriveChosen::{ folder: "", names: core_bus::Rows::of(["alpha-long-folder-name"]), anchor: Some("alpha-long-folder-name"), lead },
+      open: core_bus::Rows::of(["alpha-long-folder-name"]),
+      widths: core_bus::Rows::of([core_bus::TypedDriveBrowseWidth::{ folder: "", width }]),
+      keys: core_bus::Rows::of(["ArrowDown", "ArrowUp", "Enter", "mod+a", "mod+shift+Period"]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_browse("name", 240L, Some("alpha-long-folder-name"))]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "driveBrowse" }, fn(_) { () })
+  let want_before = "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{\"\":[\"alpha-long-folder-name\",\"beta-long-file-name.txt\",\"gamma-long-file-name.md\"]},\"countText\":\"1 folder · 2 files\",\"chosen\":{\"folder\":\"\",\"names\":[\"alpha-long-folder-name\"],\"anchor\":\"alpha-long-folder-name\",\"lead\":\"alpha-long-folder-name\"},\"open\":[\"alpha-long-folder-name\"],\"widths\":{\"\":240},\"keys\":[\"ArrowDown\",\"ArrowUp\",\"Enter\",\"mod+a\",\"mod+shift+Period\"]}"
+  let want_after = "{\"arrangement\":{\"by\":\"size\",\"down\":false,\"hidden\":false},\"folders\":{\"\":[\"alpha-long-folder-name\",\"beta-long-file-name.txt\",\"gamma-long-file-name.md\"]},\"countText\":\"1 folder · 2 files\",\"chosen\":{\"folder\":\"\",\"names\":[\"alpha-long-folder-name\"],\"anchor\":\"alpha-long-folder-name\",\"lead\":\"beta-long-file-name.txt\"},\"open\":[\"alpha-long-folder-name\"],\"widths\":{\"\":4294967295},\"keys\":[\"ArrowDown\",\"ArrowUp\",\"Enter\",\"mod+a\",\"mod+shift+Period\"]}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"driveBrowse\",\"owner\":\"page\",\"place\":\"p1\",\"view\":\"columns\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing driveBrowse wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "driveBrowse unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "driveBrowse unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_browse("size", 4294967295L, Some("beta-long-file-name.txt"))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "driveBrowse unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "driveBrowse unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_browse("name", 240L, Some("alpha-long-folder-name"))
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "driveBrowse keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "driveBrowse keyed first frame mismatch: " + wire2)
+  cur[0] = make_browse("size", 4294967295L, Some("beta-long-file-name.txt"))
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "driveBrowse keyed delta replay mismatch")
+    }
+    other => rv_must(false, "driveBrowse keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::DriveBrowse
+  whole_flag[0] = true
+  let params = [("owner", base_codec::json_str("page")), ("place", base_codec::json_str("p1")), ("view", base_codec::json_str("columns")), ("station", base_codec::json_str("ws1/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str(""))]
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "driveBrowse", params }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveBrowse(v))) => {
+      rv_must(v.arrangement.by == "size" && v.width_of("") == Some(4294967295L) && v.chosen.lead == Some("beta-long-file-name.txt"), "native driveBrowse mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::DriveBrowse")
+  }
+}

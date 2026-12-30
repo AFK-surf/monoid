@@ -1,0 +1,280 @@
+// A folder of a station's drive as a place on this device shows it (`driveBrowse`, `shared/shapes/drive.ts`
+// `DriveBrowseView`), as the core makes it and the app reads it, whole (`view_pipe.pion`). Zero `base_codec::Json`,
+// zero match guards.
+// - `arrangement.by` is `DriveSortBy` (`"name" | "time" | "size" | "kind"`).
+// - `countText`, `chosen.anchor`, and `chosen.lead` are optional `String`s (omitted when `None`, accepts omitted or
+//   explicit `null` on decode).
+// - `widths` values are exact `u32` (`0L..=4294967295L`) carried in `Int64` via `read_exact_u32_key`.
+// - `folders` and `widths` overwrite duplicate keys in place, preserving first-key insertion order.
+
+import "json"
+
+fn is_valid_drive_sort_by(s : String) -> Bool {
+  s == "name" || s == "time" || s == "size" || s == "kind"
+}
+
+#derive(Eq)
+pub struct TypedDriveArrangement {
+  pub by : String
+  pub down : Bool
+  pub hidden : Bool
+}
+
+pub impl json::WriteJson for TypedDriveArrangement {
+  fn write_json(self : TypedDriveArrangement, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"by\":")
+    json::write_json_string(sb, self.by)
+    sb.write_string(",\"down\":")
+    self.down.write_json(sb)
+    sb.write_string(",\"hidden\":")
+    self.hidden.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedDriveArrangement {
+  fn read_json(r : json::Reader) -> Result[TypedDriveArrangement, json::DecodeError] {
+    r.begin_object()?
+    let mut by : Option[String] = None
+    let mut down : Option[Bool] = None
+    let mut hidden : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "by" => {
+          let s = json::at_key(r.read_string(), k)?
+          if !is_valid_drive_sort_by(s) {
+            return Err(json::key_error(r.type_error("DriveSortBy"), k))
+          }
+          by = Some(s)
+        }
+        "down" => down = Some(json::at_key(r.read_bool(), k)?)
+        "hidden" => hidden = Some(json::at_key(r.read_bool(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let by = match by { Some(v) => v; None => return Err(r.missing_key("by")) }
+    let down = match down { Some(v) => v; None => return Err(r.missing_key("down")) }
+    let hidden = match hidden { Some(v) => v; None => return Err(r.missing_key("hidden")) }
+    Ok(TypedDriveArrangement::{ by, down, hidden })
+  }
+}
+
+#derive(Eq)
+pub struct TypedDriveChosen {
+  pub folder : String
+  pub names : Rows[String]
+  pub anchor : Option[String]
+  pub lead : Option[String]
+}
+
+pub impl json::WriteJson for TypedDriveChosen {
+  fn write_json(self : TypedDriveChosen, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"folder\":")
+    json::write_json_string(sb, self.folder)
+    sb.write_string(",\"names\":")
+    self.names.write_json(sb)
+    match self.anchor {
+      Some(v) => {
+        sb.write_string(",\"anchor\":")
+        json::write_json_string(sb, v)
+      }
+      None => ()
+    }
+    match self.lead {
+      Some(v) => {
+        sb.write_string(",\"lead\":")
+        json::write_json_string(sb, v)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedDriveChosen {
+  fn read_json(r : json::Reader) -> Result[TypedDriveChosen, json::DecodeError] {
+    r.begin_object()?
+    let mut folder : Option[String] = None
+    let mut names : Option[Rows[String]] = None
+    let mut anchor : Option[String] = None
+    let mut lead : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "folder" => folder = Some(json::at_key(r.read_string(), k)?)
+        "names" => names = Some(json::at_key(Rows::read_json(r), k)?)
+        "anchor" => anchor = if r.take_null() { None } else { Some(json::at_key(r.read_string(), k)?) }
+        "lead" => lead = if r.take_null() { None } else { Some(json::at_key(r.read_string(), k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let folder = match folder { Some(v) => v; None => return Err(r.missing_key("folder")) }
+    let names = match names { Some(v) => v; None => return Err(r.missing_key("names")) }
+    Ok(TypedDriveChosen::{ folder, names, anchor, lead })
+  }
+}
+
+#derive(Eq)
+pub struct TypedDriveBrowseFolder {
+  pub folder : String
+  pub names : Rows[String]
+}
+
+#derive(Eq)
+pub struct TypedDriveBrowseWidth {
+  pub folder : String
+  pub width : Int64
+}
+
+#derive(Eq)
+pub struct TypedDriveBrowseView {
+  pub arrangement : TypedDriveArrangement
+  pub folders : Rows[TypedDriveBrowseFolder]
+  pub count_text : Option[String]
+  pub chosen : TypedDriveChosen
+  pub open : Rows[String]
+  pub widths : Rows[TypedDriveBrowseWidth]
+  pub keys : Rows[String]
+}
+
+pub fn TypedDriveBrowseView::folder_of(self : TypedDriveBrowseView, folder : String) -> Option[Rows[String]] {
+  for p in self.folders.items {
+    if p.folder == folder {
+      return Some(p.names)
+    }
+  }
+  None
+}
+
+pub fn TypedDriveBrowseView::width_of(self : TypedDriveBrowseView, folder : String) -> Option[Int64] {
+  for p in self.widths.items {
+    if p.folder == folder {
+      return Some(p.width)
+    }
+  }
+  None
+}
+
+pub fn TypedDriveBrowseView::is_open(self : TypedDriveBrowseView, path : String) -> Bool {
+  for s in self.open.items {
+    if s == path {
+      return true
+    }
+  }
+  false
+}
+
+pub fn TypedDriveBrowseView::has_key(self : TypedDriveBrowseView, key : String) -> Bool {
+  for s in self.keys.items {
+    if s == key {
+      return true
+    }
+  }
+  false
+}
+
+fn tdb_read_folders(r : json::Reader) -> Result[Rows[TypedDriveBrowseFolder], json::DecodeError] {
+  r.begin_object()?
+  let out : Array[TypedDriveBrowseFolder] = []
+  let seen : Map[String, Int] = Map::new()
+  while r.next_key()? {
+    let k = r.key()
+    let names = json::at_key(Rows::read_json(r), k)?
+    match seen.get(k) {
+      Some(i) => out[i] = TypedDriveBrowseFolder::{ folder: k, names }
+      None => {
+        seen.set(k, out.length())
+        out.push(TypedDriveBrowseFolder::{ folder: k, names })
+      }
+    }
+  }
+  Ok(Rows::of(out))
+}
+
+fn tdb_read_widths(r : json::Reader) -> Result[Rows[TypedDriveBrowseWidth], json::DecodeError] {
+  r.begin_object()?
+  let out : Array[TypedDriveBrowseWidth] = []
+  let seen : Map[String, Int] = Map::new()
+  while r.next_key()? {
+    let k = r.key()
+    let width = read_exact_u32_key(r, k)?
+    match seen.get(k) {
+      Some(i) => out[i] = TypedDriveBrowseWidth::{ folder: k, width }
+      None => {
+        seen.set(k, out.length())
+        out.push(TypedDriveBrowseWidth::{ folder: k, width })
+      }
+    }
+  }
+  Ok(Rows::of(out))
+}
+
+pub impl json::WriteJson for TypedDriveBrowseView {
+  fn write_json(self : TypedDriveBrowseView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"arrangement\":")
+    self.arrangement.write_json(sb)
+    sb.write_string(",\"folders\":{")
+    for i in 0..<self.folders.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.folders.items[i].folder)
+      sb.write_char(':')
+      self.folders.items[i].names.write_json(sb)
+    }
+    sb.write_char('}')
+    match self.count_text {
+      Some(v) => {
+        sb.write_string(",\"countText\":")
+        json::write_json_string(sb, v)
+      }
+      None => ()
+    }
+    sb.write_string(",\"chosen\":")
+    self.chosen.write_json(sb)
+    sb.write_string(",\"open\":")
+    self.open.write_json(sb)
+    sb.write_string(",\"widths\":{")
+    for i in 0..<self.widths.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.widths.items[i].folder)
+      sb.write_char(':')
+      self.widths.items[i].width.write_json(sb)
+    }
+    sb.write_string("},\"keys\":")
+    self.keys.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedDriveBrowseView {
+  fn read_json(r : json::Reader) -> Result[TypedDriveBrowseView, json::DecodeError] {
+    r.begin_object()?
+    let mut arrangement : Option[TypedDriveArrangement] = None
+    let mut folders : Option[Rows[TypedDriveBrowseFolder]] = None
+    let mut count_text : Option[String] = None
+    let mut chosen : Option[TypedDriveChosen] = None
+    let mut open : Option[Rows[String]] = None
+    let mut widths : Option[Rows[TypedDriveBrowseWidth]] = None
+    let mut keys : Option[Rows[String]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "arrangement" => arrangement = Some(json::at_key(TypedDriveArrangement::read_json(r), k)?)
+        "folders" => folders = Some(json::at_key(tdb_read_folders(r), k)?)
+        "countText" => count_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), k)?) }
+        "chosen" => chosen = Some(json::at_key(TypedDriveChosen::read_json(r), k)?)
+        "open" => open = Some(json::at_key(Rows::read_json(r), k)?)
+        "widths" => widths = Some(json::at_key(tdb_read_widths(r), k)?)
+        "keys" => keys = Some(json::at_key(Rows::read_json(r), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let arrangement = match arrangement { Some(v) => v; None => return Err(r.missing_key("arrangement")) }
+    let folders = match folders { Some(v) => v; None => return Err(r.missing_key("folders")) }
+    let chosen = match chosen { Some(v) => v; None => return Err(r.missing_key("chosen")) }
+    let open = match open { Some(v) => v; None => return Err(r.missing_key("open")) }
+    let widths = match widths { Some(v) => v; None => return Err(r.missing_key("widths")) }
+    let keys = match keys { Some(v) => v; None => return Err(r.missing_key("keys")) }
+    Ok(TypedDriveBrowseView::{ arrangement, folders, count_text, chosen, open, widths, keys })
+  }
+}
