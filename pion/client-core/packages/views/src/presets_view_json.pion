@@ -483,6 +483,12 @@ pub fn record_of(raw : base_codec::Json, allow_over_cap : Bool = false) -> Resul
   match base_codec::json_get(raw, "targetRev") {
     Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n.to_int64() < rev => {
       out.push(("targetRev", base_codec::json_int64(n.to_int64())))
+      if n.to_int64() > 0L {
+        match base_codec::json_get(raw, "targetAt") {
+          Some(base_codec::Json::Num(a, _)) if a >= 0.0 => out.push(("targetAt", base_codec::json_int64(a.to_int64())))
+          _ => ()
+        }
+      }
     }
     _ => ()
   }
@@ -497,34 +503,74 @@ pub fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
   }
 }
 
-/// Effective station-target revision for LWW-per-field merging (`targetRev`, or `0` for legacy stripped records, or `rev`).
-pub fn effective_target_rev_json(r : base_codec::Json, is_legacy_input : Bool = false) -> Int64 {
+/// Effective new-target register `(nt_rev, nt_at, is_new_set)` for strict join-semilattice merging.
+pub fn effective_new_target_reg_json(r : base_codec::Json, is_legacy_input : Bool = false) -> (Int64, Int64, String) {
+  let has_new = preset_has_station_targets(r)
+  let nt_canon = if has_new {
+    let parts : Array[(String, base_codec::Json)] = []
+    match base_codec::json_get(r, "allStations") {
+      Some(base_codec::Json::Bool(true)) => parts.push(("allStations", base_codec::json_bool(true)))
+      _ => ()
+    }
+    match base_codec::json_get(r, "stationLabels") {
+      Some(base_codec::Json::Obj(ls)) if ls.length() > 0 => parts.push(("stationLabels", base_codec::json_obj(ls)))
+      _ => ()
+    }
+    preset_records_canonical(base_codec::json_obj(parts))
+  } else {
+    ""
+  }
   match base_codec::json_get(r, "targetRev") {
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => return n.to_int64()
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => {
+      let tr = n.to_int64()
+      let ta = match base_codec::json_get(r, "targetAt") {
+        Some(base_codec::Json::Num(a, _)) if a >= 0.0 => a.to_int64()
+        _ => 0L
+      }
+      return (tr, ta, nt_canon)
+    }
     _ => ()
   }
-  if is_legacy_input && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
-    return 0L
+  if (is_legacy_input || preset_is_target_legacy(r)) && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
+    return (0L, 0L, "")
   }
-  if preset_is_target_legacy(r) {
-    return 0L
-  }
-  j_int64_pv(r, "rev")
+  (j_int64_pv(r, "rev"), j_int64_pv(r, "updatedAt"), nt_canon)
 }
 
-/// Remove the internal `targetLegacy` / `targetRev` markers from a record.
-pub fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if !preset_is_target_legacy(r) && base_codec::json_get(r, "targetRev").is_none() { return r }
+fn canonical_doc_body_json(r : base_codec::Json) -> String {
   match r {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "targetLegacy" && kv.0 != "targetRev" { out.push(kv) }
+        let k = kv.0
+        if k != "allStations" && k != "stationLabels" && k != "targetLegacy" && k != "targetRev" && k != "targetAt" {
+          out.push(kv)
+        }
+      }
+      preset_records_canonical(base_codec::json_obj(out))
+    }
+    _ => preset_records_canonical(r)
+  }
+}
+
+fn strip_target_meta_json(r : base_codec::Json) -> base_codec::Json {
+  match r {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        let k = kv.0
+        if k != "targetLegacy" && k != "targetRev" && k != "targetAt" { out.push(kv) }
       }
       base_codec::json_obj(out)
     }
     _ => r
   }
+}
+
+/// Remove the internal `targetLegacy` / `targetRev` / `targetAt` markers from a record.
+pub fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
+  if !preset_is_target_legacy(r) && base_codec::json_get(r, "targetRev").is_none() && base_codec::json_get(r, "targetAt").is_none() { return r }
+  strip_target_meta_json(r)
 }
 
 /// Whether preset record `r` carries new station target fields (`allStations: true` or non-empty `stationLabels`).
@@ -577,86 +623,79 @@ pub fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Strictly commutative, idempotent 3-version LWW-per-field merge of two preset records
+/// Strictly commutative, associative, idempotent dual-register join-semilattice merge of two preset records
 /// matching `host_sessions/src/preset_records.pion`.
 pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_codec::Json, incoming_legacy~ : Bool = false) -> base_codec::Json {
-  let tr_a = effective_target_rev_json(existing, false)
-  let tr_b = effective_target_rev_json(incoming, incoming_legacy)
-  let in_rec = if incoming_legacy { preset_mark_target_legacy(incoming) } else { incoming }
-  let win = newer_record_json(existing, in_rec)
-  let (t_src, t_rev) = if tr_a > tr_b {
-    (existing, tr_a)
-  } else if tr_b > tr_a {
-    (incoming, tr_b)
-  } else {
-    let ha = preset_has_station_targets(existing)
-    let hb = preset_has_station_targets(incoming)
-    if ha != hb {
-      if ha { (existing, tr_a) } else { (incoming, tr_b) }
+  let (ra, aa, ca) = effective_new_target_reg_json(existing, false)
+  let (rb, ab, cb) = effective_new_target_reg_json(incoming, incoming_legacy)
+  let win = {
+    let rev_a = j_int64_pv(existing, "rev")
+    let rev_b = j_int64_pv(incoming, "rev")
+    if rev_a != rev_b {
+      if rev_a > rev_b { existing } else { incoming }
     } else {
-      (win, tr_a)
+      let ga = j_is_gone_pv(existing)
+      let gb = j_is_gone_pv(incoming)
+      if ga != gb {
+        if ga { existing } else { incoming }
+      } else {
+        let ua = j_int64_pv(existing, "updatedAt")
+        let ub = j_int64_pv(incoming, "updatedAt")
+        if ua != ub {
+          if ua > ub { existing } else { incoming }
+        } else if cmp_str_pv(canonical_doc_body_json(existing), canonical_doc_body_json(incoming)) >= 0 {
+          existing
+        } else {
+          incoming
+        }
+      }
     }
+  }
+  let a_nt_wins = if ra != rb {
+    ra > rb
+  } else if aa != ab {
+    aa > ab
+  } else {
+    cmp_str_pv(ca, cb) >= 0
+  }
+  let (nt_src, nt_rev, nt_at, nt_has_new) = if a_nt_wins {
+    (existing, ra, aa, ca.length() > 0)
+  } else {
+    (incoming, rb, ab, cb.length() > 0)
   }
   match win {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fs {
         let k = kv.0
-        if k != "allStations" && k != "autoStation" && k != "stationLabels" && k != "station" && k != "stations" && k != "targetLegacy" && k != "targetRev" {
-          out.push(kv)
+        if k == "allStations" || k == "stationLabels" || k == "targetLegacy" || k == "targetRev" || k == "targetAt" {
+          continue
         }
+        if nt_has_new && (k == "station" || k == "stations" || k == "autoStation") {
+          continue
+        }
+        out.push(kv)
       }
-      for k in ["allStations", "autoStation", "stationLabels", "station", "stations"] {
-        match base_codec::json_get(t_src, k) {
-          Some(v) => base_codec::json_obj_set(out, k, v)
-          None => ()
+      if nt_has_new {
+        for k in ["allStations", "stationLabels"] {
+          match base_codec::json_get(nt_src, k) {
+            Some(v) => base_codec::json_obj_set(out, k, v)
+            None => ()
+          }
         }
       }
       let win_rev = j_int64_pv(win, "rev")
-      if t_rev < win_rev {
-        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(t_rev))
-        if t_rev == 0L && !preset_has_any_station_target(t_src) {
+      if nt_rev < win_rev {
+        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(nt_rev))
+        if nt_rev > 0L {
+          base_codec::json_obj_set(out, "targetAt", base_codec::json_int64(nt_at))
+        } else if !preset_has_any_station_target(base_codec::json_obj(out)) {
           base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
         }
       }
       base_codec::json_obj(out)
     }
     _ => win
-  }
-}
-
-/// Preserve `allStations` / `stationLabels` from `existing` when merging a newer record from a legacy station
-/// that stripped those fields entirely (e.g., an old-station rename).
-pub fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
-  let clean = strip_target_legacy(incoming)
-  if !preset_has_station_targets(existing) || preset_mentions_station_targets(clean) {
-    return clean
-  }
-  match (base_codec::json_get(clean, "station"), base_codec::json_get(clean, "stations")) {
-    (Some(base_codec::Json::Str(s)), _) if s.length() > 0 => return clean
-    (_, Some(base_codec::Json::Arr(xs))) if xs.length() > 0 => return clean
-    _ => ()
-  }
-  match base_codec::json_get(clean, "autoStation") {
-    Some(base_codec::Json::Bool(true)) => return clean
-    _ => ()
-  }
-  match clean {
-    base_codec::Json::Obj(fs) => {
-      let out = fs.copy()
-      match base_codec::json_get(existing, "allStations") {
-        Some(base_codec::Json::Bool(true)) => base_codec::json_obj_set(out, "allStations", base_codec::json_bool(true))
-        _ => ()
-      }
-      match base_codec::json_get(existing, "stationLabels") {
-        Some(base_codec::Json::Obj(ls)) if ls.length() > 0 => {
-          base_codec::json_obj_set(out, "stationLabels", base_codec::json_obj(ls))
-        }
-        _ => ()
-      }
-      base_codec::json_obj(out)
-    }
-    _ => incoming
   }
 }
 
@@ -831,6 +870,7 @@ pub fn records_lacking_json(
   records : base_codec::Json,
   said : base_codec::Json,
   who_sub : String,
+  peer_supports_targets~ : Bool = true,
 ) -> Array[base_codec::Json] {
   let fs = match records {
     base_codec::Json::Obj(m) => m
@@ -847,9 +887,10 @@ pub fn records_lacking_json(
     match base_codec::json_get(said, id) {
       None => out.push(r)
       Some(there) => {
-        let cr = preset_records_canonical(r)
-        let ct = preset_records_canonical(there)
-        if cr != ct && preset_records_canonical(newer_record_json(there, r)) == cr {
+        let merged = merge_preset_record_json(there, r, incoming_legacy=false)
+        let cm = preset_records_canonical(if peer_supports_targets { merged } else { strip_target_meta_json(merged) })
+        let ct = preset_records_canonical(if peer_supports_targets { there } else { strip_target_meta_json(there) })
+        if cm != ct {
           out.push(r)
         }
       }

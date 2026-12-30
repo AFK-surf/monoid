@@ -694,6 +694,65 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   debug_assert(record_rev(o2) == 4L && field(o2, "name") == "GPU-v4-old" && preset_labels_bound(o2).length() == 1 && prop(o2, "allStations") is Null, "host 4+3->+2 converges to rev4 + GPU")
   debug_assert(json_count(prop(o1, "targetRev"), 0L) == Some(3L) && json_count(prop(o2, "targetRev"), 0L) == Some(3L), "host preserves targetRev=3 when < rev4")
 
+  // 5d) Round 8 Scenarios A, B, C (strict dual-register semilattice on host)
+  // Scenario A: rev4 + GPU + targetRev=2 merged with rev3 unrestricted -> rev4 + unrestricted + targetRev=3 + targetAt=30
+  let st_a = base_codec::json_obj([
+    ("id", base_codec::json_str("pa")), ("name", base_codec::json_str("R4")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(40L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(4L)), ("targetRev", base_codec::json_int64(2L)), ("targetAt", base_codec::json_int64(20L)), ("home", base_codec::json_str("st1")),
+  ])
+  let cl_a = base_codec::json_obj([
+    ("id", base_codec::json_str("pa")), ("name", base_codec::json_str("R3")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(30L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(3L)), ("home", base_codec::json_str("st1")),
+  ])
+  let sa = merge_preset_record(st_a, cl_a, incoming_legacy=false)
+  debug_assert(field(sa, "name") == "R4" && preset_labels_bound(sa).length() == 0 && json_count(prop(sa, "targetRev"), 0L) == Some(3L) && json_count(prop(sa, "targetAt"), 0L) == Some(30L), "host Scenario A converged")
+  // Scenario B: concurrent rev2 cpu vs gpu (same updatedAt) + old rev3 rename
+  let r2_cpu = base_codec::json_obj([
+    ("id", base_codec::json_str("pb")), ("name", base_codec::json_str("v2")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stationLabels", base_codec::json_obj([("cpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(20L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("home", base_codec::json_str("st1")),
+  ])
+  let r2_gpu = base_codec::json_obj([
+    ("id", base_codec::json_str("pb")), ("name", base_codec::json_str("v2")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(20L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("home", base_codec::json_str("st1")),
+  ])
+  let r3_old_h = preset_mark_target_legacy(base_codec::json_obj([
+    ("id", base_codec::json_str("pb")), ("name", base_codec::json_str("v3-old")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(30L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(3L)), ("home", base_codec::json_str("st1")),
+  ]))
+  let hb1 = canonical_json(merge_preset_record(merge_preset_record(r3_old_h, r2_cpu, incoming_legacy=false), r2_gpu, incoming_legacy=false))
+  let hb2 = canonical_json(merge_preset_record(merge_preset_record(r3_old_h, r2_gpu, incoming_legacy=false), r2_cpu, incoming_legacy=false))
+  let hb3 = canonical_json(merge_preset_record(merge_preset_record(r2_cpu, r2_gpu, incoming_legacy=false), r3_old_h, incoming_legacy=false))
+  debug_assert(hb1 == hb2 && hb2 == hb3 && hb1.contains("\"gpu\":\"true\""), "host Scenario B converges identically across orders")
+  // Scenario C: legacy clear of stations / autoStation stays unrestricted
+  let r2_many = base_codec::json_obj([
+    ("id", base_codec::json_str("pc")), ("name", base_codec::json_str("Many")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stations", base_codec::json_arr([base_codec::json_str("st1"), base_codec::json_str("st2")])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(20L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("home", base_codec::json_str("st1")),
+  ])
+  let r3_clr = base_codec::json_obj([
+    ("id", base_codec::json_str("pc")), ("name", base_codec::json_str("Cleared")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(30L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(3L)), ("home", base_codec::json_str("st1")),
+  ])
+  let hsc = merge_preset_record(r2_many, r3_clr, incoming_legacy=true)
+  debug_assert(prop(hsc, "stations") is Null, "host Scenario C legacy clear does not refill stations")
+
   // 6) Round 5 P1 #4: sched_chat_named with explicit_station=false preserves auto-placed remote scope
   let auto_args = sched_chat_named(base_codec::json_obj([("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=false)
   debug_assert(field(auto_args, "station") == "st2" && prop(auto_args, "explicitStation") is Bool(false), "auto-placed remote records explicitStation: false")

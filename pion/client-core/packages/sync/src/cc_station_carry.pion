@@ -779,7 +779,7 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
           }
         }
         let held_recs = present::cj_at(current, "records")
-        let all_lacking = views::records_lacking_json(held_recs, base_codec::json_obj(by_id), who_sub)
+        let all_lacking = views::records_lacking_json(held_recs, base_codec::json_obj(by_id), who_sub, peer_supports_targets=peer_supports_targets)
         let lacking : Array[base_codec::Json] = []
         let mut skipped_targets = false
         for r in all_lacking {

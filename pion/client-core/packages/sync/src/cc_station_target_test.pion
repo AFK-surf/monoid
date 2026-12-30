@@ -147,7 +147,7 @@ test "station target regressions: model change keeps label pool, in-range preset
   ch_must(views::preset_has_station_targets(views::newer_record_json(full, stripped_same)), "equal rev/updatedAt keeps intact targets")
   ch_must(views::preset_has_station_targets(views::newer_record_json(stripped_same, full)), "equal rev/updatedAt keeps intact targets reversed")
   let renamed_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Renamed\",\"instructions\":\"\",\"dirs\":[]}")
-  let kept_merged = views::preserve_stripped_station_targets(full, renamed_legacy)
+  let kept_merged = views::merge_preset_record_json(full, renamed_legacy, incoming_legacy=true)
   ch_must(present::cj_text(kept_merged, "name") == Some("Renamed") && base_codec::json_stringify(present::cj_at(kept_merged, "stationLabels")) == "{\"gpu\":\"true\"}", "old-station rename preserves stationLabels: " + base_codec::json_stringify(kept_merged))
 
   // 4) P1 #3: Frozen target in place_pending_snapshot is independent of subsequent pref changes
@@ -243,8 +243,8 @@ test "station target round4: legacy scope fallback, single->all edit, presetNarr
   let from_s2_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU Renamed\",\"instructions\":\"\",\"dirs\":[],\"targetLegacy\":true}")
   let rec_s2 = match views::record_of(from_s2_legacy) { Ok(r) => r; Err(e) => panic("record_of targetLegacy: " + e) }
   ch_must(views::preset_is_target_legacy(rec_s2), "targetLegacy preserved by record_of")
-  let merged = views::preserve_stripped_station_targets(full, rec_s2)
-  ch_must(!views::preset_is_target_legacy(merged) && base_codec::json_stringify(present::cj_at(merged, "stationLabels")) == "{\"gpu\":\"true\"}", "targetLegacy restored stationLabels and cleared flag")
+  let merged = views::merge_preset_record_json(full, rec_s2, incoming_legacy=false)
+  ch_must(!views::preset_is_target_legacy(merged) && present::cj_num(merged, "targetRev") == Some(1.0) && base_codec::json_stringify(present::cj_at(merged, "stationLabels")) == "{\"gpu\":\"true\"}", "targetLegacy restored stationLabels with targetRev=1")
 
   // 5) Over-64 stations rejected on normal write, kept readable when allow_over_cap=true
   let s65 : Array[String] = []
@@ -427,7 +427,66 @@ test "station target round7: in-place preset.put unrestricted->auto upgrades v:2
   let seeded = present::cj_with(m1_fin, "id", base_codec::json_str("p3"))
   let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", base_codec::json_stringify(base_codec::json_obj([("records", base_codec::json_obj([("p3", seeded)])), ("before", base_codec::json_arr([]))])))
   let put_unr = ch_ok(core, 3, "preset.put", "{\"station\":\"" + st1_addr + "\",\"id\":\"p3\",\"name\":\"NowUnr\",\"instructions\":\"\",\"dirs\":[]}")
-  ch_must(present::cj_get(put_unr, "targetRev").is_none() && present::cj_get(put_unr, "targetLegacy").is_none(), "preset.put unrestricted clears targetRev/targetLegacy")
+  ch_must(present::cj_get(put_unr, "targetRev").is_none() && present::cj_get(put_unr, "targetLegacy").is_none() && present::cj_get(put_unr, "targetAt").is_none(), "preset.put unrestricted clears targetRev/targetLegacy/targetAt")
   let after_sync = views::merge_preset_record_json(put_unr, r3_gpu, incoming_legacy=false)
   ch_must(present::cj_get(after_sync, "stationLabels").is_none() && present::cj_text(after_sync, "name") == Some("NowUnr"), "unrestricted rev5 never resurrects rev3 GPU")
+}
+
+test "station target round8: frozen auto_mode survives autoChats off, retained stamp matches, and semilattice scenarios A/B/C" {
+  // P1 #2: Unrestricted default auto pool -> place asked -> both disable autoChats.enabled while waiting -> enforce picks st2
+  // -> auto_mode stays true, POST /sessions carries autoStation:true, ws:last untouched!
+  let rt = effect::Runtime::new()
+  let st_mock = ChStation::new()
+  let core = ch_core(rt, st_mock)
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_on = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  let ov_off = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  ch_overview(core, "st1", ov_on)
+  ch_overview(core, "st2", ov_on)
+  ch_must(ch_call(core, 1, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:r8\"}").is_none(), "place asked")
+  let _ = rt.run_ready()
+  ch_overview(core, "st1", ov_off)
+  ch_overview(core, "st2", ov_off)
+  st_mock.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"enforce\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}")
+  let _ = rt.run_ready()
+  let _ = ch_later(core, 1)
+  let _ = ch_call(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:r8\"}")
+  let queued_ask = match core.local_outbox.pending_of("new:r8") {
+    Some(op) => match op.ask { Some(a) => a; None => base_codec::Json::Null }
+    None => base_codec::Json::Null
+  }
+  ch_must(present::cj_true(queued_ask, "autoStation"), "auto_mode frozen true keeps autoStation:true: " + base_codec::json_stringify(queued_ask))
+  ch_must(core.choose_kept_raw(CH_WS).is_none(), "frozen auto_mode send does not overwrite ws:last")
+
+  // Scenario A (P1 #3): station holds rev4+GPU+targetRev=2, client holds rev3 unrestricted -> lacking -> converges to rev4+unrestricted+targetRev=3
+  let st_rec = search_decode("{\"id\":\"pa\",\"owner\":\"u-1\",\"rev\":4,\"updatedAt\":40,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"R4\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"},\"targetRev\":2,\"targetAt\":20}")
+  let cl_rec = search_decode("{\"id\":\"pa\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"R3\",\"instructions\":\"\",\"dirs\":[]}")
+  let lacking = views::records_lacking_json(base_codec::json_obj([("pa", cl_rec)]), base_codec::json_obj([("pa", st_rec)]), "u-1", peer_supports_targets=true)
+  ch_must(lacking.length() == 1, "records_lacking_json detects newer targetRev clear")
+  let sa = views::merge_preset_record_json(st_rec, cl_rec, incoming_legacy=false)
+  ch_must(present::cj_text(sa, "name") == Some("R4") && present::cj_get(sa, "stationLabels").is_none() && present::cj_num(sa, "targetRev") == Some(3.0) && present::cj_num(sa, "targetAt") == Some(30.0), "Scenario A converged: " + base_codec::json_stringify(sa))
+
+  // Scenario B (P1 #4): concurrent rev2 cpu vs gpu (same updatedAt) + old rev3 rename in all orders
+  let r2_cpu = search_decode("{\"id\":\"pb\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v2\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"cpu\":\"true\"}}")
+  let r2_gpu = search_decode("{\"id\":\"pb\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v2\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let r3_old = search_decode("{\"id\":\"pb\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v3-old\",\"instructions\":\"\",\"dirs\":[]}")
+  let b1 = views::preset_records_canonical(views::merge_preset_record_json(views::merge_preset_record_json(views::merge_preset_record_json(views::preset_mark_target_legacy(r3_old), r2_cpu, incoming_legacy=false), r2_gpu, incoming_legacy=false), r3_old, incoming_legacy=true))
+  let b2 = views::preset_records_canonical(views::merge_preset_record_json(views::merge_preset_record_json(views::preset_mark_target_legacy(r3_old), r2_gpu, incoming_legacy=false), r2_cpu, incoming_legacy=false))
+  let b3 = views::preset_records_canonical(views::merge_preset_record_json(views::merge_preset_record_json(r2_cpu, r2_gpu, incoming_legacy=false), r3_old, incoming_legacy=true))
+  ch_must(b1 == b2 && b2 == b3 && b1.contains("\"gpu\":\"true\""), "Scenario B all arrival orders converge identically: " + b1)
+
+  // Scenario C (P1 #5): legacy client clearing stations / autoStation stays unrestricted (never refilled)
+  let r2_many = search_decode("{\"id\":\"pc\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Many\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}")
+  let r2_auto = search_decode("{\"id\":\"pd\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Auto\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}")
+  let r3_clr_c = search_decode("{\"id\":\"pc\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Cleared\",\"instructions\":\"\",\"dirs\":[]}")
+  let r3_clr_d = search_decode("{\"id\":\"pd\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Cleared\",\"instructions\":\"\",\"dirs\":[]}")
+  let sc = views::merge_preset_record_json(r2_many, r3_clr_c, incoming_legacy=true)
+  let sd = views::merge_preset_record_json(r2_auto, r3_clr_d, incoming_legacy=true)
+  ch_must(present::cj_get(sc, "stations").is_none() && present::cj_get(sd, "autoStation").is_none(), "Scenario C legacy clears do not refill old stations/autoStation")
+  // And stationLabels on r2 is still preserved across legacy rev3!
+  let r2_lbl = search_decode("{\"id\":\"pe\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Lbl\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let r3_old_e = search_decode("{\"id\":\"pe\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Lbl-old\",\"instructions\":\"\",\"dirs\":[]}")
+  let se = views::merge_preset_record_json(r2_lbl, r3_old_e, incoming_legacy=true)
+  ch_must(base_codec::json_stringify(present::cj_at(se, "stationLabels")) == "{\"gpu\":\"true\"}", "Scenario C still preserves stationLabels across legacy rename")
 }

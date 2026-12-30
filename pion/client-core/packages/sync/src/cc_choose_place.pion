@@ -347,7 +347,7 @@ fn ClientCore::choose_bound_carry(
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
 /// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
 /// the scheduler was asked: the preset picked meanwhile is never read.
-fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None) -> Option[ChoosePlacement] {
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None, effective_auto : Bool = true) -> Option[ChoosePlacement] {
   guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override, picked_override=Some(picked), has_picked_override=true) is Some(pool) else { return None }
   let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
   (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
@@ -367,13 +367,6 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
   let frozen_opt = match target_override { Some(Some(t)) => Some(t); _ => None }
-  let effective_auto = match target_override {
-    Some(Some(t)) => match self.choose_online(scope_ws) {
-      Ok((up, _)) => self.choose_target_pool(scope_ws, t, up).1
-      Err(_) => present::station_target_is_pool(t)
-    }
-    _ => true
-  }
   Some(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked) })
 }
 
@@ -399,6 +392,10 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let picked = self.choose_picked_json(scope_ws)
   let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
   let effective_target = self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  let effective_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
+    Err(_) => present::station_target_is_pool(effective_target)
+  }
   let read_on = match shown {
     Some(s) => cj_string(s, "station").unwrap_or(at)
     None => match bound_model {
@@ -424,7 +421,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Ok(p) => k(Ok(p))
       Err((e, _, _)) => k(Err(e))
     }
-  }, ahead=ahead, frozen_target=Some(effective_target))
+  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto)
 }
 
 fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -495,6 +492,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   k : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit,
   ahead? : Bool,
   frozen_target? : Option[present::StationTarget] = None,
+  effective_auto : Bool = true,
 ) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let lang = self.lang
@@ -544,10 +542,6 @@ fn ClientCore::choose_place_decide_with_snapshot(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
   }
-  let effective_auto = match self.choose_online(scope_ws) {
-    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
-    Err(_) => present::station_target_is_pool(effective_target)
-  }
   push_place_target_fields(fields, effective_target)
   push_place_prefs(fields, sticky, avoid, station_order)
   let gen = self.auth.workspace_auth_gen(scope_ws)
@@ -557,7 +551,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
-        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target)) is Some(moved) { return Ok(moved) }
+        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target), effective_auto=effective_auto) is Some(moved) { return Ok(moved) }
       } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target), picked_override=Some(picked), has_picked_override=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
@@ -639,7 +633,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None => match present::cj_text(said, "error") { Some(e) => away_said(e, lang, status).unwrap_or(e); None => status.to_string() }
         }), false, raw_code)))
       } else {
-        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked, frozen_target=Some(effective_target))))
+        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked, frozen_target=Some(effective_target), effective_auto=effective_auto)))
       }
     }
   }, on_drop=fn() -> Unit {
@@ -662,6 +656,7 @@ fn ClientCore::choose_placed(
   gen : Int,
   picked : base_codec::Json,
   frozen_target? : Option[present::StationTarget] = None,
+  effective_auto : Bool = true,
 ) -> Result[ChoosePlacement, protocol::CoreError] {
   let mode = match present::cj_get(answer, "mode") { Some(base_codec::Json::Str(m)) => m; _ => "" }
   if !present::cj_is_obj(answer) || !present::cj_true(answer, "ok") || (mode != "off" && mode != "shadow" && mode != "enforce") {
@@ -760,10 +755,6 @@ fn ClientCore::choose_placed(
     Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
     None => ()
   }
-  let effective_auto = match self.choose_online(scope_ws) {
-    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
-    Err(_) => present::station_target_is_pool(effective_target)
-  }
   Ok(ChoosePlacement::{ station: there, policy: true, auto_mode: effective_auto, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
 }
 
@@ -848,6 +839,10 @@ fn ClientCore::place_pending_snapshot(
 ) -> base_codec::Json {
   let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
   let eff_target = self.choose_effective_target(scope_ws, choose_picked_of(picked))
+  let eff_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, eff_target, up).1
+    Err(_) => present::station_target_is_pool(eff_target)
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("scope", base_codec::json_str(scope_ws)),
     ("station", base_codec::json_str(station)),
@@ -856,7 +851,7 @@ fn ClientCore::place_pending_snapshot(
     ("key", base_codec::json_str(key)),
     ("picked", picked),
     ("preview", preview),
-    ("autoMode", base_codec::json_bool(true)),
+    ("autoMode", base_codec::json_bool(eff_auto)),
   ]
   match present::station_target_snapshot_json(eff_target) {
     Some(tj) => fields.push(("target", tj))
@@ -1055,7 +1050,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
     fail(protocol::CoreError::{ code: "timeout", message: network_error_hint(old_st) }, true, None)
   })
   self.new_chat_read_once_k(fn(deliver : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit) -> Unit {
-    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target)
+    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode)
   }, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     if settled[0] { return }
     settled[0] = true

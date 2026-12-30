@@ -136,10 +136,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   if !(target is present::StationTarget::Single(_)) {
     let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
     let (candidates, auto) = match (target, self.overview_cache.page_pool) {
-      (present::StationTarget::Unrestricted, Some((ws, pool))) if ws == scope_ws =>
-      (pool, self.choose_is_auto_mode(scope_ws, up, picked, pool=pool, kept=kept))
-      (present::StationTarget::AutoWhitelist, Some((ws, pool))) if ws == scope_ws =>
-      (pool, self.choose_is_auto_mode(scope_ws, up, picked, pool=pool, kept=kept))
+      (present::StationTarget::Unrestricted, Some((ws, pool))) if ws == scope_ws => (pool, pool.length() > 0)
+      (present::StationTarget::AutoWhitelist, Some((ws, pool))) if ws == scope_ws => (pool, true)
       _ => self.choose_target_pool(scope_ws, target, up)
     }
     chosen.push(base_codec::json_bool(auto))

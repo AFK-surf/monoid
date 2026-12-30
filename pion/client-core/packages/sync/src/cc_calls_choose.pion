@@ -802,7 +802,7 @@ fn ClientCore::choose_ask_on(
     }
     if (runtime.is_some() && runtime != Some("codex")) || (!preview && (runtime != Some("codex") || !available)) {
       // Check the bound model and runtime separately from the speed that failed above.
-      if !preview && carry.is_none() && read_ov().is_some() && self.choose_bound(scope_ws) is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
+      if !preview && read_ov().is_some() && read_bound() is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
         return Err(choose_bound_model_error(name, pm, lang))
       }
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
