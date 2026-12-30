@@ -52,9 +52,8 @@ struct UcqRun {
 
 /// Two sessions whose turns ended before the pass begins, so the counter's `through` moved past them hides what it
 /// left; the first's transcript is of several pieces, a call in every 12 KB or so.
-fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> Unit {
-  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
+fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> sql_db::BackupTemplate {
+  let db = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(counter_schema(db, 1L).is_ok(), "counter_schema")
   for i in 0..<2 {
@@ -71,7 +70,10 @@ fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> Unit 
     debug_assert(station_sys::write_file_mode(tdir + "/a.jsonl", text, mode=420, append=false), "write transcript")
     kept.put(root, tdir + "/a.jsonl", 655360)
   }
-  db.close()
+  match db.into_backup_template() {
+    Some(tpl) => tpl
+    None => { db.close(); panic("ucq backup template") }
+  }
 }
 
 fn ucq_body(calls : Int) -> Bytes {
@@ -116,13 +118,6 @@ fn ucq_process_on(db : sql_db::Db, dir : String, at : Int, run : UcqRun) -> Bool
   r.is_ok()
 }
 
-fn ucq_attach(dir : String) -> sql_db::Db {
-  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
-  let _ = db.set_no_ckpt_on_close(true)
-  db
-}
-
 fn ucq_new_run() -> UcqRun {
   UcqRun::{ events: AtomicInt::new(0), parts_after: AtomicInt::new(0), asked_after: AtomicInt::new(0) }
 }
@@ -142,21 +137,13 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
   debug_assert(host_native::acquire_shell(root + "/shell"), "acquire_shell")
   let dir = root + "/data"
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
-  ucq_store(root, dir, body, kept)
+  let before_tpl = ucq_store(root, dir, body, kept)
   // (a pass only reads the transcripts: each place begins from the store alone as it was before any pass)
-  let db_path = dir + "/stillfail.db"
-  let before = root + "/before.db"
-  debug_assert(station_sys::lstat_raw(db_path + "-wal") is None && station_sys::clone_file(db_path, before, true).is_ok(), "keep the store")
-  let begin_again = fn() -> Unit {
-    for log in ["-wal", "-shm"] { let _ = station_sys::unlink(db_path + log) }
-    debug_assert(station_sys::clone_file(before, db_path, false).is_ok(), "the store as it was")
-  }
+  let d = match sql_db::Db::create_isolated(":memory:") { Ok(x) => x; Err(e) => panic(e.message) }
   let want = {
-    let d = ucq_attach(dir)
+    debug_assert(d.backup_from_template(before_tpl).is_ok(), "the store as it was")
     debug_assert(ucq_process_on(d, dir, 0, ucq_new_run()), "a pass nothing stops is whole")
-    let t = ucq_totals(d)
-    d.close()
-    t
+    ucq_totals(d)
   }
   debug_assert(want.contains(ucx_key(0) + " " + kept.calls().to_string() + " "), "every call counted: " + want)
   let mut at = 1
@@ -164,8 +151,7 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
   let late : Array[String] = []
   let lost : Array[String] = []
   while true {
-    begin_again()
-    let d = ucq_attach(dir)
+    debug_assert(d.backup_from_template(before_tpl).is_ok(), "the store as it was")
     let run = ucq_new_run()
     let said_whole = ucq_process_on(d, dir, at, run)
     let told = run.events.load() >= at
@@ -180,11 +166,12 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
       debug_assert(ucq_process_on(d, dir, 0, ucq_new_run()), "the last pass is whole")
     }
     let got = ucq_totals(d)
-    d.close()
     if got != want { lost.push("stopped at " + at.to_string() + (if said_whole { ", said whole" } else { "" }) + ": " + got) }
     if !told { break }
     at += 1
   }
+  d.close()
+  before_tpl.close()
   host_native::release_shell()
   uc_rm_rf(root)
   debug_assert(stops >= 8, "stopped inside the transcript: " + stops.to_string())
