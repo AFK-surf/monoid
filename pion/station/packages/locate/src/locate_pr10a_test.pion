@@ -1,0 +1,581 @@
+import "base_codec"
+import "builders_core"
+
+fn pr10a_make_fs(
+  finder : Finder,
+  reals : Map[String, String],
+  dirs : Map[String, Array[(String, String)]],
+  files : Map[String, Bool],
+  on_real : (String) -> Unit = fn(_p : String) -> Unit { () },
+  on_stat : (String) -> Unit = fn(_p : String) -> Unit { () },
+  on_readdir : (String) -> Unit = fn(_p : String) -> Unit { () },
+) -> LocateFs {
+  let stat_fn = fn(path : String) -> Option[String] {
+    finder.asked = finder.asked + 1
+    on_stat(path)
+    if dirs.get(path).is_some() {
+      Some("dir")
+    } else if files.get(path).is_some() {
+      Some("file")
+    } else {
+      None
+    }
+  }
+  let stat_checked_fn = fn(path : String) -> Result[Option[String], String] {
+    Ok(stat_fn(path))
+  }
+  let typed_fn = fn(dir : String) -> Option[Array[(String, String)]] {
+    finder.asked = finder.asked + 1
+    on_readdir(dir)
+    match finder.readdir_err.get(dir) {
+      Some(true) => {
+        finder.record_failed_dir(dir)
+        None
+      }
+      _ => dirs.get(dir)
+    }
+  }
+  let typed_quiet_fn = fn(dir : String) -> Result[Option[Array[(String, String)]], String] {
+    finder.asked = finder.asked + 1
+    on_readdir(dir)
+    match finder.readdir_err.get(dir) {
+      Some(true) => Err("injected readdir_err")
+      _ => Ok(dirs.get(dir))
+    }
+  }
+  let entries_fn = fn(dir : String) -> Option[Array[String]] {
+    finder.asked = finder.asked + 1
+    on_readdir(dir)
+    match finder.readdir_err.get(dir) {
+      Some(true) => {
+        finder.record_failed_dir(dir)
+        None
+      }
+      _ =>
+      match dirs.get(dir) {
+        Some(es) => {
+          let out : Array[String] = []
+          for i in 0..<es.length() {
+            out.push(es[i].0)
+          }
+          Some(out)
+        }
+        None => None
+      }
+    }
+  }
+  let real_fn = fn(path : String) -> Option[String] {
+    finder.real_with(
+      path,
+      fn(p : String) -> Result[Option[String], builders_core::ShellError] {
+        if finder.client.going().is_err() {
+          return Err(builders_core::shell_error("station stopping"))
+        }
+        on_real(p)
+        let found = match reals.get(p) {
+          Some(r) => Some(r)
+          None => if dirs.get(p).is_some() || files.get(p).is_some() { Some(p) } else { None }
+        }
+        Ok(found)
+      },
+    )
+  }
+  LocateFs::{
+    stat: stat_fn,
+    stat_checked: stat_checked_fn,
+    entries: entries_fn,
+    typed_entries: typed_fn,
+    typed_entries_quiet: typed_quiet_fn,
+    real: real_fn,
+  }
+}
+
+test "PR10A rollouts_walk skips non-rollout files while preserving entry budget and symlinks" {
+  let root = "/claude/sessions"
+  let entries : Array[(String, String)] = []
+  for i in 0..<200 {
+    let ext = if i % 2 == 0 { ".json" } else { ".key" }
+    entries.push(("pid-" + i.to_string() + ext, "file"))
+  }
+  entries.push(("rollout-2026-01-01-hit.jsonl", "file"))
+  entries.push(("rollout-2026-01-02-zst.jsonl.zst", "file"))
+  entries.push(("rollout-2026-01-03-sym.jsonl", "symlink"))
+  entries.push(("sub", "dir"))
+
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  let files : Map[String, Bool] = Map::new()
+  let reals : Map[String, String] = Map::new()
+  dirs.set(root, entries)
+  dirs.set(root + "/sub", [("rollout-2026-01-04-deep.jsonl", "file"), ("junk.json", "file")])
+  files.set(root + "/rollout-2026-01-01-hit.jsonl", true)
+  files.set(root + "/rollout-2026-01-02-zst.jsonl.zst", true)
+  files.set(root + "/rollout-2026-01-03-sym.jsonl", true)
+  files.set(root + "/sub/rollout-2026-01-04-deep.jsonl", true)
+
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let mut stats = 0
+  let fs = pr10a_make_fs(finder, reals, dirs, files, on_stat=fn(_p : String) -> Unit { stats = stats + 1 })
+
+  let r = finder.init_rollouts(root, fs)
+  expect_loc(finder.resume_rollouts_fs(r, Some("hit"), fs) == Some(root + "/rollout-2026-01-01-hit.jsonl"), "resume hit")
+  expect_loc(r.left == LOCATE_ROLLOUT_MAX_ENTRIES - 201, "resume decremented left for skipped non-rollout files: " + r.left.to_string())
+  expect_loc(stats == 0, "resume never stat'd regular files")
+
+  expect_loc(finder.resume_rollouts_fs(r, Some("zst"), fs) == Some(root + "/rollout-2026-01-02-zst.jsonl"), "resume zst stripped")
+  expect_loc(finder.resume_rollouts_fs(r, Some("sym"), fs) == Some(root + "/rollout-2026-01-03-sym.jsonl"), "resume symlink rollout")
+  expect_loc(stats == 1, "symlink entry stat'd once")
+  expect_loc(finder.resume_rollouts_fs(r, Some("deep"), fs) == Some(root + "/sub/rollout-2026-01-04-deep.jsonl"), "resume deep")
+  expect_loc(finder.resume_rollouts_fs(r, Some("nope"), fs).is_none(), "resume miss")
+  expect_loc(r.left == LOCATE_ROLLOUT_MAX_ENTRIES - 206, "exact left after full walk: " + r.left.to_string())
+
+  // walk_rollouts_rec_fs counts skipped non-rollout files identically.
+  let seen : Map[String, Bool] = Map::new()
+  let st = LocateRolloutState::{ left: LOCATE_ROLLOUT_MAX_ENTRIES, stopped: false, seen_real: seen }
+  let got : Array[String] = []
+  let mut w_stats = 0
+  let w_fs = pr10a_make_fs(finder, reals, dirs, files, on_stat=fn(_p : String) -> Unit { w_stats = w_stats + 1 })
+  finder.walk_rollouts_rec_fs(
+    root,
+    1,
+    st,
+    fn(name : String, _p : String) -> Bool {
+      got.push(name)
+      false
+    },
+    fn(_d : String) -> Unit { () },
+    w_fs,
+  )
+  expect_loc(got.length() == 4, "walk found all 4 rollouts")
+  expect_loc(st.left == LOCATE_ROLLOUT_MAX_ENTRIES - 206, "walk decremented left identically: " + st.left.to_string())
+  expect_loc(w_stats == 1, "walk only stat'd symlink entry")
+
+  // Budget exhaustion stops cleanly inside skipped non-rollout files.
+  let seen_b : Map[String, Bool] = Map::new()
+  let st_b = LocateRolloutState::{ left: 10, stopped: false, seen_real: seen_b }
+  let got_b : Array[String] = []
+  finder.walk_rollouts_rec_fs(root, 1, st_b, fn(name : String, _p : String) -> Bool { got_b.push(name); false }, fn(_d : String) -> Unit { () }, w_fs)
+  expect_loc(got_b.length() == 0 && st_b.left == 0, "budget exhausted inside non-rollout files")
+}
+
+test "PR10A CanonicalSearchDirs deduplicates linked profiles, keeps lazy shared, and avoids search_dirs_cache bloat" {
+  let data = "/data"
+  let sh_cl = "/data/transcripts/claude"
+  let sh_ag = "/data/transcripts/agy"
+  let reals : Map[String, String] = Map::new()
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  let files : Map[String, Bool] = Map::new()
+  dirs.set(sh_cl, [("proj", "dir")])
+  dirs.set(sh_cl + "/proj", [("cl-hit.jsonl", "file")])
+  files.set(sh_cl + "/proj/cl-hit.jsonl", true)
+  dirs.set(sh_ag, [("ag-hit.jsonl", "file")])
+  files.set(sh_ag + "/ag-hit.jsonl", true)
+
+  let profiles : Array[(String, String)] = []
+  for i in 0..<58 {
+    let pid = "p" + i.to_string()
+    let h = "/homes/" + pid
+    profiles.push((pid, h))
+    reals.set(h + "/projects", sh_cl)
+    reals.set(h + "/agy/sessions", sh_ag)
+  }
+
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let mut real_calls = 0
+  let fs = pr10a_make_fs(finder, reals, dirs, files, on_real=fn(_p : String) -> Unit { real_calls = real_calls + 1 })
+
+  // Shared hit performs ZERO fs.real calls.
+  let (p1, c1) = finder.sources_fs(data, profiles, [Source::{ id: "ag-hit", runtime: "agy", profile: Some("p7") }], [], true, fs)
+  expect_loc(c1 && p1.length() == 1 && p1[0].0 == sh_ag + "/ag-hit.jsonl", "shared agy hit")
+  expect_loc(real_calls == 0, "shared hit must not call fs.real")
+
+  // Empty profiles performs ZERO fs.real calls even on miss.
+  let (pe, ce) = finder.sources_fs(data, [], [Source::{ id: "ag-miss", runtime: "agy", profile: None }], [], true, fs)
+  expect_loc(!ce && pe.length() == 0, "empty profiles miss")
+  expect_loc(real_calls == 0, "empty profiles must not call fs.real on miss")
+
+  // Sweep 90 profile permutations on 58 all-linked profiles: only 1 canonical cache entry per (runtime, data).
+  for i in 0..<90 {
+    let prof = if i == 0 { None } else { Some("p" + i.to_string()) }
+    let (pm, _) = finder.sources_fs(data, profiles, [Source::{ id: "ag-miss-" + i.to_string(), runtime: "agy", profile: prof }], [], true, fs)
+    expect_loc(pm.length() == 0, "miss expected")
+  }
+  expect_loc(finder.search_dirs_cache.length() == 1, "expected 1 canonical entry for agy in search_dirs_cache")
+  match finder.search_dirs_cache.get("c\u{0000}agy\u{0000}" + data) {
+    Some(SearchDirsEntry::Canonical(_)) => ()
+    _ => panic("expected Canonical entry under c\\0agy\\0/data")
+  }
+  expect_loc(real_calls == 59, "58 profiles + shared resolved exactly once: " + real_calls.to_string())
+  let real_after_resolve = real_calls
+  for i in 0..<90 {
+    let prof = if i == 0 { None } else { Some("p" + i.to_string()) }
+    let _ = finder.sources_fs(data, profiles, [Source::{ id: "ag-miss-2-" + i.to_string(), runtime: "agy", profile: prof }], [], true, fs)
+  }
+  expect_loc(real_calls == real_after_resolve, "all subsequent permutations issue zero fs.real calls")
+}
+
+test "PR10A priority order, alias conflicts, duplicate pids, profile mutations, and codex said" {
+  let data = "/data"
+  let sh_ag = "/data/transcripts/agy"
+  let sh_cx = "/data/transcripts/codex"
+  let reals : Map[String, String] = Map::new()
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  let files : Map[String, Bool] = Map::new()
+  dirs.set(sh_ag, [])
+  dirs.set(sh_cx, [])
+
+  // 10 independent unlinked homes
+  let profiles : Array[(String, String)] = []
+  for i in 0..<10 {
+    let pid = "u" + i.to_string()
+    let h = "/u/" + pid
+    profiles.push((pid, h))
+    let sd = h + "/agy/sessions"
+    reals.set(sd, sd)
+    dirs.set(sd, [("all.jsonl", "file"), ("only-" + i.to_string() + ".jsonl", "file")])
+    files.set(sd + "/all.jsonl", true)
+    files.set(sd + "/only-" + i.to_string() + ".jsonl", true)
+  }
+
+  let f_prio = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let real_log : Array[String] = []
+  let fs_prio = pr10a_make_fs(f_prio, reals, dirs, files, on_real=fn(p : String) -> Unit { real_log.push(p) })
+  let (hit9, _) = f_prio.sources_fs(data, profiles, [Source::{ id: "only-9", runtime: "agy", profile: Some("u9") }], [], true, fs_prio)
+  expect_loc(hit9.length() == 1 && hit9[0].0 == "/u/u9/agy/sessions/only-9.jsonl", "u9 priority hit")
+  expect_loc(real_log.length() == 2 && real_log[0] == sh_ag && real_log[1] == "/u/u9/agy/sessions", "lazy realpath stops after u9")
+
+  // Unknown profile falls back to canonical u0..u9 order
+  let (hit_unk, _) = f_prio.sources_fs(data, profiles, [Source::{ id: "all", runtime: "agy", profile: Some("unknown") }], [], true, fs_prio)
+  expect_loc(hit_unk.length() == 1 && hit_unk[0].0 == "/u/u0/agy/sessions/all.jsonl", "unknown profile uses canonical order")
+
+  // Mutating caller's profiles array after call does not corrupt cache
+  let mut_profiles : Array[(String, String)] = [("u0", "/u/u0"), ("u1", "/u/u1")]
+  let f_mut = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let fs_mut = pr10a_make_fs(f_mut, reals, dirs, files)
+  let (m1, _) = f_mut.sources_fs(data, mut_profiles, [Source::{ id: "all", runtime: "agy", profile: None }], [], true, fs_mut)
+  expect_loc(m1[0].0 == "/u/u0/agy/sessions/all.jsonl", "initial order hits u0")
+  mut_profiles[0] = ("u1", "/u/u1")
+  mut_profiles[1] = ("u0", "/u/u0")
+  let (m2, _) = f_mut.sources_fs(data, mut_profiles, [Source::{ id: "all", runtime: "agy", profile: None }], [], true, fs_mut)
+  expect_loc(m2[0].0 == "/u/u1/agy/sessions/all.jsonl", "reordered profiles refreshes cache to u1")
+
+  // Aliased non-shared profiles return caller's prioritized path spelling
+  let a_reals : Map[String, String] = Map::new()
+  let a_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let a_files : Map[String, Bool] = Map::new()
+  a_dirs.set(sh_ag, [])
+  a_reals.set("/alias/a1/agy/sessions", "/real/shared-alt")
+  a_reals.set("/alias/a2/agy/sessions", "/real/shared-alt")
+  a_files.set("/alias/a1/agy/sessions/same.jsonl", true)
+  a_files.set("/alias/a2/agy/sessions/same.jsonl", true)
+  let a_profiles : Array[(String, String)] = [("a1", "/alias/a1"), ("a2", "/alias/a2")]
+  let f_alias = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let fs_alias = pr10a_make_fs(f_alias, a_reals, a_dirs, a_files)
+  let (aa_none, _) = f_alias.sources_fs(data, a_profiles, [Source::{ id: "same", runtime: "agy", profile: None }], [], true, fs_alias)
+  expect_loc(aa_none[0].0 == "/alias/a1/agy/sessions/same.jsonl", "alias None hits a1")
+  let (aa_a2, _) = f_alias.sources_fs(data, a_profiles, [Source::{ id: "same", runtime: "agy", profile: Some("a2") }], [], true, fs_alias)
+  expect_loc(aa_a2[0].0 == "/alias/a2/agy/sessions/same.jsonl", "alias a2 hits a2")
+  let (aa_a1, _) = f_alias.sources_fs(data, a_profiles, [Source::{ id: "same", runtime: "agy", profile: Some("a1") }], [], true, fs_alias)
+  expect_loc(aa_a1[0].0 == "/alias/a1/agy/sessions/same.jsonl", "alias a1 hits a1")
+
+  // Duplicate profile ids preserve relative order before non-matching profiles
+  let d_reals : Map[String, String] = Map::new()
+  let d_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let d_files : Map[String, Bool] = Map::new()
+  d_dirs.set(sh_ag, [])
+  d_reals.set("/dup/h1/agy/sessions", "/dup/h1/agy/sessions")
+  d_reals.set("/dup/h2/agy/sessions", "/dup/h2/agy/sessions")
+  d_reals.set("/dup/h3/agy/sessions", "/dup/h3/agy/sessions")
+  d_files.set("/dup/h2/agy/sessions/s.jsonl", true)
+  d_files.set("/dup/h3/agy/sessions/s.jsonl", true)
+  let d_profiles : Array[(String, String)] = [("p1", "/dup/h1"), ("p2", "/dup/h2"), ("p1", "/dup/h3")]
+  let f_dup = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let fs_dup = pr10a_make_fs(f_dup, d_reals, d_dirs, d_files)
+  let (dd_p1, _) = f_dup.sources_fs(data, d_profiles, [Source::{ id: "s", runtime: "agy", profile: Some("p1") }], [], true, fs_dup)
+  expect_loc(dd_p1[0].0 == "/dup/h3/agy/sessions/s.jsonl", "duplicate pid checks h3 before h2")
+
+  // Different pids sharing the exact same dir path must still prioritize the requested pid's dir.
+  let s_reals : Map[String, String] = Map::new()
+  let s_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let s_files : Map[String, Bool] = Map::new()
+  s_dirs.set(sh_ag, [])
+  s_reals.set("/same/h0/agy/sessions", "/same/h0/agy/sessions")
+  s_reals.set("/same/h1/agy/sessions", "/same/h1/agy/sessions")
+  s_files.set("/same/h0/agy/sessions/both.jsonl", true)
+  s_files.set("/same/h1/agy/sessions/both.jsonl", true)
+  let s_profiles : Array[(String, String)] = [("p0", "/same/h0"), ("p1", "/same/h1"), ("p2", "/same/h1")]
+  let f_same = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let fs_same = pr10a_make_fs(f_same, s_reals, s_dirs, s_files)
+  // Warm and finalize canonical cache with None first (distinct holds only p0->h0, p1->h1).
+  let (sd_none, _) = f_same.sources_fs(data, s_profiles, [Source::{ id: "miss", runtime: "agy", profile: None }], [], true, fs_same)
+  expect_loc(sd_none.length() == 0, "same-dir warm miss")
+  let (sd_p2, _) = f_same.sources_fs(data, s_profiles, [Source::{ id: "both", runtime: "agy", profile: Some("p2") }], [], true, fs_same)
+  expect_loc(sd_p2.length() == 1 && sd_p2[0].0 == "/same/h1/agy/sessions/both.jsonl", "different pid sharing dir must prioritize p2's h1 over h0")
+  let (sd_none2, _) = f_same.sources_fs(data, s_profiles, [Source::{ id: "both", runtime: "agy", profile: None }], [], true, fs_same)
+  expect_loc(sd_none2.length() == 1 && sd_none2[0].0 == "/same/h0/agy/sessions/both.jsonl", "None still checks canonical h0 first")
+
+  // Codex said checks source.profile-first order and respects seen=false stop when anywhere=false
+  let c_reals : Map[String, String] = Map::new()
+  let c_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let c_files : Map[String, Bool] = Map::new()
+  c_dirs.set(sh_cx, [])
+  c_reals.set("/cx/p1/sessions", "/cx/p1/sessions")
+  c_reals.set("/cx/p2/sessions", "/cx/p2/sessions")
+  c_files.set("/cx/p1/sessions/rollout-p1.jsonl", true)
+  c_files.set("/cx/p2/sessions/rollout-p2.jsonl", true)
+  let c_profiles : Array[(String, String)] = [("p1", "/cx/p1"), ("p2", "/cx/p2")]
+  let f_cx = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  f_cx.use_hints(
+    base_codec::json_obj([
+      (
+        "said",
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_str("cx1"),
+            base_codec::json_arr([
+              base_codec::json_arr([
+                base_codec::json_str("/cx/p1/sessions"),
+                base_codec::json_obj([
+                  ("suffix", base_codec::json_str("rollout-p1.jsonl")),
+                  ("seen", base_codec::json_bool(true)),
+                ]),
+              ]),
+              base_codec::json_arr([
+                base_codec::json_str("/cx/p2/sessions"),
+                base_codec::json_obj([
+                  ("suffix", base_codec::json_str("rollout-p2.jsonl")),
+                  ("seen", base_codec::json_bool(true)),
+                ]),
+              ]),
+            ]),
+          ]),
+          base_codec::json_arr([
+            base_codec::json_str("cx-stop"),
+            base_codec::json_arr([
+              base_codec::json_arr([
+                base_codec::json_str("/cx/p2/sessions"),
+                base_codec::json_obj([
+                  ("suffix", base_codec::json_str("missing-p2.jsonl")),
+                  ("seen", base_codec::json_bool(false)),
+                ]),
+              ]),
+              base_codec::json_arr([
+                base_codec::json_str("/cx/p1/sessions"),
+                base_codec::json_obj([
+                  ("suffix", base_codec::json_str("rollout-p1.jsonl")),
+                  ("seen", base_codec::json_bool(true)),
+                ]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ),
+    ]),
+  )
+  let fs_cx = pr10a_make_fs(f_cx, c_reals, c_dirs, c_files)
+  let (cx_p2, _) = f_cx.sources_fs(data, c_profiles, [Source::{ id: "cx1", runtime: "codex", profile: Some("p2") }], [], false, fs_cx)
+  expect_loc(cx_p2.length() == 1 && cx_p2[0].0 == "/cx/p2/sessions/rollout-p2.jsonl", "codex said prefers source.profile p2")
+  let (cx_none, _) = f_cx.sources_fs(data, c_profiles, [Source::{ id: "cx1", runtime: "codex", profile: None }], [], false, fs_cx)
+  expect_loc(cx_none.length() == 1 && cx_none[0].0 == "/cx/p1/sessions/rollout-p1.jsonl", "codex said None prefers p1")
+  let (cx_stopped, _) = f_cx.sources_fs(data, c_profiles, [Source::{ id: "cx-stop", runtime: "codex", profile: Some("p2") }], [], false, fs_cx)
+  expect_loc(cx_stopped.length() == 0, "codex said unseen p2 stops when anywhere=false")
+}
+
+test "PR10A boundary: stopped mid-realpath does not cache partial state, failed_dirs replayed, non-ASCII and uncached" {
+  // 1. Stopped mid-realpath (on both way and shared) does not cache shared_real, ways.real, all_resolved, or real_cache.
+  let data = "/数据"
+  let sh_ag = "/数据/transcripts/agy"
+  let reals : Map[String, String] = Map::new()
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  let files : Map[String, Bool] = Map::new()
+  dirs.set(sh_ag, [])
+  reals.set("/家/甲/agy/sessions", "/家/甲/agy/sessions")
+  dirs.set("/家/甲/agy/sessions", [("s-utf8.jsonl", "file")])
+  files.set("/家/甲/agy/sessions/s-utf8.jsonl", true)
+  let profiles : Array[(String, String)] = [("甲", "/家/甲")]
+
+  // 1a. Production Finder::real_with (called by Finder::real) with stops_sync=true must not populate real_cache when stopped.
+  let prod_stop_client = builders_core::ShellClient::new(stopped=fn() -> Bool { true }, stops_sync=true)
+  let prod_stop_finder = Finder::new(prod_stop_client, "/", cache_dirs=true)
+  let stopped_got = prod_stop_finder.real_with(
+    "/stop-real-check",
+    fn(_p : String) -> Result[Option[String], builders_core::ShellError] { Err(builders_core::shell_error("station stopping")) },
+  )
+  expect_loc(stopped_got.is_none(), "production Finder::real_with returns None when stopped")
+  expect_loc(prod_stop_finder.real_cache.get("/stop-real-check").is_none(), "production Finder::real_with must not cache None on stop")
+
+  // 1b. Stopped during shared fs.real leaves shared_real == None.
+  let mut stop_sh = false
+  let sh_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_sh }, stops_sync=true)
+  let f_sh = Finder::new(sh_client, "/", cache_dirs=true)
+  let fs_sh = pr10a_make_fs(
+    f_sh,
+    reals,
+    dirs,
+    files,
+    on_real=fn(p : String) -> Unit {
+      if p == sh_ag {
+        stop_sh = true
+      }
+    },
+  )
+  let (shp, shc) = f_sh.sources_fs(data, profiles, [Source::{ id: "s-utf8", runtime: "agy", profile: Some("甲") }], [], true, fs_sh)
+  expect_loc(!shc && shp.length() == 0, "stopped on shared realpath returns empty/false")
+  let sd_key = "c\u{0000}agy\u{0000}" + data
+  match f_sh.search_dirs_cache.get(sd_key) {
+    Some(SearchDirsEntry::Canonical(sd)) => {
+      expect_loc(sd.shared_real.is_none(), "stopped on shared realpath must leave shared_real None")
+      expect_loc(!sd.all_resolved && sd.resolved_count == 0, "stopped on shared realpath must not resolve ways")
+    }
+    _ => panic("expected canonical entry for shared stop")
+  }
+
+  // 1c. Stopped during way fs.real does not cache ways.real, all_resolved, or real_cache.
+  let mut stop = false
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop }, stops_sync=true)
+  let f = Finder::new(client, "/", cache_dirs=true)
+  let mut flip_on_way = true
+  let mut way_real_misses = 0
+  let fs = pr10a_make_fs(
+    f,
+    reals,
+    dirs,
+    files,
+    on_real=fn(p : String) -> Unit {
+      if p == "/家/甲/agy/sessions" {
+        way_real_misses = way_real_misses + 1
+        if flip_on_way {
+          flip_on_way = false
+          stop = true
+        }
+      }
+    },
+  )
+  let (sp, sc) = f.sources_fs(data, profiles, [Source::{ id: "s-utf8", runtime: "agy", profile: Some("甲") }], [], true, fs)
+  expect_loc(!sc && sp.length() == 0, "stopped sources_fs returns empty/false")
+  expect_loc(f.real_cache.get("/家/甲/agy/sessions").is_none(), "stopped realpath must not populate real_cache")
+  match f.search_dirs_cache.get(sd_key) {
+    Some(SearchDirsEntry::Canonical(sd)) => {
+      expect_loc(!sd.all_resolved, "stopped must not finalize CanonicalSearchDirs")
+      expect_loc(sd.resolved_count == 0 && !sd.ways[0].resolved, "stopped must not mark way resolved")
+    }
+    _ => panic("expected canonical entry")
+  }
+  // Reset stop and retry: recovers cleanly, misses real_cache once, then hot lookup hits cache with 0 backend misses.
+  stop = false
+  let (rp, rc) = f.sources_fs(data, profiles, [Source::{ id: "s-utf8", runtime: "agy", profile: Some("甲") }], [], true, fs)
+  expect_loc(rc && rp.length() == 1 && rp[0].0 == "/家/甲/agy/sessions/s-utf8.jsonl", "recovery locates non-ASCII path")
+  let misses_after_recover = way_real_misses
+  let _ = f.sources_fs(data, profiles, [Source::{ id: "s-utf8", runtime: "agy", profile: Some("甲") }], [], true, fs)
+  expect_loc(way_real_misses == misses_after_recover, "hot lookup issues zero backend realpath misses")
+
+  // 2. Unreadable directory recorded and replayed on repeat cached lookup with zero new readdirs.
+  let bad_root = "/data/transcripts/claude"
+  let bad_proj = bad_root + "/bad-proj"
+  let b_dirs : Map[String, Array[(String, String)]] = Map::new()
+  b_dirs.set(bad_root, [("bad-proj", "dir")])
+  let b_files : Map[String, Bool] = Map::new()
+  let b_reals : Map[String, String] = Map::new()
+  let f_bad = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let errs : Map[String, Bool] = Map::new()
+  errs.set(bad_proj, true)
+  f_bad.enable_failed_dir_tracking(errs)
+  let mut bad_readdirs = 0
+  let fs_bad = pr10a_make_fs(f_bad, b_reals, b_dirs, b_files, on_readdir=fn(_d : String) -> Unit { bad_readdirs = bad_readdirs + 1 })
+  let _ = f_bad.sources_fs("/data", [], [Source::{ id: "missing-1", runtime: "claude", profile: None }], [], true, fs_bad)
+  let fail1 = f_bad.take_failed_dirs()
+  expect_loc(fail1.length() == 1 && fail1[0] == bad_proj, "first lookup reports unreadable project")
+  let readdirs_after_first = bad_readdirs
+  let _ = f_bad.sources_fs("/data", [], [Source::{ id: "missing-2", runtime: "claude", profile: None }], [], true, fs_bad)
+  let fail2 = f_bad.take_failed_dirs()
+  expect_loc(fail2.length() == 1 && fail2[0] == bad_proj, "repeat cached lookup replays unreadable project")
+  expect_loc(bad_readdirs == readdirs_after_first, "repeat cached failed_dirs replay issues zero readdirs")
+
+  // 3. Claude ordering: prioritized home's placed hit wins over shared's other project without enumerating shared projects.
+  let cl_data = "/cl"
+  let cl_shared = "/cl/transcripts/claude"
+  let cl_home = "/cl/home-p1"
+  let cl_proj = cl_home + "/projects"
+  let cl_placed_dir = cl_proj + "/-ws-app"
+  let cl_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let cl_files : Map[String, Bool] = Map::new()
+  let cl_reals : Map[String, String] = Map::new()
+  cl_dirs.set(cl_shared, [("other-proj", "dir")])
+  cl_dirs.set(cl_shared + "/other-proj", [("dup-id.jsonl", "file")])
+  cl_files.set(cl_shared + "/other-proj/dup-id.jsonl", true)
+  cl_dirs.set(cl_proj, [("-ws-app", "dir")])
+  cl_dirs.set(cl_placed_dir, [("dup-id.jsonl", "file")])
+  cl_files.set(cl_placed_dir + "/dup-id.jsonl", true)
+  cl_reals.set(cl_shared, cl_shared)
+  cl_reals.set(cl_proj, cl_proj)
+  let f_cl = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let mut shared_readdirs = 0
+  let fs_cl = pr10a_make_fs(
+    f_cl,
+    cl_reals,
+    cl_dirs,
+    cl_files,
+    on_readdir=fn(d : String) -> Unit {
+      if d == cl_shared || d == cl_shared + "/other-proj" {
+        shared_readdirs = shared_readdirs + 1
+      }
+    },
+  )
+  let (clp, clc) = f_cl.sources_fs(cl_data, [("p1", cl_home)], [Source::{ id: "dup-id", runtime: "claude", profile: Some("p1") }], ["/ws/app"], true, fs_cl)
+  expect_loc(clc && clp.length() == 1 && clp[0].0 == cl_placed_dir + "/dup-id.jsonl", "prioritized home placed wins over shared other-proj")
+  expect_loc(shared_readdirs == 0, "shared projects must not be enumerated before prioritized home placed hit")
+
+  // 4. Mid-walk all_resolved flip: [A, B, C] -> prioritize C, then A, then B looking up id only in C.
+  let m_data = "/mid"
+  let m_shared = "/mid/transcripts/agy"
+  let m_dirs : Map[String, Array[(String, String)]] = Map::new()
+  let m_files : Map[String, Bool] = Map::new()
+  let m_reals : Map[String, String] = Map::new()
+  m_dirs.set(m_shared, [])
+  let m_profiles : Array[(String, String)] = [("A", "/m/A"), ("B", "/m/B"), ("C", "/m/C")]
+  for i in 0..<m_profiles.length() {
+    let sd = m_profiles[i].1 + "/agy/sessions"
+    m_reals.set(sd, sd)
+    m_dirs.set(sd, [])
+  }
+  m_dirs.set("/m/A/agy/sessions", [("only-a.jsonl", "file")])
+  m_files.set("/m/A/agy/sessions/only-a.jsonl", true)
+  m_dirs.set("/m/C/agy/sessions", [("only-c.jsonl", "file")])
+  m_files.set("/m/C/agy/sessions/only-c.jsonl", true)
+  let f_mid = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let stat_order : Array[String] = []
+  let mut record_stats = false
+  let fs_mid = pr10a_make_fs(
+    f_mid,
+    m_reals,
+    m_dirs,
+    m_files,
+    on_stat=fn(p : String) -> Unit {
+      if record_stats {
+        stat_order.push(p)
+      }
+    },
+  )
+  let _ = f_mid.sources_fs(m_data, m_profiles, [Source::{ id: "only-c", runtime: "agy", profile: Some("C") }], [], true, fs_mid)
+  let _ = f_mid.sources_fs(m_data, m_profiles, [Source::{ id: "only-a", runtime: "agy", profile: Some("A") }], [], true, fs_mid)
+  record_stats = true
+  let (mp, mc) = f_mid.sources_fs(m_data, m_profiles, [Source::{ id: "only-c", runtime: "agy", profile: Some("B") }], [], true, fs_mid)
+  expect_loc(mc && mp.length() == 1 && mp[0].0 == "/m/C/agy/sessions/only-c.jsonl", "mid-walk flip hits C")
+  // Verify B is checked before A, and A before C (ignoring shared which was checked first).
+  let mut idx_b = -1
+  let mut idx_a = -1
+  let mut idx_c = -1
+  for i in 0..<stat_order.length() {
+    let p = stat_order[i]
+    if idx_b < 0 && p.contains("/m/B/") { idx_b = i }
+    if idx_a < 0 && p.contains("/m/A/") { idx_a = i }
+    if idx_c < 0 && p.contains("/m/C/") { idx_c = i }
+  }
+  expect_loc(idx_b >= 0 && idx_a > idx_b && idx_c > idx_a, "mid-walk all_resolved flip must strictly check B -> A -> C")
+
+  // 5. cache_dirs=false bypasses canonical entries entirely.
+  let f_unc = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=false)
+  let fs_unc = pr10a_make_fs(f_unc, reals, dirs, files)
+  let (up, uc) = f_unc.sources_fs(data, profiles, [Source::{ id: "s-utf8", runtime: "agy", profile: Some("甲") }], [], true, fs_unc)
+  expect_loc(uc && up.length() == 1 && up[0].0 == "/家/甲/agy/sessions/s-utf8.jsonl", "uncached sources_fs works")
+  expect_loc(f_unc.search_dirs_cache.length() == 0, "uncached must not touch search_dirs_cache")
+}
