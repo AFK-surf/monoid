@@ -1,0 +1,608 @@
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// Video poster reliability, concurrency, and failure-classification tests,
+// extracted from `video_post_test.pion` to keep both files under 800 lines.
+
+test "poster: run_session_poster returns 503 on cancelled/unknown failure instead of 404" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-route-503")
+  let uploads = data + "/uploads"
+  let thumbs = data + "/thumbs"
+  debug_assert(station_sys::mkdir_p(uploads) && station_sys::mkdir_p(thumbs), "dirs")
+  debug_assert(station_sys::write_file_mode(uploads + "/clip.mp4", "film".to_bytes(), 420, false), "film")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 71L, inbox)
+  run_session_poster(w, stop, PosterFlight::new(), uploads, "clip.mp4", thumbs, ask)
+  let (status, _) = sw_take_reply(inbox, 71L)
+  clone_rm_rf(data)
+  if status != 503 {
+    panic("expected 503 on cancelled poster request, got " + status.to_string())
+  }
+}
+
+test "poster: run_session_poster_with returns 404 only when maker ends cleanly with no poster" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-route-404")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 72L, inbox)
+  run_session_poster_with(video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 1") }), film, thumbs, ask)
+  let (status, _) = sw_take_reply(inbox, 72L)
+  clone_rm_rf(data)
+  if status != 404 {
+    panic("expected 404 when maker ended cleanly with no poster, got " + status.to_string())
+  }
+}
+
+test "poster: wait=true waiter takes over after retryable leader releases without poster" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-waiter-takeover")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let expected = poster_path_for(film, thumbs)
+  let flight = PosterFlight::new()
+  let leader_slot = match flight.acquire(expected) {
+    PosterLease::Leader(slot) => slot
+    PosterLease::Waiter(_) => panic("expected leader lease")
+  }
+  let waiter_joined : Channel[Bool] = Channel::new(1)
+  let got : Channel[Option[String]] = Channel::new(1)
+  let waiter_runs : AtomicInt = AtomicInt::new(0)
+  let done_wait : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let res = poster_ensure_with(
+        flight,
+        film,
+        thumbs,
+        fn(poster_path : String) -> Unit {
+          let _ = waiter_runs.fetch_add(1)
+          debug_assert(station_sys::clone_file(jpg, poster_path, true).is_ok(), "clone jpg")
+        },
+        wait=true,
+        wait_done=Some(fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+          host_runtime::wait_for_done(w, done, cancel)
+        }),
+        on_wait=fn() -> Unit { let _ = waiter_joined.send(true) },
+      )
+      let _ = waiter_joined.send(false)
+      let _ = done_wait.send(true)
+      let _ = got.send(res)
+    })
+    let joined = match waiter_joined.recv() { Some(v) => v; None => false }
+    flight.release(expected, leader_slot, PosterOutcome::Takeover)
+    if !joined {
+      let _ = done_wait.recv()
+    }
+  })
+  let res = match got.recv() { Some(r) => r; None => None }
+  clone_rm_rf(data)
+  if res != Some(expected) || waiter_runs.load() != 1 {
+    panic("expected waiter to take over and produce poster once, runs=" + waiter_runs.load().to_string())
+  }
+}
+
+test "poster: real subprocess exit 1 returns 404, cancelled or timed-out subprocess returns 503, mkdir_p failure returns 503" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-real-proc")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let mut status1 = 404
+  let mut status2 = 503
+  let mut status3 = 503
+  if station_sys::os_name() != "win32" {
+    // 1) Real subprocess exiting 1 -> Err("exit 1") -> 404
+    let exit1_work = video_fixture_work_on(
+      w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
+      fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+      run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] {
+        host_upkeep::command_bytes(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", "exit 1"], 5000)
+      },
+    )
+    let inbox1 = host_mesh::PlaneInbox::new()
+    let ask1 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 81L, inbox1)
+    run_session_poster_with(exit1_work, film, thumbs, ask1)
+    let (got1, _) = sw_take_reply(inbox1, 81L)
+    status1 = got1
+    // 2) Real subprocess timing out -> Err("... failed or was cancelled") -> 503
+    let timeout_work = video_fixture_work_on(
+      w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
+      fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+      run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] {
+        host_upkeep::command_bytes(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", "sleep 5"], 120)
+      },
+    )
+    let inbox2 = host_mesh::PlaneInbox::new()
+    let ask2 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 82L, inbox2)
+    run_session_poster_with(timeout_work, film, thumbs, ask2)
+    let (got2, _) = sw_take_reply(inbox2, 82L)
+    status2 = got2
+    // 3) Real subprocess cancelled deterministically after shell signals readiness over a FIFO -> 503 well before 5s
+    let stop3 = host_runtime::CancelToken::new()
+    let inbox3 = host_mesh::PlaneInbox::new()
+    let ask3 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 83L, inbox3)
+    let fifo = data + "/ready.fifo"
+    let mk = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", fifo], 2000)
+    debug_assert(mk.is_ok(), "mkfifo")
+    let mut cancel_t0 = 0L
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let cancel_work = video_fixture_work_on(
+          w, PosterFlight::new(), stop3, 0L,
+          fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+          run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] {
+            host_upkeep::command_bytes(w, stop3, ["/bin/sh", "-c", "echo ready > \"$1\"; exec sleep 5", "_", fifo], 5000)
+          },
+        )
+        run_session_poster_with(cancel_work, film, thumbs, ask3)
+      })
+      match host_upkeep::command(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", "cat \"$1\"", "_", fifo], 5000) {
+        Ok(ready) => if ready.trim() != "ready" { panic("unexpected fifo handshake: " + ready) }
+        Err(e) => panic("fifo handshake failed: " + e)
+      }
+      cancel_t0 = clock_monotonic_us()
+      host_runtime::cancel(stop3)
+    })
+    let cancel_elapsed_ms = ((clock_monotonic_us() - cancel_t0) / 1000L).to_int()
+    let _ = station_sys::unlink(fifo)
+    let (got3, _) = sw_take_reply(inbox3, 83L)
+    status3 = got3
+    if cancel_elapsed_ms >= 2000 {
+      panic("cancel took too long: " + cancel_elapsed_ms.to_string() + "ms")
+    }
+  }
+  // 4) mkdir_p failure (thumbs path is a regular file) -> 503, not 404
+  let bad_thumbs = data + "/not-a-dir"
+  debug_assert(station_sys::write_file_mode(bad_thumbs, "file".to_bytes(), 420, false), "bad thumbs file")
+  let mkdir_work = video_fixture_work_on(w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
+    Err("exit 1")
+  })
+  let inbox4 = host_mesh::PlaneInbox::new()
+  let ask4 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 84L, inbox4)
+  run_session_poster_with(mkdir_work, film, bad_thumbs, ask4)
+  let (status4, _) = sw_take_reply(inbox4, 84L)
+  clone_rm_rf(data)
+  if status1 != 404 || status2 != 503 || status3 != 503 || status4 != 503 {
+    panic("expected 404/503/503/503, got " + status1.to_string() + "/" + status2.to_string() + "/" + status3.to_string() + "/" + status4.to_string())
+  }
+}
+
+test "poster: three concurrent requests for a no-poster video run maker once and all return 404" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-noposter-dedup")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let flight = PosterFlight::new()
+  let runs = AtomicInt::new(0)
+  let leader_started : Channel[Bool] = Channel::new(1)
+  let waiters_joined : Channel[Bool] = Channel::new(2)
+  let release_leader : Channel[Bool] = Channel::new(1)
+  let statuses : Channel[Int] = Channel::new(3)
+  let make_work = fn() -> PosterWork {
+    video_fixture_work_on(w, flight, host_runtime::CancelToken::new(), 0L, fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "ffmpeg" {
+        let _ = runs.fetch_add(1)
+        let _ = leader_started.send(true)
+        let _ = release_leader.recv()
+      }
+      Err("exit 1")
+    })
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let inbox = host_mesh::PlaneInbox::new()
+      let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 91L, inbox)
+      run_session_poster_with(make_work(), film, thumbs, ask)
+      let (st, _) = sw_take_reply(inbox, 91L)
+      let _ = statuses.send(st)
+    })
+    let _ = leader_started.recv()
+    for req_id in [92L, 93L] {
+      spawn(s, fn() -> Unit {
+        let base = make_work()
+        let work = PosterWork::{ ..base, wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+          let _ = waiters_joined.send(true)
+          host_runtime::wait_for_done(w, done, cancel)
+        } }
+        let inbox = host_mesh::PlaneInbox::new()
+        let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", req_id, inbox)
+        run_session_poster_with(work, film, thumbs, ask)
+        let (st, _) = sw_take_reply(inbox, req_id)
+        let _ = statuses.send(st)
+      })
+    }
+    let _ = waiters_joined.recv()
+    let _ = waiters_joined.recv()
+    release_leader.close()
+  })
+  let s1 = statuses.recv().unwrap_or(0)
+  let s2 = statuses.recv().unwrap_or(0)
+  let s3 = statuses.recv().unwrap_or(0)
+  clone_rm_rf(data)
+  if runs.load() != 1 || s1 != 404 || s2 != 404 || s3 != 404 {
+    panic("expected maker_runs=1 and all 404, got runs=" + runs.load().to_string() + " statuses=" + s1.to_string() + "/" + s2.to_string() + "/" + s3.to_string())
+  }
+}
+
+test "poster: cancelled waiter exits 503 immediately while leader is still running" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-waiter-cancel")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let flight = PosterFlight::new()
+  let expected = poster_path_for(film, thumbs)
+  let leader_slot = match flight.acquire(expected) {
+    PosterLease::Leader(slot) => slot
+    PosterLease::Waiter(_) => panic("expected leader lease")
+  }
+  let waiter_stop = host_runtime::CancelToken::new()
+  let waiter_joined : Channel[Bool] = Channel::new(1)
+  let waiter_status : Channel[Int] = Channel::new(1)
+  let started = clock_monotonic_us()
+  let elapsed_ms = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let base = video_fixture_work_on(w, flight, waiter_stop, 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
+        panic("cancelled waiter must not run maker")
+      })
+      let work = PosterWork::{ ..base, wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+        let _ = waiter_joined.send(true)
+        host_runtime::wait_for_done(w, done, cancel)
+      } }
+      let inbox = host_mesh::PlaneInbox::new()
+      let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 94L, inbox)
+      run_session_poster_with(work, film, thumbs, ask)
+      let (st, _) = sw_take_reply(inbox, 94L)
+      let _ = elapsed_ms.store(((clock_monotonic_us() - started) / 1000L).to_int())
+      let _ = waiter_status.send(st)
+    })
+    let _ = waiter_joined.recv()
+    host_runtime::cancel(waiter_stop)
+    let st = waiter_status.recv().unwrap_or(0)
+    flight.release(expected, leader_slot, PosterOutcome::Takeover)
+    clone_rm_rf(data)
+    if st != 503 {
+      panic("expected 503 for cancelled waiter, got " + st.to_string() + " after " + elapsed_ms.load().to_string() + "ms")
+    }
+  })
+}
+
+test "poster: valid JPEG bytes failing to write/rename into thumbs_dir and unstatable video return 503 instead of 404" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-ro-stat")
+  let thumbs = data + "/thumbs"
+  let ro_thumbs = data + "/ro-thumbs"
+  let film = data + "/clip.mp4"
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let jpeg = match station_sys::read_file_strict(jpg) { Ok(b) => b; Err(_) => panic("read jpg") }
+  debug_assert(station_sys::mkdir_p(thumbs) && station_sys::mkdir_p(ro_thumbs), "dirs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  // 1) Unstatable video path -> 503, not 404.
+  let miss_work = video_fixture_work_on(w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
+    panic("missing video must not run maker")
+  })
+  let inbox1 = host_mesh::PlaneInbox::new()
+  let ask1 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=missing.mp4", "{}", "", 95L, inbox1)
+  run_session_poster_with(miss_work, data + "/missing.mp4", thumbs, ask1)
+  let (st1, _) = sw_take_reply(inbox1, 95L)
+  // 2) Valid JPEG bytes whose rename target is a directory -> 503 (works even as root).
+  let blocked_thumbs = data + "/blocked-thumbs"
+  let blocked_target = poster_path_for(film, blocked_thumbs)
+  debug_assert(station_sys::mkdir_p(blocked_target), "dir at poster path")
+  let rename_work = video_fixture_work_on(
+    w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
+    fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+    run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] { Ok(jpeg) },
+  )
+  let inbox_ren = host_mesh::PlaneInbox::new()
+  let ask_ren = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 97L, inbox_ren)
+  run_session_poster_with(rename_work, film, blocked_thumbs, ask_ren)
+  let (st_ren, _) = sw_take_reply(inbox_ren, 97L)
+  // 3) Read-only thumbs_dir where ffmpeg emits valid JPEG bytes -> write_file_mode fails -> 503, not 404.
+  let mut st2 = 503
+  if station_sys::os_name() != "win32" {
+    debug_assert(station_sys::chmod(ro_thumbs, 365), "chmod ro")
+    let probe_path = ro_thumbs + "/root-check"
+    let writable_anyway = station_sys::write_file_mode(probe_path, "1".to_bytes(), 384, false)
+    let _ = station_sys::unlink(probe_path)
+    if !writable_anyway {
+      let ro_work = video_fixture_work_on(
+        w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
+        fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+        run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] { Ok(jpeg) },
+      )
+      let inbox2 = host_mesh::PlaneInbox::new()
+      let ask2 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 96L, inbox2)
+      run_session_poster_with(ro_work, film, ro_thumbs, ask2)
+      let (got2, _) = sw_take_reply(inbox2, 96L)
+      st2 = got2
+    }
+    let _ = station_sys::chmod(ro_thumbs, 448)
+  }
+  clone_rm_rf(data)
+  if st1 != 503 || st_ren != 503 || st2 != 503 {
+    panic("expected 503/503/503 for missing video, rename failure, and read-only thumbs_dir, got " + st1.to_string() + "/" + st_ren.to_string() + "/" + st2.to_string())
+  }
+}
+
+test "poster: poster_upload_dir preserves non-ENOENT stat errors as IoError instead of Missing" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = scratch("poster-upload-ioerr")
+  let ws = data + "/room"
+  let uploads = ws + "/uploads"
+  debug_assert(station_sys::mkdir_p(uploads), "uploads")
+  debug_assert(station_sys::write_file_mode(uploads + "/clip.mp4", "film".to_bytes(), 420, false), "film")
+  debug_assert(station_sys::chmod(uploads, 0), "chmod 000")
+  let raw_err = station_sys::lstat_raw_err(uploads + "/clip.mp4")
+  let src = poster_upload_dir(data, "a", ws, "clip.mp4")
+  let _ = station_sys::chmod(uploads, 448)
+  clone_rm_rf(data)
+  match raw_err {
+    Err(code) if code != -2 =>
+    if !(src is PosterSource::IoError(_)) {
+      panic("expected PosterSource::IoError for stat errno " + code.to_string())
+    }
+    _ => ()
+  }
+}
+
+test "poster: chained PosterFlight shares takeover Failed outcome with late waiter without serial re-run" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-chained-takeover")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let flight = PosterFlight::new()
+  let expected = poster_path_for(film, thumbs)
+  let slot_a = match flight.acquire(expected) {
+    PosterLease::Leader(s) => s
+    PosterLease::Waiter(_) => panic("expected leader slot A")
+  }
+  let b_runs = AtomicInt::new(0)
+  let c_runs = AtomicInt::new(0)
+  let b_joined : Channel[Bool] = Channel::new(1)
+  let b_done : Channel[Bool] = Channel::new(1)
+  let b_out : Channel[Bool] = Channel::new(1)
+  let c_out : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let res = poster_ensure_outcome_with(
+        flight,
+        film,
+        thumbs,
+        fn(_p : String) -> PosterOutcome {
+          let _ = b_runs.fetch_add(1)
+          PosterOutcome::Failed
+        },
+        wait=true,
+        wait_done=Some(fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+          host_runtime::wait_for_done(w, done, cancel)
+        }),
+        on_wait=fn() -> Unit { let _ = b_joined.send(true) },
+      )
+      let _ = b_joined.send(false)
+      let _ = b_out.send(res is PosterOutcome::Failed)
+      let _ = b_done.send(true)
+    })
+    let joined = b_joined.recv().unwrap_or(false)
+    flight.release(expected, slot_a, PosterOutcome::Takeover)
+    if joined {
+      let _ = b_done.recv()
+    } else {
+      let _ = b_done.recv()
+    }
+    spawn(s, fn() -> Unit {
+      let lease = flight.acquire_after(expected, Some(slot_a))
+      match lease {
+        PosterLease::Waiter(slot_b) => {
+          let _ = c_out.send(slot_b.read_outcome() is PosterOutcome::Failed)
+        }
+        PosterLease::Leader(_) => {
+          let _ = c_runs.fetch_add(1)
+          let _ = c_out.send(false)
+        }
+      }
+    })
+  })
+  let b_failed = b_out.recv().unwrap_or(false)
+  let c_shared = c_out.recv().unwrap_or(false)
+  clone_rm_rf(data)
+  if !b_failed || !c_shared || b_runs.load() != 1 || c_runs.load() != 0 {
+    panic("expected chained Failed sharing with b_runs=1 c_runs=0, got b_runs=" + b_runs.load().to_string() + " c_runs=" + c_runs.load().to_string() + " b_failed=" + b_failed.to_string() + " c_shared=" + c_shared.to_string())
+  }
+}
+
+test "poster: three concurrent full-budget GET requests on failing maker run maker once and all return 503" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-fullbudget-dedup")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let flight = PosterFlight::new()
+  let runs = AtomicInt::new(0)
+  let leader_started : Channel[Bool] = Channel::new(1)
+  let waiters_joined : Channel[Bool] = Channel::new(2)
+  let release_leader : Channel[Bool] = Channel::new(1)
+  let statuses : Channel[Int] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let work = video_fixture_work_on(w, flight, host_runtime::CancelToken::new(), 0L, fn(args : Array[String], _ms : Int) -> Result[String, String] {
+        if args[0] == "ffmpeg" {
+          let _ = runs.fetch_add(1)
+          let _ = leader_started.send(true)
+          let _ = release_leader.recv()
+        }
+        Err("ffmpeg failed or was cancelled")
+      })
+      let inbox = host_mesh::PlaneInbox::new()
+      let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 101L, inbox)
+      run_session_poster_with(work, film, thumbs, ask)
+      let (st, _) = sw_take_reply(inbox, 101L)
+      let _ = statuses.send(st)
+      leader_started.close()
+    })
+    let _ = leader_started.recv()
+    for req_id in [102L, 103L] {
+      spawn(s, fn() -> Unit {
+        let base = video_fixture_work_on(w, flight, host_runtime::CancelToken::new(), 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
+          let _ = runs.fetch_add(1)
+          Err("ffmpeg failed or was cancelled")
+        })
+        let work = PosterWork::{ ..base, wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+          let _ = waiters_joined.send(true)
+          host_runtime::wait_for_done(w, done, cancel)
+        } }
+        let inbox = host_mesh::PlaneInbox::new()
+        let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", req_id, inbox)
+        run_session_poster_with(work, film, thumbs, ask)
+        let (st, _) = sw_take_reply(inbox, req_id)
+        let _ = statuses.send(st)
+      })
+    }
+    let _ = waiters_joined.recv()
+    let _ = waiters_joined.recv()
+    release_leader.close()
+  })
+  let s1 = statuses.recv().unwrap_or(0)
+  let s2 = statuses.recv().unwrap_or(0)
+  let s3 = statuses.recv().unwrap_or(0)
+  clone_rm_rf(data)
+  if runs.load() != 1 || s1 != 503 || s2 != 503 || s3 != 503 {
+    panic("expected maker_runs=1 and all 503, got runs=" + runs.load().to_string() + " statuses=" + s1.to_string() + "/" + s2.to_string() + "/" + s3.to_string())
+  }
+}
+
+test "poster: short-deadline preheat leader releases Takeover so concurrent GET waiter produces poster and returns 200" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-preheat-takeover")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let flight = PosterFlight::new()
+  let preheat_started : Channel[Bool] = Channel::new(1)
+  let waiter_joined : Channel[Bool] = Channel::new(1)
+  let release_preheat : Channel[Bool] = Channel::new(1)
+  let waiter_runs = AtomicInt::new(0)
+  let preheat_takeover : Channel[Bool] = Channel::new(1)
+  let waiter_status = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let deadline = clock_monotonic_us() + 60_000_000L
+      let preheat = video_fixture_work_on(w, flight, host_runtime::CancelToken::new(), deadline, fn(args : Array[String], _ms : Int) -> Result[String, String] {
+        if args[0] == "ffmpeg" {
+          let _ = preheat_started.send(true)
+          let _ = release_preheat.recv()
+        }
+        Err("ffmpeg failed or was cancelled")
+      })
+      let out = [PosterOutcome::Waiting]
+      let _ = ensure_session_poster(preheat, film, thumbs, outcome=out)
+      let _ = preheat_takeover.send(out[0] is PosterOutcome::Takeover)
+      preheat_started.close()
+    })
+    let _ = preheat_started.recv()
+    spawn(s, fn() -> Unit {
+      let base = video_fixture_work_on(w, flight, host_runtime::CancelToken::new(), 0L, fn(args : Array[String], _ms : Int) -> Result[String, String] {
+        if args[0] != "ffmpeg" { return Err("ENOENT: " + args[0]) }
+        let _ = waiter_runs.fetch_add(1)
+        if station_sys::clone_file(jpg, args[args.length() - 1], true).is_err() { return Err("clone failed") }
+        Ok("")
+      })
+      let waiter = PosterWork::{ ..base, wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+        let _ = waiter_joined.send(true)
+        host_runtime::wait_for_done(w, done, cancel)
+      } }
+      let inbox = host_mesh::PlaneInbox::new()
+      let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 104L, inbox)
+      run_session_poster_with(waiter, film, thumbs, ask)
+      let st = match inbox.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::Told(t, status, _, body))) if t == 104L && body.length() > 0 => status
+        _ => 0
+      }
+      let _ = waiter_status.send(st)
+      waiter_joined.close()
+    })
+    let _ = waiter_joined.recv()
+    release_preheat.close()
+  })
+  let st = waiter_status.recv().unwrap_or(0)
+  let was_takeover = preheat_takeover.recv().unwrap_or(false)
+  clone_rm_rf(data)
+  if !was_takeover || waiter_runs.load() != 1 || st != 200 {
+    panic("expected preheat Takeover and waiter 200 once, runs=" + waiter_runs.load().to_string() + " st=" + st.to_string())
+  }
+}
+
+test "poster: directory chmod 000 returns IoError and unreadable source exit 1 returns 503" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  // 1) Directory-level chmod 000 on an external workspace triggers UploadDirErr::Io in uploads_of_session_checked -> PosterSource::IoError.
+  let data = scratch("poster-dir-ioerr")
+  let ws = scratch("poster-ext-ws")
+  let su = data + "/session-uploads"
+  let legacy = ws + "/uploads"
+  debug_assert(station_sys::mkdir_p(su), "session-uploads")
+  debug_assert(station_sys::mkdir_p(legacy), "legacy uploads")
+  debug_assert(station_sys::write_file_mode(legacy + "/clip.mp4", "film".to_bytes(), 420, false), "legacy film")
+  if !(is_external_workspace_checked(data, ws) is Ok(true)) {
+    clone_rm_rf(ws)
+    clone_rm_rf(data)
+    panic("expected sibling ws to be treated as an external workspace")
+  }
+  debug_assert(station_sys::chmod(su, 0), "chmod session-uploads 000")
+  let su_probe = station_sys::lstat_raw_err(su + "/probe")
+  let dir_err = uploads_of_session_checked(data, "s1", ws)
+  let src = poster_upload_dir(data, "s1", ws, "clip.mp4")
+  let _ = station_sys::chmod(su, 448)
+  match su_probe {
+    Err(code) if code != -2 => {
+      if !(dir_err is Err(UploadDirErr::Io(_))) || !(src is PosterSource::IoError(_)) {
+        clone_rm_rf(ws)
+        clone_rm_rf(data)
+        panic("expected UploadDirErr::Io and PosterSource::IoError when session-uploads is chmod 000")
+      }
+    }
+    _ => ()
+  }
+  // 2) Unreadable source file (lstat still file|..., file_open_ro fails) with maker exit 1 -> 503, not 404.
+  let thumbs = data + "/thumbs"
+  let film = legacy + "/clip.mp4"
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::chmod(film, 0), "chmod film 000")
+  let readable = video_source_readable(film)
+  let work = video_fixture_work_on(w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
+    Err("exit 1")
+  })
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 105L, inbox)
+  run_session_poster_with(work, film, thumbs, ask)
+  let (st, _) = sw_take_reply(inbox, 105L)
+  let _ = station_sys::chmod(film, 420)
+  clone_rm_rf(ws)
+  clone_rm_rf(data)
+  if !readable && st != 503 {
+    panic("expected 503 for unreadable source file with exit 1, got " + st.to_string())
+  }
+}

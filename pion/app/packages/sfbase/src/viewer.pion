@@ -3897,6 +3897,10 @@ pub fn Viewer::drag_zoomed(self : Viewer, z : motion::Zoom, strip : motion::Way,
 
 // ── a video ────────────────────────────────────────────────────────────
 
+fn still_key_usable(k : String) -> Bool {
+  k != "" && k != "!" && ui::image_state(k) != -1
+}
+
 ///|
 /// The chat's still of a video, as the chat shows it: the frame it was left at when it was
 /// closed into its thumbnail, else what its thumbnail shows, else the station's poster (its first frame); an image's
@@ -3907,15 +3911,15 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
   }
   pv_frame_track(self.id())
   let fallback = match sent_picture_told(self.station, self.file) {
-    Some(k) if k != "" && k != "!" => k
+    Some(k) if still_key_usable(k) => k
     _ => match self.draft_id() {
       Some(id) =>
       match writing_picture_told(id) {
-        Some(k) if k != "" && k != "!" => k
+        Some(k) if still_key_usable(k) => k
         _ => {
           pv_first_told.get() |> ignore
           match collections::ordered_map_get_mapkey(pv_first, "draft/" + id) {
-            Some(f) if f.picture != "" && f.picture != "!" => f.picture
+            Some(f) if still_key_usable(f.picture) => f.picture
             _ => ""
           }
         }
@@ -3924,15 +3928,15 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
         let pid = poster_image_id(self.station, self.key, self.name)
         src.images.keep_tracked(pid)
         match collections::ordered_map_get_mapkey(src.images.keys, pid) {
-          Some(k) if k != "" && k != "!" => k
+          Some(k) if still_key_usable(k) => k
           _ => {
             let direct = src.poster_told(self.station, self.key, self.name)
-            if direct != "" && direct != "!" {
+            if still_key_usable(direct) {
               direct
             } else {
               pv_first_told.get() |> ignore
               match collections::ordered_map_get_mapkey(pv_first, self.id()) {
-                Some(f) if f.picture != "" && f.picture != "!" => f.picture
+                Some(f) if still_key_usable(f.picture) => f.picture
                 _ => ""
               }
             }
@@ -3944,7 +3948,7 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
   pv_fallback_still.set(self.serial, fallback)
   match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
     // (where it was left kept with no frame of it: what shows of it as before)
-    Some((k, _)) if k != "" => return k
+    Some((k, _)) if still_key_usable(k) => return k
     _ => ()
   }
   fallback
@@ -3983,12 +3987,12 @@ fn left_from(n : ui::NativeView) -> Double {
 fn keep_left_at_ms(id : String, at : Double, keep_fallback_on_zero : Bool = false) -> Unit {
   if at > 0.0 {
     let keep = match collections::ordered_map_get_mapkey(pv_frames, id) {
-      Some((cur, _)) if cur != "" => cur
+      Some((cur, _)) if still_key_usable(cur) => cur
       _ => ""
     }
     pv_frame_keep(id, keep, at)
   } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
-    if keep_fallback_on_zero && was != "" {
+    if keep_fallback_on_zero && still_key_usable(was) {
       pv_frame_keep(id, was, 0.0)
     } else {
       pv_frames.remove(id)
@@ -4310,12 +4314,11 @@ fn video_still_known(src : Source, station : String, owner : String, a : Attachm
   }
   match collections::ordered_map_get_mapkey(pv_frames, thumb) {
     // (where it was left kept with no frame of it: its still as before)
-    // (where it was left kept with no frame of it: its still as before)
-    Some((k, _)) if k != "" => k
+    Some((k, _)) if still_key_usable(k) => k
     _ =>
     match (if told { sent_picture_told(station, a) } else { sent_picture(station, a) }) {
-      Some(k) => k
-      Option::None => if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
+      Some(k) if still_key_usable(k) => k
+      _ => if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
     }
   }
 }

@@ -862,6 +862,90 @@ test "video preview dragging timeline past 0 then releasing at positive position
   }
 }
 
+test "video with failed local sent picture skips it and draws station poster without retry button" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let poster_calls = signals::ref_new(0)
+  let shown = signals::signal(false)
+  let video = video_one()
+  let poster_key = "mem:pv/clip.mp4.still"
+  let bad_sent = "mem:pv/bad-sent"
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(_, _, _) {
+    poster_calls.v += 1
+    poster_key
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=1, finish=true, images=[(poster_key, 1280, 720)], loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  ui::add_image(poster_key, pv_png())
+  t.decode_after(poster_key, video_test_decode)
+  // Register undecodable local sent picture bytes and wait for image_state == -1.
+  ui::add_image(bad_sent, "MBRAWPRE".to_bytes())
+  sfbase::sent_picture_kept(sfbase::sent_key("st", video.path), bad_sent)
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  if ui::image_state(bad_sent) != -1 {
+    panic("expected failed local sent picture image_state == -1, got \{ui::image_state(bad_sent)}")
+  }
+  if poster_calls.v < 1 || !ui::image_any_ready(poster_key) || pv_seen(t).length() != 1 || t.query(.Button, label=sf::t("common.retry")) is Some(_) {
+    panic("failed local sent picture must fall back to ready station poster with no retry button")
+  }
+}
+
+test "video with failed grabbed frame falls back to ready station poster and drops bad key on empty grab" {
+  let t = pv_chat(fn() { [video_one()] })
+  let poster_key = "mem:pv/clip.mp4.still"
+  let saved_f = match pv_left_after(t, 3200.0) {
+    Some((k, at)) if k != "" && at == 3200.0 => k
+    _ => panic("expected initial grabbed frame F at 3200ms")
+  }
+  let pv_id = collections::ordered_map_keys_iter(sfbase::pv_frames).to_array()[0]
+  if !ui::image_any_ready(saved_f) || !ui::image_any_ready(poster_key) {
+    panic("expected both grabbed frame F and station poster K to be ready")
+  }
+  // Replace F with undecodable bytes (forget old decoded texture first) and redraw so image_state(saved_f) becomes -1 while K stays ready.
+  ui::forget_image(saved_f)
+  ui::add_image(saved_f, "MBRAWPRE".to_bytes())
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if ui::image_state(saved_f) != -1 {
+    panic("expected failed grabbed frame image_state == -1, got \{ui::image_state(saved_f)}")
+  }
+  if !ui::image_any_ready(poster_key) || pv_seen(t).length() != 1 || t.query(.Button, label=sf::t("common.retry")) is Some(_) {
+    panic("failed grabbed frame must fall back to ready station poster K with no retry button")
+  }
+  // Reopen and close with empty grab at 3200ms: drops bad key F while preserving resume position 3200.0.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2 = pv_player(t)
+  t.set_player(n2, position=3200.0, duration=42000.0)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n2}},\"b\":\"\"}") { panic("empty grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k == "" && at == 3200.0 => ()
+    _ => panic("empty grab after failed frame must drop bad key and keep 3200.0 resume position")
+  }
+}
+
 ///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)
