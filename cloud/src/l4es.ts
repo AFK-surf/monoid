@@ -515,6 +515,8 @@ function positiveId(value: unknown): value is number {
 const SANDBOX_RESPONSE_BYTES = 256 * 1024;
 /** The sandbox read's own deadline: with `/v1/wake`'s 10 s it stays within Hub's 15 s for a wake's answer. */
 const SANDBOX_READ_MS = 3_000;
+/** A last attempt's stop comes after both and has the rest of Hub's 15 s. It is asked by then, whether or not Hub still hears the answer. */
+const SANDBOX_STOP_MS = 2_000;
 const WHY_BYTES = 1024;
 
 /** A managed station's sandbox as L4ES keeps it: its answer's status and body, null when L4ES did not answer. */
@@ -562,13 +564,14 @@ function sandboxWhy(got: Awaited<ReturnType<typeof readSandbox>>, token: string,
 }
 
 /**
- * The sandbox of a station that can never join, stopped: it is made with `keep`, so L4ES would run it (and count its
- * use) until its manager deletes it. Its disk and volume stay. Asked once, without `force`: L4ES refuses while someone
- * is connected to it. Not stopped, it is said in the log, and the manager's delete ends it.
+ * A sandbox that runs no station, stopped: it is made with `keep`, so L4ES would run it (and count its use) until its
+ * manager deletes it. Its disk and volume stay. Asked once, without `force`: L4ES refuses while someone is connected to
+ * it. Not stopped, it is said in the log with `whose` it is. A station that can never join is then ended by its
+ * manager's delete; one that did not connect is asked again at the end of the next wake.
  */
-async function stopSandbox(l4es: L4esAccess, managed: string): Promise<void> {
-  const answer = await l4esCall(l4es, "POST", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}/stop`).catch(() => null);
-  if (!answer || answer.status < 200 || answer.status > 299) console.warn(`serverless station not joined, its sandbox not stopped: L4ES answered ${answer?.status ?? "nothing"}`);
+async function stopSandbox(l4es: L4esAccess, managed: string, whose = "serverless station not joined", timeoutMs?: number): Promise<void> {
+  const answer = await l4esCall(l4es, "POST", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}/stop`, undefined, timeoutMs ? { timeoutMs } : {}).catch(() => null);
+  if (!answer || answer.status < 200 || answer.status > 299) console.warn(`${whose}, its sandbox not stopped: L4ES answered ${answer?.status ?? "nothing"}`);
 }
 
 /** The stations still starting that one minute of the cron reads at L4ES. */
@@ -665,6 +668,11 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
     if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
       const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
+      // A sandbox L4ES ran through the whole wake (Hub's last attempt is its first past the wake's deadline) with no
+      // station connecting: a wake does nothing to a sandbox that runs, so one whose system or volume hangs would
+      // stay so until someone stopped it by hand. Stopped here, after the read that says why, the next wake starts it
+      // anew. (One that began to run only as the deadline came is stopped as it boots: that wake starts it again.)
+      if (state === "running") await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }
     return reply({

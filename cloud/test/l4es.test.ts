@@ -63,6 +63,8 @@ function fakeL4es() {
     wake: { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' },
     /** What L4ES answers a sandbox's read with (by its name). */
     sandbox: { status: 404, body: '{"error":"There is no sandbox named x."}' },
+    /** What L4ES answers a sandbox's stop with, when not that it stops. */
+    stop: undefined as { status: number; body: string } | undefined,
   };
   const respond = (request: OutboundRequest) => {
     const url = new URL(request.url);
@@ -106,7 +108,7 @@ function fakeL4es() {
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
-    if (request.method === "POST" && /^\/api\/workspaces\/21\/sandboxes\/[^/]+\/stop$/.test(url.pathname)) return json(200, { ok: true });
+    if (request.method === "POST" && /^\/api\/workspaces\/21\/sandboxes\/[^/]+\/stop$/.test(url.pathname)) return state.stop ? { ...state.stop, headers: { "content-type": "application/json" } } : json(200, { ok: true });
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
     return json(404, { error: "not found" });
   };
@@ -367,16 +369,27 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   const notLast = await wake(station.id, hubKey, {}, 2);
   assert.equal(notLast.status, 200);
   assert.deepEqual(await notLast.json(), { status: "running" });
-  assert.equal(l4es.calls.slice(early).some((c) => c.path === sandboxRead), false);
+  assert.equal(l4es.calls.slice(early).some((c) => c.path.startsWith(sandboxRead)), false);
   const lastTry = await wake(station.id, hubKey, {}, 3);
   assert.equal(lastTry.status, 409);
   assert.deepEqual(await lastTry.json(), { status: "failed", code: "station_not_connecting", error: "L4ES sandbox state running (rev 7, data retained); failure: guest init exited 1; last stop: boot ok | stillfail: hub connect refused | station exited 42" });
-  assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
+  // A sandbox that ran through the whole wake with no station is stopped, after the read that says why: a wake does
+  // nothing to one that runs, and the next one starts it anew.
+  assert.deepEqual(l4es.calls.slice(-2), [
+    { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" },
+    { method: "POST", path: `${sandboxRead}/stop`, auth: `Bearer ${ACCESS}`, body: "" },
+  ]);
+  // One L4ES does not stop (someone is connected to it) is said so all the same.
+  l4es.state.stop = { status: 409, body: JSON.stringify({ error: "sessions open" }) };
+  await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
+  l4es.state.stop = undefined;
   const long = "y".repeat(400);
   l4es.state.sandbox = { status: 200, body: JSON.stringify({ state: "starting", failure: null, last_stop_diagnostics: [long, long, long, "z"] }) };
   wakeAnswer(l4es, 202, { status: "waking" });
   const timedOut = await wake(station.id, hubKey, {}, 3);
   assert.equal(timedOut.status, 409);
+  // (a sandbox still starting is not stopped: L4ES ends that start itself)
+  assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
   const said = await timedOut.json() as { code: string; error: string };
   assert.equal(said.code, "wake_timeout");
   assert.equal(said.error, `L4ES sandbox state starting; last stop: ${long} | ${long} | z`);
