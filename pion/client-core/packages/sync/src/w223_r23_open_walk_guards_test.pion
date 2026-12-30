@@ -1446,7 +1446,12 @@ test "w223 answer_chat_topic schedules chat_gap_mend when deferred reload discov
   slot.opened = true
   core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: W223_ST, thread: Some(42), session: None, rows: 30, weighted: true })
   hook[0] = true
-  let _ = core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(W223_ST)), ("thread", base_codec::json_int(42))] }, core.own_topic_host())
+  let view = match core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(W223_ST)), ("thread", base_codec::json_int(42))] }, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("w223_r23_open_walk_guards_test: expected TypedView::Chat")
+  }
+  w223_must(view.last_entry == Some(150L) && view.newer, "expected last_entry=150 and newer=true")
+  for m in view.messages.items { w223_must(m.seq != 152L, "unexpected #152 in gap-reload view") }
   w223_must(fired[0] && ok_flag[0], "deferred sql_md_many gap insert fired")
   match core.chat_pages.get(chat_page_key(W223_ST, 42)) {
     Some(p) => w223_must(p.has_gap && p.last.is_none(), "expected reloaded page to have unbounded gap, got has_gap=" + p.has_gap.to_string())

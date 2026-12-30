@@ -433,7 +433,7 @@ fn ClientCore::answer_chat_view(
   }
   self.spent_end("chat.sync", sync_from)
   if waits is Some(wait_ev) { return Some(wait_ev) }
-  let page = match eff_th {
+  let mut page = match eff_th {
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
   }
@@ -450,28 +450,45 @@ fn ClientCore::answer_chat_view(
     None => None
   }
   let mut edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=!defer_md)
-  // Preload Markdown once after `edits_past` is folded; re-check deferred `at_window` guard after SQL.
+  // Preload Markdown once after `edits_past` is folded; re-check deferred page/DB guards after SQL.
   if defer_md {
     let md_t = self.spent_begin()
+    let pre_db = self.db
+    let pre_guard = store::DbGuard::new(["entry"])
+    let pre_guard_ok = pre_guard.settle(pre_db) is store::DbSettle::Reset
+    let (orig_first, orig_last, orig_edits) = (page.first, page.last, page.edits_past)
     if entries is Some(raw) {
       let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, built=Some(held.built_entries), edits_past~)
     }
+    let same_entries = match (page.entries, entries) {
+      (Some(cur), Some(orig)) => physical_equal(cur, orig)
+      (None, None) => true
+      _ => false
+    }
+    let same_edits = match (page.edits_past, orig_edits) {
+      (Some(a), Some(b)) => physical_equal(a.0, b.0) && physical_equal(a.1, b.1)
+      (None, None) => true
+      _ => false
+    }
+    let same_page = match eff_th {
+      Some(th) => match self.chat_pages.get(chat_page_key(final_st, th)) { Some(cur) => physical_equal(cur, page); None => false }
+      None => true
+    }
+    let mut stale = !physical_equal(pre_db, self.db) || (pre_guard_ok && !pre_guard.is_current(self.db)) || !same_entries || !same_edits || !same_page || page.first != orig_first || page.last != orig_last
     if held.at_window_check.length() > 0 {
       let (hdb, g, first) = held.at_window_check[0]
       held.at_window_check.clear()
-      let same_entries = match (page.entries, entries) {
-        (Some(cur), Some(orig)) => physical_equal(cur, orig)
-        _ => false
+      if !physical_equal(hdb, self.db) || !g.is_current(self.db) || page.first != Some(first) { stale = true }
+    }
+    if stale && eff_th is Some(th) {
+      if !same_page { page = self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows) }
+      page.entries = None
+      page.edits_past = None
+      entries = match self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=true) {
+        sql::SqlResult::Ok(raw) => Some(raw)
+        sql::SqlResult::Err(e) => { self.spent_end("chat.entries", md_t); return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })) }
       }
-      if (!physical_equal(hdb, self.db) || !g.is_current(self.db) || !same_entries || page.first != Some(first)) && eff_th is Some(th) {
-        page.entries = None
-        page.edits_past = None
-        entries = match self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=true) {
-          sql::SqlResult::Ok(raw) => Some(raw)
-          sql::SqlResult::Err(e) => { self.spent_end("chat.entries", md_t); return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })) }
-        }
-        edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=true)
-      }
+      edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=true)
     }
     self.spent_end("chat.entries", md_t)
   }

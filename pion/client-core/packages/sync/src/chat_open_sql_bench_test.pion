@@ -436,3 +436,178 @@ test "chat open hot tail append preloads only the new tail row without full page
   db.close()
   s.dispose()
 }
+
+fn cosb_assert_md_exact(label : String, view : core_bus::TypedChatView, seq : Int64, want : String) -> Unit {
+  let want_ast = views::parse_md_ast(want)
+  for m in view.messages.items {
+    if m.seq == seq {
+      if m.text != want { panic(label + ": text mismatch seq=" + seq.to_string() + ": " + m.text) }
+      match m.md {
+        Some(md) =>
+        match base_codec::json_parse(md.raw) {
+          base_codec::JsonParseResult::Ok(got_ast) =>
+          if base_codec::json_eq(got_ast, want_ast) { return }
+          else { panic(label + ": markdown AST mismatch seq=" + seq.to_string()) }
+          _ => panic(label + ": invalid markdown JSON seq=" + seq.to_string())
+        }
+        None => panic(label + ": missing markdown AST seq=" + seq.to_string())
+      }
+    }
+  }
+  panic(label + ": missing seq=" + seq.to_string())
+}
+
+test "chat open unweighted cold page reloads when out-of-page edit arrives during deferred sql_md_many" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-chat-open-unweighted-edit-race"
+  let hook = [false]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let edit_text = "**edited-100-during-deferred-md**"
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if hook[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          hook[0] = false
+          fired[0] = true
+          match (db_cell[0], core_cell[0]) {
+            (Some(d), Some(c)) => {
+              let _ = d.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[
+                base_codec::json_str(CO_ST),
+                base_codec::json_int(614),
+                base_codec::json_int(152),
+                base_codec::json_str(base_codec::json_stringify(cosb_md_edit(614, 152, 100, edit_text))),
+              ])
+              let _ = d.run("UPDATE thread SET last = 152 WHERE station = ? AND id = ?", params=[
+                base_codec::json_str(CO_ST),
+                base_codec::json_int(614),
+              ])
+              c.chat_entry_changed(CO_ST, 614, 152, edits=Some(100))
+            }
+            _ => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let seed = co_open(rt, s, name, 1)
+  match seed.events.apply_snapshot(base_codec::json_arr([cosb_row(614)])) {
+    sql::SqlResult::Err(e) => panic("row: " + e.to_string())
+    _ => ()
+  }
+  cosb_thread(seed, 614, 151, Some(100))
+  let entries : Array[base_codec::Json] = []
+  for k in 51..<151 {
+    entries.push(cosb_md_entry(614, k, "## initial-" + k.to_string()))
+  }
+  let _ = seed.events.apply_thread_entries(614, base_codec::json_obj([("last", base_codec::json_int(150)), ("entries", base_codec::json_arr(entries))]))
+  let _ = seed.db.flush_soon()
+  let db = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  db_cell[0] = Some(db)
+  core_cell[0] = Some(core)
+  hook[0] = true
+  let view = match core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(614))] }, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected TypedView::Chat for unweighted edit race")
+  }
+  if !fired[0] { panic("expected deferred sql_md_many hook to fire") }
+  cosb_assert_md_exact("unweighted-edit-race", view, 100L, edit_text)
+  core_cell[0] = None
+  db_cell[0] = None
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "chat open unweighted cold page reloads when call_chat_newer expands window during deferred sql_md_many" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-chat-open-unweighted-newer-race"
+  let hook = [false]
+  let fired = [false]
+  let newer_ok = [false]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if hook[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          hook[0] = false
+          fired[0] = true
+          match core_cell[0] {
+            Some(c) => {
+              let r = c.call_chat_newer(99L, base_codec::json_obj([
+                ("station", base_codec::json_str(CO_ST)),
+                ("thread", base_codec::json_int(615)),
+              ]))
+              match r {
+                Some(protocol::CoreEvent::Ok(99L, _, None)) => newer_ok[0] = true
+                _ => ()
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let seed = co_open(rt, s, name, 1)
+  match seed.events.apply_snapshot(base_codec::json_arr([cosb_row(615)])) {
+    sql::SqlResult::Err(e) => panic("row: " + e.to_string())
+    _ => ()
+  }
+  cosb_thread(seed, 615, 151, Some(100))
+  let entries : Array[base_codec::Json] = []
+  for k in 51..<152 {
+    entries.push(cosb_md_entry(615, k, if k == 151 { "## tail-151" } else { "## initial-" + k.to_string() }))
+  }
+  let _ = seed.events.apply_thread_entries(615, base_codec::json_obj([("last", base_codec::json_int(151)), ("entries", base_codec::json_arr(entries))]))
+  let _ = seed.db.flush_soon()
+  let db = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  core.live = true
+  core.events.woke.sql_replay_wait_ms = 1000
+  core_cell[0] = Some(core)
+  hook[0] = true
+  let view = match core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(615))] }, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected TypedView::Chat for unweighted newer race")
+  }
+  if !fired[0] || !newer_ok[0] {
+    panic("expected deferred sql_md_many call_chat_newer fired=" + fired[0].to_string() + " ok=" + newer_ok[0].to_string())
+  }
+  cosb_assert_md_exact("unweighted-newer-race", view, 151L, "## tail-151")
+  if view.last_entry != Some(151L) || view.newer {
+    panic("expected last_entry=151 and newer=false, got last_entry=" + view.last_entry.unwrap_or(-1L).to_string() + " newer=" + view.newer.to_string())
+  }
+  core_cell[0] = None
+  core.stop()
+  db.close()
+  s.dispose()
+}
