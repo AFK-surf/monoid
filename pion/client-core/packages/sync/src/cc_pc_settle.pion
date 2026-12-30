@@ -437,3 +437,32 @@ fn PcState::parsed_drop_station(self : PcState, address : String) -> Unit {
     }
   }
 }
+
+fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
+  if self.pc.moved.get(ws) is Some(xs) {
+    self.pc.moved.remove(ws)
+    self.pc.moved_seen.remove(ws)
+    let dirty : Array[String] = []
+    for st in xs {
+      if self.pc_link_differs(st) { dirty.push(st) }
+    }
+    self.pc_mark_stations(dirty)
+  }
+}
+
+fn ClientCore::pc_mark_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  if stations.length() == 0 { return }
+  self.pc_sync_losses()
+  let db0 = self.db
+  let r = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::pc_mark_dirty(b, stations)
+  })
+  if r is sql::SqlResult::Ok(_) && self.db.id == db0.id && db0.has_soon_open() {
+    if !self.pc.soon_pending {
+      self.pc.soon_pending = true
+      self.pc.soon_losses = db0.soon_rollback_count()
+      self.pc.soon_commits = db0.soon_commit_count()
+    }
+    for st in stations { self.pc.dirty_soon.set(st, true) }
+  }
+}
