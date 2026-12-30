@@ -86,12 +86,26 @@ let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
 /// starts (`bus_on`).
 let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The typed views that came on the bus: newest last; those of a value a subscription holds kept, the others let go of
-/// past `typed_kept_most`.
+/// The typed views that came on the bus: stored in a compact array with O(1) swap-remove; arrival order is `typed_seqs`.
 let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
 
-/// O(1) index from view_mark string text to its newest typed view entry (always verified by `physical_equal`).
-let typed_by_mark : Map[String, (codec::Json, core_bus::TypedView)] = Map::new()
+/// Parallel to `typed_heads`: monotonically increasing arrival sequence number for each slot.
+let typed_seqs : Array[Int] = []
+
+/// Next arrival sequence number for `typed_seqs`.
+let typed_seq_next : signals::Ref[Int] = signals::ref_new(1)
+
+/// O(1) index from view_mark string text to its newest `typed_heads` slot (always verified by `physical_equal`).
+let typed_by_mark : Map[String, Int] = Map::new()
+
+/// O(1) index from arrival `seq` to its current `typed_heads` slot.
+let typed_seq_to_slot : Map[Int, Int] = Map::new()
+
+/// Binary min-heap of candidate unheld arrival `seq` values (FIFO eviction by smallest `seq`).
+let typed_loose_heap : Array[Int] = []
+
+/// Exact count of unheld entries in `typed_heads` on the fast path (`typed_other.is_empty()`).
+let typed_loose_count : signals::Ref[Int] = signals::ref_new(0)
 
 /// Non-String heads or rare string-text collision entries kept in insertion order (searched newest-first).
 let typed_other : Array[(codec::Json, core_bus::TypedView)] = []

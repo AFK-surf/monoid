@@ -168,7 +168,7 @@ fn Client::drag_later_at(self : Client, id : Int, whole : Bool, text : String) -
     Some(l) => l
     Option::None => {
       let l = Later::{ base: s.value, items: [], whole: false }
-      s.drag_later = Some(l)
+      self.sub_set_drag_later(s, Some(l))
       if !self.drag_deferred_ids.contains(id) {
         self.drag_deferred_ids.push(id)
       }
@@ -235,7 +235,7 @@ fn Client::take_all_drag_deferred(self : Client) -> Array[(Int, Array[LaterItem]
 /// The messages of subscription `id` that wait, in the order they came; none of it waits after.
 fn Client::take_sub_drag_deferred(self : Client, id : Int) -> Array[LaterItem] {
   guard collections::ordered_map_get_mapkey(self.subs, id) is Some(s) && s.drag_later is Some(l) else { return [] }
-  s.drag_later = Option::None
+  self.sub_set_drag_later(s, Option::None)
   l.items.copy()
 }
 
@@ -251,7 +251,7 @@ fn Client::reset_drag_age_if_empty(self : Client) -> Unit {
 fn Client::discard_drag_later(self : Client, s : Sub) -> Unit {
   guard s.drag_later is Some(_) else { return }
   later_clear_opt(s.drag_later)
-  s.drag_later = Option::None
+  self.sub_set_drag_later(s, Option::None)
   self.reset_drag_age_if_empty()
 }
 
@@ -263,7 +263,7 @@ fn Client::clear_drag_deferred(self : Client) -> Unit {
     match collections::ordered_map_get_mapkey(self.subs, id) {
       Some(s) => {
         later_clear_opt(s.drag_later)
-        s.drag_later = Option::None
+        self.sub_set_drag_later(s, Option::None)
       }
       Option::None => ()
     }
@@ -277,8 +277,6 @@ fn Client::clear_drag_deferred(self : Client) -> Unit {
 /// (Sub.later), read as that is (Sub::catch_up, its kept value, one asked from it), its version on by one.
 fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
   guard s.drag_later is Some(l) else { return }
-  s.drag_later = Option::None
-  self.reset_drag_age_if_empty()
   match s.later {
     Some(had) => {
       if l.whole {
@@ -288,10 +286,15 @@ fn Client::drag_later_ended(self : Client, s : Sub) -> Unit {
       for item in l.items {
         had.items.push(item)
       }
+      self.sub_set_drag_later(s, Option::None)
     }
-    Option::None => s.later = Some(l)
+    Option::None => {
+      self.sub_set_later(s, Some(l))
+      self.sub_set_drag_later(s, Option::None)
+    }
   }
-  s.held = Option::None
+  self.reset_drag_age_if_empty()
+  self.sub_set_held(s, Option::None)
   s.version = if s.version <= 0 { 1 } else { s.version + 1 }
 }
 
