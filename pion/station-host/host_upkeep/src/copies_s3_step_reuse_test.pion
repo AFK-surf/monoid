@@ -1,0 +1,493 @@
+// Deterministic zero-sleep tests for cross-restart AEAD disk persistence of `LiveStepReuse` (`SR01`).
+// Covers:
+// 1. `Stepped` commit -> restart (fresh `S3Keeping` + `s3_cache_hydrate_all`) -> `step_reuse=hit`, 0 leaf GETs, 0 LISTs.
+// 2. Full commit (`missing == 0` and `missing > 0` oversized attachment) -> `vp.step.pin == ""` (0 resident mem)
+//    with `SR01` persisted on disk; next sync without `LiveReceipt` (and after restart) hits `step_reuse=hit`.
+// 3. Incremental flush (`Planned`, every 32 packs, `Stepped`) survives simulated hard-kill without `after_sync`.
+// 4. Cross-VM-reboot (`boot_id` change): positive survival + non-sliding TTL + immediate watermark rewrite +
+//    wall rollback fail-closed + expiry fail-closed.
+// 5. Security & fail-closed matrix: wrong key/scope/origin, tamper, truncation, bad magic, trailing bytes,
+//    invalid expiry bounds, `replayed`, `sweep_seq` change, `newer_gen`, `S3 412`, `clear_slot`/`clear_prev`.
+// 6. Unlocked invariant: `on_persist` / `on_persist_step` never fire while `catalog_write_locks_held() > 0`.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn srt_make_step(pin : String, verified_at_mono_ms : Int64) -> LiveStepReuse {
+  let pages : Map[String, String] = Map::new()
+  pages.set("B00000000", "leaf-0")
+  pages.set("Bdeadbeef", "leaf-1")
+  let present : Map[String, Bool] = Map::new()
+  present.set(vpt_hex64("sr-p0"), true)
+  present.set("syn-present-key", true)
+  let absent : Map[String, Bool] = Map::new()
+  absent.set(vpt_hex64("sr-a0"), true)
+  absent.set("syn-absent-key", true)
+  LiveStepReuse::{
+    pin: pin,
+    verified_at_mono_ms: verified_at_mono_ms,
+    pages: pages,
+    present: present,
+    absent: absent,
+    disk_dirty: true,
+    disk_has_file: false,
+  }
+}
+
+fn srt_is_obj_list(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2") &&
+  (url.contains("objects%2Fcas%2F") || url.contains("objects/cas/") ||
+    url.contains("objects%2Fbundle%2F") || url.contains("objects/bundle/"))
+}
+
+fn srt_seed_split_and_commit_w8h(rig : W8hRig, count : Int, prefix : String) -> (String, Map[String, Int64], Map[String, String], Array[String]) {
+  let b0 = rig.write_batch(1L, 1L, prefix + "-b0", 256)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  for i in 0..<count {
+    let _ = lpv_add_file(rig, prefix + "-f-" + i.to_string(), 512, files, paths, hashes)
+  }
+  let head = test_head(2L, [b0], files.copy())
+  debug_assert(live_ok(live_publish(rig.level, rig.root, head, fn() { Ok(rig.open()) }, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed initial head")
+  let cat = rig.open()
+  let orig = live_ok(cat.page(""))
+  match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
+  cat.remove_page("")
+  cat.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() {
+    if catalog_family(k) == "A" { a_rows.set(k, orig[k]) } else { b_rows.set(k, orig[k]) }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat, "A", a_rows) }
+  w10c_split_b_hetero(cat, b_rows)
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  (b0, files, paths, hashes)
+}
+
+test "step_reuse persists across restart after Stepped commit with hit, 0 leaf GETs, 0 LISTs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("sr-stepped-restart")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "expected >=40 split pages")
+
+  let next_cas = cas_files.copy()
+  let added = rig.parts("sr-step-new-", 4, small=false)
+  for h in added.keys() { next_cas.set(h, added[h]) }
+  let next_head = lps_head(10L, next_cas, Map::new())
+
+  let wall0 = 1700000000000L
+  let mono0 = 50000L
+  let sr_path = s3_step_reuse_path(rig.root, "w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, wall0)
+  let st1 = s3_keeping_new(gate, "w1", target, "sr-s1", wall0, mono0)
+  let mut locked_calls = 0
+  s3_cache_attach_persist(rig.root, "w1", target, ORIGIN, fn() { wall0 }, fn() { mono0 }, st1.verified_packs)
+  let prev_persist = st1.verified_packs.on_persist
+  st1.verified_packs.on_persist = Some(fn() {
+    if catalog_write_locks_held() > 0 { locked_calls += 1 }
+    if let Some(f) = prev_persist { f() }
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let res1 = live_publish(
+    plain_level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {},
+    None, "", fn(_) {}, step_ms=0L, step_staged=1L, has_newer_head=fn() { true },
+    verified_packs=Some(st1.verified_packs), now_mono_ms=fn() { mono0 }, allow_inv_yield=false,
+  )
+  debug_assert(res1 == Err(LIVE_STEP_YIELDED), "step 1 yielded")
+  debug_assert(locked_calls == 0, "on_persist never ran under catalog write lock")
+  debug_assert(station_sys::entry_info(sr_path).kind == 1, "SR01 flushed immediately on Stepped commit")
+  // Simulate hard-kill: discard st1 WITHOUT calling s3_cache_after_sync.
+  s3_cache_detach_persist(st1.verified_packs)
+
+  // Restart: fresh S3Keeping hydrated from disk must bind sweep_seq without clearing vp.step.
+  let st2 = s3_keeping_new(gate, "w1", target, "sr-s2", wall0 + 5000L, mono0 + 5000L)
+  s3_cache_hydrate_all(rig.root, "w1", target, ORIGIN, wall0 + 5000L, mono0 + 5000L, st2, boot_id=station_sys::boot_id())
+  debug_assert(st2.verified_packs.step.pin != "", "hydrated vp.step pin non-empty")
+  debug_assert(st2.verified_packs.sweep_seq == -1, "sweep_seq starts at -1")
+
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut saw_put = false
+  let mut leaf_gets = 0
+  let mut lists = 0
+  let level2 = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "PUT" && named.contains("/objects/cas/") { saw_put = true }
+    if !saw_put && method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+      leaf_gets += 1
+    }
+    if !saw_put && srt_is_obj_list(method, url) { lists += 1 }
+    base_send(method, url, headers, body)
+  })
+  let open_l2 = fn() { Ok(w10d_open_pinned(level2.client, pin_box)) }
+  let ss2 = S3StepStats::new()
+  s3_cache_attach_persist(rig.root, "w1", target, ORIGIN, fn() { wall0 + 5000L }, fn() { mono0 + 5000L }, st2.verified_packs)
+  let res2 = live_publish(
+    level2, rig.root, next_head, open_l2, w10d_sources(rig), fn(_) {}, false, fn(_) {},
+    None, "", fn(_) {}, step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false },
+    verified_packs=Some(st2.verified_packs), now_mono_ms=fn() { mono0 + 5000L },
+    step_stats=Some(ss2), allow_inv_yield=false,
+  )
+  s3_cache_detach_persist(st2.verified_packs)
+  debug_assert(live_ok(res2) == 0, "step 2 committed cleanly")
+  debug_assert(ss2.step_reuse == "hit", "expected step_reuse=hit after restart, got " + ss2.step_reuse)
+  debug_assert(leaf_gets == 0, "expected 0 leaf GETs after restart, got " + leaf_gets.to_string())
+  debug_assert(lists == 0, "expected 0 LISTs after restart, got " + lists.to_string())
+  debug_assert(st2.verified_packs.step.pin == "", "full commit cleared in-memory vp.step")
+  debug_assert(station_sys::entry_info(sr_path).kind == 1, "full commit kept SR01 on disk")
+  brd_rm_rf(rig.root)
+}
+
+test "step_reuse full commit (missing==0 and missing>0 oversized) clears memory and hits on next sync without receipt" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(with_oversized : Bool, label : String) {
+    let rig = W8hRig::new("sr-full-" + label)
+    vpt_write_config(rig)
+    let handle = rw3_make_handle(rig.root)
+    let s3 = handle.s3
+    let target = rig.target
+    let slot = "w1\n" + target.id
+    let (b0, files, paths, _) = srt_seed_split_and_commit_w8h(rig, 32, "srf-" + label)
+    let b1 = rig.write_batch(2L, 2L, "srf-b1-" + label, 256)
+    let head_files = files.copy()
+    if with_oversized {
+      head_files.set(vpt_hex64("oversized-" + label), PLACE_MOST.to_int64() + 1L)
+    }
+    let head1 = test_head(4L, [b0], head_files.copy())
+    let head2 = test_head(5L, [b0, b1], head_files.copy())
+    let raw_send = rig.bucket.send(target.bucket)
+    let sr_path = s3_step_reuse_path(rig.root, "w1", target.id, ORIGIN)
+    let stamp = rig.stamp()
+    let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+    scope(w, fn(s) -> Unit {
+      wsp_spawn_pin_mock(s, exports, paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+      let st1 = s3_keeping_new(s3.retry_gate, "w1", target, "srf-1-" + label, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, st1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+      debug_assert(st1.done == head_said(head1), label + " sync 1 done: " + st1.reason)
+      if with_oversized {
+        debug_assert(st1.live.is_none(), label + " missing>0 has no LiveReceipt")
+      }
+      debug_assert(st1.verified_packs.step.pin == "" && st1.verified_packs.step.present.length() == 0, label + " 0 resident vp.step memory after full commit")
+      debug_assert(st1.verified_packs.on_persist.is_none() && st1.verified_packs.on_persist_step.is_none(), label + " callbacks detached after sync 1")
+      debug_assert(station_sys::entry_info(sr_path).kind == 1, label + " SR01 exists on disk after full commit")
+
+      // Next round in SAME S3Keeping without LiveReceipt (simulate missing>0 next sync).
+      st1.live = None
+      let known_roots : Map[String, Bool] = Map::new()
+      known_roots.set(w8b_current_root_id(rig.level.client, "w1", ORIGIN), true)
+      let mut leaf_gets_same = 0
+      let mut lists_same = 0
+      let send2 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        let named = lpu_key_from_url(target.bucket, u)
+        if m == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) { leaf_gets_same += 1 }
+        if srt_is_obj_list(m, u) { lists_same += 1 }
+        raw_send(m, u, hs, b)
+      }
+      s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head2, target, st1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send2))
+      debug_assert(st1.done == head_said(head2), label + " sync 2 done")
+      debug_assert(leaf_gets_same == 0 && lists_same == 0, label + " warm no-receipt sync reused SR01: leaf_gets=" + leaf_gets_same.to_string() + " lists=" + lists_same.to_string())
+      debug_assert(st1.verified_packs.step.pin == "", label + " 0 resident memory after sync 2")
+
+      // Also verify after fresh restart hydration!
+      known_roots.set(w8b_current_root_id(rig.level.client, "w1", ORIGIN), true)
+      let b2 = rig.write_batch(3L, 3L, "srf-b2-" + label, 256)
+      let head3 = test_head(6L, [b0, b1, b2], head_files.copy())
+      let st2 = s3_keeping_new(s3.retry_gate, "w1", target, "srf-2-" + label, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      s3_cache_hydrate_all(rig.root, "w1", target, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, st2)
+      debug_assert(st2.verified_packs.step.pin != "", label + " restart hydrated SR01")
+      let mut leaf_gets_r = 0
+      let mut lists_r = 0
+      let send3 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+        let named = lpu_key_from_url(target.bucket, u)
+        if m == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) { leaf_gets_r += 1 }
+        if srt_is_obj_list(m, u) { lists_r += 1 }
+        raw_send(m, u, hs, b)
+      }
+      s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head3, target, st2, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send3))
+      debug_assert(st2.done == head_said(head3), label + " restart sync done")
+      debug_assert(leaf_gets_r == 0 && lists_r == 0, label + " restart hit SR01: leaf_gets=" + leaf_gets_r.to_string() + " lists=" + lists_r.to_string())
+      exports.close()
+    })
+    rig.close()
+  }
+  run_case(false, "ok")
+  run_case(true, "oversized")
+}
+
+test "step_reuse incremental flush: Planned, every 32 packs, and lock-outside guard" (w : World) {
+  station_sys::set_world(w)
+  // (a) Planned flush writes SR01 without after_sync.
+  let rig = LpuRig::new("sr-inc-plan")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let (cas_files, _) = w10d_seed_pure_cas_split(rig, level, open_cat, 60)
+  let pin_box = W10dPinBox::from_client(level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let head = lps_head(5L, cas_files, Map::new())
+  let wall0 = 1700000000000L
+  let mono0 = 20000L
+  let vp = LiveVerifiedPacks::new()
+  let mut persist_calls = 0
+  let mut locked_persist = 0
+  let mut locked_snap = 0
+  vp.on_persist = Some(fn() {
+    persist_calls += 1
+    if catalog_write_locks_held() > 0 { locked_persist += 1 }
+    s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, vp)
+    s3_step_reuse_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, vp)
+  })
+  vp.on_persist_step = Some(fn(snap) {
+    if catalog_write_locks_held() > 0 { locked_snap += 1 }
+    s3_step_reuse_save_snapshot(rig.root, "w1", target, ORIGIN, wall0, mono0, vp, snap)
+  })
+  let init = live_ok(live_open_init(level, "w1", ORIGIN, open_l, None))
+  vp.prepare(init.sweep_seq)
+  let plan = match live_ok(live_build_plan(
+    level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { mono0 },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  live_seed_step_reuse_from_plan(Some(vp), plan, fn() { mono0 })
+  let sr_path = s3_step_reuse_path(rig.root, "w1", target.id, ORIGIN)
+  debug_assert(persist_calls >= 1 && locked_persist == 0 && locked_snap == 0, "Planned flushed unlocked")
+  let enc_ok = s3_step_reuse_encode(vp.step, wall0, mono0).is_some()
+  debug_assert(station_sys::entry_info(sr_path).kind == 1,
+    "SR01 persisted right after Planned: pin=" + vp.step.pin +
+    " pages=" + vp.step.pages.length().to_string() +
+    " present=" + vp.step.present.length().to_string() +
+    " absent=" + vp.step.absent.length().to_string() +
+    " dirty=" + vp.step.disk_dirty.to_string() +
+    " enc_ok=" + enc_ok.to_string() +
+    " key_len=" + target.encryption_key.length().to_string() +
+    " persist_calls=" + persist_calls.to_string() +
+    " sr_kind=" + station_sys::entry_info(sr_path).kind.to_string())
+
+  // (b) flush_disk / persist_step_snapshot refuse to run while catalog_write_locks_held() > 0.
+  let before_calls = persist_calls
+  let mut snap_calls = 0
+  vp.on_persist_step = Some(fn(_) { snap_calls += 1 })
+  let fkey = catalog_fence_key(target, "w1", ORIGIN)
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fkey, []) })
+  debug_assert(catalog_write_locks_held() > 0, "write lock held")
+  vp.flush_disk()
+  vp.persist_step_snapshot(srt_make_step("locked-pin", mono0))
+  catalog_write_release(fkey)
+  debug_assert(catalog_write_locks_held() == 0, "write lock released")
+  debug_assert(persist_calls == before_calls && snap_calls == 0, "callbacks skipped while write lock held")
+  s3_cache_detach_persist(vp)
+  brd_rm_rf(rig.root)
+
+  // (c) 32-pack cold inventory triggers incremental verified_packs flush before loop ends.
+  let rig32 = W8hRig::new("sr-inc-32")
+  let t32 = rig32.target
+  let b0 = rig32.write_batch(1L, 1L, "sr32-b0", 256)
+  let files32 : Map[String, Int64] = Map::new()
+  let paths32 : Map[String, String] = Map::new()
+  let hashes32 : Array[String] = []
+  for p in 0..<32 {
+    let _ = lpv_add_file(rig32, "sr32-p" + p.to_string() + "-a", 512, files32, paths32, hashes32)
+    let _ = lpv_add_file(rig32, "sr32-p" + p.to_string() + "-b", 512, files32, paths32, hashes32)
+    let hd = test_head((p + 1).to_int64(), [b0], files32.copy())
+    debug_assert(live_ok(live_publish(rig32.level, rig32.root, hd, fn() { Ok(rig32.open()) }, lpv_sources(paths32), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed32 pack " + p.to_string())
+  }
+  let vp32 = LiveVerifiedPacks::new()
+  let mut flushes32 = 0
+  let vp32_path = s3_verified_packs_path(rig32.root, "w1", t32.id, ORIGIN)
+  vp32.on_persist = Some(fn() {
+    debug_assert(catalog_write_locks_held() == 0, "32-pack flush unlocked")
+    flushes32 += 1
+    s3_verified_packs_save_if_dirty(rig32.root, "w1", t32, ORIGIN, wall0, mono0, vp32)
+  })
+  let open32 = fn() { Ok(rig32.open()) }
+  let init32 = live_ok(live_open_init(rig32.level, "w1", ORIGIN, open32, None))
+  vp32.prepare(init32.sweep_seq)
+  let head32 = test_head(33L, [b0], files32.copy())
+  let _ = live_ok(live_build_plan(
+    rig32.level, head32, true, Map::new(), Map::new(), false, fn(_) {}, open32,
+    None, "", Map::new(), 0, init32, LiveCarry::new(), Some(vp32), 60000L, fn() { false }, fn() { mono0 },
+    allow_inv_yield=false,
+  ))
+  s3_cache_detach_persist(vp32)
+  debug_assert(flushes32 >= 1, "32 newly verified packs triggered flush, got " + flushes32.to_string())
+  debug_assert(station_sys::entry_info(vp32_path).kind == 1, "verified_packs persisted before sync exit")
+  let gate32 = RetryGate::load(rig32.root, wall0)
+  let st32_r = s3_keeping_new(gate32, "w1", t32, "sr32-r", wall0, mono0)
+  s3_verified_packs_hydrate(rig32.root, "w1", t32, ORIGIN, wall0, mono0, st32_r)
+  debug_assert(st32_r.verified_packs.packs.length() == 32, "recovered all 32 packs after simulated hard-kill, got " + st32_r.verified_packs.packs.length().to_string())
+  rig32.close()
+}
+
+test "step_reuse cross-VM-reboot (boot_id change): survival, non-sliding TTL, watermark rewrite, rollback, expiry" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("sr-boot")
+  let target = rig.target
+  let path = s3_step_reuse_path(rig.root, "w1", target.id, ORIGIN)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let gate = RetryGate::load(rig.root, wall0)
+
+  // (a) boot_id change + wall forward within TTL -> survives with exact remaining TTL & rewrites watermark.
+  let st0 = s3_keeping_new(gate, "w1", target, "sr-b0", wall0, mono0)
+  let snap = srt_make_step(vpt_hex64("pin-b0"), mono0)
+  s3_step_reuse_save_snapshot(rig.root, "w1", target, ORIGIN, wall0, mono0, st0.verified_packs, snap, boot_id=Some("boot-a"))
+  debug_assert(station_sys::entry_info(path).kind == 1, "saved SR01 on boot-a")
+
+  let st1 = s3_keeping_new(gate, "w1", target, "sr-b1", wall0 + 1000L, 500L)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, 500L, st1.verified_packs, boot_id=Some("boot-b"))
+  debug_assert(st1.verified_packs.step.pin == snap.pin && !st1.verified_packs.step.disk_dirty, "boot_id change survived and rewrote watermark")
+  debug_assert(st1.verified_packs.step.status(snap.pin, true, true, true, 500L + LIVE_STEP_REUSE_TTL_MS - 1001L) == "hit", "valid 1ms before wall deadline")
+  debug_assert(st1.verified_packs.step.status(snap.pin, true, true, true, 500L + LIVE_STEP_REUSE_TTL_MS - 1000L) == "miss:ttl", "expired at exact wall deadline (non-sliding)")
+
+  // Subsequent mono rollback on boot-b is rejected & clears disk.
+  let st1_rb = s3_keeping_new(gate, "w1", target, "sr-b1-rb", wall0 + 1000L, 499L)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, 499L, st1_rb.verified_packs, boot_id=Some("boot-b"))
+  debug_assert(st1_rb.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "new boot mono rollback rejected & cleared")
+
+  // (b) boot_id change + wall rollback -> fail-closed & deleted.
+  s3_step_reuse_save_snapshot(rig.root, "w1", target, ORIGIN, wall0, mono0, st0.verified_packs, snap, boot_id=Some("boot-a"))
+  let st_wrb = s3_keeping_new(gate, "w1", target, "sr-b-wrb", wall0 - 1L, 500L)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall0 - 1L, 500L, st_wrb.verified_packs, boot_id=Some("boot-b"))
+  debug_assert(st_wrb.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "wall rollback rejected & cleared")
+
+  // (c) boot_id change + wall past expires_at_wall_ms -> expired & deleted.
+  s3_step_reuse_save_snapshot(rig.root, "w1", target, ORIGIN, wall0, mono0, st0.verified_packs, snap, boot_id=Some("boot-a"))
+  let st_exp = s3_keeping_new(gate, "w1", target, "sr-b-exp", wall0 + LIVE_STEP_REUSE_TTL_MS, 500L)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall0 + LIVE_STEP_REUSE_TTL_MS, 500L, st_exp.verified_packs, boot_id=Some("boot-b"))
+  debug_assert(st_exp.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "expired SR01 cleared on reboot")
+  rig.close()
+}
+
+test "step_reuse security matrix and fail-closed cleanup (crypto, wire, replayed, sweep_seq, 412, slot)" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("sr-sec")
+  let target = rig.target
+  let path = s3_step_reuse_path(rig.root, "w1", target.id, ORIGIN)
+  let wall = 1700000000000L
+  let mono = 10000L
+  let gate = RetryGate::load(rig.root, wall)
+  let snap = srt_make_step(vpt_hex64("pin-sec"), mono)
+
+  let seed = fn() -> Bytes {
+    let st = s3_keeping_new(gate, "w1", target, "sr-seed", wall, mono)
+    s3_step_reuse_save_snapshot(rig.root, "w1", target, ORIGIN, wall, mono, st.verified_packs, snap)
+    match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) { Ok(Some(b)) => b; _ => panic("missing SR01 fixture") }
+  }
+  let write_sealed = fn(wire : Bytes) {
+    let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+    let nonce = match ca_nonce() { Ok(n) => n; Err(e) => panic(e) }
+    let sealed = match station_replica::sfb1_seal(key, s3_step_reuse_ctx("w1", target, ORIGIN), wire, nonce) { Ok(b) => b; Err(e) => panic(e) }
+    debug_assert(station_sys::write_file_atomic(path, sealed), "write sealed wire")
+  }
+
+  // Wrong key / scope / origin.
+  let _ = seed()
+  let wrong_key = station_replica::NormalizedS3Target::{ ..target, encryption_key: crypto::sha256_hex("wrong-key".to_bytes()) }
+  let st_wk = s3_keeping_new(gate, "w1", wrong_key, "sr-wk", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", wrong_key, ORIGIN, wall, mono, st_wk.verified_packs)
+  debug_assert(st_wk.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "wrong key cleared")
+
+  let _ = seed()
+  let wrong_scope = station_replica::NormalizedS3Target::{ ..target, prefix: "other-prefix" }
+  let st_ws = s3_keeping_new(gate, "w1", wrong_scope, "sr-ws", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", wrong_scope, ORIGIN, wall, mono, st_ws.verified_packs)
+  debug_assert(st_ws.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "wrong scope cleared")
+
+  let raw = seed()
+  let flipped = raw.slice(0, raw.length())
+  flipped[flipped.length() - 1] = (flipped[flipped.length() - 1].to_int() ^ 0x5A).to_byte()
+  debug_assert(station_sys::write_file_atomic(path, flipped), "write flipped")
+  let st_fl = s3_keeping_new(gate, "w1", target, "sr-fl", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_fl.verified_packs)
+  debug_assert(st_fl.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "tampered SR01 cleared")
+
+  let _ = seed()
+  debug_assert(station_sys::write_file_atomic(path, raw.slice(0, raw.length() - 3)), "write truncated")
+  let st_tr = s3_keeping_new(gate, "w1", target, "sr-tr", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_tr.verified_packs)
+  debug_assert(st_tr.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "truncated SR01 cleared")
+
+  // Bad magic, trailing bytes, and invalid expires_at_wall_ms (> TTL).
+  let good_wire = match s3_step_reuse_encode(snap, wall, mono) { Some(b) => b; None => panic("encode good wire") }
+  let bad_magic = good_wire.slice(0, good_wire.length()); bad_magic[0] = 88.to_byte()
+  write_sealed(bad_magic)
+  let st_bm = s3_keeping_new(gate, "w1", target, "sr-bm", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_bm.verified_packs)
+  debug_assert(st_bm.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "bad magic cleared")
+
+  let trailing = Bytes::new(good_wire.length() + 1)
+  for i in 0..<good_wire.length() { trailing[i] = good_wire[i] }
+  write_sealed(trailing)
+  let st_tl = s3_keeping_new(gate, "w1", target, "sr-tl", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_tl.verified_packs)
+  debug_assert(st_tl.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "trailing byte cleared")
+
+  let over_ttl = good_wire.slice(0, good_wire.length())
+  let _ = vp_write_i64_be(over_ttl, 20, wall + LIVE_STEP_REUSE_TTL_MS + 1L)
+  write_sealed(over_ttl)
+  let st_ot = s3_keeping_new(gate, "w1", target, "sr-ot", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_ot.verified_packs)
+  debug_assert(st_ot.verified_packs.step.pin == "" && station_sys::entry_info(path).kind == 0, "over-TTL expiry cleared")
+
+  // sweep_seq change after clear_mem_only() still deletes SR01 on disk.
+  let _ = seed()
+  let st_sw = s3_keeping_new(gate, "w1", target, "sr-sw", wall, mono)
+  st_sw.verified_packs.disk_origin = ORIGIN
+  st_sw.verified_packs.step.disk_has_file = true
+  st_sw.verified_packs.sweep_seq = 3
+  st_sw.verified_packs.prepare(4)
+  s3_cache_after_sync(rig.root, "w1", target, ORIGIN, wall, mono, st_sw)
+  debug_assert(station_sys::entry_info(path).kind == 0, "sweep_seq change deleted disk SR01 even after clear_mem_only")
+
+  // s3_cache_after_cancel on newer_gen / S3 412 deletes SR01 on disk.
+  let _ = seed()
+  let st_ng = s3_keeping_new(gate, "w1", target, "sr-ng", wall, mono)
+  st_ng.verified_packs.disk_origin = ORIGIN
+  st_ng.verified_packs.step.disk_has_file = true
+  s3_cache_after_cancel(rig.root, "w1", target, ORIGIN, wall, mono, st_ng, Err(s3_failed("S3 already holds a newer generation")))
+  debug_assert(station_sys::entry_info(path).kind == 0, "newer_gen cancel deleted disk SR01")
+
+  let _ = seed()
+  let st_412 = s3_keeping_new(gate, "w1", target, "sr-412", wall, mono)
+  st_412.verified_packs.disk_origin = ORIGIN
+  st_412.verified_packs.step.disk_has_file = true
+  s3_cache_after_cancel(rig.root, "w1", target, ORIGIN, wall, mono, st_412, Err(s3_failed("S3 412")))
+  debug_assert(station_sys::entry_info(path).kind == 0, "S3 412 cancel deleted disk SR01")
+
+  // replayed clears SR01 via live_seed_step_reuse_from_plan (even when disk_has_file after clear_mem_only).
+  let _ = seed()
+  let st_rp = s3_keeping_new(gate, "w1", target, "sr-rp", wall, mono)
+  s3_step_reuse_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_rp.verified_packs)
+  st_rp.verified_packs.step.clear()
+  s3_cache_after_sync(rig.root, "w1", target, ORIGIN, wall, mono, st_rp)
+  debug_assert(station_sys::entry_info(path).kind == 0, "explicit clear deleted disk SR01")
+
+  // s3_verified_packs_clear_slot and s3_verified_packs_clear_prev delete SR01.
+  let _ = seed()
+  let st_sl = s3_keeping_new(gate, "w1", target, "sr-sl", wall, mono)
+  st_sl.verified_packs.disk_origin = ORIGIN
+  s3_verified_packs_clear_slot(rig.root, "w1\n" + target.id, Some(st_sl))
+  debug_assert(station_sys::entry_info(path).kind == 0, "clear_slot deleted disk SR01")
+
+  let _ = seed()
+  let st_pr = s3_keeping_new(gate, "w1", target, "sr-pr", wall, mono)
+  st_pr.verified_packs.disk_origin = ORIGIN
+  s3_verified_packs_clear_prev(rig.root, "w1", target.id, Some(st_pr))
+  debug_assert(station_sys::entry_info(path).kind == 0, "clear_prev deleted disk SR01")
+  rig.close()
+}

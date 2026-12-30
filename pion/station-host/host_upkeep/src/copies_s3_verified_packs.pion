@@ -43,11 +43,17 @@ fn s3_verified_packs_ctx(
   }
 }
 
-fn s3_verified_packs_clear(real : String, ws : String, target_id : String, origin : String) -> Bool {
+fn s3_verified_packs_remove_file(real : String, ws : String, target_id : String, origin : String) -> Bool {
   if real == "" || origin == "" { return true }
   let path = s3_verified_packs_path(real, ws, target_id, origin)
   if unsafe { upkeep_remove_file(path.as_cstr()) } == 1 { return true }
   station_sys::entry_info(path).kind == 0
+}
+
+fn s3_verified_packs_clear(real : String, ws : String, target_id : String, origin : String) -> Bool {
+  let vp_gone = s3_verified_packs_remove_file(real, ws, target_id, origin)
+  let sr_gone = s3_step_reuse_clear(real, ws, target_id, origin)
+  vp_gone && sr_gone
 }
 
 fn s3_verified_packs_clear_prev(real : String, ws : String, target_id : String, prev : Option[S3Keeping]) -> Unit {
@@ -277,17 +283,16 @@ fn s3_verified_packs_decode(
     return Err("verified_packs invalid boot_id utf8")
   }
   let saved_boot_id = if bid_len > 0 { bid_bytes.to_string() } else { "" }
-  if saved_boot_id != boot_id.unwrap_or("") {
-    return Err("verified_packs boot_id changed")
-  }
+  let cur_boot_id = boot_id.unwrap_or("")
+  let same_boot = saved_boot_id != "" && saved_boot_id == cur_boot_id
   if saved_at_wall_ms <= 0L || wall_now_ms < saved_at_wall_ms {
     return Err("verified_packs wall clock rollback")
   }
-  if saved_boot_id != "" && (saved_at_mono_ms < 0L || mono_now_ms < saved_at_mono_ms) {
+  if same_boot && (saved_at_mono_ms < 0L || mono_now_ms < saved_at_mono_ms) {
     return Err("verified_packs mono clock rollback")
   }
   let wall_elapsed = wall_now_ms - saved_at_wall_ms
-  let mono_elapsed = if saved_boot_id != "" { mono_now_ms - saved_at_mono_ms } else { 0L }
+  let mono_elapsed = if same_boot { mono_now_ms - saved_at_mono_ms } else { 0L }
   let effective_elapsed = if mono_elapsed > wall_elapsed { mono_elapsed } else { wall_elapsed }
   let pack_count_64 = vp_read_u32_be(plain, 22 + bid_len)
   if pack_count_64 < 0L || pack_count_64 > LIVE_VERIFIED_PACKS_MAX.to_int64() {
@@ -391,7 +396,7 @@ fn s3_verified_packs_decode(
   out.total_entries = total_entries
   out.earliest_verified_at_mono_ms = if has_any { earliest } else { 0L }
   out.sweep_seq = -1
-  out.disk_dirty = loaded.length() > 0 && (dropped > 0 || wall_now_ms > saved_at_wall_ms || (saved_boot_id != "" && mono_now_ms > saved_at_mono_ms))
+  out.disk_dirty = loaded.length() > 0 && (dropped > 0 || !same_boot || wall_now_ms > saved_at_wall_ms || (same_boot && mono_now_ms > saved_at_mono_ms))
   Ok(loaded.length())
 }
 
@@ -424,13 +429,13 @@ fn s3_verified_packs_hydrate(
   match s3_verified_packs_decode(plain, wall_now_ms, mono_now_ms, state.verified_packs, boot_id=boot_id) {
     Ok(n) => {
       if n == 0 {
-        let _ = s3_verified_packs_clear(real, ws, target.id, origin)
+        let _ = s3_verified_packs_remove_file(real, ws, target.id, origin)
       } else if state.verified_packs.disk_dirty {
         // Advance persisted wall/mono watermark (and drop expired packs) immediately.
         // Fail closed by removing stale disk file if rewriting fails so an older lower bound cannot revive.
         s3_verified_packs_save_if_dirty(real, ws, target, origin, wall_now_ms, mono_now_ms, state.verified_packs, boot_id=boot_id)
         if state.verified_packs.disk_dirty {
-          if s3_verified_packs_clear(real, ws, target.id, origin) {
+          if s3_verified_packs_remove_file(real, ws, target.id, origin) {
             state.verified_packs.disk_dirty = false
           }
         }
@@ -442,6 +447,8 @@ fn s3_verified_packs_hydrate(
       state.verified_packs.earliest_verified_at_mono_ms = 0L
       state.verified_packs.sweep_seq = -1
       state.verified_packs.disk_dirty = false
+      state.verified_packs.step.clear_mem_only()
+      state.verified_packs.step.disk_has_file = false
       let _ = s3_verified_packs_clear(real, ws, target.id, origin)
     }
   }
@@ -461,7 +468,7 @@ fn s3_verified_packs_save_if_dirty(
   if real == "" || origin == "" { return }
   vp.disk_origin = origin
   if vp.packs.length() == 0 {
-    if s3_verified_packs_clear(real, ws, target.id, origin) { vp.disk_dirty = false }
+    if s3_verified_packs_remove_file(real, ws, target.id, origin) { vp.disk_dirty = false }
     return
   }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
@@ -472,7 +479,7 @@ fn s3_verified_packs_save_if_dirty(
   let wire = match s3_verified_packs_encode(vp.packs, wall_now_ms, mono_now_ms, boot_id=boot_id) {
     Some(b) => b
     None => {
-      if s3_verified_packs_clear(real, ws, target.id, origin) { vp.disk_dirty = false }
+      if s3_verified_packs_remove_file(real, ws, target.id, origin) { vp.disk_dirty = false }
       return
     }
   }
