@@ -44,11 +44,14 @@ export const fresh = (what: string) => {
 export const children: ChildProcess[] = [];
 export const closers: (() => void)[] = [];
 /// The stations started so far, for what they said when a test fails: each with the test it was started in (none outside
-/// any, as in a file whose tests' bodies run beside one another), and how much of it was printed.
+/// any, as in a hook of the file or a file whose tests' bodies run beside one another), and how much of it was printed.
 const sayings: { by?: string; name: string; said: () => string; told: number }[] = [];
 const SAID_MOST = 16_000;
-/// The test now running (Node's types do not have it yet).
-const testNow = (nodeTest as unknown as { getTestContext?: () => { fullName: string } | undefined }).getTestContext;
+/// The name of the test now running (Node's types do not have it yet; in a hook of the file it says "<root>").
+const testNow = () => {
+  const name = (nodeTest as unknown as { getTestContext?: () => { fullName: string } | undefined }).getTestContext?.()?.fullName;
+  return name === "<root>" ? undefined : name;
+};
 let registered = false;
 /// Recursively restores owner read/write/execute permissions on directories without following symlinks (and on
 /// non-hardlinked regular files on Windows only), so `rmSync` never fails with EACCES on read-only test trees
@@ -477,7 +480,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     child.kill("SIGKILL");
     await ended;
   };
-  sayings.push({ by: testNow?.()?.fullName, name: env.FAKE_STATION === undefined ? data : `${env.FAKE_STATION} (${data})`, said: () => err, told: 0 });
+  sayings.push({ by: testNow(), name: env.FAKE_STATION === undefined ? data : `${env.FAKE_STATION} (${data})`, said: () => err, told: 0 });
   return { child, door, stop, kill, err: tail, said: () => err, channelSaid: () => said, alive, meshPort: mesh.port };
 }
 
