@@ -457,13 +457,13 @@ export class DirectoryCompute {
     let hadHub = false;
     const wsHub = this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null;
     this.#db.ctx.storage.transactionSync(() => {
-      const row = this.#db.one("SELECT enrollment, pool FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+      const row = this.#db.one("SELECT enrollment, pool, station FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
       const cancelling = Boolean(this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ?", id));
       if (!row || cancelling) {
-        if (row) {
+        if (row && row.station === null) {
           hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
           if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
           removedPlatform = row.pool === "platform";
         }
         if (cancelling) {
@@ -496,7 +496,7 @@ export class DirectoryCompute {
       this.#db.ctx.storage.transactionSync(() => {
         if (row) {
           if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
         }
         this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
       });
@@ -516,9 +516,10 @@ export class DirectoryCompute {
       this.#db.ctx.storage.transactionSync(() => {
         if (row) {
           if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
         }
-        this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", nowSeconds(), id);
+        // Keep the existing grace window (uncertain 5xx/timeout may land upstream shortly after).
+        this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
       });
       if (!row) return;
       if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
@@ -574,30 +575,37 @@ export class DirectoryCompute {
     return true;
   }
 
+  #markPlatformCancelling(workspace: string, id: string, row: Row): void {
+    if (row.station !== null || row.external_id !== null || row.failed) return;
+    this.#db.ctx.storage.transactionSync(() => {
+      if (row.enrollment) {
+        this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+        this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
+      }
+      this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
+    });
+  }
+
   /** What deleting a managed station asks of its provider: its pool and, for workspace pool, the binding's token. */
   async deleting(sub: string, workspace: string, id: string): Promise<{ pool: ManagedPool; l4es: L4esAccess | null }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const row = this.#db.one("SELECT pool, station, external_id, failed FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT pool, station, external_id, failed, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) fail(404, "managed_not_found");
     if (row!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
-      if (row!.station === null && row!.external_id === null && !row!.failed) {
-        this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
-      }
+      this.#markPlatformCancelling(workspace, id, row!);
       return { pool: "platform", l4es: null };
     }
     const l4es = await this.#usable(workspace);
     // (asked again after the await: role, writability, or the station record may have changed while unsealing)
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const again = this.#db.one("SELECT pool, station, external_id, failed FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const again = this.#db.one("SELECT pool, station, external_id, failed, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!again) fail(404, "managed_not_found");
     if (again!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
-      if (again!.station === null && again!.external_id === null && !again!.failed) {
-        this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
-      }
+      this.#markPlatformCancelling(workspace, id, again!);
       return { pool: "platform", l4es: null };
     }
     return { pool: "workspace", l4es };
@@ -641,9 +649,23 @@ export class DirectoryCompute {
     this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", nowSeconds() + PLATFORM_CLEANUP_BACKOFF_SEC, id);
   }
 
-  /** Marks a cancelled platform station's sandbox and volume cleanup confirmed complete. */
+  /** Marks a cancelled platform station's sandbox and volume cleanup confirmed complete, clearing any unenrolled residue. */
   platformCleanupDone(id: string): void {
-    this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
+    let residueWorkspace: string | null = null;
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
+      const row = this.#db.one("SELECT workspace, enrollment FROM managed_stations WHERE id = ? AND pool = 'platform' AND station IS NULL", id);
+      if (row) {
+        if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+        this.#db.run("DELETE FROM managed_stations WHERE id = ? AND pool = 'platform' AND station IS NULL", id);
+        residueWorkspace = row.workspace as string;
+      }
+    });
+    if (residueWorkspace) {
+      this.#host.changed(residueWorkspace, false, [], null, "none");
+      const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", residueWorkspace);
+      if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, residueWorkspace, (w.created_by as string | null) ?? null);
+    }
   }
 
   /**

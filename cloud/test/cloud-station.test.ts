@@ -840,12 +840,15 @@ test("R2 regressions: operator delete blocked, durable cleanup queue retries (vo
   assert.equal(plat.volumes.size, 0);
   assert.equal(await cleanupCount(), 0);
 
-  // (d) Lost receipt (POST returns 502 after creating sandbox & volume) -> stays queued, then cron retry finishes cleanup.
+  // (d) Lost receipt (POST returns 502 after creating sandbox & volume) -> keeps 90s grace window, then cron clears after grace expires.
   const lost502 = await cancelMidCreate({ createAfterPersist: { status: 502, body: { error: "bad_gateway" } } });
   assert.equal(lost502.res.status, 502);
   assert.equal(await cleanupCount(), 1);
   assert.equal(plat.sandboxes.size, 1);
   assert.equal(plat.volumes.size, 1);
+  const advanceLost = await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 91 }) });
+  assert.equal(advanceLost.status, 200);
+  await advanceLost.body?.cancel();
   await cronMinute(h);
   assert.equal(plat.sandboxes.size, 0);
   assert.equal(plat.volumes.size, 0);
@@ -868,6 +871,11 @@ test("R3 regressions: DELETE in-flight race (201/502), premature cron grace wind
   const ws = ((await (await bob("POST", "/v1/workspaces", { name: "R3Ws" })).json()) as { id: string }).id;
   const cleanupCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup"))[0] as any).n);
   const managedCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE workspace = ?", ws))[0] as any).n);
+  const advanceClock = async (seconds: number) => {
+    const r = await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+    assert.equal(r.status, 200);
+    await r.body?.cancel();
+  };
 
   // 1. DELETE sees 404, pauses on GET /volumes while create lands (both 201 and 502).
   for (const mode of ["201", "502"] as const) {
@@ -898,7 +906,8 @@ test("R3 regressions: DELETE in-flight race (201/502), premature cron grace wind
     plat.state.sandboxCreateAfterPersist = null;
     assert.equal(createRes.status, mode === "201" ? 404 : 502);
     if (mode === "502") {
-      assert.equal(await cleanupCount(), 1, "502 after managedDeleting mark must stay queued for immediate cron cleanup");
+      assert.equal(await cleanupCount(), 1, "502 after managedDeleting mark must keep 90s grace period");
+      await advanceClock(91);
       await cronMinute(h);
     }
     assert.equal(plat.sandboxes.size, 0, `race ${mode}: sandboxes must be 0`);
@@ -926,6 +935,7 @@ test("R3 regressions: DELETE in-flight race (201/502), premature cron grace wind
     plat.state.sandboxCreateAfterPersist = null;
     assert.equal(res.status, mode === "502" ? 502 : 404);
     assert.equal(await cleanupCount(), 1);
+    if (mode === "502") await advanceClock(91);
     await cronMinute(h);
     assert.equal(plat.sandboxes.size, 0, `grace ${mode}: sandboxes must be 0`);
     assert.equal(plat.volumes.size, 0, `grace ${mode}: volumes must be 0`);
@@ -964,6 +974,119 @@ test("R3 regressions: DELETE in-flight race (201/502), premature cron grace wind
   assert.equal(await cleanupCount(), 16, "second cron rotates past backed-off entries and clears #17");
   assert.equal(plat.sandboxes.has("monoid-rot17"), false);
   assert.equal(plat.volumes.has("monoid-rot17"), false);
+});
+
+test("R4 regressions: enrollment revoked on deleting, uncertain 502 keeps 90s grace across late upstream land, and double-crash residue cleanup frees quota", async (t) => {
+  const plat = fakePlatformL4es();
+  const h = await harness({ l4es: { origin: PLATFORM_URL, respond: plat.respond }, l4esPlatform: PLATFORM_JSON });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  await seedPaidSub(h, bobTokens.subject, "pro");
+  const dir = await h.object("DIRECTORY", "primary");
+  const ws = ((await (await bob("POST", "/v1/workspaces", { name: "R4Ws" })).json()) as { id: string }).id;
+  const cleanupCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup"))[0] as any).n);
+  const managedCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE workspace = ?", ws))[0] as any).n);
+  const advanceClock = async (seconds: number) => {
+    const r = await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+    assert.equal(r.status, 200);
+    await r.body?.cancel();
+  };
+
+  // 1. After managedDeleting marks an in-flight platform station cancelling, enrolling with its original token fails with zero orphan station_members.
+  let enrollAttemptStatus = 0;
+  let capturedEnrollToken = "";
+  let releaseCreate1!: () => void;
+  const createGate1 = new Promise<void>((resolve) => { releaseCreate1 = resolve; });
+  let delDone1!: () => void;
+  const deletingFinished1 = new Promise<void>((resolve) => { delDone1 = resolve; });
+  let delPromise1: ReturnType<typeof bob> | null = null;
+  let pausedOnce1 = false;
+  plat.state.onVolumesGet = async () => {
+    if (pausedOnce1) return;
+    pausedOnce1 = true;
+    const enrolledAfterMark = await enrollWithToken(h, capturedEnrollToken);
+    enrollAttemptStatus = enrolledAfterMark.status;
+    releaseCreate1();
+    await deletingFinished1;
+  };
+  plat.state.beforeCreate = async (sbxName: string) => {
+    const id = sbxName.replace(/^monoid-/, "");
+    // Capture the enrollment token from the outbound POST /sandboxes payload.
+    const postCall = plat.calls.filter((c) => c.method === "POST" && c.path.includes("/sandboxes")).at(-1)!;
+    capturedEnrollToken = (JSON.parse(postCall.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } }).secrets.STILLFAIL_ENROLL_TOKEN;
+    delPromise1 = bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${id}`);
+    await createGate1;
+  };
+  const createRes1 = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.onVolumesGet = null;
+  delDone1();
+  assert.ok(delPromise1 !== null);
+  assert.equal((await (delPromise1 as ReturnType<typeof bob>)).status, 200);
+  assert.equal(createRes1.status, 404);
+  assert.ok(enrollAttemptStatus === 401 || enrollAttemptStatus === 404, `expected 401/404 after deleting revoked enrollment, got ${enrollAttemptStatus}`);
+  assert.equal(Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ?", ws))[0] as any).n), 0);
+  assert.equal(await managedCount(), 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // 2. Cancel -> 10s later POST times out (502, upstream not persisted yet) -> 11s cron sees double 404 (must NOT dequeue) -> 12s upstream lands -> past 90s grace cron clears everything.
+  let lateLanding: { name: string } | null = null;
+  plat.state.sandboxCreateReply = { status: 502, body: { error: "upstream_timeout" } };
+  plat.state.beforeCreate = async (sbxName: string) => {
+    const id = sbxName.replace(/^monoid-/, "");
+    lateLanding = { name: sbxName };
+    assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${id}`)).status, 200);
+    await advanceClock(10);
+  };
+  const timeoutRes = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.sandboxCreateReply = null;
+  assert.equal(timeoutRes.status, 502);
+  assert.ok(lateLanding !== null);
+  const landedName = (lateLanding as { name: string }).name;
+  // At +11s, cron sees double 404 and MUST keep the entry queued under the 90s grace period.
+  await advanceClock(1);
+  await cronMinute(h);
+  assert.equal(await cleanupCount(), 1, "cron at 11s must not clear cleanup entry under 90s grace");
+  // At +12s, upstream finally creates the sandbox and volume.
+  await advanceClock(1);
+  plat.sandboxes.set(landedName, { id: 999, name: landedName, workspace: ws, payload: {} });
+  plat.volumes.add(landedName);
+  // Advance past the remaining 90s grace period and run cron -> sandbox, volume, and queue all cleared.
+  await advanceClock(90);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+  assert.equal(await managedCount(), 0);
+
+  // 3. Double-worker crash residue: unenrolled managed_stations row + due cleanup entry -> cron deletes remote + local row + queue and frees Pro quota.
+  const crashId = "crash00001";
+  const crashName = `monoid-${crashId}`;
+  const crashNow = h.now();
+  await dir.sqlRun(
+    "INSERT INTO managed_stations (id, workspace, provider, name, size, pool, created_by, created_at) VALUES (?, ?, 'l4es', 'Crashed', 'standard', 'platform', ?, ?)",
+    crashId,
+    ws,
+    bobTokens.subject,
+    crashNow - 120,
+  );
+  await dir.sqlRun("INSERT INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", crashId, crashNow - 1);
+  plat.sandboxes.set(crashName, { id: 1001, name: crashName, workspace: ws, payload: {} });
+  plat.volumes.add(crashName);
+  // Before cron, Pro quota (1) is occupied by the crashed residue.
+  assert.equal((await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" })).status, 429);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+  assert.equal(await managedCount(), 0);
+  // After cron, Pro quota is restored and a fresh platform station can be created.
+  const recreated = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+  assert.equal(recreated.status, 200);
 });
 
 test("When L4ES_PLATFORM_JSON is unset, platform pool fails 503 and cloud_station is omitted", async (t) => {
