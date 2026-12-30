@@ -539,6 +539,53 @@ fn pic_assert_oob_fails_closed(db : sql::Sql, key : String, label : String, targ
   pic_must(pic_read_all(db, None, true).get(target) == pic_read_all(db, None, false).get(target), label + " matches reference")
 }
 
+fn pic_arr_len(raw : Option[String]) -> Int {
+  match raw {
+    Some(s) => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs.length()
+      _ => -1
+    }
+    None => -1
+  }
+}
+
+fn pic_fail_put_oob_once_shell(sh : sqlite_shell::SqliteShell, fired : Array[Bool]) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if !fired[0] && (op == "sql.exec" || op == "sql.run") {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(stmt)) if stmt.contains("CREATE TRIGGER profile_item_item_put_oob") => {
+            fired[0] = true
+            return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: database or disk is full" })
+          }
+          _ => ()
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn pic_seed_partial_cap(db : sql::Sql, key : String, address : String, cnt : Int) -> Unit {
+  let ov_json = "{\"id\":\"" + address + "\",\"name\":\"" + address + "\",\"online\":true,\"profiles\":" + cnt.to_string() + "}"
+  let profiled_json = "{\"sharing\":true,\"profiles\":" + cnt.to_string() + "}"
+  pic_run(db, "INSERT OR REPLACE INTO station(address,kind,json,made) VALUES (?,'overview',?,2)",
+    params=[base_codec::json_str(address), base_codec::json_str(ov_json)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part(address,part,part_rev,brief,brief_rev) VALUES (?,'{}',1,'{}',1)",
+    params=[base_codec::json_str(address)])
+  pic_run(db, "INSERT OR REPLACE INTO station_part_profiles(address,profiles_rev,profiled,profiled_rev) VALUES (?,1,?,1)",
+    params=[base_codec::json_str(address), base_codec::json_str(profiled_json)])
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES (?,0,?)",
+    params=[base_codec::json_str(address), base_codec::json_str(pic_profile_json(address, 0, 1))])
+  pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES (?,?,?)",
+    params=[base_codec::json_str(address), base_codec::json_int(cnt - 1), base_codec::json_str(pic_profile_json(address, cnt - 1, 1))])
+  pic_run(db, "INSERT INTO profile_item(address,ord,key,digest,row) VALUES (?,0,?,'d0','{}')",
+    params=[base_codec::json_str(address), base_codec::json_str(key)])
+}
+
 test "profile item covering: v3 trigger clears profile_item on out-of-range/non-integer INSERT, UPDATE, cross-station move, and missing/invalid profiled" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let key = profile_rows_key("en")
@@ -625,13 +672,16 @@ test "profile item covering: v3 trigger clears profile_item on out-of-range/non-
   pic_assert_oob_fails_closed(db_sh, key, "shrink-cnt", "ws/a", 0, 5)
   db_sh.close()
 
-  // Upper bound cnt = ITEMS_MADE_MAX_SLOTS + 1 filtered out by both held and cold SQL directly.
+  // Partial-cache upper bound: cnt = 4097 exercises EXISTS(pi3) THEN branch and is excluded by t.cnt <= 4096;
+  // cnt = 4096 with the same partial-cache shape passes both held and cold SQL.
   let db_cap = pic_open(sh, "pic-adv-cap")
-  pic_seed_station(db_cap, "ws/a", 5)
-  pic_run(db_cap, "UPDATE station_part_profiles SET profiled='{\"sharing\":true,\"profiles\":4097}' WHERE address='ws/a'")
+  pic_seed_partial_cap(db_cap, key, "ws/over", 4097)
+  pic_seed_partial_cap(db_cap, key, "ws/max", 4096)
   for q in [ITEMS_MADE_HELD_SQL, ITEMS_MADE_COLD_SQL] {
-    let rows = pic_ok(db_cap.all(q, params=[base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")]))
-    pic_must(rows.length() == 0, "cnt > 4096 excluded by SQL")
+    let over_rows = pic_ok(db_cap.all(q, params=[base_codec::json_str(key), base_codec::json_str("[\"ws/over\"]")]))
+    pic_must(over_rows.length() == 0, "cnt = 4097 partial-cache excluded by SQL")
+    let max_rows = pic_ok(db_cap.all(q, params=[base_codec::json_str(key), base_codec::json_str("[\"ws/max\"]")]))
+    pic_must(max_rows.length() == 1, "cnt = 4096 partial-cache allowed by SQL")
   }
   db_cap.close()
 
@@ -652,11 +702,13 @@ test "profile item covering: v2 legacy DB with ord=-1 and full profile_item fail
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let key = profile_rows_key("en")
 
-  // Prepare a v2 DB where ord=-1 was inserted while keeping all 5 profile_item rows intact.
+  // Prepare a v2 DB with an undamaged control station (ws/ok) and ws/a where ord=-1 left 5 stale slots intact.
   let db = pic_open(sh, "pic-v2-mig")
   pic_seed_station(db, "ws/a", 5)
+  pic_seed_station(db, "ws/ok", 5)
   let _ = pic_read_all(db, Some(ProfilePartsMemo::new()), true)
   pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 5, "v2 seeded 5")
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/ok'") == 5, "v2 control seeded 5")
   pic_restore_v2_triggers(db)
   pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',-1,?)",
     params=[base_codec::json_str(pic_profile_json("ws/a", 99, 1))])
@@ -665,13 +717,17 @@ test "profile item covering: v2 legacy DB with ord=-1 and full profile_item fail
   pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 5, "v2 kept dirty 5 slots")
   db.close()
 
-  // 1) Read-only reopen: profile_item stays unverified, items_made skips safely, and profile_station_parts matches reference.
+  // 1) Read-only reopen: profile_item stays unverified, items_made skips safely, and both stations match reference.
   let ro = pic_ok(store::open_account_db(pic_query_only_shell(sh), "pic-v2-mig")).db
+  pic_must(ro.is_read_only(), "v2 read-only flag set")
   pic_must(!ro.verified_tables.contains("profile_item"), "v2 read-only must not verify profile_item")
   let ro_out : Map[String, ItemRows] = Map::new()
-  pic_ok(items_made(ro, key, ["ws/a"], None, "en", pic_served, pic_decorate, ro_out))
-  pic_must(!ro_out.contains("ws/a"), "v2 read-only items_made must fail closed")
-  pic_must(pic_read_all(ro, None, true).get("ws/a") == pic_read_all(ro, None, false).get("ws/a"), "v2 read-only matches reference")
+  pic_ok(items_made(ro, key, ["ws/a", "ws/ok"], None, "en", pic_served, pic_decorate, ro_out))
+  pic_must(!ro_out.contains("ws/a") && !ro_out.contains("ws/ok"), "v2 read-only items_made must skip both")
+  let ro_kept = pic_read_all(ro, None, true)
+  let ro_ref = pic_read_all(ro, None, false)
+  pic_must(pic_arr_len(ro_kept.get("ws/ok")) == 5 && ro_kept.get("ws/ok") == ro_ref.get("ws/ok"), "v2 read-only ws/ok returns 5 matching ref")
+  pic_must(pic_arr_len(ro_kept.get("ws/a")) == 0 && ro_kept.get("ws/a") == ro_ref.get("ws/a"), "v2 read-only ws/a fails closed matching ref")
   ro.close()
 
   // 2) Writable reopen: upgrades meta version 2 -> 3, rebuilds triggers, empties dirty profile_item, and does not refill it.
@@ -695,5 +751,79 @@ test "profile item covering: v2 legacy DB with ord=-1 and full profile_item fail
   }
   pic_must(pic_ran(sh, steady_from, "DROP ") == 0 && pic_ran(sh, steady_from, "CREATE ") == 0, "steady v3 reopen runs zero DDL")
   steady.close()
+  sh.dispose()
+}
+
+test "profile item covering: failed v2->v3 upgrade falls back past empty profile_row without losing profiles" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "pic-v2-fail")
+  pic_seed_station(db, "ws/a", 5)
+  let baseline = pic_read_all(db, Some(ProfilePartsMemo::new()), true).get("ws/a")
+  pic_must(pic_arr_len(baseline) == 5, "baseline 5")
+  pic_must(pic_texts(db, "SELECT rows FROM profile_row WHERE address='ws/a'")[0] == "", "placeholder rows='' kept")
+  pic_must(pic_int(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 5, "warmed 5 slots")
+  pic_restore_v2_triggers(db)
+  db.close()
+
+  let fired : Array[Bool] = [false]
+  let fail_db = pic_ok(store::open_account_db(pic_fail_put_oob_once_shell(sh, fired), "pic-v2-fail")).db
+  pic_must(fired[0], "injected SQLITE_FULL on item_put_oob")
+  pic_must(fail_db.verified_tables.contains("profile_row"), "profile_row verified")
+  pic_must(!fail_db.verified_tables.contains("profile_item"), "profile_item unverified after upgrade failure")
+  let got = pic_read_all(fail_db, None, true).get("ws/a")
+  pic_must(pic_arr_len(got) == 5 && got == baseline, "failed upgrade still returns all 5 profiles matching baseline")
+  pic_must(pic_texts(fail_db, "SELECT value FROM meta WHERE key='kept profile_item'")[0] == "2", "meta stayed v2 on rollback")
+  fail_db.close()
+
+  let rw2 = pic_open(sh, "pic-v2-fail")
+  pic_must(rw2.verified_tables.contains("profile_item"), "retry upgrade verified profile_item")
+  pic_must(pic_texts(rw2, "SELECT value FROM meta WHERE key='kept profile_item'")[0] == "3", "retry upgrade bumped meta to 3")
+  let after = pic_read_all(rw2, None, true).get("ws/a")
+  pic_must(pic_arr_len(after) == 5 && after == baseline, "upgraded reopen returns all 5 profiles matching baseline")
+  rw2.close()
+  sh.dispose()
+}
+
+test "profile item covering: station_part_profiles address rename invalidates old and new profile_item slots" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let key = profile_rows_key("en")
+
+  // Case A: default recursive_triggers=OFF with UPDATE OR REPLACE onto existing ws/b (5 slots -> cnt 3).
+  let db_off = pic_open(sh, "pic-spp-rename-off")
+  pic_seed_station(db_off, "ws/a", 3)
+  pic_seed_station(db_off, "ws/b", 5)
+  let _ = pic_read_all(db_off, Some(ProfilePartsMemo::new()), true)
+  pic_must(pic_int(db_off, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 3, "off ws/a warmed 3")
+  pic_must(pic_int(db_off, "SELECT count(*) FROM profile_item WHERE address='ws/b'") == 5, "off ws/b warmed 5")
+  pic_exec(db_off, "PRAGMA recursive_triggers=OFF")
+  pic_run(db_off, "UPDATE OR REPLACE station_part_profiles SET address='ws/b', profiled_rev=2 WHERE address='ws/a'")
+  pic_must(pic_int(db_off, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 0, "off ws/a cleared")
+  pic_must(pic_int(db_off, "SELECT count(*) FROM profile_item WHERE address='ws/b'") == 0, "off ws/b cleared")
+  let out_off : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db_off, key, ["ws/b"], None, "en", pic_served, pic_decorate, out_off))
+  pic_must(!out_off.contains("ws/b"), "off ws/b fails closed without 5->3 truncation")
+  let got_off = pic_read_all(db_off, None, true).get("ws/b")
+  let ref_off = pic_read_all(db_off, None, false).get("ws/b")
+  pic_must(pic_arr_len(got_off) == 5 && got_off == ref_off, "off ws/b returns untruncated 5 matching ref")
+  db_off.close()
+
+  // Case B: recursive_triggers=ON with two-step rename freeing ws/b then moving ws/a onto ws/b.
+  let db_on = pic_open(sh, "pic-spp-rename-on")
+  pic_seed_station(db_on, "ws/a", 3)
+  pic_seed_station(db_on, "ws/b", 5)
+  let _ = pic_read_all(db_on, Some(ProfilePartsMemo::new()), true)
+  pic_exec(db_on, "PRAGMA recursive_triggers=ON")
+  pic_run(db_on, "UPDATE station_part_profiles SET address='ws/free', profiled_rev=2 WHERE address='ws/b'")
+  pic_run(db_on, "UPDATE station_part_profiles SET address='ws/b', profiled_rev=3 WHERE address='ws/a'")
+  pic_must(pic_int(db_on, "SELECT count(*) FROM profile_item WHERE address='ws/a'") == 0, "on ws/a cleared")
+  pic_must(pic_int(db_on, "SELECT count(*) FROM profile_item WHERE address='ws/b'") == 0, "on ws/b cleared")
+  pic_must(pic_int(db_on, "SELECT count(*) FROM profile_item WHERE address='ws/free'") == 0, "on ws/free cleared")
+  let out_on : Map[String, ItemRows] = Map::new()
+  pic_ok(items_made(db_on, key, ["ws/b"], None, "en", pic_served, pic_decorate, out_on))
+  pic_must(!out_on.contains("ws/b"), "on ws/b fails closed without 5->3 truncation")
+  let got_on = pic_read_all(db_on, None, true).get("ws/b")
+  let ref_on = pic_read_all(db_on, None, false).get("ws/b")
+  pic_must(pic_arr_len(got_on) == 5 && got_on == ref_on, "on ws/b returns untruncated 5 matching ref")
+  db_on.close()
   sh.dispose()
 }

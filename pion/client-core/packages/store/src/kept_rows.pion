@@ -101,7 +101,15 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     " OR OLD.unread IS NOT NEW.unread OR OLD.tone IS NOT NEW.tone" +
     " BEGIN DELETE FROM chat_row WHERE station = old.station AND id = old.id;" +
     " DELETE FROM chat_row WHERE (new.station IS NOT old.station OR new.id IS NOT old.id) AND station = new.station AND id = new.id; END"
-  } else if self.table == "profile_item" || self.table == "chat_gpus_row" {
+  } else if self.table == "profile_item" {
+    let count = fn(row : String) -> String {
+      "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
+    }
+    "AFTER UPDATE OF address, profiles, profiled ON " + self.source +
+    " WHEN old.address IS NOT new.address OR old.profiles IS NOT new.profiles OR " + count("new") + " IS NULL OR " + count("old") + " IS NOT " + count("new") +
+    " BEGIN DELETE FROM profile_item WHERE address = new.address;" +
+    " DELETE FROM profile_item WHERE old.address IS NOT new.address AND address = old.address; END"
+  } else if self.table == "chat_gpus_row" {
     let count = fn(row : String) -> String {
       "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
     }

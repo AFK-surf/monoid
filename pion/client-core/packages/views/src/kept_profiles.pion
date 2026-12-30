@@ -295,8 +295,10 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
   (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
   ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
-  // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read)
+  // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read;
+  // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
   " FROM station AS s LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 " +
+  (if db.verified_tables.contains("profile_item") { "" } else { "AND r.rows <> '' " }) +
   (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) + "WHERE " +
   (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) + "s.kind='overview' ORDER BY s.address"
 }
