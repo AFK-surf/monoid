@@ -932,13 +932,16 @@ fn carry_listed(list : Array[String], id : String, on : Bool) -> Option[Array[St
 /// `given` merged into what is kept of `ws` for `sub` (`held`: the record as this turn read it, else read here) and,
 /// where that moved it, written once: the stations not reached now owed it in the same write, whatever their number,
 /// then carried to those reached.
-fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld, defer_marks_push : Bool = false, carry? : (String, Int64), accepted : Bool = false, pending_ops~ : Option[(Array[PendingChatOp], Bool)] = None) -> Result[Unit, String] {
-  let prev = match held {
-    Some(h) => h
-    None => self.inbox_record(ws, sub)?
-  }
-  let mut held_cur = prev
-  let now_ms = self.choose_now()
+/// Merge `given` into `prev`, waking any expired snoozes before trimming. Shared by `inbox_take` and atomic batch keep.
+fn ClientCore::inbox_merge_with_woken_snoozes(
+  self : ClientCore,
+  ws : String,
+  prev : InboxHeld,
+  held_cur : InboxHeld,
+  given : InboxState,
+  now_ms : Int64,
+) -> (InboxHeld, InboxState) {
+  let mut out_held = held_cur
   let prev_kept : Option[Map[String, InboxKept]] = match prev.state {
     Some(w) => Some(w.kept)
     None => None
@@ -950,8 +953,8 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
   if self.inbox_keeps_in(ws) && inbox_has_expired_snoozed(raw_merged, now_ms) && !self.db.is_closed() {
     let woken = self.inbox_collect_woken_snoozes(raw_merged, prev_kept, now_ms)
     if woken.length() > 0 {
-      let (actor, with_actor) = self.inbox_actor(held_cur)
-      held_cur = with_actor
+      let (actor, with_actor) = self.inbox_actor(out_held)
+      out_held = with_actor
       let mut counter = raw_merged.kept_ctx.get(actor).unwrap_or(0L)
       for entry in woken {
         let (key, until, wake_asgn) = entry
@@ -965,7 +968,16 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       raw_merged.kept_ctx.set(actor, counter)
     }
   }
-  let merged = inbox_trim(raw_merged, now_ms)
+  (out_held, inbox_trim(raw_merged, now_ms))
+}
+
+fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : InboxState, besides : Option[String], held? : InboxHeld, defer_marks_push : Bool = false, carry? : (String, Int64), accepted : Bool = false, pending_ops~ : Option[(Array[PendingChatOp], Bool)] = None) -> Result[Unit, String] {
+  let prev = match held {
+    Some(h) => h
+    None => self.inbox_record(ws, sub)?
+  }
+  let now_ms = self.choose_now()
+  let (held_cur, merged) = self.inbox_merge_with_woken_snoozes(ws, prev, prev, given, now_ms)
   match prev.state {
     Some(w) => if inbox_state_equal(merged, w) {
       match pending_ops {
