@@ -28,11 +28,10 @@ pub fn is_quote_pin(author : String, role : String) -> Bool {
 /// renders as a compact recessed slot inside a message bubble (concentric 12pt radius, inline quote mark,
 /// no nested glass). The card's node.
 
-pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> String, words : () -> String, role : () -> String, comment : () -> String, jumps : () -> Bool, jump : () -> Unit, pictured? : () -> Bool, picture_width? : () -> Option[Double], picture? : (view::View) -> Unit, embedded? : Bool, on_card? : Bool, loc~ : String = "") -> view::View {
+pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> String, words : () -> String, role : () -> String, comment : () -> String, jumps : () -> Bool, jump : () -> Unit, pictured? : () -> Bool, picture_width? : () -> Option[Double], picture? : (view::View) -> Unit, embedded? : Bool, loc~ : String = "") -> view::View {
   let pictured = match pictured { Some(v) => v, None => fn() { false } }
   let picture = match picture { Some(v) => v, None => fn(_) { } }
   let embedded = match embedded { Some(v) => v, None => false }
-  let on_card = match on_card { Some(v) => v, None => false }
 
   let pin = fn() { pin_of(author(), role()) }
   // (Comma's look: every quote of a message as Comma's own tile, a plain passage, a pin's, one with its picture or a
@@ -43,16 +42,7 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   if embedded {
     return parent.box(made_for=loc, fn(card) {
       style_node(card, fn() { quote_box_embedded() }, loc="src/controls/quote_card_node.pion@ui")
-      if on_card {
-        match parent.lent(panel_in_lent) {
-          Some(p) if !p.small =>
-          card.radius(.By(fn() { look_corner(dialog_row_corner) }), loc="src/controls/quote_card_node.pion@ui") |> ignore
-          Some(_) =>
-          card.radius(.By(fn() { look_corner(dialog_small_corner) }), loc="src/controls/quote_card_node.pion@ui") |> ignore
-          _ => ()
-        }
-      }
-      card.ground(.By(fn() { if comma_look() && !on_card { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
+      card.ground(.By(fn() { if comma_look() { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
       // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
       quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded() }, loc="src/controls/quote_card_node.pion@ui")
@@ -88,7 +78,7 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
 /// Collapses consecutive and leading/trailing blank lines for a quote card's two-line preview so Markdown paragraph
 /// breaks (`\n\n`) do not leave the second line empty. Preserves each non-empty line's content and single `\n` breaks;
 /// display-only (never alters the underlying quoted text).
-fn quote_preview_words(raw : String) -> String {
+pub fn quote_preview_words(raw : String) -> String {
   let normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
   let out = StringBuilder()
   let mut first = true
@@ -367,7 +357,7 @@ fn quote_plain_is_punct(ch : Char) -> Bool {
 /// A quote's words as Comma's quote tile shows them: drops actual Markdown syntax (blockquote `>` prefixes, ATX
 /// headings `#{1,6}` followed by space/tab, and paired inline code spans and `*` emphasis) while preserving plain
 /// text such as `#11405`, `src/**/*.ts`, `2 * 3`, and unpaired marks.
-fn quote_plain_words(raw : String) -> String {
+pub fn quote_plain_words(raw : String) -> String {
   let normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
   let out = StringBuilder()
   let mut first = true

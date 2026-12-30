@@ -246,3 +246,68 @@ test "settled contextual text card opens decision_history panel and clicking quo
     t.dispose()
   }
 }
+
+test "comma contextual text card aligns title/context/quote-bar/placeholder to 20pt rail with zero nested boxes and supports typing/send/disabled" {
+  let saved = sf::comma_look_now()
+  sf::set_comma_look(true)
+  for item in [(390.0, 2, 20.0, "phone"), (1280.0, 0, 21.0, "desktop")] {
+    let (vw, plat, seq, label) = item
+    let ctx_text = ccn_msg(seq, "Please confirm release note", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("title", codec::Json::String("Release note opening")),
+      ("context", codec::Json::String("Shown at top of update dialog.")),
+      ("quote", codec::Json::Object(collections::ordered_map_from_array([
+        ("ts", codec::Json::String("ts1")),
+        ("author", codec::Json::String("Lin")),
+        ("text", codec::Json::String("Keep it short and clear.")),
+        ("comment", codec::Json::String("")),
+        ("role", codec::Json::String("person")),
+      ]))),
+      ("placeholder", codec::Json::String("For example: smoother scrolling.")),
+    ])))
+    sf::presenters_reset()
+    rows_reset()
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls : Array[(String, codec::Json)] = []
+    let src = dec_src(doing, calls)
+    let t = dec_new_row(vw, src, fn() { ctx_text }, platform=plat)
+    t.run_for(ui::move_most_ms)
+    let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release note opening"))
+    let (ctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("Shown at top of update dialog."))
+    let (hint_x, _, _, _) = collections::opt_unwrap(t.rect_of("For example: smoother scrolling."))
+    ccn_must((title_x - ctx_x).abs() < 0.5, label + ": title and context share 20pt left rail")
+    ccn_must((title_x - hint_x).abs() < 0.5, label + ": title and placeholder share 20pt left rail")
+    // Verify the left accent bar sits flush on the exact same left rail as title/context/placeholder (no grey capsule indent).
+    let accent_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
+      (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
+    })
+    ccn_must(accent_bars.length() == 1, label + ": expected 1 flush 2pt quote accent bar at title_x")
+    // Verify zero nested card-width bordered box inside the outer card (comma borderless ui::field).
+    let outer_cards = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 >= 240.0 && r.3 >= 120.0 && r.0 < title_x })
+    if outer_cards.length() > 0 {
+      let card_x = outer_cards[0].0
+      ccn_must(((title_x - card_x) - 20.0).abs() < 1.0, label + ": title inset 20pt from outer card edge")
+    }
+    let inner_boxes = collections::arr_filter(t.drawn_rects(), fn(r) {
+      (r.0 - (title_x - 12.0)).abs() < 1.5 && r.2 >= 200.0 && r.3 >= 40.0
+    })
+    ccn_must(inner_boxes.length() == 0, label + ": no nested bordered field box inside comma text card")
+    // Empty input disables 回复 and sends nothing.
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    ccn_must(t.get(.Button, label="回复").disabled, label + ": empty reply button disabled")
+    t.click(.Button, label="回复")
+    t.run_for(ui::move_most_ms)
+    ccn_must(replies().length() == 0, label + ": empty tap does not send")
+    // Typing enables 回复 and sends trimmed text.
+    t.tap_text("For example: smoother scrolling.")
+    t.type_text("  Card context with quote jump  ")
+    t.draw()
+    ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
+    t.click(.Button, label="回复")
+    t.run_for(ui::move_most_ms)
+    ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "Card context with quote jump", label + ": sends trimmed reply")
+    ccn_must(t.audit().is_empty(), label + ": audit faults: " + t.audit().join(" | "))
+    t.dispose()
+  }
+  sf::set_comma_look(saved)
+}
