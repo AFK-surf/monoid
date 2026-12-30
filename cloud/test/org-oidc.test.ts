@@ -230,7 +230,14 @@ test("issuer trailing slash mismatch, HTTP non-loopback, and RFC 9207 wrong iss 
   );
 });
 
-test("rejects alg=none, HS256, tampered signature, bad aud/azp/nonce/exp/iat, and forbidden headers", async () => {
+test("rejects alg=none, HS256, tampered signature, bad aud/azp/nonce/exp/iat, and forbidden headers", async (t) => {
+  // One moment for the tokens and their checks: a second on, one issued 61 s ahead is within the 60 s of skew.
+  const { now: running } = clock;
+  const moment = running();
+  clock.now = () => moment;
+  t.after(() => {
+    clock.now = running;
+  });
   resetOrgOidcCachesForTests();
   const key = await makeKey("RS256", "good");
   const config: OrgOidcConfig = { issuer: ISSUER, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET };
