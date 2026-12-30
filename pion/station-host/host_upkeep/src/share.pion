@@ -243,11 +243,11 @@ struct Sharing {
   pool_untold : Map[String,Bool]
   // How soon those records are told again after a failure, doubling to SHARE_RETRY_MAX_MS, its own whatever the pass's.
   mut pool_retry_ms : Int64
-  tell_retry : Map[String, (Int64, Int64)]
+  tell_retry : Map[String, (Int64, Int64, Bool)]
   mut tell_deferred_at : Int64
   mut tell_clear_gen : Int64
   mut all_tell_clear_gen : Int64
-  peer_tell_clear_gen : Map[String, Int64]
+  peer_tell_clear_gen : Map[String, (Int64, Int)]
   ask_tell_gen : Map[Int64, Int64]
   // When they are due to be told again after a failure (0: now), however soon a pass comes meanwhile.
   mut pool_retry_at : Int64
@@ -504,6 +504,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   }
   self.slots.ask_reach_seq.clear()
   self.ask_tell_gen.clear()
+  self.peer_tell_clear_gen.clear()
   self.close_status_db()
 }
 
@@ -528,6 +529,10 @@ fn Sharing::ask(self : Sharing, peer : String, ws : Option[String], request : ba
   self.next += 1L
   if is_tell_backoff_ask(what) {
     self.ask_tell_gen.set(self.next,self.tell_clear_gen)
+    if peer != "" {
+      let (pg, n) = self.peer_tell_clear_gen.get(peer).unwrap_or((0L, 0))
+      self.peer_tell_clear_gen.set(peer, (pg, n + 1))
+    }
   }
   self.asks.set(self.next,what)
   self.slots.ask_reach_seq.set(self.next,(peer,self.slots.host_reach_seq))
@@ -787,11 +792,6 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   let tell_now = sh_now(w)
   for p in self.tell_retry.keys() { if !self.rosters.of.contains(p) { let _ = self.tell_retry.remove(p) } }
   for tok in self.ask_tell_gen.keys() { if !self.asks.contains(tok) { let _ = self.ask_tell_gen.remove(tok) } }
-  for p in self.peer_tell_clear_gen.keys() {
-    if !self.rosters.of.contains(p) && !self.has_inflight_tell_ask_for(p) {
-      let _ = self.peer_tell_clear_gen.remove(p)
-    }
-  }
   for id in own.keys() {
     let p = own[id]
     let hosted = match self.state.hosted.get(id) { Some(h) => h; None => continue }
@@ -924,12 +924,12 @@ fn direct_peer_replied(result : Result[host_mesh::PeerAnswer, String], refused :
   }
 }
 
-fn Sharing::auto_told_answered(self : Sharing, w : Option[World], peer : String, result : Result[host_mesh::PeerAnswer, String], tell_stale~ : Bool = false) -> Unit {
+fn Sharing::auto_told_answered(self : Sharing, w : Option[World], peer : String, result : Result[host_mesh::PeerAnswer, String], tell_stale~ : Bool = false, refused~ : Bool = false) -> Unit {
   match result {
     Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
     // (a station from before, which knows no such request: not told again)
     Err(e) if e.contains("unknown share request") || e.contains("unsupported peer request") || e.contains("this station does not share that") => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
-    Err(_) => self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale)
+    Err(_) => self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale, refused=refused)
   }
 }
 
@@ -949,7 +949,21 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
       let tell_reached = reached && !(r.refused && is_tell_backoff_ask(a))
       let stale_reply = asked_peer != "" && started_seq < self.slots.host_last_reached.get(asked_peer).unwrap_or(0L)
       let tell_stale = match tell_gen {
-        Some(g) => asked_peer != "" && (g < self.all_tell_clear_gen || (!r.refused && g < self.peer_tell_clear_gen.get(asked_peer).unwrap_or(0L)))
+        Some(g) => {
+          let peer_gen = match self.peer_tell_clear_gen.get(asked_peer) {
+            Some((pg, _)) => pg
+            None => 0L
+          }
+          let stale = asked_peer != "" && (g < self.all_tell_clear_gen || (!r.refused && g < peer_gen))
+          if asked_peer != "" {
+            match self.peer_tell_clear_gen.get(asked_peer) {
+              Some((pg, n)) if n > 1 => self.peer_tell_clear_gen.set(asked_peer, (pg, n - 1))
+              Some(_) => { let _ = self.peer_tell_clear_gen.remove(asked_peer) }
+              None => ()
+            }
+          }
+          stale
+        }
         None => false
       }
       let mut wake_peer = false
@@ -960,9 +974,6 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
         wake_peer = self.note_peer_reached(asked_peer, sh_now(w))
       }
       self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached, stale_reply=stale_reply, tell_stale=tell_stale)
-      if asked_peer != "" && self.peer_tell_clear_gen.contains(asked_peer) && !self.rosters.of.contains(asked_peer) && !self.has_inflight_tell_ask_for(asked_peer) {
-        let _ = self.peer_tell_clear_gen.remove(asked_peer)
-      }
       if wake_peer {
         if self.passing { self.again = true } else { self.pass(w) }
       }
@@ -1026,10 +1037,10 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     }
     SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached,refused=refused); return }
     QuotaResetSent(id,key) => self.quota_reset_sent(w,id,key,result)
-    SkillTold(id,peer,version) => self.skill_told(w,id,peer,version,result,unreached,tell_stale=tell_stale)
+    SkillTold(id,peer,version) => self.skill_told(w,id,peer,version,result,unreached,tell_stale=tell_stale,refused=refused)
     SkillPut(id,host,gen,hash) => self.skill_put(w,id,host,gen,hash,result)
-    MovedTold(id,peer) => match result { Ok(_) => self.moved_told(id,peer); Err(_) => self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale) }
-    AutoTold(peer) => self.auto_told_answered(w, peer, result, tell_stale=tell_stale)
+    MovedTold(id,peer) => match result { Ok(_) => self.moved_told(id,peer); Err(_) => self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale, refused=refused) }
+    AutoTold(peer) => self.auto_told_answered(w, peer, result, tell_stale=tell_stale, refused=refused)
     AutoDescribe(peer, counted, req_gen) => {
       self.auto_describe_answered(w, peer, req_gen, result)
       if !counted { return }
@@ -1053,7 +1064,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
         Some(h) => { let told = told_of(h); match version { Null => remove_key(told,peer); v => base_codec::json_obj_set(told,peer,v) } }
         None => ()
       }
-      Err(e) => { self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale); sh_log(w,"share: a station could not be told of a share: " + id + " " + peer + ": " + e) }
+      Err(e) => { self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale, refused=refused); sh_log(w,"share: a station could not be told of a share: " + id + " " + peer + ": " + e) }
     }
     Version(id,host,gen) => {
       let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
@@ -1152,7 +1163,7 @@ fn Sharing::slots_renewed(self : Sharing, host : String, result : Result[host_me
 // an unreachable peer is not re-told on unrelated passes before its backoff ends, and clears as soon as it is heard from.
 fn Sharing::tell_peer_due(self : Sharing, peer : String, now : Int64) -> Bool {
   match self.tell_retry.get(peer) {
-    Some((retry_at, _)) if retry_at > now => {
+    Some((retry_at, _, _)) if retry_at > now => {
       if self.tell_deferred_at < 0L || retry_at < self.tell_deferred_at {
         self.tell_deferred_at = retry_at
       }
@@ -1162,19 +1173,19 @@ fn Sharing::tell_peer_due(self : Sharing, peer : String, now : Int64) -> Bool {
   }
 }
 
-fn Sharing::note_tell_failed(self : Sharing, peer : String, now : Int64) -> Unit {
-  let (retry_at, next_delay) = match self.tell_retry.get(peer) {
-    Some((existing_at, existing_next)) if existing_at > now => (existing_at, existing_next)
-    Some((_, delay)) => {
+fn Sharing::note_tell_failed(self : Sharing, peer : String, now : Int64, refused~ : Bool = false) -> Unit {
+  let (retry_at, next_delay, is_refused) = match self.tell_retry.get(peer) {
+    Some((existing_at, existing_next, existing_refused)) if existing_at > now => (existing_at, existing_next, existing_refused || refused)
+    Some((_, delay, _)) => {
       let next = if delay * 2L > SHARE_RETRY_MAX_MS { SHARE_RETRY_MAX_MS } else { delay * 2L }
-      (now + delay, next)
+      (now + delay, next, refused)
     }
     None => {
       let next = if SHARE_TELL_RETRY_MS * 2L > SHARE_RETRY_MAX_MS { SHARE_RETRY_MAX_MS } else { SHARE_TELL_RETRY_MS * 2L }
-      (now + SHARE_TELL_RETRY_MS, next)
+      (now + SHARE_TELL_RETRY_MS, next, refused)
     }
   }
-  self.tell_retry.set(peer, (retry_at, next_delay))
+  self.tell_retry.set(peer, (retry_at, next_delay, is_refused))
   if self.tell_deferred_at < 0L || retry_at < self.tell_deferred_at {
     self.tell_deferred_at = retry_at
   }
@@ -1187,42 +1198,39 @@ fn is_tell_backoff_ask(a : Asked) -> Bool {
   }
 }
 
-fn Sharing::has_inflight_tell_ask_for(self : Sharing, peer : String) -> Bool {
-  for tok in self.ask_tell_gen.keys() {
-    if !self.asks.contains(tok) { continue }
-    match self.slots.ask_reach_seq.get(tok) {
-      Some((p, _)) if p == peer => return true
-      _ => ()
-    }
-  }
-  false
-}
-
 fn Sharing::clear_all_tell_retry(self : Sharing) -> Unit {
   self.tell_retry.clear()
   self.tell_deferred_at = -1L
   self.tell_clear_gen += 1L
   self.all_tell_clear_gen = self.tell_clear_gen
-  self.peer_tell_clear_gen.clear()
 }
 
-fn Sharing::note_tell_failed_or_stale(self : Sharing, peer : String, now : Int64, tell_stale : Bool) -> Unit {
+fn Sharing::note_tell_failed_or_stale(self : Sharing, peer : String, now : Int64, tell_stale : Bool, refused~ : Bool = false) -> Unit {
   if tell_stale {
     if self.passing { self.again = true }
     return
   }
-  self.note_tell_failed(peer, now)
+  self.note_tell_failed(peer, now, refused=refused)
 }
 
 fn Sharing::note_peer_reached(self : Sharing, peer : String, now : Int64) -> Bool {
-  if self.has_inflight_tell_ask_for(peer) {
-    self.tell_clear_gen += 1L
-    self.peer_tell_clear_gen.set(peer, self.tell_clear_gen)
+  match self.peer_tell_clear_gen.get(peer) {
+    Some((_, n)) if n > 0 => {
+      self.tell_clear_gen += 1L
+      self.peer_tell_clear_gen.set(peer, (self.tell_clear_gen, n))
+    }
+    _ => ()
   }
   match self.tell_retry.get(peer) {
-    Some((retry_at, _)) => {
+    Some((retry_at, _, refused)) =>
+    if !refused {
       let _ = self.tell_retry.remove(peer)
       retry_at > now
+    } else if retry_at <= now {
+      let _ = self.tell_retry.remove(peer)
+      false
+    } else {
+      false
     }
     None => false
   }

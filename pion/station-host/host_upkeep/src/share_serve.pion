@@ -227,7 +227,10 @@ fn Sharing::heard_auto(self : Sharing, w : Option[World], peer : String, on : Bo
   let rescheduled = self.pushed_scheduling(peer,effective)
   let changed = kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) })?
   self.auto_peers_gen.set(peer,self.auto_peers_gen.get(peer).unwrap_or(0L) + 1L)
-  if changed || rescheduled { self.pass(w) }
+  if changed || rescheduled {
+    let _ = self.tell_retry.remove(peer)
+    self.pass(w)
+  }
   Ok(())
 }
 
