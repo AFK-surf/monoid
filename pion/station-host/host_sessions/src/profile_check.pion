@@ -382,9 +382,10 @@ fn check_api_provider_core(
       Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
       Ok((_, body)) => {
         let billing = fetch_command_code_billing_core(command_code_api_origin(Some(list_at)), key, http_fn)
-        let models = filter_command_code_models(body, billing)
+        let levels : Array[(String, base_codec::Json)] = []
+        let models = filter_command_code_models(body, billing, efforts=Some(levels))
         let plan = match billing { Some(b) => b.plan_name; None => None }
-        check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
+        with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
       }
       Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
     }
@@ -413,6 +414,7 @@ fn check_api_provider_core(
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
       learn_provider_model_facts(data, body, true, at=[at.chat, at.responses, at.anthropic])
+      let levels : Array[(String, base_codec::Json)] = []
       if source.id == "opencode" || source.id == "opencode-go" {
         let plan = if source.id == "opencode-go" && key != "" {
           match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {
@@ -425,15 +427,11 @@ fn check_api_provider_core(
         } else {
           None
         }
-        let models = filter_opencode_models(body, plan)
-        return check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
+        let models = filter_opencode_models(body, plan, efforts=Some(levels))
+        return with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
       }
-      let levels : Array[(String, base_codec::Json)] = []
       let models = parse_model_ids(body, true, efforts=if anthropic_only { None } else { Some(levels) })
-      let check = check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
-      if levels.is_empty() { return check }
-      let per_model = base_codec::json_obj(levels)
-      with_key(check, "modelEfforts", base_codec::json_obj([("mar", per_model), ("pi", per_model)]))
+      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None), levels)
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
@@ -463,8 +461,9 @@ fn check_opencode_go_core(
   }
   match http_fn("GET", base + "/v1/models", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
-      let models = filter_opencode_models(body, plan)
-      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
+      let levels : Array[(String, base_codec::Json)] = []
+      let models = filter_opencode_models(body, plan, efforts=Some(levels))
+      with_provider_efforts(check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan), levels)
     }
     Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
     Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))

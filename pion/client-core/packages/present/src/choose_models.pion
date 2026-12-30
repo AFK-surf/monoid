@@ -387,6 +387,32 @@ pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> A
   reasoning_common(lists, runtime)
 }
 
+/// The levels a control offers on `runtime`, its panel and the control closed alike: those of the account it is kept to
+/// (`profile`), or those the accounts chosen (`profiles`) share, else its option's. An empty list is an answer too: the
+/// runtime's usual levels stand in (`usual`, a chat's) only where no option lists the runtime (its model gone, the
+/// runtime turned off).
+pub fn pick_efforts(option : Option[base_codec::Json], runtime : String, accounts : Array[base_codec::Json], profile : Option[String], profiles : Option[Array[String]], usual : Bool) -> Array[String] {
+  if profile is Some(id) {
+    for a in accounts {
+      if cj_string(a, "id") != Some(id) { continue }
+      if cj_get(a, "efforts") is Some(base_codec::Json::Arr(levels)) { return ch_strings(levels) }
+      break
+    }
+  } else if profiles is Some(ids) {
+    let among : Map[String, Bool] = Map::new()
+    for id in ids { among.set(id, true) }
+    let chosen : Array[base_codec::Json] = []
+    for a in accounts {
+      if cj_string(a, "id") is Some(id) && among.contains(id) { chosen.push(a) }
+    }
+    if chosen.length() > 0 { return subset_efforts(chosen, runtime) }
+  }
+  match option {
+    Some(o) if cj_get(cj_at(o, "efforts"), runtime) is Some(base_codec::Json::Arr(levels)) => ch_strings(levels)
+    _ => if usual { reasoning_fallback(runtime) } else { [] }
+  }
+}
+
 /// `commonEfforts`: what its accounts share; one that reported none does not hold back those that have.
 fn common_efforts(profiles : Array[base_codec::Json], runtime : String, m : Option[String]) -> Array[String] {
   let said : Array[Array[String]] = []

@@ -5,6 +5,7 @@
 import "base_codec"
 import "sql_db"
 import "station_drivers"
+import "station_ops"
 
 // The runtimes a chat can be set to Fast on, MAR on some accounts alone (`account_runs_fast`).
 let FAST_RUNTIMES : ImmArray[String] = ["claude", "codex", "mar"]
@@ -163,11 +164,17 @@ fn accounts_asked(cfg : base_codec::Json, checks : Map[String, base_codec::Json]
   out
 }
 
+/// The levels a refusal says may be chosen: where a model takes none, the default one, never an empty list.
+fn effort_names(lang : station_ops::Lang, allowed : Array[String]) -> String {
+  if allowed.is_empty() { station_ops::tr(lang, "station.notice.runDefaultEffort", []) } else { allowed.join(station_ops::tr(lang, "station.list.separator", [])) }
+}
+
 /// Why a new chat is not made with level `effort`, if so.
-fn new_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, among : Array[String], ws : String, home : String) -> Option[String] {
+fn new_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, among : Array[String], ws : String, home : String) -> Option[OpenLocalErr] {
   if effort == "" { return None }
   let allowed = efforts_here(cfg, profile_checks_from_db(db), runtime, model, among, ws, home)
-  if allowed.contains(effort) { None } else { Some("effort must be one of " + allowed.join(", ")) }
+  if allowed.contains(effort) { return None }
+  Some(if allowed.is_empty() { open_err_coded("station.profile.efforts", args=[("runtime", runtime_title_of(runtime))], lists=[("efforts", allowed)]) } else { open_err_raw("effort must be one of " + allowed.join(", ")) })
 }
 
 /// A chat's settings with a level its model takes not, or Fast where its runtime has none: said in the reader's words.

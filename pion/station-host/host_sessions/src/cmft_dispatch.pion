@@ -124,7 +124,7 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   }
   if t.runtime != "" && t.runtime != cur_rt {
     let p = cmft_pick_with(db, cfg, data, accounts, t.runtime, t.model, t.profiles, choose)?
-    let effort = cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile)
+    let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile)
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => return Ok((true, true))
       Err(e) => return Err(e)
@@ -144,9 +144,16 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
     }
     None => if t.from_bind { next_model = None }
   }
-  let mut next_effort = cur_effort
+  // (the level the chat had goes on with it only where the account takes it for the model, by its last check)
+  let kept_effort = fn(model : Option[String], profile : String) -> Option[String] {
+    match cur_effort {
+      Some(e) if account_takes_effort(db, cfg, rt, model, e, profile) => Some(e)
+      _ => None
+    }
+  }
+  let mut next_effort = kept_effort(next_model, cur_profile)
   if t.effort != "" {
-    next_effort = match cmft_allowed_effort(db, rt, next_model, t.effort, cur_profile) { Some(e) => Some(e); None => if t.from_bind { None } else { cur_effort } }
+    next_effort = match cmft_allowed_effort(db, cfg, rt, next_model, t.effort, cur_profile) { Some(e) => Some(e); None => if t.from_bind { None } else { next_effort } }
   } else if t.from_bind {
     next_effort = None
   }
@@ -157,7 +164,7 @@ fn cmft_converge_checked_with(db : sql_db::Db, data : String, cfg : base_codec::
   let bound_mismatch = match expected { Some(ps) => !ps.contains(cur_profile); None => false }
   if !fits || bound_mismatch || profiles_changed {
     let p = cmft_pick_with(db, cfg, data, accounts, rt, next_model, t.profiles, choose)?
-    let effort = if t.effort != "" { cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { cur_effort }
+    let effort = if t.effort != "" { cmft_allowed_effort(db, cfg, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { kept_effort(p.model, p.profile) }
     match cmft_set_runtime(db, key, row, p, effort, now, cfg~) {
       Ok(_) => ()
       Err(e) => return Err(e)
@@ -400,6 +407,13 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
         cfg_changed = changed
         applied = landed
         did_converge = true
+      } else if kept_effort_refusal(db, cfg, text_column(row, "runtime"), text_column(row, "profile"), optional(text_column(row, "model")), text_column(row, "effort")).is_some() {
+        // The target stayed the same but its account stopped taking the level. As on a new dispatch, let it go
+        // rather than have every turn refused at launch. Cue cannot pick another level here.
+        match db.run_opened_view_session("UPDATE sessions SET effort=NULL WHERE key=?1", [k], key, false) {
+          Ok(_) => cfg_changed = true
+          Err(e) => return Err(e.message)
+        }
       }
       if sql_db::row_val(row, "archived_at") is Num(_, _) {
         match station_store::unarchive_session(db, key) {
@@ -414,7 +428,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     }
     None => {
       let p = cmft_pick(w, db, owner, cfg, ws_opt, accounts, target.runtime, target.model, target.profiles)?
-      let effort = cmft_allowed_effort(db, p.runtime, p.model, target.effort, p.profile)
+      let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, target.effort, p.profile)
       let room = cmft_room(owner.data, key)
       if !station_sys::mkdir_p(room) || !station_sys::mkdir_p(owner.data + "/repos") { return Err("could not create the session's workspace") }
       let token = station_sys::random_hex(32)?
@@ -440,7 +454,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   if converged {
     match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) => {
-        let landed = cmft_row_landed(db, r, target)
+        let landed = cmft_row_landed(db, cfg, r, target)
         if !landed { applied = false }
         if is_auto_session && (landed || cfg_changed || !existed) {
           auto_landed = Some((text_column(r, "runtime"), text_column(r, "model")))

@@ -739,6 +739,132 @@ test "pick effort note follows the selected accounts and stays out of the accoun
   ch_must(present::pick_effort_diag([], false, Some("agy"), Some(base_codec::json_obj([("model", base_codec::json_str("example"))])), nil, nil, [], fn(_) { true }, fn(_) { nil }, lang, "st1", []).0 == "", "no accounts")
 }
 
+/// A station whose accounts `a`, `b`, … run model `m` on `rt`, each reporting `reports` for it (`""`: no report).
+fn flow_effort_overview(rt : String, reports : Array[String]) -> String {
+  let rows : Array[String] = []
+  for i in 0..<reports.length() {
+    let id = ["a", "b", "c"][i]
+    let said = if reports[i] == "" { "" } else { ",\"modelEfforts\":{\"" + rt + "\":{\"m\":" + reports[i] + "}}" }
+    rows.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"codex\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"m\"],\"access\":{\"kind\":\"env\"},\"check\":{\"state\":\"ok\"" + said + "}}")
+  }
+  "{\"accountSubsets\":true,\"modelSpeeds\":true,\"sessionRuntimeChange\":true,\"profiles\":[" + rows.join(",") + "]}"
+}
+
+/// A chat on model `m` of `rt` with the saved level `effort` (`""`: none) and `more` fields, over `overview`.
+fn flow_effort_chat(rt : String, overview : String, effort : String, more : String = "") -> (ClientCore, ChStation) {
+  let st = ChStation::new()
+  let core = ch_core(effect::Runtime::new(), st)
+  ch_overview(core, "st1", overview)
+  let level = if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }
+  sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"" + rt + "\",\"model\":\"m\"" + level + more + "}]}")
+  (core, st)
+}
+
+test "a chat's levels stay empty where its accounts share none, in the panel and the closed control" {
+  let form = "session:s-1"
+  let settings = "/sessions/s-1/settings"
+  for rt in ["mar", "pi"] {
+    for item in [(["[]", "[]"], ""), (["[\"max\"]", "[\"high\"]"], ""), (["[]"], ",\"profile\":\"a\",\"profilePinned\":true"),
+      (["[\"max\"]", "[\"high\"]", "[\"high\"]"], ",\"profiles\":[\"a\",\"b\"],\"profilePinned\":true")] {
+      let (reports, accounts) = item
+      let desc = rt + " " + reports.join(" + ") + accounts
+      // None saved: none offered, and one asked for all the same is not taken.
+      let (core, st) = flow_effort_chat(rt, flow_effort_overview(rt, reports), "", more=accounts)
+      let (sum, full) = pks_check_parity(core, ch_st("st1"), form, desc)
+      ch_must(ch_s(full, "efforts") == "[]" && ch_s(sum, "efforts") == "[]", desc + " offers " + ch_s(full, "efforts"))
+      ch_must(ch_s(full, "changed") == "false" && ch_s(full, "effortNote") != "absent", desc + " says why: " + ch_s(full, "effortNote"))
+      let asked = ch_ok(core, 1, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":\"high\""))
+      ch_must(ch_s(asked, "canSave") == "false", desc + " takes a level no account shares")
+      let _ = ch_call(core, 2, "pick.save", flow_pick_params(form))
+      let _ = core.rt.run_ready()
+      ch_must(st.count("POST", settings) == 0, desc + " sent " + cp_last_body(st, "POST", settings))
+      // One saved before: still said, not offered, kept whatever else is changed, and let go of only as that is asked.
+      let saved = flow_effort_overview(rt, reports).replace("\"access\":", "\"marFast\":true,\"access\":")
+      .replace("{\"accountSubsets\"", "{\"contextCaps\":{\"runtimes\":[\"mar\"],\"least\":100000,\"windows\":{\"m\":1000000}},\"accountSubsets\"")
+      // (Pi takes no speed and no context, so neither is a change of its)
+      for edit in [("open", "true", "unsent", "unsent"), ("speed", "\"fast\"", "absent", "unsent"), ("context", "400000", "high", "unsent"), ("effort", "null", "null", "null")] {
+        let (field, to, on_mar, on_pi) = edit
+        let (core, st) = flow_effort_chat(rt, saved, "high", more=accounts)
+        let (sum, full) = pks_check_parity(core, ch_st("st1"), form, desc + " saved")
+        ch_must(ch_s(full, "efforts") == "[]" && ch_s(sum, "efforts") == "[]", desc + " offers the saved level " + ch_s(full, "efforts"))
+        ch_must(ch_text(sum, ["value", "effort"]) == "high" && ch_text(full, ["draft", "effort"]) == "high" && ch_s(full, "changed") == "false", desc + " no longer says the saved level: " + ch_s(full, "draft"))
+        let _ = ch_ok(core, 3, "pick.set", flow_pick_params(form, ",\"" + field + "\":" + to))
+        let _ = ch_call(core, 4, "pick.save", flow_pick_params(form))
+        let _ = core.rt.run_ready()
+        let body = cp_last_body(st, "POST", settings)
+        let effort = if body == "" { "unsent" } else { ch_s(pk_json(body), "effort") }
+        ch_must(effort == (if rt == "mar" { on_mar } else { on_pi }), desc + ", " + field + " " + to + ", sent " + body)
+      }
+    }
+  }
+  // Any runtime's alike, as its new chat's control has it.
+  let (core, _) = flow_effort_chat("claude", flow_effort_overview("claude", ["[]"]), "")
+  let (_, full) = pks_check_parity(core, ch_st("st1"), form, "claude []")
+  let _ = ch_ok(core, 4, "pick.set", flow_pick_params("new", ",\"model\":\"m\",\"runtime\":\"claude\""))
+  ch_must(ch_s(full, "efforts") == "[]" && ch_s(ch_pick(core, 5, ch_st("st1"), "new"), "efforts") == "[]", "claude [] offers " + ch_s(full, "efforts"))
+}
+
+test "a chat keeps a saved level its accounts no longer take beside those they do, never as one to pick" {
+  let form = "session:s-1"
+  let settings = "/sessions/s-1/settings"
+  let levels = "[\"low\",\"high\"]"
+  for rt in ["mar", "pi"] {
+    let (core, st) = flow_effort_chat(rt, flow_effort_overview(rt, [levels, levels]), "max")
+    let (_, full) = pks_check_parity(core, ch_st("st1"), form, rt + " saved max")
+    ch_must(ch_s(full, "efforts") == levels, rt + " offers " + ch_s(full, "efforts"))
+    ch_must(ch_text(full, ["draft", "effort"]) == "max" && ch_s(full, "changed") == "false", rt + ": the saved level stays: " + ch_s(full, "draft"))
+    // Another picked, the old one cannot be picked back.
+    let _ = ch_ok(core, 1, "pick.set", flow_pick_params(form, ",\"effort\":\"low\""))
+    let _ = ch_ok(core, 2, "pick.set", flow_pick_params(form, ",\"effort\":\"max\""))
+    ch_must(!present::cj_in(present::cj_at(ch_pick(core, 3, ch_st("st1"), form), "draft"), "effort"), rt + ": the old level is picked again")
+    let _ = ch_ok(core, 4, "pick.set", flow_pick_params(form, ",\"open\":true"))
+    let _ = ch_ok(core, 5, "pick.set", flow_pick_params(form, ",\"effort\":null"))
+    let _ = ch_call(core, 6, "pick.save", flow_pick_params(form))
+    let _ = core.rt.run_ready()
+    ch_must(cp_last_body(st, "POST", settings) == "{\"model\":\"m\",\"effort\":null}", rt + " cleared by " + cp_last_body(st, "POST", settings))
+  }
+}
+
+test "a chat whose runtime or model no account lists keeps its runtime's usual levels" {
+  let form = "session:s-1"
+  for item in [("mar", "[\"low\",\"medium\",\"high\"]"), ("pi", "[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]")] {
+    let (rt, usual) = item
+    let none = flow_effort_overview(rt, ["[]"])
+    for gone in [("runtime off", none.replace("\"runtimes\":[\"" + rt + "\"]", "\"runtimes\":[\"codex\"]")), ("model gone", none.replace("\"models\":[\"m\"]", "\"models\":[\"other\"]"))] {
+      let (core, _) = flow_effort_chat(rt, gone.1, "high")
+      let (_, full) = pks_check_parity(core, ch_st("st1"), form, rt + " " + gone.0)
+      ch_must(ch_s(full, "efforts") == usual && ch_text(full, ["draft", "effort"]) == "high", rt + " " + gone.0 + ": " + ch_s(full, "efforts"))
+    }
+  }
+}
+
+test "a preset whose level its Pi account does not report starts no chat" {
+  // The preset names Pi, or leaves it to the runtime last picked for the model.
+  for named in [true, false] {
+    for item in [("max", false), ("high", true)] {
+      let (level, runs) = item
+      let desc = level + (if named { " on Pi" } else { " on the runtime last picked" })
+      let st = ChStation::new()
+      let core = ch_core(effect::Runtime::new(), st)
+      ch_overview(core, "st1", flow_effort_overview("pi", ["[\"low\",\"high\"]"]).replace("\"runtimes\":[\"pi\"]", "\"runtimes\":[\"codex\",\"pi\"]"))
+      let _ = ch_ok(core, 1, "pick.save", flow_pick_params("new", ",\"model\":\"m\",\"runtime\":\"pi\",\"effort\":\"low\""))
+      let runtime = if named { "\"runtime\":\"pi\"," } else { "" }
+      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"stations\":[\"st1\"],\"name\":\"Deep\",\"instructions\":\"\",\"dirs\":[],\"model\":{" + runtime + "\"model\":\"m\",\"effort\":\"" + level + "\"}}},\"before\":[]}"
+      let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+      let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+      let made = ch_call(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:pi\"}").unwrap_or(base_codec::Json::Null)
+      let _ = core.rt.run_ready()
+      ch_must(st.count("POST", "/sessions") == (if runs { 1 } else { 0 }), desc + ": " + base_codec::json_stringify(made))
+      if runs {
+        let body = pk_json(cp_last_body(st, "POST", "/sessions"))
+        ch_must(ch_s(body, "runtime") == "pi" && ch_s(body, "effort") == level, desc + " asks " + base_codec::json_stringify(body))
+      } else {
+        ch_must(ch_text(made, ["error", "message"]) == i18n::tr("zh", "core-logic.choose.error.preset_model_station", args=[("name", "Deep"), ("model", present::model_name("m", "zh"))]), desc + " refused: " + base_codec::json_stringify(made))
+      }
+    }
+  }
+}
+
 test "previewing an ACP default leaves no profile on the next model draft" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let ov = ch_ov1()

@@ -213,7 +213,8 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
   let needs_mar_fast = is_mar && wants_fast
   let (asked_bound, _) = if is_mar || rt.is_none() { choice_accounts(pm) } else { ([], false) }
   let want_ctx = if is_mar { context_of(cj_get(pm, "context")) } else { None }
-  let want_eff = if is_mar { cj_text(pm, "effort") } else { None }
+  // (MAR's and Pi's levels are their accounts' own: a chat is refused one they do not report)
+  let want_eff = if is_mar || rt == Some("pi") { cj_text(pm, "effort") } else { None }
   let served : Array[base_codec::Json] = []
   let all = cj_arr(overview, "profiles")
   for i in 0..<all.length() {
@@ -223,14 +224,14 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
     if is_mar && needs_mar_fast && !cj_true(p, "marFast") { continue }
     served.push(p)
   }
-  let mar_caps_ok = fn() -> Bool {
-    if !is_mar || (want_ctx.is_none() && want_eff.is_none()) { return true }
+  let caps_ok = fn() -> Bool {
+    if want_ctx.is_none() && want_eff.is_none() { return true }
     let opts = station_models(cj_with(overview, "profiles", base_codec::json_arr(served)), 0L, lang, include_accounts=true)
-    match option_of(opts, Some(id), lang, runtime=Some("mar")) {
+    match option_of(opts, Some(id), lang, runtime=rt) {
       Some(o) => {
         if want_ctx is Some(c) && !option_takes_context(o, "mar", c) { return false }
-        if want_eff is Some(e) && !ch_has(ch_strings(cj_arr(cj_at(o, "efforts"), "mar")), e) { return false }
-        true
+        // (of the accounts it is kept to, where they run it)
+        want_eff.is_none() || resolve_choice_entry(Some(o), pm).effort == want_eff
       }
       None => false
     }
@@ -275,18 +276,20 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
     }
   }
   match rt {
-    Some(r) => ch_has(runtimes, r) && runtime_installed(overview, Some(r)) && mar_caps_ok()
+    Some(r) => ch_has(runtimes, r) && runtime_installed(overview, Some(r)) && caps_ok()
     None => {
       if runtimes.length() == 0 {
         return true
       }
-      if runtimes.length() == 1 && runtimes[0] == "mar" {
-        return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str("mar")), workspace, joined, lang)
+      let effort_set = cj_text(pm, "effort").is_some()
+      let held = fn(on : String) -> Bool { on == "mar" || (on == "pi" && effort_set) }
+      if runtimes.length() == 1 && held(runtimes[0]) {
+        return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str(runtimes[0])), workspace, joined, lang)
       }
-      if ch_has(runtimes, "mar") && (asked_bound.length() > 0 || wants_fast || context_of(cj_get(pm, "context")).is_some() || cj_text(pm, "effort").is_some()) {
+      if (ch_has(runtimes, "mar") && (asked_bound.length() > 0 || wants_fast || context_of(cj_get(pm, "context")).is_some() || effort_set)) || (ch_has(runtimes, "pi") && effort_set) {
         let resolved = resolve_choice(station_models(cj_with(overview, "profiles", base_codec::json_arr(served)), 0L, lang, include_accounts=true), pm, lang)
-        if resolved.runtime == Some("mar") {
-          return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str("mar")), workspace, joined, lang)
+        if resolved.runtime is Some(on) && held(on) {
+          return station_runs_bound(overview, cj_with(pm, "runtime", base_codec::json_str(on)), workspace, joined, lang)
         }
       }
       for i in 0..<runtimes.length() {

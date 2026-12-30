@@ -76,7 +76,7 @@ fn pcs_every_one(db : sql_db::Db, id : String) -> String {
   let stored = stored_check_json(db, id)
   let kept_quota = quota_kept(db, id)
   let failed_quota = match profile_status_load_one(db, id) { Ok(Some((_, q))) => station_drivers::parse_stored_profile_quota(q); _ => None }
-  let effort = cmft_allowed_effort(db, "codex", Some("gpt-6"), "high", id)
+  let effort = cmft_allowed_effort(db, base_codec::json_null(), "codex", Some("gpt-6"), "high", id)
   let snap = ProfileStatusSnapshot::load_one(db, id)
   [
     pcs_opt_json(st.0), pcs_opt_json(st.1), health, pcs_opt_str(account), base_codec::json_stringify(stored),

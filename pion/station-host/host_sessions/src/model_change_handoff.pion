@@ -175,7 +175,8 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
       Some(v) => next = with_key(next,k,v)
-      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
+      // (a level is said of its model on its runtime: configure.pion `effort`)
+      None if (moved && k == "speed") || ((moved || remodel) && (k == "context" || k == "effort")) || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
       None => ()
     }
   }

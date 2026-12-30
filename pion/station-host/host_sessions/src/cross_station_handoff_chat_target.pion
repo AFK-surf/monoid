@@ -256,8 +256,11 @@ fn handoff_handle_chat_prepare(
   let refused = refused_of_json(prop(request, "refused"), now_ms)
   let last_ran = field(request, HANDOFF_LAST_RAN)
   let exact = field(request, "reason") == "model_change"
+  let asked_effort = field(sess, "effort")
   let admit = fn(listed : Array[String], speed : String) -> Result[(String, station_drivers::Profile), String] {
-    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed~, subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
+    handoff_at_effort(db, cfg, home, ws, rt_in, model_opt, asked_effort, listed, fn(listed : Array[String]) -> Result[(String, station_drivers::Profile), String] {
+      handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed~, subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
+    })
   }
   // (handed back with no turn run elsewhere: the account it had here before any other, for its runtime session is that
   // account's)
@@ -271,7 +274,9 @@ fn handoff_handle_chat_prepare(
     match (if kept.is_ok() { kept } else { admit(bound, speed) }) {
       Err(e) if bound.length() > 0 => {
         let waits = if field(request, "reason") == "manual" {
-          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound, only_paid=subscription_only)
+          let takes : Array[String] = []
+          for id in bound { if kept_effort_refusal(db, cfg, rt_in, id, model_opt, asked_effort).is_none() { takes.push(id) } }
+          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, takes, only_paid=subscription_only)
         } else { None }
         match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
       }
@@ -297,7 +302,7 @@ fn handoff_handle_chat_prepare(
   let title = field(sess, "title")
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
   let created_by = { let cb = field(sess, "created_by"); if cb != "" { cb } else { field(th, "created_by") } }
-  let effort = field(sess, "effort")
+  let effort = handoff_effort_on(db, cfg, rt_in, admit_rt, admit_prof.id, model_opt, asked_effort)
   let context_opt : Option[Int64] = match prop(sess, "context") { Num(n, _) => Some(n.to_int64()); _ => None }
   let created_at = handoff_json_i64(th, "created_at", now_ms)
   let began_on = { let b = field(sess, "began_on"); if b != "" { b } else { peer } }

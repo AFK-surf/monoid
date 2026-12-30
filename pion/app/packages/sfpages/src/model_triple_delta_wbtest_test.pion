@@ -364,3 +364,45 @@ test "can_confirm allows effort and Standard edits on dropped MAR restrictions w
   check("absent-agy-changed-true", "{\"changed\":true,\"agyFileInputAvailable\":true,\"agyFileInputChanged\":true,\"option\":null,\"draft\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false},\"value\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":true}}", true)
   check("absent-model-effort", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":false,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", false)
 }
+
+test "pick lets go of a saved level no longer offered, even where none is left" {
+  for phone in [false, true] {
+    for levels in ["[]", "[\"low\",\"high\"]", "[\"low\",\"max\"]"] {
+      sf::presenters_reset()
+      sfbase::reset()
+      triple_reset()
+      let raw = #|{"option":"gpt-6.3-astra","options":[{"model":"gpt-6.3-astra","name":"GPT-6.3 Astra","runtimes":["mar"]}],"value":{"model":"gpt-6.3-astra","runtime":"mar","effort":"max"},"draft":{"model":"gpt-6.3-astra","runtime":"mar","effort":"max"},"accounts":[{"id":"a","name":"Example"}],"who":"Example","efforts":
+      let pick = match codec::parse_json(raw + levels + "}") { Ok(j) => Some(j); Err(_) => panic("pick json") }
+      let edits : Array[String] = []
+      let src = sfbase::made_source(
+        topic=fn(name, _) { if name == "pick" { pick } else { None } },
+        call=fn(method, params, k) {
+          if method == "pick.set" && params.stringify().contains("\"effort\"") { edits.push(params.stringify()) }
+          k(Ok(codec::Json::Object(collections::ordered_map_new())))
+        },
+      )
+      let t = ui::Tester::new(fn(_) { }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 })
+      sf::set_words(sfbase::fill)
+      sf::set_language(Some("en"))
+      ui::set_tree_theme(sf::ui_theme_now)
+      ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+      t.draw()
+      open_triple_panel(src, "ws/st1", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+      t.run_for(ui::move_most_ms)
+      let desc = levels + (if phone { " on a phone" } else { "" })
+      if t.audit() != [] { panic(desc + ": " + t.audit().join("; ")) }
+      if levels.contains("max") {
+        // (one still offered is picked among them, as ever)
+        if t.query(.Button, label="Remove Max").is_some() || t.find("Effort · Max").is_some() { panic("Max is offered: " + desc) }
+      } else {
+        if !edits.is_empty() || t.query(.Button, label="Remove Max").is_none() { panic("no way to clear Max: " + desc) }
+        if t.find("Effort · Max").is_none() || t.query(.Radio, label="Max").is_some() { panic("Max is not said, or is one to pick: " + desc) }
+        t.click(.Button, label="Remove Max")
+        t.run_for(ui::move_most_ms)
+        if edits.length() != 1 || !edits[0].contains("\"effort\":null") { panic("clear: " + desc + " " + edits.join(", ")) }
+      }
+      sf::close_all_presented()
+      t.run_for(ui::move_most_ms)
+    }
+  }
+}

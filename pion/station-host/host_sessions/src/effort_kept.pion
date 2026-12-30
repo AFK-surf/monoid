@@ -1,0 +1,66 @@
+// The level a chat keeps as it goes to another account, picked again here (configure.pion) or handed to another station
+// (cross_station_handoff_target.pion, cross_station_handoff_chat_target.pion): judged before the pick is written, by the
+// launch's own word for that account alone (`launch_efforts`), so none is kept that its next turn would be refused for.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+
+// Account `id`'s last check alone, as what judges by the checks reads them.
+fn check_of(db : sql_db::Db, id : String) -> Map[String, base_codec::Json] {
+  let checks : Map[String, base_codec::Json] = Map::new()
+  checks.set(id, stored_check_json(db, id))
+  checks
+}
+
+/// Why the launch would refuse `effort` on account `id` of `cfg`, if it would. MAR and Pi alone are held to a level there:
+/// nothing is read for another runtime.
+fn kept_effort_refusal(db : sql_db::Db, cfg : base_codec::Json, runtime : String, id : String, model : Option[String], effort : String) -> Option[String] {
+  if effort == "" || (runtime != "mar" && runtime != "pi") { return None }
+  let p = match profile_entry_of(cfg, id) { Some(p) => p; None => return None }
+  let checks = check_of(db, id)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  match launch_efforts(runtime, model, connect_profile(p, runtime, checks), checks[id], effort, words) {
+    Ok(_) => None
+    Err(why) => Some(why)
+  }
+}
+
+/// The accounts that run `model` for workspace `ws` here and take `effort`, of `asked` alone where it names any: read only
+/// once the pick's own does not (`kept_effort_refusal`).
+fn accounts_taking_effort(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], effort : String, asked : Array[String], ws : String, home : String) -> Array[String] {
+  let checks = profile_checks_from_db(db)
+  let out : Array[String] = []
+  let ids = accounts_asked(cfg, checks, runtime, model, asked, ws, home)
+  if asked.length() > 0 && ids.length() == 0 { return out }
+  for p in connect_serving_profiles(cfg, checks, runtime, model, Some(ids)) {
+    let id = field(p, "id")
+    if !profile_serves_ws(p, optional(ws), optional(home)) { continue }
+    match account_efforts(p, checks, runtime, model) {
+      Some(levels) => if levels.contains(effort) { out.push(id) }
+      None => if runtime != "mar" || cmft_fallback_efforts(runtime).contains(effort) { out.push(id) }
+    }
+  }
+  out
+}
+
+/// The account `admit` gives a chat handed here that keeps level `effort`, of `listed` alone where it names any: one that
+/// takes it, whichever the pick takes first. Where none does the chat is refused as for no account, told what the first
+/// takes: nothing was made here, so whoever asked may ask elsewhere (`may_have_run_handoff_error`). One given on another
+/// runtime is taken as it is (`handoff_effort_on`).
+fn handoff_at_effort(db : sql_db::Db, cfg : base_codec::Json, home : Option[String], ws : String, runtime : String, model : Option[String], effort : String, listed : Array[String], admit : (Array[String]) -> Result[(String, station_drivers::Profile), String]) -> Result[(String, station_drivers::Profile), String] {
+  let (to, prof) = admit(listed)?
+  if to != runtime { return Ok((to, prof)) }
+  let why = match kept_effort_refusal(db, cfg, to, prof.id, model, effort) { Some(e) => e; None => return Ok((to, prof)) }
+  let takes = accounts_taking_effort(db, cfg, to, model, effort, listed, ws, home.unwrap_or(""))
+  if takes.length() > 0 { match admit(takes) { Ok(v) => return Ok(v); Err(_) => () } }
+  Err(handoff_account_refusal(NO_ACCOUNT_THERE, runtime, model, "", [why], []))
+}
+
+/// The level a chat of `runtime` handed here runs at on account `id` of `to`: its own, on another runtime only where that
+/// account offers it for the model, as a chat that changes runtime here by itself keeps it (`switch_session_runtime`).
+fn handoff_effort_on(db : sql_db::Db, cfg : base_codec::Json, runtime : String, to : String, id : String, model : Option[String], effort : String) -> String {
+  if effort == "" || to == runtime || model_efforts_for_connect(cfg, check_of(db, id), to, model, Some([id])).contains(effort) { effort } else { "" }
+}

@@ -424,9 +424,9 @@ fn execute_cross_station_handoff_with(
   }
   let job = if job.infer_runtime {
     let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail_why(e,false,"no_target") }
-    let original = base_codec::json_obj([("runtime",base_codec::json_str(job.runtime)),("speed",base_codec::json_str(job.speed)),("fast",handoff_flag(job.fast)),("tui",handoff_flag(job.tui)),("agyFileInput",handoff_flag(job.agy_file_input)),("context",match base_codec::json_parse(job.context) { Ok(v) => v; Err(_) => base_codec::json_null() })])
+    let original = base_codec::json_obj([("runtime",base_codec::json_str(job.runtime)),("model",base_codec::json_str(job.model)),("effort",base_codec::json_str(job.effort)),("speed",base_codec::json_str(job.speed)),("fast",handoff_flag(job.fast)),("tui",handoff_flag(job.tui)),("agyFileInput",handoff_flag(job.agy_file_input)),("context",match base_codec::json_parse(job.context) { Ok(v) => v; Err(_) => base_codec::json_null() })])
     let (target,pending_reply) = resolved_model_target(original,job.pending_reply,rt,model)
-    CrossStationHandoffJob::{..job,runtime:rt,model,pending_reply,speed:field(target,"speed"),fast:json_flag(prop(target,"fast")),tui:json_flag(prop(target,"tui")),agy_file_input:json_flag(prop(target,"agyFileInput")),
+    CrossStationHandoffJob::{..job,runtime:rt,model,pending_reply,effort:field(target,"effort"),speed:field(target,"speed"),fast:json_flag(prop(target,"fast")),tui:json_flag(prop(target,"tui")),agy_file_input:json_flag(prop(target,"agyFileInput")),
       context:if prop(target,"context") is Num(_,_) { base_codec::json_stringify(prop(target,"context")) } else { "" }}
   } else { job }
   if job.explicit_to != "" && !explicit_found {

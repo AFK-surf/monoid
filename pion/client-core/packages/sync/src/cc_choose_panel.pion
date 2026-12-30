@@ -321,13 +321,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       None => ()
     }
   }
-  let mut efforts : Array[String] = match option {
-    Some(x) => present::ch_strings(present::cj_arr(present::cj_at(x, "efforts"), on_name))
-    None => if fixed || is_session { present::reasoning_fallback(on_name) } else { [] }
-  }
-  if efforts.length() == 0 && (fixed || keep_disabled_session_rt) {
-    efforts = present::reasoning_fallback(on_name)
-  }
   // (going to its station, the account it runs on here is not kept)
   let goes = option is Some(x) && present::elsewhere_route(x) != ""
   let pool_accounts = match agg { Some(a) if !goes && asked.length() > 0 => a.accounts_for(match option { Some(x) => cj_string(x, "model"); None => None }, on_name, lang); _ => if agg.is_some() { [] } else { accounts } }
@@ -343,32 +336,12 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     None => None
   }
-  match profile {
-    Some(pid) =>
-    match account_by_id_map.get(pid) {
-      Some(a) => match present::cj_get(a, "efforts") { Some(base_codec::Json::Arr(levels)) => efforts = present::ch_strings(levels); _ => () }
-      None => ()
-    }
-    None =>
-    match profiles_set {
-      Some(ps) => if on_name.length() > 0 {
-        let subset : Array[base_codec::Json] = []
-        for i in 0..<accounts.length() {
-          match cj_string(accounts[i], "id") {
-            Some(id) => if ps.contains(id) { subset.push(accounts[i]) }
-            None => ()
-          }
-        }
-        if subset.length() > 0 {
-          efforts = present::subset_efforts(subset, on_name)
-        }
-      }
-      None => ()
-    }
-  }
-  if is_session && value_rt == Some("mar") && on == value_rt && !user_switched_target && !present::cj_in(draft, "effort") { match present::cj_text(value, "effort") { Some(ve) if !present::ch_has(efforts, ve) => efforts.push(ve); _ => () } }
+  let efforts = present::pick_efforts(option, on_name, accounts, profile, profiles, fixed || is_session)
+  // (a MAR or Pi chat keeps a saved level its accounts no longer take, said but never offered, whatever else is changed:
+  // it goes only as another is picked, or none, or the chat goes to another model, runtime or account)
+  let keep_saved_effort = is_session && (value_rt == Some("mar") || value_rt == Some("pi")) && on == value_rt && !user_switched_target && !present::cj_in(draft, "effort")
   let mut effort = match picked_of("effort") {
-    Some(e) => if present::ch_has(efforts, e) { Some(e) } else { None }
+    Some(e) => if keep_saved_effort || present::ch_has(efforts, e) { Some(e) } else { None }
     None => None
   }
   // How much less context than its whole window it can be kept to: a new chat's and a chat's.

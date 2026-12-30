@@ -1,5 +1,10 @@
 import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
 import "station_drivers"
+import "station_jobs"
 import "station_sys"
 
 test "provider efforts: MAR and Pi use the levels of each model on both OpenAI protocols" {
@@ -73,4 +78,309 @@ test "provider efforts: an account change or a new check can take max away" (w :
     debug_assert(new_effort_refusal(db, cfg, rt, Some("a"), "high", ["one"], "ws1", "ws1").is_some(), "an empty list removes all levels")
   }
   db.close()
+}
+
+fn pe_check(body : String, status : Int) -> base_codec::Json {
+  let get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((status, body)) }
+  check_api_provider_core(1L, ac_source("custom"), Some("http://mock/v1"), Some("responses"), "k", false, ac_en(), None, None, get)
+}
+
+fn pe_catalog(models : String) -> CodexCatalog {
+  let cat = CodexCatalog::new()
+  debug_assert(cat.extend(cc_json("{\"data\":[" + models + "]}")) is Ok(_), "catalog")
+  cat.finalize()
+  cat
+}
+
+test "provider efforts: a failed model list keeps each runtime's levels while Codex refreshes" {
+  let high = pe_catalog("{\"id\":\"a\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}],\"defaultReasoningEffort\":\"high\"}")
+  let prev = apply_codex_catalog(pe_check("{\"data\":[{\"id\":\"a\",\"reasoning_efforts\":[\"high\",\"max\"]}]}", 200), high, false)
+  let down = pe_check("", 503)
+  debug_assert(field(down, "state") == "unknown" && prop(down, "models") is Null, "the list failed")
+  let after = fn(codex : base_codec::Json) -> base_codec::Json {
+    let kept = preserve_prior_models(Some(prev), codex)
+    debug_assert(string_items(prop(kept, "models")) == ["a"], "models stay")
+    for rt in ["mar", "pi"] { debug_assert(string_items(prop(prop(prop(kept, "modelEfforts"), rt), "a")) == ["high", "max"], rt + " levels stay") }
+    kept
+  }
+  let codex_of = fn(check : base_codec::Json) -> String { base_codec::json_stringify(prop(prop(check, "modelEfforts"), "codex")) }
+  let same = after(apply_codex_catalog(down, high, false))
+  debug_assert(!check_models_or_efforts_moved(Some(prev), same), "the same levels tell nobody")
+  debug_assert(codex_of(after(apply_codex_catalog(down, pe_catalog("{\"id\":\"a\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}]}"), false))) == "{\"a\":[\"low\"]}", "Codex replaces its own")
+  debug_assert(codex_of(after(apply_codex_catalog(down, pe_catalog("{\"id\":\"a\",\"supportedReasoningEfforts\":[]}"), false))) == "{\"a\":[]}", "an empty list stays empty")
+  debug_assert(codex_of(after(apply_codex_catalog(down, pe_catalog(""), false))) == "{}", "Codex clears its own")
+  debug_assert(codex_of(after(apply_codex_catalog_error(down, Some(prev), false, ac_en(), "timeout", keep_models=false))) == "{\"a\":[\"high\"]}", "both failed")
+  let silent = preserve_prior_models(Some(prev), apply_codex_catalog(pe_check("{\"data\":[{\"id\":\"a\"}]}", 200), high, false))
+  for rt in ["mar", "pi"] { debug_assert(prop(prop(silent, "modelEfforts"), rt) is Null, "a list that reports no levels clears " + rt) }
+}
+
+test "provider efforts: another key or address forgets what the one before offered" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("provider-efforts-edit")
+  let (door, pool) = br_make_door(dir)
+  let (store, db) = b5_open_db()
+  let owner = wt_test_owner(dir)
+  let account = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"http://127.0.0.1:1/v1\",\"key\":\"old\"}}"
+  }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + account("one") + "," + account("two") + "]}").to_bytes(), mode=384), "config")
+  let saved = cc_json("{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"a\"],\"modelEfforts\":{\"mar\":{\"a\":[\"max\"]},\"pi\":{\"a\":[\"max\"]},\"codex\":{\"a\":[\"max\"]}},\"modelEffortDefaults\":{\"codex\":{\"a\":\"max\"}},\"codexUltrafastModels\":[\"a\"]}")
+  let gone = fn(check : base_codec::Json, why : String) -> Unit {
+    debug_assert(string_items(prop(check, "models")) == ["a"], why + ": models stay")
+    for k in ["modelEfforts", "modelEffortDefaults", "codexUltrafastModels"] { debug_assert(prop(check, k) is Null, why + ": " + k) }
+  }
+  let edit = fn(body : String) -> base_codec::Json {
+    let _ = ajq_drain_pool_jobs(pool)
+    debug_assert(door.edit_profile(w, db, owner, "one", ar_ask("PUT", "/profiles/one", body, "admin"), b5_overview_stub()).is_none(), body)
+    let mut before = base_codec::json_null()
+    for pj in ajq_drain_pool_jobs(pool) { match pj.work { CheckAny(id, _, _, _, _, text, _) if id == "one" => before = cc_json(text); _ => () } }
+    before
+  }
+  let overview = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  keep_checked_at(db, "two", saved, "", false, 1L)
+  for waiting in [false, true] {
+    let n = if waiting { "2" } else { "1" }
+    for access in ["\"key\":\"new" + n + "\"", "\"endpoint\":\"http://127.0.0.1:" + n + "/v2\""] {
+      keep_checked_at(db, "one", saved, "", false, 1L)
+      if waiting { door.queue_checked("one", with_key(saved, "detail", base_codec::json_str("not written yet")), "", false, 2L, 0L) }
+      let before = edit("{\"access\":{\"kind\":\"api-provider\"," + access + "}}")
+      gone(before, "the new check starts without them")
+      let failed = apply_codex_catalog_error(pe_check("", 503), Some(before), false, ac_en(), "timeout", keep_models=false)
+      let _ = door.done(w, db, owner, Checked(0L, "one", base_codec::json_stringify(failed), false, door.tokens.checks["one"], "", ""), overview)
+      gone(door.status_of_with_pending(db, "one").0.unwrap_or(base_codec::json_null()), "the new check failed")
+    }
+  }
+  keep_checked_at(db, "one", saved, "", false, 3L)
+  debug_assert(db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON profile_status BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), "refuse writes")
+  gone(edit("{\"access\":{\"kind\":\"api-provider\",\"key\":\"new3\"}}"), "the store refused the write")
+  debug_assert(!(prop(stored_check_json(db, "one"), "modelEfforts") is Null) && db.exec("DROP TRIGGER refuse").is_ok(), "not written")
+  debug_assert(door.flush_status_writes(db, 0L) is Ok(1), "written later")
+  gone(stored_check_json(db, "one"), "written later")
+  debug_assert(db.first("SELECT CAST(checked_at AS TEXT) AS at FROM profile_status WHERE profile='one'", []) is Ok(Some(row)) && text_column(row, "at") == "3", "no new check was made")
+  keep_checked_at(db, "one", saved, "", false, 4L)
+  let _ = edit("{\"maxConcurrentSessions\":3}")
+  for id in ["one", "two"] { debug_assert(string_items(prop(prop(prop(stored_check_json(db, id), "modelEfforts"), "mar"), "a")) == ["max"], id + " keeps its levels") }
+  store.close()
+  rl_rm_tree(dir)
+}
+
+test "provider efforts: providers with a filtered list keep the levels of the models left" (w : World) {
+  station_sys::set_world(w)
+  let command_code =
+  #|{"data":[
+  #|  {"id":"a","category":"opensource","reasoningEfforts":["off","low","high","max"]},
+  #|  {"id":"b","category":"opensource","reasoningEfforts":null},
+  #|  {"id":"c","category":"opensource","reasoningEfforts":["high"],"reasoning_efforts":["low","xhigh"]},
+  #|  {"id":"dropped","hidden":true,"reasoningEfforts":["max"]},
+  #|  {"id":"a:batch","reasoningEfforts":["max"]}
+  #|]}
+  let opencode =
+  #|{"data":[
+  #|  {"id":"a","type":"chat","capabilities":{"reasoning":{"supported":true,"effort":["none","low","high","max"]}}},
+  #|  {"id":"b","type":"chat","capabilities":{"reasoning":{"supported":true}}},
+  #|  {"id":"c","type":"chat","capabilities":{"reasoning":{"supported":true,"effort":["high"]}},"reasoning_efforts":["low","xhigh"]},
+  #|  {"id":"dropped","type":"image","capabilities":{"reasoning":{"supported":true,"effort":["high"]}}},
+  #|  {"id":"a:batch","type":"chat","capabilities":{"reasoning":{"supported":true,"effort":["max"]}}}
+  #|]}
+  let get = fn(body : String) -> (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String] {
+    fn(_m : String, u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] {
+      Ok((200, if u.contains("/models") { body } else { "{}" }))
+    }
+  }
+  for one in [
+    ("command-code", check_api_provider_core(1L, ac_source("command-code"), None, None, "k", false, ac_en(), Some("http://mock/v1"), None, get(command_code))),
+    ("opencode", check_api_provider_core(1L, ac_source("opencode"), None, None, "k", false, ac_en(), None, None, get(opencode))),
+    ("opencode-go key", check_api_provider_core(1L, ac_source("opencode-go"), None, None, "k", false, ac_en(), None, None, get(opencode))),
+    ("opencode-go sign-in", check_opencode_go_core(1L, "http://mock/zen/go", "k", true, ac_en(), get(opencode))),
+  ] {
+    let (name, check) = one
+    debug_assert(string_items(prop(check, "models")) == ["a", "b", "c"], name + " models")
+    for rt in ["mar", "pi"] {
+      let levels = prop(prop(check, "modelEfforts"), rt)
+      debug_assert(base_codec::json_stringify(levels) == "{\"a\":[\"low\",\"high\",\"max\"],\"c\":[\"low\",\"xhigh\"]}", name + " levels for " + rt + ": " + base_codec::json_stringify(levels))
+    }
+  }
+}
+
+// Accounts "one" and "two" of one API provider, each on model a by default, and a connect that binds `bind`.
+fn pe_config(bind : String) -> String {
+  let account = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"model\":\"a\",\"models\":[\"a\",\"b\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"http://mock/v1\",\"protocol\":\"chat_completions\",\"key\":\"k\"}}"
+  }
+  "{\"profiles\":[" + account("one") + "," + account("two") + "],\"connects\":[{\"id\":\"comma-1\",\"kind\":\"comma\",\"enabled\":true,\"bind\":" + bind + "}]}"
+}
+
+// What the last check of `id` said its models take, by model ("": it said no levels).
+fn pe_reported(w : World, db : sql_db::Db, id : String, levels : String) -> Unit {
+  let now = clock_now_ms(w)
+  let efforts = if levels == "" { "" } else { ",\"modelEfforts\":{\"mar\":" + levels + ",\"pi\":" + levels + "}" }
+  fo_set_status(db, id, "{\"state\":\"ok\",\"models\":[\"a\",\"b\"],\"checkedAt\":" + now.to_string() + efforts + "}", ccpp_quota_ok(now, 0, 0))
+}
+
+// The level chat `key` keeps, once its next turn is seen to start with it.
+fn pe_kept(w : World, db : sql_db::Db, dir : String, key : String, why : String) -> String {
+  let row = htsc_first(db, "SELECT runtime,profile,model,effort FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+  let (rt, id, effort) = (text_column(row, "runtime"), text_column(row, "profile"), text_column(row, "effort"))
+  let profile = match profile_config(w, dir, id, rt) { Ok(p) => live_catalog(db, p); Err(e) => panic(e) }
+  match launch_efforts(rt, optional(text_column(row, "model")), profile, stored_check_json(db, id), effort, ac_en()) {
+    Ok(_) => effort
+    Err(e) => panic(why + ": kept " + effort + ", refused as its turn starts: " + e)
+  }
+}
+
+// The level the chat of `thread` keeps once Cue's message `id` for it is taken, its frame naming level `effort` ("": none).
+fn pe_dispatched(w : World, db : sql_db::Db, dir : String, thread : String, id : String, effort : String, why : String) -> String {
+  let owner = wt_test_owner(dir)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  let frame = "{\"id\":\"" + id + "\",\"thread_key\":\"" + thread + "\",\"text\":\"hi\",\"metadata\":{\"role\":\"router\"}" + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + "}"
+  scope(w, fn(s : Scope) -> Unit {
+    match cmft_dispatch(w, s, engine, db, owner, "comma-1", "ws1", "https://comma.example", frame) { Ok(_) => (); Err(e) => panic(why + ": " + e) }
+  })
+  engine.close()
+  admin.stop()
+  // (no turn runs here: left waiting, the message would begin one with each later dispatch too, and nothing takes what those send)
+  ds_must(db.run("DELETE FROM deliveries", []).is_ok(), "no message left waiting")
+  pe_kept(w, db, dir, "channel:c:comma-1:" + thread, why)
+}
+
+test "provider efforts: a CMFT chat keeps a level only where the model it runs takes it" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("efforts-cmft")
+  let db = ccpp_setup(dir, pe_config("null"))
+  ds_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let (some, none) = ("{\"a\":[\"high\",\"max\"]}", "{\"a\":[]}")
+  let mut n = 0
+  for rt in ["mar", "pi"] {
+    for model in ["", ",\"model\":\"a\""] {
+      // (a level Cue's frame names is let go of as the bind's is: no message is refused for it)
+      for from_frame in [false, true] {
+        for of in [(some, "max", "max"), (some, "low", ""), (none, "high", ""), ("", "high", "high")] {
+          let (levels, asked, want) = of
+          let why = rt + (if from_frame { " frame" } else { " bind" }) + model + " asks " + asked + ", reported: " + levels
+          pe_reported(w, db, "one", levels)
+          pe_reported(w, db, "two", levels)
+          ds_write(dir + "/config.json", pe_config("{\"runtime\":\"" + rt + "\"" + model + (if from_frame { "" } else { ",\"effort\":\"" + asked + "\"" }) + "}"))
+          n = n + 1
+          let thread = "cmft:router:p" + n.to_string()
+          let said = if from_frame { asked } else { "" }
+          ds_must(pe_dispatched(w, db, dir, thread, "m-" + n.to_string(), said, why) == want, why)
+          if want != "max" { continue }
+          ds_must(pe_dispatched(w, db, dir, thread, "same-" + n.to_string(), said, why) == "max", why + ", then again")
+          // (the target stays as it was: only the account's check changed)
+          pe_reported(w, db, "one", "{\"a\":[\"high\"]}")
+          pe_reported(w, db, "two", "{\"a\":[\"high\"]}")
+          ds_must(pe_dispatched(w, db, dir, thread, "less-" + n.to_string(), said, why + ", then taken back") == "", why + ", then taken back")
+        }
+      }
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "provider efforts: a CMFT chat put on another model or account leaves behind a level it does not take" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("efforts-cmft-moved")
+  let db = ccpp_setup(dir, pe_config("null"))
+  let cfg = cc_json(pe_config("null"))
+  pe_reported(w, db, "two", "{\"a\":[],\"b\":[\"high\",\"max\"]}")
+  let accounts = cmft_accounts_with(cfg, Some("ws1"), Some("ws1"), fn(_id : String) -> Bool { true })
+  let mut n = 0
+  for rt in ["mar", "pi"] {
+    pe_reported(w, db, "one", "{\"a\":[\"high\",\"max\"],\"b\":[\"high\"]}")
+    // `target` names no level (or `asked`), and no connect binds one: the chat's own max is what goes on.
+    let moved = fn(model : Option[String], profiles : Option[Array[String]], asked : String) -> String {
+      n = n + 1
+      let key = rt + "-" + model.unwrap_or("same") + "-" + n.to_string()
+      ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all',?2,'one','a','max',?3,?1,1,1,'ws1')", [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(dir)]).is_ok(), "a chat")
+      let row = htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+      let target = CmftTarget::{ runtime: rt, model, effort: asked, profiles, from_bind: false }
+      match cmft_converge_checked_with(db, dir, cfg, accounts, key, row, target, 1L, fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] }) { Ok(_) => (); Err(e) => panic(key + ": " + e) }
+      pe_kept(w, db, dir, key, key)
+    }
+    ds_must(moved(Some("b"), None, "") == "", rt + ": b takes no max")
+    ds_must(moved(Some("b"), None, "low") == "", rt + ": b takes neither the level asked nor the one before")
+    ds_must(moved(Some("a"), Some(["two"]), "") == "", rt + ": account two takes no level for a")
+    ds_must(moved(Some("b"), Some(["two"]), "") == "max", rt + ": account two takes max for b")
+    ds_must(moved(None, None, "") == "max", rt + ": nothing changed")
+    pe_reported(w, db, "one", "{\"a\":[\"high\"],\"b\":[\"high\"]}")
+    ds_must(moved(None, None, "") == "", rt + ": the same model and account, max taken back")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "provider efforts: a new chat takes its opener's usual level only where the model it runs takes it" (w : World) {
+  station_sys::set_world(w)
+  let h = DsHarness::open("efforts-usual")
+  let (db, dir) = (h.b.db, h.b.data)
+  let owner = wt_test_owner(dir)
+  let cloud = ccpp_cloud("ws1", "station-b")
+  ds_write(dir + "/config.json", pe_config("null"))
+  ds_write(dir + "/mesh/cloud.json", base_codec::json_stringify(cloud))
+  let now = clock_now_ms(w)
+  let seed = fn(key : String, rt : String, model : String, effort : String) -> Unit {
+    ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,workspace,token,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,?2,'one',?3,?4,?5,?1,?6,?6,'lin@example.com','ws1')", [base_codec::json_str(key), base_codec::json_str(rt), nullable_text(model), nullable_text(effort), base_codec::json_str(dir), sql_db::int64_to_json(now)]).is_ok(), "a chat")
+  }
+  seed("parent", "claude", "", "")
+  let mut n = 0
+  for rt in ["mar", "pi"] {
+    for levels in ["{\"a\":[\"high\",\"max\"]}", "{\"a\":[]}"] {
+      let _ = db.run("DELETE FROM sessions WHERE key!='parent'", [])
+      seed("before-default", rt, "", "max")
+      seed("before-a", rt, "a", "max")
+      pe_reported(w, db, "one", levels)
+      pe_reported(w, db, "two", levels)
+      let want = if levels.contains("max") { "max" } else { "" }
+      for how in ["chosen", "pinned", "peer", "peer-chosen"] {
+        n = n + 1
+        let key = "k" + n.to_string()
+        let why = how + " " + rt + " reporting " + levels
+        let failed = if how.starts_with("peer") {
+          match peer_create(w, h.b.remoting, cloud, "ws1", "station-a", base_codec::json_obj([
+            ("method", base_codec::json_str("session.create")), ("session", base_codec::json_str("p1")), ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str(rt)),
+            ("runtimeGiven", base_codec::json_bool(true)), ("choose", base_codec::json_bool(how == "peer-chosen")), ("createdBy", base_codec::json_str("lin@example.com")),
+          ]), owner=Some(owner)) { Ok(_) => ""; Err(e) => e.message }
+        } else {
+          let extra = [("runtime", base_codec::json_str(rt))]
+          if how == "pinned" { extra.push(("profile", base_codec::json_str("one"))) }
+          match create_chat(w, db, dir, "parent", ccpp_args(key, extra), owner=Some(owner)) { Ok(_) => ""; Err(e) => e.message }
+        }
+        ds_must(failed == "", why + ": " + failed)
+        let child = text_column(htsc_first(db, "SELECT child FROM opened_chats WHERE key=?1", [base_codec::json_str(key)]), "child")
+        ds_must(pe_kept(w, db, dir, child, why) == want, why)
+      }
+    }
+  }
+  h.close()
+}
+
+test "provider efforts: a level asked of a model that takes none is refused with the default one named" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("efforts-none")
+  let db = ccpp_setup(dir, pe_config("null"))
+  let owner = wt_test_owner(dir)
+  pe_reported(w, db, "one", "{\"a\":[]}")
+  pe_reported(w, db, "two", "{\"a\":[]}")
+  let before = ea_count(db)
+  for of in [("mar", "Monoid Agent Runtime"), ("pi", "Pi")] {
+    let (rt, title) = of
+    for lang in [("en", " effort levels: default effort"), ("zh", " 的思考深度只有 默认深度")] {
+      let app = open_local(w, db, owner, "{\"runtime\":\"" + rt + "\",\"model\":\"a\",\"effort\":\"high\"}", "lin@example.com", Some("ws1"), lang=lang.0)
+      ds_must(app.status == 400 && field(cc_json(app.body), "error") == title + lang.1, "POST /sessions: " + app.body)
+    }
+    match create_chat(w, db, dir, "parent", ccpp_args("none-" + rt, [("runtime", base_codec::json_str(rt)), ("model", base_codec::json_str("a")), ("effort", base_codec::json_str("high"))]), owner=Some(owner)) {
+      Ok(_) => panic("chat_create took high")
+      Err(e) => ds_must(e.message == title + " effort levels: default effort", "chat_create: " + e.message)
+    }
+    match bind_of(cc_json(pe_config("null")), ac_en(), cc_json("{\"runtime\":\"" + rt + "\",\"model\":\"a\",\"effort\":\"high\"}"), base_codec::json_null(), None, profile_checks_from_db(db)) {
+      Ok(_) => panic("a connect took high")
+      Err(e) => ds_must(e.words == rt + " effort levels: default effort", "a connect: " + e.words)
+    }
+  }
+  ds_must(ea_count(db) == before, "no chat was made")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

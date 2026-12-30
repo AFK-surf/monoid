@@ -479,15 +479,20 @@ fn connect_serving_profiles(cfg : base_codec::Json, profile_checks : Map[String,
   matched
 }
 
+/// The levels account `p` of config.json reported for `model` (none: its own default model, as a turn on it runs), as
+/// `reported_efforts_for_model` says them.
+fn account_efforts(p : base_codec::Json, checks : Map[String,base_codec::Json], runtime : String, model : Option[String]) -> Option[Array[String]] {
+  let eff_model = match model {
+    Some(m) if m != "" => Some(m)
+    _ => connect_profile(p, runtime, checks).model
+  }
+  reported_efforts_for_model(runtime, eff_model, Some(prop(checks.get(field(p, "id")).unwrap_or(base_codec::json_null()), "modelEfforts")))
+}
+
 fn connect_efforts(matched : Array[base_codec::Json], profile_checks : Map[String,base_codec::Json], runtime : String, model : Option[String]) -> Array[String] {
   let said : Array[Array[String]] = []
   for p in matched {
-    let eff_model = match model {
-      Some(m) if m != "" => Some(m)
-      _ => connect_profile(p, runtime, profile_checks).model
-    }
-    let catalog = match profile_checks.get(field(p, "id")) { Some(c) if is_obj(prop(c, "modelEfforts")) => Some(prop(c, "modelEfforts")); _ => None }
-    match reported_efforts_for_model(runtime, eff_model, catalog) {
+    match account_efforts(p, profile_checks, runtime, model) {
       Some(levels) => said.push(levels)
       None if runtime == "mar" => said.push(cmft_fallback_efforts(runtime))
       None => ()
@@ -594,7 +599,7 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
       if !allow_remote || serving.length() > 0 {
         let allowed = connect_efforts(serving,profile_checks,runtime,model)
         if !allowed.contains(eff) {
-          return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",allowed.join(words.tr("station.list.separator",[])))])))
+          return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",effort_names(words.lang,allowed))])))
         }
       }
     }

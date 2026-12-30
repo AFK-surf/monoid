@@ -1122,6 +1122,12 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
       None => ""
     }
     base_signature + generic_acp_digest(spec,profile_id) + plugin_fp
+  } else if spec.runtime is Pi {
+    // Pi registers the provider only at startup. A check can change thinkingLevelMap without a chat edit.
+    // Keep tool display names out of the signature (normalize_mcp_mounts).
+    let setup = spec.env_var("STILLFAIL_PI_SETUP").unwrap_or("{}")
+    let provider = match base_codec::json_parse(setup) { Ok(j) => prop(j, "provider"); Err(_) => base_codec::json_null() }
+    if provider is Null { base_signature } else { base_signature + "|pi:" + crypto::sha256_hex(base_codec::json_stringify(provider).to_bytes()) }
   } else {
     base_signature
   }

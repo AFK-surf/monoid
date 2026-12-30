@@ -932,8 +932,10 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       let bound_on_mar = runtime == Some("mar")
       let bound_wants_mar_fast = bound_on_mar && present::chosen_speed(pm) == Some("fast")
       if read_ov().is_some() {
-        let pm_check = if bound_on_mar && present::cj_text(pm, "runtime").is_none() {
-          present::cj_with(pm, "runtime", base_codec::json_str("mar"))
+        // (a runtime the preset leaves out is the one it starts on: held there to what MAR's or Pi's accounts take)
+        let on_held = bound_on_mar || (runtime == Some("pi") && present::cj_text(pm, "effort").is_some())
+        let pm_check = if on_held && present::cj_text(pm, "runtime").is_none() {
+          present::cj_with(pm, "runtime", present::cj_opt_str(runtime))
         } else {
           pm
         }

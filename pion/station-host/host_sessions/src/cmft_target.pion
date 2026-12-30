@@ -130,8 +130,8 @@ fn cmft_matches_target(row : Map[String, base_codec::Json], t : CmftTarget) -> B
 /// Whether session row `row` landed on `t`, validating `t.effort` against what `row`'s actual `(runtime, model, profile)`
 /// allows (`cmft_allowed_effort`): a legally downgraded effort still counts as landed so `_auto_tier` and
 /// `_applied_target_sig` are not lost.
-fn cmft_row_landed(db : sql_db::Db, row : Map[String, base_codec::Json], t : CmftTarget) -> Bool {
-  let allowed = cmft_allowed_effort(db, text_column(row, "runtime"), optional(text_column(row, "model")), t.effort, text_column(row, "profile"))
+fn cmft_row_landed(db : sql_db::Db, cfg : base_codec::Json, row : Map[String, base_codec::Json], t : CmftTarget) -> Bool {
+  let allowed = cmft_allowed_effort(db, cfg, text_column(row, "runtime"), optional(text_column(row, "model")), t.effort, text_column(row, "profile"))
   cmft_matches_target(row, CmftTarget::{ ..t, effort: allowed.unwrap_or("") })
 }
 
@@ -440,20 +440,24 @@ fn cmft_fallback_efforts(runtime : String) -> Array[String] {
   }
 }
 
-/// `resolveAllowedEffort`: the level asked, normalized, where the account it runs on offers it for the model (the
-/// levels its check reported, `modelEfforts`, else the runtime's usual ones; none known: any).
-fn cmft_allowed_effort(db : sql_db::Db, runtime : String, model : Option[String], raw : String, profile : String) -> Option[String] {
+/// Whether account `profile` takes `level` for `model` (none: its own default model): one of the levels its check
+/// reported (`modelEfforts`; an empty list takes none), else of the runtime's usual ones (none known: any).
+fn account_takes_effort(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], level : String, profile : String) -> Bool {
+  let entry = profile_entry_of(cfg, profile).unwrap_or(base_codec::json_obj([("id", base_codec::json_str(profile))]))
+  match account_efforts(entry, check_of(db, profile), runtime, model) {
+    Some(levels) => levels.contains(level)
+    None => {
+      let usual = cmft_fallback_efforts(runtime)
+      usual.is_empty() || usual.contains(level)
+    }
+  }
+}
+
+/// `resolveAllowedEffort`: the level asked, normalized, where the account it runs on takes it for the model.
+fn cmft_allowed_effort(db : sql_db::Db, cfg : base_codec::Json, runtime : String, model : Option[String], raw : String, profile : String) -> Option[String] {
   let level = cmft_normalize_effort(raw)?
   if station_drivers::runtime_kind_from_str(runtime).is_none() { return None }
-  let reported = match profile_status_load_one(db, profile) {
-    Ok(Some((check_text, _))) => match base_codec::json_parse(check_text) {
-      Ok(check) => reported_efforts_for_model(runtime, model, Some(prop(check, "modelEfforts")))
-      Err(_) => None
-    }
-    _ => None
-  }
-  let allowed = reported.unwrap_or(cmft_fallback_efforts(runtime))
-  if allowed.length() > 0 && !allowed.contains(level) { None } else { Some(level) }
+  if account_takes_effort(db, cfg, runtime, model, level, profile) { Some(level) } else { None }
 }
 
 fn cmft_tier_rank(tier : String) -> Int {
@@ -634,7 +638,7 @@ fn cmft_tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDeci
   // target cannot be satisfied yet (leaving `_applied_target_sig` cleared so the next dispatch retries).
   let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, effective, owner.wall_ms(w))
   let landed_row = match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) => Some(r); _ => None }
-  let landed = match landed_row { Some(r) => cmft_row_landed(db, r, effective); None => false }
+  let landed = match landed_row { Some(r) => cmft_row_landed(db, cfg, r, effective); None => false }
   let sig_to_store = if landed { next_sig } else { "" }
   let (lrt, lm) = match landed_row {
     Some(r) if landed => (text_column(r, "runtime"), text_column(r, "model"))

@@ -138,7 +138,7 @@ fn open_err_reply(words : host_upkeep::Words, e : OpenLocalErr) -> host_http::Re
 
 fn open_err_args(lang : station_ops::Lang, e : OpenLocalErr) -> Array[(String, String)] {
   let args = e.args.copy()
-  for l in e.lists { args.push((l.0, l.1.join(station_ops::tr(lang, "station.list.separator", [])))) }
+  for l in e.lists { args.push((l.0, if l.0 == "efforts" { effort_names(lang, l.1) } else { l.1.join(station_ops::tr(lang, "station.list.separator", [])) })) }
   args
 }
 
@@ -605,7 +605,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }
   let effort = match req.effort { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
-  if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return said(400, why) }
+  if new_effort_refusal(db, cfg, mode, req.model, jtext(effort), wanted, ws.unwrap_or(""), home_ws.unwrap_or("")) is Some(why) { return open_err_reply(words_lazy(), why) }
   match link {
     Some(opening) => {
       if !link_program_here(w, owner.data, mode, profile, cfg~) { return link_refused("program", name=runtime_title_of(mode)) }

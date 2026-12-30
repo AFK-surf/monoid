@@ -299,7 +299,7 @@ fn create_chat_in_db(
         match base_codec::json_get(args,"effort") {
           Some(v) => use_effort=v
           None => match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
-            Some(e) => match cmft_allowed_effort(t,chosen.runtime,chosen.model,e,profile.id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            Some(e) => match cmft_allowed_effort(t,cfg,chosen.runtime,chosen.model,e,profile.id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
             None => ()
           }
         }
@@ -368,7 +368,7 @@ fn create_chat_in_db(
         match base_codec::json_get(args,"effort") {
           Some(v) => use_effort=v
           None => match usual_effort(t,opener_str,rt,mod,now)? {
-            Some(e) => match cmft_allowed_effort(t,rt,mod,e,prof_id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            Some(e) => match cmft_allowed_effort(t,cfg,rt,mod,e,prof_id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
             None => ()
           }
         }
@@ -378,7 +378,7 @@ fn create_chat_in_db(
     // (a level the station gave it itself, its opener's usual one, was looked at as it was given)
     let asked_effort = optional(field(preset_model,"effort").trim()).unwrap_or(field(args,"effort"))
     let among = if preset_model is Obj(_) { preset_accounts(preset_model) } else { match field(args,"profile").trim() { "" => []; _ => [jtext(use_prof)] } }
-    if new_effort_refusal(t,cfg,jtext(use_rt),optional(jtext(use_model)),asked_effort,among,ws,field(cloud,"workspace")) is Some(why) { return Err(reject(why)) }
+    if new_effort_refusal(t,cfg,jtext(use_rt),optional(jtext(use_model)),asked_effort,among,ws,field(cloud,"workspace")) is Some(why) { return Err(reject(open_err_text(station_ops::Lang::En,why))) }
     if new_fast_refusal(data,jtext(use_rt),created_speed(jtext(use_rt),args,preset_model),config_runs_fast(cfg,jtext(use_rt),jtext(use_prof))) is Some(why) { return Err(reject(why)) }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
