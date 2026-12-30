@@ -137,15 +137,19 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
     while thread_route_is_active(thread_route_key("feishu-1", "oc_1", "om_1")) {
       // (one that is held for good fails here, and does not keep the run)
       rounds += 1
-      debug_assert(rounds < 2000, text + ": its thread's turn is over after " + heard.join(", "))
-      match k.plane.recv_next(5L) {
+      debug_assert(rounds < 10000, text + ": its thread's turn is over after " + heard.join(", "))
+      let mut acted = false
+      while true {
+        match k.owner.box.try_recv() {
+          Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => { acted = true; connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L) }
+          Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop))) => { acted = true; settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop) }
+          _ => break
+        }
+      }
+      let wait_ms = if acted { 0L } else { 1L }
+      match k.plane.recv_next(wait_ms) {
         Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => hl_roster(reply)
         Ok(Some(host_mesh::PlaneMessage::Ask(_, to, raw, _, _, reply))) => reply.tell(match self.asks(k.id, to, sched_j(raw), heard) { Ok(said) => Ok(host_mesh::PeerAnswer::of(said, None)); Err(e) => Err(e) })
-        _ => ()
-      }
-      match k.owner.box.try_recv() {
-        Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
-        Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop))) => settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop)
         _ => ()
       }
     }
