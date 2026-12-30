@@ -320,18 +320,30 @@ test "connect v2 (1): resident instance keeps memory across ops, releases on dra
   ck(d.compile_count == 1 && d.init_count == 1, "still single compile & init")
   d.drain()
   ck(d.memory_released, "memory released on drain")
-  // Trap test: trap on OP_CONNECT_POST releases memory and 3 traps quarantine.
-  let trap_wasm = cv2_wasm([
+  // Trap test: single POST trap releases memory and blocks bypass during backoff; 3 consecutive START traps quarantine.
+  let post_trap_wasm = cv2_wasm([
     (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
   ], trap_on_op=proto::OP_CONNECT_POST)
+  let ptm = cv2_parse_manifest(cv2_manifest_json(crypto::sha256_hex(post_trap_wasm)))
+  let tc = TestClock::{ now: 1000L }
+  let ptd = ConnectDriver::new(PluginTools::new(temp_data("cv2-trap-post"), SyncBox::new()), WS, CV2_ID, ptm, crypto::sha256_hex(post_trap_wasm), post_trap_wasm, f.wire(), cv2_env(FakeNet::new().net(), tc, host_runtime::CancelToken::new()), fn(_m) { () })
+  let _ = ptd.start()
+  ck(ptd.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(_), "post trap 1")
+  ck(ptd.memory_released && ptd.init_count == 1, "memory released on post trap")
+  ck(ptd.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("restarting"), "post_v2 refused during backoff")
+  ck(ptd.init_count == 1, "init_count unchanged during backoff")
+  let trap_wasm = cv2_wasm([], trap_on_op=proto::OP_CONNECT_START)
   let tm = cv2_parse_manifest(cv2_manifest_json(crypto::sha256_hex(trap_wasm)))
-  let td = ConnectDriver::new(PluginTools::new(temp_data("cv2-trap"), SyncBox::new()), WS, CV2_ID, tm, crypto::sha256_hex(trap_wasm), trap_wasm, f.wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
-  let _ = td.start()
-  ck(td.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(_), "trap 1")
-  ck(td.memory_released, "memory released on trap")
-  let _ = td.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() })
-  let _ = td.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() })
-  ck(td.quarantined && td.memory_released, "quarantined after 3 traps with memory released")
+  let tc3 = TestClock::{ now: 1000L }
+  let td = ConnectDriver::new(PluginTools::new(temp_data("cv2-trap"), SyncBox::new()), WS, CV2_ID, tm, crypto::sha256_hex(trap_wasm), trap_wasm, f.wire(), cv2_env(FakeNet::new().net(), tc3, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(td.start() is Err(_), "start trap 1")
+  ck(td.memory_released && td.init_count == 1 && !td.quarantined, "trap 1 released memory, not yet quarantined")
+  tc3.now = td.next_due()
+  td.fire_due()
+  ck(td.init_count == 2 && !td.quarantined, "start trap 2")
+  tc3.now = td.next_due()
+  td.fire_due()
+  ck(td.init_count == 3 && td.quarantined && td.memory_released, "quarantined after 3 consecutive START traps with memory released")
 }
 
 // 2. Non-blocking HTTP long-poll: post_v2 runs immediately while 50s getUpdates is in flight,
@@ -698,7 +710,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   )
   ck(da.start() is Ok(_), "da start")
   let heard_a = cv2_heard_ops(tools_a)
-  ck(heard_a[0].1.contains("\"instanceId\":\"inst-a\"") && heard_a[0].1.contains("\"tenant\":\"alpha\""), "instanceId & config passed to guest: " + heard_a[0].1)
+  ck(heard_a.length() >= 2 && heard_a[0].0 == -1 && heard_a[0].1.contains("\"tenant\":\"alpha\""), "config passed to monoid_plugin_init: " + heard_a[0].1)
+  ck(heard_a[1].0 == proto::OP_CONNECT_START && heard_a[1].1.contains("\"instanceId\":\"inst-a\"") && heard_a[1].1.contains("\"tenant\":\"alpha\""), "instanceId & config passed to guest: " + heard_a[1].1)
   ck(da.edit("c1", "m1", "new") is Ok(_), "edit allowed")
   ck(da.delete("c1", "m1") is Ok(_), "delete allowed")
   ck(da.typing("c1") is Ok(_), "typing allowed")
@@ -747,7 +760,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   }
   ck(verify_url.contains("/bot" + CV2_TOKEN + "/getMe"), "connect_verify used url_path secret")
   let vheard = cv2_heard_ops(vtools)
-  ck(vheard.length() == 1 && vheard[0].0 == proto::OP_CONNECT_VERIFY && !vheard[0].1.contains("wsConns") && vheard[0].1.contains("\"mode\":\"poll\""), "verify request omits wsConns and includes config: " + vheard[0].1)
+  ck(vheard.length() == 2 && vheard[0].0 == -1 && vheard[0].1.contains("\"mode\":\"poll\""), "verify init received config")
+  ck(vheard[1].0 == proto::OP_CONNECT_VERIFY && !vheard[1].1.contains("wsConns") && vheard[1].1.contains("\"mode\":\"poll\""), "verify request omits wsConns and includes config: " + vheard[1].1)
   // Reject plugin without verify capability.
   let nvdata = temp_data("cv2-noverify")
   cv2_install_plugin(nvdata, cv2_manifest_json(sha, connect_caps="[]"), wasm)
@@ -1030,4 +1044,122 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   ck(kv_effect(lock, vkv_data, WS, cv2_parse_manifest(cv2_manifest_json(vkv_sha)), proto::Effect::KvGet(1L, "bad")) is proto::AsyncResult::KvValue(1L, None), "connect_verify did not write default KV")
   set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
+}
+
+// 9. R3 closing regressions: stopped_auth mid-batch abort + next_due == -1, single-trap backoff/no-bypass/drain,
+//    mixed batch trailing-only long-poll ordering, post_v2 threads/reply/cards fine caps, media_download size bounds,
+//    init config check on dual instances & connect_verify KvPut effect_forbidden, 2-request inflight count & closed queue.
+test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/size, init config, inflight=2 & closed queue" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  // (a) stopped_auth followed by SetTimer(100) in same batch: timer refused, next_due == -1, no spin at 1200ms.
+  let sa_ev = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"status\",\"state\":\"stopped_auth\"}}"
+  let sa_tm = "{\"id\":2,\"kind\":\"timer\",\"delayMs\":100}"
+  let sa_lp = "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let sa_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + sa_ev + "," + sa_tm + "," + sa_lp + "],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let sa_sha = crypto::sha256_hex(sa_wasm)
+  let sa_m = cv2_parse_manifest(cv2_manifest_json(sa_sha, transports="[\"http_poll\"]"))
+  let sa_c = TestClock::{ now: 1000L }
+  let sa_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_sa = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-sa"), SyncBox::new()), WS, CV2_ID, sa_m, sa_sha, sa_wasm, FakeWire::new().wire(), cv2_env(ok_net, sa_c, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(sa_ch))
+  d_sa.async_inbox = Some(ConnectInbox::new())
+  ck(d_sa.start() is Ok(_), "stopped_auth start ok")
+  sa_c.now = 1200L
+  ck(d_sa.auth_stopped && d_sa.pending_timers() == 0 && d_sa.next_due() == -1L && d_sa.inflight_async == 0, "stopped_auth aborted batch: no timer, no next_due, no inflight")
+  ck(sa_ch.try_recv() is Err(_), "stopped_auth did not dispatch trailing long-poll")
+  // (b) Single START trap doubles backoff exactly once; post_v2 and drain during backoff do not create instance.
+  let st_wasm = cv2_wasm([], trap_on_op=proto::OP_CONNECT_START)
+  let st_sha = crypto::sha256_hex(st_wasm)
+  let st_m = cv2_parse_manifest(cv2_manifest_json(st_sha))
+  let st_c = TestClock::{ now: 1000L }
+  let d_st = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-st"), SyncBox::new()), WS, CV2_ID, st_m, st_sha, st_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), st_c, host_runtime::CancelToken::new()), fn(_m) { () })
+  let _ = d_st.start()
+  ck(d_st.backoff == BACKOFF_FIRST_MS * 2L && d_st.next_due() == 1000L + BACKOFF_FIRST_MS, "single START trap doubled backoff only once")
+  let before_init = d_st.init_count
+  ck(d_st.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("restarting"), "post_v2 refused in backoff")
+  d_st.drain()
+  ck(d_st.init_count == before_init && d_st.memory_released, "drain did not create instance during backoff")
+  // (c) Non-trailing long-poll [POST #1 (50s), POST #2 (0)] stays synchronous in strict [#1, #2] order.
+  let p1 = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/1\",\"headers\":[],\"body\":\"#1\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let p2 = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/2\",\"headers\":[],\"body\":\"#2\",\"secretRef\":\"\",\"timeoutMs\":0}"
+  let ord_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + p1 + "," + p2 + "],\"state\":\"o1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let ord_sha = crypto::sha256_hex(ord_wasm)
+  let ord_m = cv2_parse_manifest(cv2_manifest_json(ord_sha, transports="[\"http_poll\"]"))
+  let sent_order : Array[String] = []
+  let ord_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      sent_order.push(ask.body.unwrap_or(Bytes::new(0)).to_string())
+      Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () }))
+    },
+  }
+  let ord_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_ord = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-ord"), SyncBox::new()), WS, CV2_ID, ord_m, ord_sha, ord_wasm, FakeWire::new().wire(), cv2_env(ord_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ord_ch))
+  d_ord.async_inbox = Some(ConnectInbox::new())
+  ck(d_ord.start() is Ok(_), "ordered batch start ok")
+  ck(sent_order == ["#1", "#2"], "mixed batch preserved [#1, #2] order")
+  ck(ord_ch.try_recv() is Err(_), "non-trailing long-poll did not jump to background")
+  // (d) post_v2 fine caps (threads, reply, cards.text, cards.options) & media_download size bounds.
+  let cap_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"done\",\"data\":{\"messageId\":\"m1\",\"threadId\":\"t1\"}}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, "{\"status\":\"done\",\"data\":{\"mediaHandle\":\"mh-big\",\"size\":2048,\"sha256\":\"aa\",\"contentType\":\"image/png\"}}"),
+  ])
+  let cap_sha = crypto::sha256_hex(cap_wasm)
+  let opt_only_m = cv2_parse_manifest(cv2_manifest_json(cap_sha, connect_caps="[\"cards.options\",\"attachments_in\"]"))
+  let d_cap = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cap"), SyncBox::new()), WS, CV2_ID, opt_only_m, cap_sha, cap_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d_cap.start() is Ok(_), "cap driver started")
+  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "th1", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "thread_id rejected without threads")
+  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "r1", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "reply_to rejected without reply")
+  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "{\"type\":\"text\"}", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "cards.text rejected when only cards.options declared")
+  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "{\"type\":\"options\"}", attachments: [].to_imm() }) is Ok(_), "cards.options allowed")
+  ck(d_cap.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("size out of range"), "media_download rejects size > maxBytes")
+  // (e) Dual-instance monoid_plugin_init config verification + connect_verify KvPut effect_forbidden check.
+  let dual_tools = cv2_tools_with_heard(temp_data("cv2-r3-dual"))
+  let dual_m = cv2_parse_manifest(cv2_manifest_json(cap_sha))
+  let da3 = ConnectDriver::new(dual_tools, WS, CV2_ID, dual_m, cap_sha, cap_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]))
+  let db3 = ConnectDriver::new(dual_tools, WS, CV2_ID, dual_m, cap_sha, cap_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]))
+  ck(da3.start() is Ok(_) && db3.start() is Ok(_), "dual started")
+  let mut saw_init_a = false
+  let mut saw_init_b = false
+  for pair in cv2_heard_ops(dual_tools) {
+    if pair.0 == -1 && pair.1 == "{\"bot\":\"A\"}" { saw_init_a = true }
+    if pair.0 == -1 && pair.1 == "{\"bot\":\"B\"}" { saw_init_b = true }
+  }
+  ck(saw_init_a && saw_init_b, "both instances received their exact config in monoid_plugin_init")
+  let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+  ck(v_run.check_effect_allowed(proto::Effect::KvPut(1L, "bad", "x")) is Err(pe) && pe.code == "effect_forbidden", "connect_verify KvPut returns effect_forbidden")
+  // (f) Two trailing long-polls: inflight_async == 2 -> 0 on completion; closed async_transport does not leak.
+  let lp1 = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p1\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let lp2 = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p2\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let two_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + lp1 + "," + lp2 + "],\"state\":\"t2\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let two_sha = crypto::sha256_hex(two_wasm)
+  let two_m = cv2_parse_manifest(cv2_manifest_json(two_sha, transports="[\"http_poll\"]"))
+  let two_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_two = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-two"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(two_ch))
+  d_two.async_inbox = Some(ConnectInbox::new())
+  ck(d_two.start() is Ok(_) && d_two.inflight_async == 2, "two trailing long-polls set inflight_async == 2")
+  let two_job = match two_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected 2-req job") }
+  ck(two_job.requests.length() == 2, "job holds 2 requests")
+  d_two.handle_async_done(two_job.generation, "t2", "[]", [].to_imm(), 2, None)
+  ck(d_two.inflight_async == 0, "inflight_async returned to 0 after count=2")
+  let closed_ch : Channel[AsyncHttpJob] = Channel::new(1)
+  closed_ch.close()
+  let d_cls = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cls"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(closed_ch))
+  d_cls.async_inbox = Some(ConnectInbox::new())
+  ck(d_cls.start() is Ok(_) && d_cls.inflight_async == 0, "closed async_transport did not leak inflight_async")
 }

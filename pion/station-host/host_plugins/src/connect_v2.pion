@@ -124,6 +124,7 @@ fn ConnectDriver::ensure_instance(self : ConnectDriver) -> Result[wasm_vm::WasmI
     }
   }
   let run = self.make_run(proto::OP_CONNECT_START, CONNECT_OP_MS)
+  self.tools.hear(-1, self.config)
   match run.invoke(inst, "monoid_plugin_init", [], self.config) {
     Ok(a) =>
     match proto::parse_result(a) {
@@ -198,13 +199,16 @@ fn is_long_poll_effect(e : proto::Effect) -> Bool {
   }
 }
 
-fn has_long_poll_effect(effects : Array[proto::Effect]) -> Bool {
+fn has_trailing_long_poll(effects : Array[proto::Effect]) -> Bool {
+  let mut saw_lp = false
   for e in effects {
     if is_long_poll_effect(e) {
-      return true
+      saw_lp = true
+    } else if saw_lp {
+      return false
     }
   }
-  false
+  saw_lp
 }
 
 fn ConnectDriver::finish_op_ran(self : ConnectDriver, ran : Ran) -> Result[proto::Json, String] {
@@ -230,12 +234,18 @@ fn ConnectDriver::finish_op_ran(self : ConnectDriver, ran : Ran) -> Result[proto
   }
 }
 
-fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Result[proto::Json, String] {
+fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(), create_inst~ : Bool = false) -> Result[proto::Json, String] {
   if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
     self.quarantine()
   }
   if self.quarantined {
     return Err("the plugin is quarantined here")
+  }
+  if self.inst.is_none() && !create_inst {
+    if op == proto::OP_CONNECT_STOP {
+      return Ok(proto::Json::Null)
+    }
+    return Err("the plugin's connect is restarting")
   }
   self.emitted = 0
   self.trim_given()
@@ -276,6 +286,9 @@ fn ConnectDriver::op_v2_resume(self : ConnectDriver, state : String, results : A
   if self.quarantined {
     return Err("the plugin is quarantined here")
   }
+  if self.inst.is_none() {
+    return Err("the plugin's connect is restarting")
+  }
   self.emitted = 0
   self.trim_given()
   let inst = match self.ensure_instance() {
@@ -311,7 +324,7 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
     if state != "" && steps >= steps_most {
       return self.finish_op_ran(answered("max_async_steps", "more than " + steps_most.to_string() + " continuations"))
     }
-    let sync_results = if allow_bg && state != "" && !self.in_drain && has_long_poll_effect(effects) {
+    let sync_results = if allow_bg && state != "" && !self.in_drain && has_trailing_long_poll(effects) {
       match self.async_inbox {
         Some(inbox) if self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some()) =>
         match self.dispatch_long_poll(run, effects, state, inbox, bg) {
@@ -322,6 +335,9 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
       }
     } else {
       run.perform_all(effects)
+    }
+    if self.auth_stopped {
+      return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
     }
     let (results, _) = proto::withhold_secret_echoes(self.given, sync_results)
     if state == "" {
@@ -355,6 +371,9 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
   let plugin_id = self.id
   let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
   for e in effects {
+    if self.auth_stopped {
+      return LongPollDispatch::Immediate(pre_results)
+    }
     let id = proto::effect_id(e)
     let checked = run.check_effect_allowed(e)
     let refused = match checked {
@@ -400,7 +419,7 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
       }
     }
   }
-  if asks.length() == 0 {
+  if self.auth_stopped || asks.length() == 0 {
     return LongPollDispatch::Immediate(pre_results)
   }
   let req_count = asks.length()
@@ -450,7 +469,7 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
 }
 
 fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : String, results_json : String, added_given : ImmArray[String], count : Int, bg : Option[Scope]) -> Unit {
-  if gen != self.generation || !self.started || self.quarantined {
+  if gen != self.generation || !self.started || self.quarantined || self.auth_stopped {
     return
   }
   let dec = if count > 0 { count } else { 1 }
@@ -553,8 +572,11 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
   if self.is_v2() && req.attachments.length() > 0 && !proto::connect_has_capability(self.m, "attachments_out") {
     return Err("capability_missing: connect does not declare `attachments_out`")
   }
-  if self.is_v2() && req.card != "" && !proto::connect_has_capability(self.m, "cards.options") && !proto::connect_has_capability(self.m, "cards.text") {
-    return Err("capability_missing: connect does not declare `cards.options` or `cards.text`")
+  if self.is_v2() && req.thread_id != "" && !proto::connect_has_capability(self.m, "threads") {
+    return Err("capability_missing: connect does not declare `threads`")
+  }
+  if self.is_v2() && req.reply_to != "" && !proto::connect_has_capability(self.m, "reply") {
+    return Err("capability_missing: connect does not declare `reply`")
   }
   let msg : Array[(String, proto::Json)] = [("thread", proto::js(req.channel)), ("text", proto::js(req.text))]
   if req.thread_id != "" {
@@ -565,7 +587,23 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
   }
   if req.card != "" {
     match proto::parse_json_limited(req.card, proto::JSON_MAX_NODES) {
-      Ok(j) => msg.push(("card", j))
+      Ok(j) => {
+        if self.is_v2() {
+          let ct = proto::jstr_or(j, "type", "")
+          if ct == "text" {
+            if !proto::connect_has_capability(self.m, "cards.text") {
+              return Err("capability_missing: connect does not declare `cards.text`")
+            }
+          } else if ct == "options" {
+            if !proto::connect_has_capability(self.m, "cards.options") {
+              return Err("capability_missing: connect does not declare `cards.options`")
+            }
+          } else if !proto::connect_has_capability(self.m, "cards.options") && !proto::connect_has_capability(self.m, "cards.text") {
+            return Err("capability_missing: connect does not declare `cards.options` or `cards.text`")
+          }
+        }
+        msg.push(("card", j))
+      }
       Err(e) => return Err("bad card: " + e)
     }
   }
@@ -705,9 +743,13 @@ pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, m
   if media_handle == "" {
     return Err("bad_result: media_download missing mediaHandle")
   }
+  let size = proto::jint_or(j, "size", 0L)
+  if size < 0L || size > max_bytes {
+    return Err("bad_result: media_download size out of range")
+  }
   Ok(ConnectMediaResult::{
     media_handle,
-    size: proto::jint_or(j, "size", 0L),
+    size,
     sha256: proto::jstr_or(j, "sha256", ""),
     content_type: proto::jstr_or(j, "contentType", "application/octet-stream"),
   })

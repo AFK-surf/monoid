@@ -220,6 +220,9 @@ pub fn ConnectDriver::pending_timers(self : ConnectDriver) -> Int {
 
 /// When the driver is next due (a timer, a restart), -1 for none.
 pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
+  if self.auth_stopped {
+    return -1L
+  }
   let mut due = self.restart_at
   for t in self.timers {
     if due < 0L || t.due < due {
@@ -234,9 +237,9 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   self.op_with_bg(op, req, budget, None, cls=cls)
 }
 
-fn ConnectDriver::op_with_bg(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], cls~ : proto::OpClass = proto::OpClass::Connect, allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Result[proto::Json, String] {
+fn ConnectDriver::op_with_bg(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], cls~ : proto::OpClass = proto::OpClass::Connect, allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(), create_inst~ : Bool = false) -> Result[proto::Json, String] {
   if self.chat.is_none() && cls == proto::OpClass::Connect && self.is_v2() {
-    return self.op_v2(op, req, budget, bg, allow_bg=allow_bg, max_media_bytes=max_media_bytes)
+    return self.op_v2(op, req, budget, bg, allow_bg=allow_bg, max_media_bytes=max_media_bytes, create_inst=create_inst)
   }
   // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
   if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
@@ -314,6 +317,13 @@ fn ConnectDriver::quarantine(self : ConnectDriver) -> Unit {
 // A connect's own effect, checked already against its effective manifest (`check_effect`).
 fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::AsyncResult {
   let failed = fn(id : Int64, code : String, msg : String) { proto::AsyncResult::Failed(id, code, msg) }
+  if self.auth_stopped {
+    match e {
+      proto::Effect::WsConnect(id, _, _) | proto::Effect::WsSend(id, _, _, _, _) | proto::Effect::SetTimer(id, _) | proto::Effect::EmitConnectMessage(id, _, _, _) | proto::Effect::EmitConnectEvent(id, _) =>
+      return failed(id, "auth_stopped", "connect stopped after authentication failure")
+      _ => ()
+    }
+  }
   match e {
     proto::Effect::WsConnect(id, url, secret_ref) => {
       if self.conns.length() >= MAX_WS_CONNS {
@@ -534,7 +544,7 @@ fn ConnectDriver::start_with_bg(self : ConnectDriver, bg : Option[Scope]) -> Res
     Some(c) => return self.start_chat(c)
     None => ()
   }
-  let out = self.op_with_bg(proto::OP_CONNECT_START, proto::obj(self.with_instance_id([])), CONNECT_OP_MS, bg, allow_bg=true)
+  let out = self.op_with_bg(proto::OP_CONNECT_START, proto::obj(self.with_instance_id([])), CONNECT_OP_MS, bg, allow_bg=true, create_inst=true)
   if self.signals {
     self.signalled(out)
   } else {
@@ -559,6 +569,9 @@ fn ConnectDriver::signalled(self : ConnectDriver, out : Result[proto::Json, Stri
 fn ConnectDriver::down(self : ConnectDriver) -> Unit {
   if self.auth_stopped {
     self.restart_at = -1L
+    return
+  }
+  if self.restart_at >= 0L {
     return
   }
   self.timers.clear()

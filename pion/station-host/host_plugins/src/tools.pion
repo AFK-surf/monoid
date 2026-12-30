@@ -487,6 +487,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     Ok(_) => return answered("abi", "the module speaks another monoid-plugin ABI")
     Err(t) => return Ran::Trapped(t.to_string())
   }
+  self.tools.hear(-1, self.config)
   match self.invoke(inst, "monoid_plugin_init", [], self.config) {
     Ok(a) =>
     match proto::parse_result(a) {
