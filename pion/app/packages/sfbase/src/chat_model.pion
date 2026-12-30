@@ -126,6 +126,7 @@ pub struct Card {
   pub assignee_text : Option[String]
   pub assignee : String
   pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
+  pub questions : Option[core_bus::Rows[core_bus::TypedDecisionQuestion]]
   pub multiple : Bool
   pub placeholder : String
   pub login : String

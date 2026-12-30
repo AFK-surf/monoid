@@ -111,10 +111,12 @@ fn group_post_message(
   card_raw : Option[String],
   files : Array[String],
   edit_ts : Option[String] = None,
+  db_text : Option[String] = None,
+  db_card_raw : Option[String] = None,
 ) -> Result[String, String] {
   let topic = host_connects::group_topic_of_thread(space, thread_ts)
   let timeout_ms = host_connects::group_post_timeout_ms(w)
-  let meta = host_connects::GroupPostMeta::{ session: session, identity: identity, state: state }
+  let meta = host_connects::GroupPostMeta::{ session: session, identity: identity, state: state, db_text, db_card_raw }
   match edit_ts {
     Some(ets) if ets != "" => {
       let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms

@@ -63,7 +63,7 @@ fn missing_card_seq(view : core_bus::TypedChatView, last : Int) -> Int {
     let seq = if message.seq > 0L { message.seq.to_int() } else { 0 }
     if seq <= last || message.author_kind == "person" { return 0 }
     let card = match message.card { Some(c) => c; None => continue }
-    if card.card_type != "options" && card.card_type != "text" { return 0 }
+    if card.card_type != "options" && card.card_type != "questions" && card.card_type != "text" { return 0 }
     match message.decision {
       Some(d) => if !d.resolved || d.text.is_some() || d.dismissed == Some(true) { return 0 }
       None => return 0

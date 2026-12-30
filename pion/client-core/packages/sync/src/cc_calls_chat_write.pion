@@ -552,7 +552,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     None => ""
   }
   let reply_in_chat = invalid_params(i18n::tr(self.lang, "core-misc.call.reply_in_chat"))
-  if kind != "text" && kind != "options" {
+  if kind != "text" && kind != "options" && kind != "questions" {
     return Some(protocol::CoreEvent::Err(id, reply_in_chat))
   }
   let quote = match card_quote(asked, self.lang) {

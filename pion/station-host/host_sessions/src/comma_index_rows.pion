@@ -19,7 +19,7 @@ let COMMA_MAX_URL : Int = 500
 let COMMA_DAY_MS : Int64 = 86400000L
 
 fn comma_card_kind(k : String) -> Bool {
-  ["options", "text", "login", "secret", "device", "rig", "signin"].contains(k)
+  ["options", "questions", "text", "login", "secret", "device", "rig", "signin"].contains(k)
 }
 
 // What one station of the workspace gave: its usage (`outflowUsage`, none on a chats-only build), its chats

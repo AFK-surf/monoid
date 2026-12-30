@@ -1307,7 +1307,9 @@ fn persist_weixin_partial_outbound(
           author_kind: "agent",
           author: job.session,
           agent_identity: Some(job.identity),
-          text: Some(if outcome.delivered_text { outcome.delivered_text_body } else { "" }),
+          text: Some(if outcome.delivered_text {
+            if is_questions_card_raw(job.card_raw) { job.text } else { outcome.delivered_text_body }
+          } else { "" }),
           attachments: outcome.delivered_attachments_json,
           quotes: None,
           declared: None,
@@ -1412,9 +1414,11 @@ fn ConnectPostSent::send(self : ConnectPostSent, w : World, out : ConnectPostJob
 }
 
 fn ConnectPostSent::send_shown(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
+  let (db_text, db_card_raw) = if is_questions_card_raw(out.card_raw) { (Some(out.text), out.card_raw) } else { (None, None) }
+  let out = external_questions_fallback(w, out)
   match connect_post_open(out, staged_files) {
     Some(step) => PostedChat(self).go_on(w, step, forwards)
-    None => self.posted(w, post_to_own_connect(w, out, staged_files), forwards)
+    None => self.posted(w, post_to_own_connect(w, out, staged_files, db_text~, db_card_raw~), forwards)
   }
 }
 

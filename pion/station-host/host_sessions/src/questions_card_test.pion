@@ -1,0 +1,140 @@
+// Unit & integration tests for `card.type = "questions"` validation, strict-schema compatibility,
+// post_said, cloud_notify requestKind, and external platform transport fallback.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+test "questions_card: validate_and_serialize_card rules and strict-schema empty placeholder" {
+  // Strict-schema placeholder with questions: [] is treated as empty card; explicit type: "questions" is not.
+  let pi_empty = app_json("{\"assignee\":\"\",\"login\":\"\",\"multiple\":false,\"options\":[],\"placeholder\":\"\",\"questions\":[],\"station\":\"\",\"type\":\"text\"}")
+  debug_assert(is_schema_default_empty_card(pi_empty), "strict-schema empty card with questions:[]")
+  let pi_null = app_json("{\"assignee\":\"\",\"login\":\"\",\"multiple\":false,\"options\":[],\"placeholder\":\"\",\"questions\":null,\"station\":\"\",\"type\":\"text\"}")
+  debug_assert(is_schema_default_empty_card(pi_null), "strict-schema empty card with questions:null")
+  let explicit_empty = app_json("{\"type\":\"questions\",\"questions\":[]}")
+  debug_assert(!is_schema_default_empty_card(explicit_empty), "explicit type:questions is not empty placeholder")
+  if validate_and_serialize_card(explicit_empty) is Ok(_) { panic("empty questions must fail") }
+
+  // Valid 2-question card (Q1 single-select with recommended, Q2 multi-select with string bool + 2 recommended).
+  let valid = app_json(
+    "{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[" +
+    "{\"question\":\"Deploy target?\",\"options\":[{\"label\":\"Staging\"},{\"label\":\"Production\",\"detail\":\"Immediate rollout\",\"recommended\":true}]}," +
+    "{\"question\":\"Run checks?\",\"multiple\":true,\"options\":[{\"label\":\"Unit\",\"recommended\":\"true\"},{\"label\":\"E2E\",\"recommended\":true},{\"label\":\"Lint\"}]}" +
+    "]}",
+  )
+  match validate_and_serialize_card(valid) {
+    Ok(raw) => {
+      let parsed = app_json(raw)
+      debug_assert(field(parsed, "type") == "questions", "type preserved")
+      debug_assert(field(parsed, "assignee") == "lin@example.com", "assignee preserved")
+      debug_assert(prop(parsed, "options") is Null, "no top-level options")
+      debug_assert(prop(parsed, "multiple") is Null, "no top-level multiple")
+      match prop(parsed, "questions") {
+        Arr(qs) => {
+          debug_assert(qs.length() == 2, "2 questions")
+          debug_assert(prop(qs[0], "multiple") is Null, "single-select omits multiple")
+          debug_assert(prop(qs[1], "multiple") is Bool(true), "multi-select keeps multiple:true")
+        }
+        _ => panic("expected questions array")
+      }
+    }
+    Err(e) => panic("valid questions card failed: " + e)
+  }
+
+  // Rejects 1 question and 5 questions.
+  let one_q = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+  if validate_and_serialize_card(one_q) is Ok(_) { panic("1 question must fail") }
+  let five_q = app_json(
+    "{\"type\":\"questions\",\"questions\":[" +
+    "{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q3\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q4\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q5\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}" +
+    "]}",
+  )
+  if validate_and_serialize_card(five_q) is Ok(_) { panic("5 questions must fail") }
+
+  // Rejects blank question, <2 or >6 options, duplicate label within a question, action:close, >1 recommended on single.
+  let blank_q = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"   \",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(blank_q) is Ok(_) { panic("blank question must fail") }
+  let one_opt = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(one_opt) is Ok(_) { panic("1 option must fail") }
+  let seven_opt = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"1\"},{\"label\":\"2\"},{\"label\":\"3\"},{\"label\":\"4\"},{\"label\":\"5\"},{\"label\":\"6\"},{\"label\":\"7\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(seven_opt) is Ok(_) { panic("7 options must fail") }
+  let nl_q = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\\nline2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(nl_q) is Ok(_) { panic("newline in question must fail") }
+  let nl_opt = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\\nB\"},{\"label\":\"C\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"D\"},{\"label\":\"E\"}]}]}")
+  if validate_and_serialize_card(nl_opt) is Ok(_) { panic("newline in option label must fail") }
+  let comma_multi = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"multiple\":true,\"options\":[{\"label\":\"A, B\"},{\"label\":\"C\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"D\"},{\"label\":\"E\"}]}]}")
+  if validate_and_serialize_card(comma_multi) is Ok(_) { panic("comma-space in multi-select label must fail") }
+  let dup_opt = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\" A \"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(dup_opt) is Ok(_) { panic("duplicate label within question must fail") }
+  let close_opt = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\",\"action\":\"close\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(close_opt) is Ok(_) { panic("action:close must fail") }
+  let two_rec = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\",\"recommended\":true},{\"label\":\"B\",\"recommended\":true}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(two_rec) is Ok(_) { panic("two recommended on single-select must fail") }
+
+  // Rejects mixing top-level options/multiple/system fields.
+  let mix_opts = app_json("{\"type\":\"questions\",\"options\":[{\"label\":\"X\"}],\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(mix_opts) is Ok(_) { panic("mixing top-level options must fail") }
+  let mix_multi = app_json("{\"type\":\"questions\",\"multiple\":true,\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(mix_multi) is Ok(_) { panic("mixing top-level multiple must fail") }
+  let mix_sys = app_json("{\"type\":\"questions\",\"vault\":{\"request\":\"v1\"},\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
+  if validate_and_serialize_card(mix_sys) is Ok(_) { panic("mixing system field must fail") }
+  let on_opts = app_json("{\"type\":\"options\",\"options\":[{\"label\":\"A\"}],\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+  if validate_and_serialize_card(on_opts) is Ok(_) { panic("questions on options card must fail") }
+}
+
+test "questions_card: post_said, cloud_notify requestKind, and external Slack transport copy vs DB" (w : World) {
+  let card_raw = "{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[{\"question\":\"Target?\",\"options\":[{\"label\":\"Dev\"},{\"label\":\"Prod\",\"recommended\":true}]},{\"question\":\"Checks?\",\"multiple\":true,\"options\":[{\"label\":\"Unit\"},{\"label\":\"Lint\"}]}]}"
+  let said = card_post_said(Some(card_raw), "10.1")
+  debug_assert(!said.contains("card's field"), "post_said must not claim text field: " + said)
+  debug_assert(said.contains("2 questions") && said.contains("Target?") && said.contains("Checks?") && said.contains("Card message ts: 10.1."), "post_said describes questions: " + said)
+
+  // history_card_facts & comma_card_kind support questions.
+  let facts = app_json(history_card_facts(card_raw, ""))
+  debug_assert(field(facts, "type") == "questions", "history_card_facts preserves type: " + base_codec::json_stringify(facts))
+  match prop(facts, "questions") {
+    Arr(qs) => debug_assert(qs.length() == 2, "history_card_facts preserves questions")
+    _ => panic("history_card_facts missing questions: " + base_codec::json_stringify(facts))
+  }
+  debug_assert(comma_card_kind("questions"), "comma_card_kind accepts questions")
+
+  // cloud_notify marks requestKind = reply.
+  let f = app_fixture(w, "questions-slack")
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,99,'99.1','message','agent','a','Confirm plan',?1,1000)", [base_codec::json_str(card_raw)]).is_ok(), "insert questions card")
+  let notice = app_json("{\"kind\":\"block\",\"thread\":1,\"text\":\"Need decisions\"}")
+  let out_notice = cloud_notifier_apply_login_deadline(f.db, notice, 1000L, host_upkeep::config_lang(w, f.dir), fn(_) { None })
+  debug_assert(field(out_notice, "requestKind") == "reply", "cloud_notify sets requestKind=reply: " + base_codec::json_stringify(out_notice))
+
+  // External Slack post appends numbered questions to outbound text and strips card, while DB preserves original text and card.
+  let run = hpa_make_run("turn-1", 2L)
+  f.owner.active.set(f.key, run)
+  let seen : Channel[String] = Channel::new(16)
+  let mut post_res : Result[String, String] = Err("")
+  let args_str = "{\"to\":\"C777/1700.1\",\"text\":\"Please decide:\",\"kind\":\"need_human\",\"need\":\"decide\",\"card\":" + card_raw + "}"
+  app_with_slack(w, seen, fn() { post_res = f.platform_post(w, args_str) })
+  let posted = app_posted(seen)
+  debug_assert(posted.length() == 1, "expected 1 Slack post: " + match post_res { Ok(s) => s; Err(e) => e })
+  debug_assert(posted[0].contains("Please decide:") && posted[0].contains("1. Target?") && posted[0].contains("2. Checks?"), "Slack payload carries numbered questions: " + posted[0])
+  debug_assert(!posted[0].contains("\"type\":\"actions\"") && !posted[0].contains("\"type\":\"button\""), "Slack transport copy must not emit interactive card blocks: " + posted[0])
+  // Direct unit check on external_questions_fallback: transport copy clears both card_raw and slack_card_raw, original job untouched.
+  let orig_job = ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 2L, "C777", Some("1700.1"), "C777/1700.1", "Please decide:"),
+    card_raw: Some(card_raw),
+    slack_card_raw: Some(card_raw),
+  }
+  let transport_copy = external_questions_fallback(w, orig_job)
+  debug_assert(transport_copy.card_raw is None && transport_copy.slack_card_raw is None, "transport copy clears both card_raw and slack_card_raw")
+  debug_assert(orig_job.card_raw.is_some() && orig_job.slack_card_raw.is_some(), "original job preserves card_raw and slack_card_raw")
+  debug_assert(transport_copy.text.contains("1. Target?") && orig_job.text == "Please decide:", "transport copy appends questions without mutating original")
+  match f.db.first("SELECT text, card FROM entries WHERE thread=2 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Please decide:", "DB text stays clean: " + text_column(r, "text"))
+      debug_assert(text_column(r, "card").contains("\"type\":\"questions\""), "DB preserves questions card: " + text_column(r, "card"))
+    }
+    _ => panic("expected DB entry for Slack thread")
+  }
+  f.end()
+}
