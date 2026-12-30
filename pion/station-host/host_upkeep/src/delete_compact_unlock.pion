@@ -170,7 +170,7 @@ fn dcu_open_warm_cat(
   for attempt in 0..<2 {
     if arch.is_stopping() { return Err("Archive cancelled") }
     let read = catalog_read(Some(db), t, ws, origin)?
-    match Catalog::open(arch.client_of(t), ws, origin, None, read=Some(read), sink=Some(sink)) {
+    match Catalog::open(arch.client_of(t), ws, origin, None, read=Some(read), sink=Some(sink), leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data)) {
       Ok(c) => {
         c.loaded_limit = DCU_LOADED_LIMIT
         c.ensure_warm_loaded_capacity()
@@ -339,6 +339,7 @@ fn dcu_warm_delete_batch(
       before_put=arch.cfg.yield_asks,
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+      should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
     )?
     prewritten = leaves
     if !prewrite_aborted {
@@ -721,7 +722,8 @@ fn dcu_warm_compact(
   }
   let pre_res = if !can_prewrite_compact { Ok(()) } else { fn() -> Result[Unit,String] {
     arch.mark_archives(db, snap, [], sweep_at=if sweep { Some(now) } else { None },
-      cached_heads=cached_heads, prelisted=prelisted, prewrite_only=true)?
+      cached_heads=cached_heads, prelisted=prelisted, prewrite_only=true,
+      sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES })?
     if !sweep && !cat.root_rows.contains("v:pending") && receipts_watermark != "" {
       mark_verified = true
     }
@@ -735,6 +737,7 @@ fn dcu_warm_compact(
       before_put=if allow_yield { arch.cfg.yield_asks } else { fn() {} },
       on_abort=fn() { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "leaf") },
       on_abort_err=fn(e : String) { if put_err.is_none() { put_err = Some(e) } },
+      should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 },
     )?
     prewritten = leaves
     if !prewrite_aborted {

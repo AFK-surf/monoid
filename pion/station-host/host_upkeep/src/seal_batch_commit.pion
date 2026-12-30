@@ -667,6 +667,7 @@ fn CloudArchive::seal_batch_taking(
       max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
       stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
       retries_exhausted_err="S3 catalog changed repeatedly during seal",
+      leaf_cache_root=cloud_leaf_cache_root(self.cfg.data),
     )
     let plan = match plan_res {
       Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }

@@ -416,11 +416,13 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             let skip_mark = !cmp_contended && !pending && !sweep && warm.mark_verified &&
             warm.receipts_watermark != "" &&
             dcu_receipts_watermark(db, t, pair.0, pair.1)? == warm.receipts_watermark
+            let sweep_complete : Array[Bool] = [true]
             if !skip_mark {
               let t_mark0 = clock_monotonic_us() / 1000L
               let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
                 cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
-                forbid_locked_list=cmp_contended)
+                forbid_locked_list=cmp_contended,sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES },
+                sweep_complete_out=Some(sweep_complete))
               cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
               if mark_res == Err(CATALOG_PRELIST_MISS) {
                 cmp_skip_reason = "prelist_miss"
@@ -463,7 +465,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                   cat.arm_deferred_delete(st, unconf, cat.base_pending_work(), clear_on_empty=true)
                 }
               }
-              if sweep { swept_ok = true }
+              if sweep && sweep_complete[0] { swept_ok = true }
               Ok(())
             }()
             if finish.is_err() {
@@ -539,26 +541,6 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
   Ok(())
 }
 
-fn catalog_dirty_row_due(row_val : String,now : Int64,force : Bool) -> Result[Bool,String] {
-  let fields = row_val.split(" ")
-  if fields.length() != 6 { return Err(catalog_bad) }
-  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
-  if at < 0L { return Err(catalog_bad) }
-  Ok(force || fields[1] == "1" || now - at >= 72000000L)
-}
-
-fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Array[String],String] {
-  let due : Array[String] = []
-  for row in self.entries("d:")? {
-    if catalog_dirty_row_due(row.1,now,force)? { due.push(row.0) }
-  }
-  Ok(due)
-}
-
-fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
-  Ok(self.due_dirty_keys(now,force)?.length() > 0)
-}
-
 let archive_prewrite_skip : String = "__archive_prewrite_skip__"
 
 fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalog,items : Array[station_store::CloudDeleteItem],
@@ -571,13 +553,15 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   mark_stats : Option[ArchiveMarkStats] = None,
   prewritten_root : Option[PrewrittenRoot] = None,
   forbid_locked_list : Bool = false,
-  prepared_out : Option[DeleteMarkOut] = None) -> Result[Unit,String] {
+  prepared_out : Option[DeleteMarkOut] = None,
+  sweep_max_dirty : Int = 0,
+  sweep_complete_out : Option[Array[Bool]] = None) -> Result[Unit,String] {
   let t = cat.client.target
   if let Some(ms) = mark_stats { ms.cat_pages = cat.pages.length() }
   let head_gets0 = cat.last_stats.head_gets
   let t_roots0 = clock_monotonic_us() / 1000L
   let roots_res = match sweep_at {
-    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list)
+    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list,max_dirty_pages=sweep_max_dirty,sweep_complete_out=sweep_complete_out)
     None => live_roots(cat.client,cat.ws,cat.origin,cat,cached_heads=cached_heads)
   }
   if let Some(ms) = mark_stats {

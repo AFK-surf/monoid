@@ -556,7 +556,9 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
 fn Catalog::sweep(self : Catalog, now : Int64,
   cached_heads : Option[Map[String,LiveHead]] = None,
   prelisted : Option[SweepPrelist] = None,
-  forbid_locked_list : Bool = false) -> Result[Map[String,Bool],String] {
+  forbid_locked_list : Bool = false,
+  max_dirty_pages : Int = 0,
+  sweep_complete_out : Option[Array[Bool]] = None) -> Result[Map[String,Bool],String] {
   if !self.snapshot { catalog_note_sweep(self.client.target, self.ws, self.origin) }
   let held : Map[String,Bool] = Map::new()
   for p in self.pages.keys() { held.set(self.path(self.pages.get(p).unwrap_or("")),true) }
@@ -618,22 +620,8 @@ fn Catalog::sweep(self : Catalog, now : Int64,
     group.push(k)
     groups.set(prefix,group)
   }
-  let now_str = now.to_string()
-  for prefix in station_replica::sort_strings(groups.keys()) {
-    for k in groups.get(prefix).unwrap_or([]) {
-      let mark = "z:"+k
-      match self.get(mark)? {
-        None => self.set(mark,Some(now_str))?
-        Some(v) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
-          self.retired.set(k,true)
-          if !self.live_object(k) { self.archive_mutated = true }
-          self.set(mark,None)?
-        }
-      }
-    }
-  }
-  let old = self.entries("z:")?
-  for pair in old { if !seen.contains(pair.0) { self.set(pair.0,None)? } }
+  let complete = catalog_apply_sweep_buckets(self, now, groups, seen, max_dirty_pages)?
+  if let Some(flag) = sweep_complete_out { flag[0] = complete }
   Ok(legacy)
 }
 

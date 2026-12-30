@@ -6,6 +6,89 @@ import "sql_db"
 import "station_common"
 import "station_replica"
 import "station_store"
+import "station_sys"
+
+let SWEEP_MAX_DIRTY_PAGES : Int = 16
+
+fn cloud_leaf_cache_root(data : String) -> String {
+  if data == "" || catalog_write_locks_held() > 0 { return "" }
+  station_sys::realpath(data).unwrap_or("")
+}
+
+fn catalog_dirty_row_due(row_val : String,now : Int64,force : Bool) -> Result[Bool,String] {
+  let fields = row_val.split(" ")
+  if fields.length() != 6 { return Err(catalog_bad) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Err(catalog_bad) }
+  Ok(force || fields[1] == "1" || now - at >= 72000000L)
+}
+
+fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Array[String],String] {
+  let due : Array[String] = []
+  for row in self.entries("d:")? {
+    if catalog_dirty_row_due(row.1,now,force)? { due.push(row.0) }
+  }
+  Ok(due)
+}
+
+fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+  Ok(self.due_dirty_keys(now,force)?.length() > 0)
+}
+
+fn catalog_apply_sweep_buckets(
+  cat : Catalog,
+  now : Int64,
+  groups : Map[String, Array[String]],
+  seen : Map[String, Bool],
+  max_dirty_pages : Int,
+) -> Result[Bool, String] {
+  let old = cat.entries("z:")?
+  let existing_z : Map[String, String] = Map::new()
+  let stale_by_bucket : Map[String, Array[String]] = Map::new()
+  for pair in old {
+    existing_z.set(pair.0, pair.1)
+    if !seen.contains(pair.0) {
+      let prefix = cat.bucket(pair.0)
+      let bucket = stale_by_bucket.get(prefix).unwrap_or([])
+      bucket.push(pair.0)
+      stale_by_bucket.set(prefix, bucket)
+    }
+  }
+  let prefix_set : Map[String, Bool] = Map::new()
+  for p in groups.keys() { prefix_set.set(p, true) }
+  for p in stale_by_bucket.keys() { prefix_set.set(p, true) }
+  let now_str = now.to_string()
+  let mut dirty_buckets = 0
+  let mut complete = true
+  for prefix in station_replica::sort_strings(prefix_set.keys()) {
+    let to_mark : Array[String] = []
+    let to_retire : Array[String] = []
+    for k in groups.get(prefix).unwrap_or([]) {
+      let mark = "z:" + k
+      match existing_z.get(mark) {
+        None => to_mark.push(mark)
+        Some(v) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
+          to_retire.push(k)
+        }
+      }
+    }
+    let to_clear = stale_by_bucket.get(prefix).unwrap_or([])
+    if to_mark.length() == 0 && to_retire.length() == 0 && to_clear.length() == 0 { continue }
+    if max_dirty_pages > 0 && dirty_buckets >= max_dirty_pages {
+      complete = false
+      break
+    }
+    for mark in to_mark { cat.set(mark, Some(now_str))? }
+    for k in to_retire {
+      cat.retired.set(k, true)
+      if !cat.live_object(k) { cat.archive_mutated = true }
+      cat.set("z:" + k, None)?
+    }
+    for zk in to_clear { cat.set(zk, None)? }
+    dirty_buckets += 1
+  }
+  Ok(complete)
+}
 
 fn legacy_shared(base : String,key : String) -> Bool {
   archive_legacy_path(base,key) && !key.starts_with(base+"/conv/")

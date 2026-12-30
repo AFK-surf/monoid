@@ -1,0 +1,375 @@
+// Deterministic zero-sleep tests for the CloudArchive compact / Catalog sweep dual-wall livelock fix:
+// 1. Wall 1: `cloud_leaf_cache_root` wires `<realpath(data)>/replica/idx-cache/` into CloudArchive
+//    unlocked opens (`dcu_open_warm_cat` / `dcu_warm_compact`) with 0 remote P1 leaf GETs even when
+//    S3 returns 404 for a cached P1 leaf, and returns `""` inside `with_catalog_write_lock`.
+// 2. Wall 2: bounded deterministic incremental `Catalog::sweep` (`SWEEP_MAX_DIRTY_PAGES = 16`):
+//    - >16 dirty B* buckets + clean (<24h) B* buckets + stale `z:` rows finish across 2 calls;
+//      batch 1 commits <=16 dirty buckets, hits 100% prewrite (`pw_hit == dirty_pages, pw_miss == 0,
+//      pw_root == "hit"`), and leaves `swept_at` unset; batch 2 skips clean buckets and sets `swept_at`.
+//    - Advancing past 86_400_001ms retires and deletes all aged orphans in <=16-bucket batches with
+//      zero leaks, zero double-deletes, and zero orphan `idx/*.enc`.
+//    - Mixed due `d:` dirty bundle + >16 dirty sweep buckets commits `d:` + first 16 buckets in
+//      batch 1 and finishes remaining sweep buckets + `swept_at` in batch 2.
+// 3. Early-abort on `mod_seq` change inside `prewrite_dirty_leaves`: stops after the 1st leaf PUT
+//    with `prewrite_aborted = true`, `abort_reason = "mod_changed"`, `prewritten_root = None`, and
+//    cleans up uploaded objects leaving 0 orphan `idx/*.enc`.
+
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn csi_bucket_prefix_31(k : String) -> String {
+  let r = catalog_route(k)
+  if r.starts_with("B0") { r.slice(0, 3) } else { r.slice(0, 2) }
+}
+
+fn csi_all_31_b_prefixes() -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<16 { out.push("B0" + lcs_hex1(i)) }
+  for i in 1..<16 { out.push("B" + lcs_hex1(i)) }
+  out
+}
+
+fn csi_orphan_in_bucket(cat : Catalog, pfx : String, tag : String) -> String {
+  let mut idx = 0
+  while true {
+    let h = crypto::sha256_hex((tag + "-" + pfx + "-" + idx.to_string()).to_bytes())
+    idx += 1
+    let cand = cat.base + "/objects/cas/" + h + ".enc"
+    if csi_bucket_prefix_31("z:" + cand) == pfx { return cand }
+  }
+  ""
+}
+
+fn csi_put_orphan(rig : CaRig, cat : Catalog, pfx : String, tag : String) -> String {
+  let path = csi_orphan_in_bucket(cat, pfx, tag)
+  live_ok(ca_s3_put(cat.client, path, ("csi-" + tag + "-" + pfx).to_bytes()))
+  path
+}
+
+fn csi_seed_31_catalog(
+  rig : CaRig,
+  with_dirty_bundle : Bool,
+) -> (station_replica::NormalizedS3Target, String, String, String) {
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, with_dirty_bundle, false)
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let ids = clc_expand_b_pages_full(cat)
+  debug_assert(ids.length() == 31, "expected 31 disjoint B* buckets")
+  (t, shared_sha, old_pack, ids[0])
+}
+
+fn csi_live_idx_paths(cat : Catalog) -> Map[String, Bool] {
+  let live : Map[String, Bool] = Map::new()
+  match cat.state {
+    Some(s) => match s.root { Some(r) => live.set(cat.path(r), true); None => () }
+    None => ()
+  }
+  for p in cat.pages.keys() { live.set(cat.path(cat.pages[p]), true) }
+  live
+}
+
+fn csi_assert_no_orphan_idx(cat : Catalog, objs : Map[String, Bytes], uploaded : Array[String], label : String) -> Unit {
+  let live = csi_live_idx_paths(cat)
+  for p in uploaded {
+    if !live.contains(p) {
+      debug_assert(!objs.contains(p), label + ": orphan idx object leaked: " + p)
+    }
+  }
+}
+
+test "compact_sweep_incremental: wall1 idx-cache serves cold scan with 0 remote P1 GETs and lock returns empty root" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, orphan, _) = dcu_seed_split_fixture(rig, false, true)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let real_root = station_sys::realpath(rig.root).unwrap_or("")
+  debug_assert(real_root != "", "realpath of rig.root must be non-empty")
+  debug_assert(cloud_leaf_cache_root("") == "", "empty data returns empty root")
+  debug_assert(cloud_leaf_cache_root(rig.root) == real_root, "unlocked root resolves via realpath")
+
+  // Under a catalog write lock, `cloud_leaf_cache_root` returns "" immediately (zero syscall / zero disk I/O).
+  let locked_root_ref : Array[String] = ["unset"]
+  live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    locked_root_ref[0] = cloud_leaf_cache_root(rig.root)
+    let locked_cat = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+    debug_assert(locked_cat.leaf_cache_root == "", "CloudArchive::catalog sets empty leaf_cache_root under lock")
+    locked_cat.release_caches()
+    Ok(())
+  }))
+  debug_assert(locked_root_ref[0] == "", "cloud_leaf_cache_root must return empty string under write lock")
+
+  // Warm idx-cache via unlocked `dcu_open_warm_cat` + `dcu_warm_roots_and_leaves`.
+  let (warm_opt, warm_err) = live_ok(dcu_open_warm_cat(rig.cloud(), rig.db, t, "ws", CA_ORIGIN))
+  let warm_cat = match warm_opt { Some(c) => c; None => panic("warm open failed: " + warm_err) }
+  debug_assert(warm_cat.leaf_cache_root == real_root, "dcu_open_warm_cat wires realpath leaf_cache_root")
+  let (_, _, w_aborted, w_reason, w_err) = live_ok(dcu_warm_roots_and_leaves(rig.cloud(), warm_cat, true, allow_yield=false))
+  debug_assert(!w_aborted, "warm scan succeeded: " + w_reason + " " + w_err)
+  let root_id = match warm_cat.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let (cached_cnt, _) = clc_count_cache_files(real_root)
+  debug_assert(cached_cnt >= 16, "warm scan populated idx-cache: " + cached_cnt.to_string())
+  warm_cat.release_caches()
+
+  // Intercept a remote P1 leaf GET and return 404 to prove unlocked warm-up and compact serve from idx-cache.
+  let base_send = rig.bucket.send("kept")
+  let mut p1_gets = 0
+  let mut injected_404 = false
+  let cloud_404 = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if method == "GET" && key.contains("/idx/") && key.ends_with(".enc") && dcu_idx_id(key) != root_id && !url.contains("list-type=2") {
+      p1_gets += 1
+      injected_404 = true
+      return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+    }
+    base_send(method, url, h, body)
+  }, fn() {})
+
+  let (warm2_opt, warm2_err) = live_ok(dcu_open_warm_cat(cloud_404, rig.db, t, "ws", CA_ORIGIN))
+  let warm2 = match warm2_opt { Some(c) => c; None => panic("warm2 open failed: " + warm2_err) }
+  let (_, _, w2_aborted, w2_reason, w2_err) = live_ok(dcu_warm_roots_and_leaves(cloud_404, warm2, true, allow_yield=false))
+  debug_assert(!w2_aborted, "warm2 scan hit idx-cache without 404: " + w2_reason + " " + w2_err)
+  debug_assert(p1_gets == 0 && !injected_404, "warm2 scan issued 0 remote P1 GETs, got " + p1_gets.to_string())
+  warm2.release_caches()
+
+  live_ok(cloud_404.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(p1_gets == 0 && !injected_404, "compact issued 0 remote P1 GETs, got " + p1_gets.to_string())
+  debug_assert(!rig.bucket.objects.contains(orphan), "aged orphan swept cleanly")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_sweep_incremental: wall2 bounded 16-bucket sweep marks, retires, and mixes with dirty bundle" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _) = csi_seed_31_catalog(rig, false)
+  let prefixes = csi_all_31_b_prefixes()
+  let now = rig.now_ref[0]
+
+  // 20 new orphans + 5 stale `z:` marks = 25 dirty buckets (> SWEEP_MAX_DIRTY_PAGES=16).
+  // Plus 3 clean (<24h) buckets with existing `z:` marks that must NOT count against the 16-bucket cap.
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let new_orphans : Array[String] = []
+  for i in 0..<20 {
+    new_orphans.push(csi_put_orphan(rig, seed_cat, prefixes[i], "new-orphan"))
+  }
+  let stale_zs : Array[String] = []
+  for i in 20..<25 {
+    let sp = csi_orphan_in_bucket(seed_cat, prefixes[i], "stale-z")
+    let zk = "z:" + sp
+    live_ok(seed_cat.set(zk, Some((now - 1000L).to_string())))
+    stale_zs.push(zk)
+  }
+  let clean_orphans : Array[String] = []
+  for i in 25..<28 {
+    let cp = csi_put_orphan(rig, seed_cat, prefixes[i], "clean-orphan")
+    live_ok(seed_cat.set("z:" + cp, Some((now - 1000L).to_string())))
+    clean_orphans.push(cp)
+  }
+  live_ok(seed_cat.commit([], now - 1000L))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  // First verify prewrite hit ratio directly via dcu_warm_compact + locked cat.sweep/commit on batch 1.
+  let base_send = rig.bucket.send("kept")
+  let mut locked_p1_gets = 0
+  let mut locked_idx_puts = 0
+  let pw_puts : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !url.contains("list-type=2") {
+      if method == "GET" && key.contains("/idx/") && key.ends_with(".enc") {
+        // Ignore the single C1 root GET performed inside Catalog::open.
+        let _ = locked_p1_gets
+        locked_p1_gets += 1
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) { locked_idx_puts += 1 }
+    } else if method == "PUT" && w8b_is_idx_enc(key) {
+      pw_puts.push(key)
+    }
+    base_send(method, url, h, body)
+  }, fn() {})
+
+  // Batch 1 (explicitly check pw_hit == dirty_pages, pw_miss == 0, pw_root == "hit" and <=16 dirty pages).
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm1 = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, now, false, Map::new(), mod0, allow_yield=false))
+  debug_assert(!warm1.prewrite_aborted && warm1.prewritten_root.is_some(), "batch 1 warmup clean")
+  let cat1 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  if let Some(wc) = warm1.cat { cat1.seed_unchanged_leaves(wc); cat1.seed_packs(wc); wc.release_caches() }
+  if let Some(sp) = warm1.snap { cat1.seed_unchanged_leaves(sp, consume_snapshot=true); cat1.seed_packs(sp, prioritize=true); sp.release_caches() }
+  let done1 : Array[Bool] = [true]
+  let adopted1 : Array[String] = []
+  let _ = live_ok(cat1.sweep(now, cached_heads=warm1.cached_heads, prelisted=warm1.prelisted, forbid_locked_list=true, max_dirty_pages=SWEEP_MAX_DIRTY_PAGES, sweep_complete_out=Some(done1)))
+  debug_assert(!done1[0], "batch 1 must be incomplete with 25 dirty buckets")
+  debug_assert(cat1.dirty.length() == SWEEP_MAX_DIRTY_PAGES, "batch 1 dirty pages must be 16, got " + cat1.dirty.length().to_string())
+  live_ok(cat1.commit([], now, prewritten=Some(warm1.prewritten), on_adopt_prewritten=fn(p) { adopted1.push(p) }, prewritten_root=warm1.prewritten_root))
+  debug_assert(cat1.last_stats.pw_hit == cat1.last_stats.dirty_pages && cat1.last_stats.pw_miss == 0 && cat1.last_stats.pw_root == "hit",
+    "batch 1 prewrite stats mismatch: hit=" + cat1.last_stats.pw_hit.to_string() +
+    " dirty=" + cat1.last_stats.dirty_pages.to_string() +
+    " miss=" + cat1.last_stats.pw_miss.to_string() +
+    " root=" + cat1.last_stats.pw_root)
+  dcu_delete_paths_best_effort(cloud, rig.db, t, "ws", CA_ORIGIN, Some(cat1), dcu_unused_paths(warm1.all_uploaded, adopted1))
+  let (_, _, swept_after_b1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(swept_after_b1.is_none(), "batch 1 must not advance swept_at")
+
+  // Verify exactly 16 of the 25 dirty buckets mutated (16 orphans marked, 0 stale cleared yet since prefixes[0..16] are orphans).
+  let v1 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let mut marked_b1 = 0
+  for op in new_orphans { if live_ok(v1.get("z:" + op)) == Some(now.to_string()) { marked_b1 += 1 } }
+  let mut stale_left_b1 = 0
+  for zk in stale_zs { if live_ok(v1.get(zk)).is_some() { stale_left_b1 += 1 } }
+  debug_assert(marked_b1 == 16 && stale_left_b1 == 5,
+    "batch 1 expected 16 marked & 5 stale left, got marked=" + marked_b1.to_string() + " stale=" + stale_left_b1.to_string())
+  for cp in clean_orphans {
+    debug_assert(live_ok(v1.get("z:" + cp)) == Some((now - 1000L).to_string()), "clean bucket untouched")
+  }
+  v1.release_caches()
+
+  // Batch 2 via full CloudArchive::compact: skips the 16 clean buckets, marks remaining 4 + clears 5 stale, sets swept_at=now.
+  locked_p1_gets = 0
+  locked_idx_puts = 0
+  live_ok(cloud.compact(rig.db, now, false, workspace="ws"))
+  debug_assert(locked_p1_gets <= 1 && locked_idx_puts == 0,
+    "batch 2 expected <=1 locked C1 GET and 0 idx PUTs, got gets=" + locked_p1_gets.to_string() + " puts=" + locked_idx_puts.to_string())
+  let (_, _, swept_after_b2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(swept_after_b2 == Some(now), "batch 2 must update swept_at to now")
+  let v2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for op in new_orphans { debug_assert(live_ok(v2.get("z:" + op)) == Some(now.to_string()), "all 20 orphans marked") }
+  for zk in stale_zs { debug_assert(live_ok(v2.get(zk)).is_none(), "all 5 stale z: cleared") }
+  csi_assert_no_orphan_idx(v2, rig.bucket.objects, pw_puts, "mark-phase")
+  v2.release_caches()
+
+  // Retire phase at now + 86_400_001ms: all 23 orphans (20 + 3 clean) are >= 24h old (> 16 buckets).
+  let now2 = now + 86400001L
+  let del_counts : Map[String, Int] = Map::new()
+  let record_deleted = fn(k : String) -> Unit {
+    if k.contains("/objects/cas/") {
+      del_counts.set(k, del_counts.get(k).unwrap_or(0) + 1)
+    }
+  }
+  let cloud_retire = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if method == "DELETE" {
+      record_deleted(key)
+    } else if method == "POST" && url.contains("?delete") {
+      let parts = body.to_string().split("<Key>")
+      for i in 1..<parts.length() {
+        let end_parts = parts[i].split("</Key>")
+        if end_parts.length() > 0 { record_deleted(end_parts[0]) }
+      }
+    }
+    base_send(method, url, h, body)
+  }, fn() {})
+  rig.now_ref[0] = now2
+  // Retire batch 1: retires 16, leaves 7, keeps swept_at == Some(now).
+  live_ok(cloud_retire.compact(rig.db, now2, false, workspace="ws"))
+  let (_, _, swept_r1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(swept_r1 == Some(now), "retire batch 1 must not advance swept_at")
+  let mut alive_r1 = 0
+  for op in new_orphans { if rig.bucket.objects.contains(op) { alive_r1 += 1 } }
+  for cp in clean_orphans { if rig.bucket.objects.contains(cp) { alive_r1 += 1 } }
+  debug_assert(alive_r1 == 7, "retire batch 1 must leave 7 of 23 orphans, got " + alive_r1.to_string())
+
+  // Retire batch 2: retires remaining 7, sets swept_at == Some(now2), 0 double-deletes.
+  live_ok(cloud_retire.compact(rig.db, now2, false, workspace="ws"))
+  let (_, _, swept_r2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(swept_r2 == Some(now2), "retire batch 2 must advance swept_at to now2")
+  for op in new_orphans {
+    debug_assert(!rig.bucket.objects.contains(op), "orphan deleted: " + op)
+    debug_assert(del_counts.get(op).unwrap_or(0) == 1, "orphan deleted once: " + op)
+  }
+  for cp in clean_orphans {
+    debug_assert(!rig.bucket.objects.contains(cp), "clean orphan deleted: " + cp)
+    debug_assert(del_counts.get(cp).unwrap_or(0) == 1, "clean orphan deleted once: " + cp)
+  }
+  let v3 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(v3.entries("z:")).length() == 0, "all z: marks cleared after retire")
+  v3.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // Mixed case: due `d:` dirty bundle + 20 new orphans (>16 buckets).
+  let rig_m = CaRig::new()
+  let (t_m, shared_m, old_pack_m, _) = csi_seed_31_catalog(rig_m, true)
+  let now_m = rig_m.now_ref[0]
+  let m_cat = live_ok(rig_m.cloud().catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
+  let m_orphans : Array[String] = []
+  for i in 0..<20 {
+    m_orphans.push(csi_put_orphan(rig_m, m_cat, prefixes[i], "mixed-orphan"))
+  }
+  cb_run(rig_m.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  // Batch 1 compacts `d:` AND marks first 16 sweep buckets, without updating swept_at.
+  live_ok(rig_m.cloud().compact(rig_m.db, now_m, false, workspace="ws"))
+  debug_assert(!rig_m.bucket.objects.contains(old_pack_m), "mixed batch 1 compacted due dirty bundle")
+  let (_, _, m_swept1) = cdr_upkeep_row(rig_m.db, t_m, "ws", CA_ORIGIN)
+  debug_assert(m_swept1.is_none(), "mixed batch 1 must not advance swept_at")
+  let vm1 = live_ok(rig_m.cloud().catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vm1.entries("d:")).length() == 0, "mixed batch 1 cleared d:")
+  let mut m_marked1 = 0
+  for op in m_orphans { if live_ok(vm1.get("z:" + op)) == Some(now_m.to_string()) { m_marked1 += 1 } }
+  debug_assert(m_marked1 == 16, "mixed batch 1 marked 16 sweep buckets, got " + m_marked1.to_string())
+  vm1.release_caches()
+
+  // Batch 2 marks remaining 4 sweep buckets and updates swept_at.
+  live_ok(rig_m.cloud().compact(rig_m.db, now_m, false, workspace="ws"))
+  let (_, _, m_swept2) = cdr_upkeep_row(rig_m.db, t_m, "ws", CA_ORIGIN)
+  debug_assert(m_swept2 == Some(now_m), "mixed batch 2 updated swept_at")
+  let vm2 = live_ok(rig_m.cloud().catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
+  for op in m_orphans { debug_assert(live_ok(vm2.get("z:" + op)) == Some(now_m.to_string()), "mixed all orphans marked") }
+  let ref_m = live_ok(vm2.get("c:" + shared_m)).unwrap_or("")
+  debug_assert(live_ok(vm2.read_small(ref_m)) == "dcu-shared-small-live-item".to_bytes(), "mixed shared item intact")
+  vm2.release_caches()
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_m.db.close()
+  ca_cleanup(rig_m.root)
+}
+
+test "compact_sweep_incremental: prewrite_dirty_leaves stops early on mod_seq change" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _) = csi_seed_31_catalog(rig, false)
+  let prefixes = csi_all_31_b_prefixes()
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for i in 0..<10 {
+    let _ = csi_put_orphan(rig, seed_cat, prefixes[i], "early-abort")
+  }
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  let base_send = rig.bucket.send("kept")
+  let mut in_side = false
+  let mut injected = false
+  let mut pw_leaf_puts = 0
+  let pw_paths : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let resp = base_send(method, url, h, body)
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      pw_leaf_puts += 1
+      pw_paths.push(key)
+      if !injected {
+        injected = true
+        in_side = true
+        let _ = cmcp_side_mutate_b0(rig, t, "csi-early-abort")
+        in_side = false
+      }
+    }
+    resp
+  }, fn() {})
+
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod0, allow_yield=false))
+  debug_assert(injected, "injected mod_seq change after first leaf PUT")
+  debug_assert(pw_leaf_puts == 1, "expected early abort after 1 leaf PUT (out of 10 dirty buckets), got " + pw_leaf_puts.to_string())
+  debug_assert(warm.prewrite_aborted, "prewrite_aborted must be true")
+  debug_assert(warm.abort_reason == "mod_changed", "expected abort_reason=mod_changed, got " + warm.abort_reason)
+  debug_assert(warm.prewritten_root.is_none(), "prewritten_root must be None")
+  if let Some(wc) = warm.cat { wc.release_caches() }
+  if let Some(sp) = warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(cloud, rig.db, t, "ws", CA_ORIGIN, warm.cat, warm.all_uploaded)
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  csi_assert_no_orphan_idx(vc, rig.bucket.objects, pw_paths, "early-abort")
+  vc.release_caches()
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
