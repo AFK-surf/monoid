@@ -140,6 +140,7 @@ pub enum Request {
   // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
   PersonChangedOverview
+  OrgArtifactsChanged(String)
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)

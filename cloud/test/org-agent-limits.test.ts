@@ -9,7 +9,7 @@ import { NO_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise.ts";
 import type { Row } from "../src/directory/types.ts";
 import type { Env } from "../src/env.ts";
 import { MeshRelayEvents } from "../src/mesh-relay-events.ts";
-import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_ONEWAY, hasCap, stationCaps } from "../src/station-caps.ts";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_ONEWAY, hasCap, stationCaps } from "../src/station-caps.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 
@@ -225,6 +225,56 @@ test("recordStationCaps notifies enterprise on org-device-policy flip while keep
 
     // Toggling org-device-policy while org-oneway stays on notifies enterprise, returns false.
     assert.equal(db.recordStationCaps(st, `${CAP_ORG_ONEWAY},${CAP_ORG_DEVICE_POLICY}`, host), false);
+    assert.deepEqual(notified, [st, st, st, st]);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("CAP_ORG_NO_CLAUDE_ARTIFACTS is recognized by stationCaps and hasCap", () => {
+  assert.equal(CAP_ORG_NO_CLAUDE_ARTIFACTS, "org-no-claude-artifacts");
+  assert.equal(
+    stationCaps("org-oneway, org-no-claude-artifacts, org-agent-limits, unknown-cap"),
+    "org-agent-limits,org-no-claude-artifacts,org-oneway",
+  );
+  assert.equal(hasCap("org-agent-limits,org-no-claude-artifacts", CAP_ORG_NO_CLAUDE_ARTIFACTS), true);
+  assert.equal(hasCap("org-agent-limits", CAP_ORG_NO_CLAUDE_ARTIFACTS), false);
+  assert.equal(hasCap("org-no-claude-artifacts", CAP_ORG_AGENT_LIMITS), false);
+});
+
+test("recordStationCaps notifies enterprise on org-no-claude-artifacts flip while keeping oneway return semantics", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const env = await makeEnv();
+    const st = "e".repeat(64);
+    const notified: string[] = [];
+    const enterprise: DirectoryEnterprise = {
+      ...NO_ENTERPRISE,
+      onStationCapsChanged(station) {
+        notified.push(station);
+      },
+    };
+    const { db } = setupSockets(sqlite, env, enterprise);
+    const host = { enterprise } as unknown as DirectoryHost;
+
+    // Adding org-no-claude-artifacts alone notifies enterprise, returns false (oneway unchanged).
+    assert.equal(db.recordStationCaps(st, CAP_ORG_NO_CLAUDE_ARTIFACTS, host), false);
+    assert.deepEqual(notified, [st]);
+
+    // Unchanged caps do not notify again.
+    assert.equal(db.recordStationCaps(st, CAP_ORG_NO_CLAUDE_ARTIFACTS, host), false);
+    assert.deepEqual(notified, [st]);
+
+    // Removing org-no-claude-artifacts alone notifies enterprise, returns false (oneway unchanged).
+    assert.equal(db.recordStationCaps(st, "", host), false);
+    assert.deepEqual(notified, [st, st]);
+
+    // Adding org-oneway notifies enterprise and returns true (oneway changed).
+    assert.equal(db.recordStationCaps(st, CAP_ORG_ONEWAY, host), true);
+    assert.deepEqual(notified, [st, st, st]);
+
+    // Toggling org-no-claude-artifacts while org-oneway stays on notifies enterprise, returns false.
+    assert.equal(db.recordStationCaps(st, `${CAP_ORG_ONEWAY},${CAP_ORG_NO_CLAUDE_ARTIFACTS}`, host), false);
     assert.deepEqual(notified, [st, st, st, st]);
   } finally {
     sqlite.close();

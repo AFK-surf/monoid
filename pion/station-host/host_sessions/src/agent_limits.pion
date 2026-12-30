@@ -1,13 +1,15 @@
-// Dormant org-only agent soft guardrails (`agent_limits`: `own_chats`, `own_feishu`).
+// Dormant org-only agent guardrails (`agent_limits`: `own_chats`, `own_feishu`, `no_claude_artifacts`).
 // Fast-path: when the workspace has no `agent_limits` (or the relevant flag is false),
 // callers short-circuit immediately with zero extra SQL queries and zero behavior change.
 
 import "base_codec"
 import "host_connects"
+import "host_runtime"
 import "jscase"
 import "sql_db"
 import "station_cloud"
 import "station_common"
+import "station_drivers"
 import "station_store"
 
 let OWN_CHATS_REFUSAL : String = "This organization restricts agents from reading, searching, or messaging other people's chats. Ask the other person to share the content, or contact a workspace admin. (Agent-tool soft guardrail; not OS/file-level isolation.)"
@@ -43,6 +45,149 @@ fn ws_own_feishu_enabled(cloud : base_codec::Json, ws : String) -> Bool {
     Some(l) => l.own_feishu
     None => false
   }
+}
+
+fn ws_no_claude_artifacts(cloud : base_codec::Json, ws : String) -> Bool {
+  match workspace_agent_limits_json(cloud, ws) {
+    Some(l) => l.no_claude_artifacts
+    None => false
+  }
+}
+
+/// Apply org-level `agent_limits.no_claude_artifacts` to a parsed launch profile.
+/// Fast-path: non-Claude runtimes, already-disabled profiles, and workspaces without the limit return unchanged.
+fn effective_launch_profile_artifacts(
+  profile : station_drivers::Profile,
+  cloud : base_codec::Json,
+  runtime : String,
+  ws : Option[String],
+  home : Option[String],
+) -> station_drivers::Profile {
+  if runtime != "claude" || !profile.claude_artifacts { return profile }
+  let eff_ws = match ws {
+    Some(v) if v != "" => v
+    _ => home.unwrap_or("")
+  }
+  if ws_no_claude_artifacts(cloud, eff_ws) {
+    station_drivers::Profile::{ ..profile, claude_artifacts: false }
+  } else {
+    profile
+  }
+}
+
+// Tracks per-workspace `agent_limits.no_claude_artifacts` flips across `cloud.json` updates so
+// connected clients refresh overview immediately and warm non-takeover Claude processes are recycled.
+struct OrgArtifactsTell {
+  mut marks : Map[String, Bool]
+  mut pending : Array[String]
+}
+
+fn org_artifacts_marks(state : Option[station_cloud::CloudState]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  match state {
+    None => out
+    Some(st) => {
+      if st.workspace != "" {
+        match st.agent_limits {
+          Some(l) if l.no_claude_artifacts => out.set(st.workspace, true)
+          _ => ()
+        }
+      }
+      for j in st.joined {
+        if j.workspace != "" {
+          match j.agent_limits {
+            Some(l) if l.no_claude_artifacts => out.set(j.workspace, true)
+            _ => ()
+          }
+        }
+      }
+      out
+    }
+  }
+}
+
+fn OrgArtifactsTell::new(state : Option[station_cloud::CloudState]) -> OrgArtifactsTell {
+  OrgArtifactsTell::{ marks: org_artifacts_marks(state), pending: [] }
+}
+
+fn OrgArtifactsTell::moved(self : OrgArtifactsTell, state : Option[station_cloud::CloudState]) -> Unit {
+  let now = org_artifacts_marks(state)
+  for ws in now.keys() {
+    if self.marks.get(ws).unwrap_or(false) != now.get(ws).unwrap_or(false) && !self.pending.contains(ws) {
+      self.pending.push(ws)
+    }
+  }
+  for ws in self.marks.keys() {
+    if self.marks.get(ws).unwrap_or(false) != now.get(ws).unwrap_or(false) && !self.pending.contains(ws) {
+      self.pending.push(ws)
+    }
+  }
+  self.marks = now
+}
+
+fn OrgArtifactsTell::flush(self : OrgArtifactsTell, box : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  if self.pending.length() == 0 { return }
+  match box {
+    Some(b) => {
+      let ws_lines = self.pending.join("\n")
+      if b.try_send(Request::OrgArtifactsChanged(ws_lines)) {
+        let _ = b.try_send(Request::PersonChangedOverview)
+        wake()
+        self.pending = []
+      }
+    }
+    None => ()
+  }
+}
+
+/// Recycle idle/warm non-takeover Claude processes belonging to workspaces whose
+/// `agent_limits.no_claude_artifacts` flag flipped. Active turns are left to finish and
+/// will restart on the next turn via `warm_signature` (which includes `claude_artifacts`).
+fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines : String) -> Int {
+  let flipped : Map[String, Bool] = Map::new()
+  for raw in ws_lines.split("\n") {
+    let ws = raw.trim()
+    if ws != "" { flipped.set(ws, true) }
+  }
+  if flipped.is_empty() || owner.warm.is_empty() { return 0 }
+  let candidates : Array[String] = []
+  for key in owner.warm.keys() {
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
+    let r = owner.warm[key]
+    if host_runtime::cancelled(r.stop) { continue }
+    if r.id != "" && !r.id.starts_with("claude-") { continue }
+    candidates.push(key)
+  }
+  if candidates.length() == 0 { return 0 }
+  let home_ws = field(cloud_of(owner.data), "workspace")
+  let items : Array[base_codec::Json] = []
+  for k in candidates { items.push(base_codec::json_str(k)) }
+  let keys_json = base_codec::json_stringify(base_codec::json_arr(items))
+  let rows = match db.all(
+    "SELECT s.key, s.runtime, s.ws, s.cwd FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+    [base_codec::json_str(keys_json)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return 0
+  }
+  let mut recycled = 0
+  for row in rows {
+    if text_column(row, "runtime") != "claude" { continue }
+    let key = text_column(row, "key")
+    let row_ws = text_column(row, "ws")
+    let eff_ws = if row_ws != "" { row_ws } else { home_ws }
+    if !flipped.contains(eff_ws) { continue }
+    // Keep terminal-takeover sessions (`cwd` set and context not cleared -> `instructions == ""`) untouched.
+    if text_column(row, "cwd") != "" && !terminal_context_cleared(db, row) { continue }
+    match owner.warm.get(key) {
+      Some(r) if !host_runtime::cancelled(r.stop) => {
+        host_runtime::cancel(r.stop)
+        recycled = recycled + 1
+      }
+      _ => ()
+    }
+  }
+  recycled
 }
 
 /// What a connect's row says of being shared (`feishu.shared`), which an app offers its switch by: only where the

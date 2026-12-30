@@ -1925,6 +1925,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PublishOverview) => run_publish_overview(serving, false)
               Some(PersonChangedOverview) => run_publish_overview(serving, true)
+              Some(OrgArtifactsChanged(ws_lines)) => {
+                let _ = recycle_claude_for_org_artifacts(db, owner, ws_lines)
+                run_publish_overview(serving, true)
+              }
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {

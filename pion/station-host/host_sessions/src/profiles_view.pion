@@ -110,6 +110,9 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   let all_ws = station_workspaces_of(data)
   let manages = match viewer { Some(v) => v.manages(); None => true }
   let viewer_ws = match viewer { Some(v) => Some(v.workspace); None => home }
+  let cloud = match batch { Some(b) => b.cloud; None => cloud_of(data) }
+  let eff_ws = match viewer_ws { Some(v) if v != "" => v; _ => home.unwrap_or("") }
+  let org_no_claude_artifacts = ws_no_claude_artifacts(cloud, eff_ws)
   // (the connects the viewer is shown, as the overview's own list: overview_scope.pion)
   let sight = scope_of(viewer)
   let connects : Array[base_codec::Json] = []
@@ -163,7 +166,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
       }
       None => None
     }
-    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models,mar_fast~)
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models,mar_fast~,org_no_claude_artifacts~)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -238,6 +241,11 @@ fn str_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_n
 
 // One profile as the overview says it (accounts/index.ts `profilesView`).
 pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
+  let eff_ws = match viewer_ws {
+    Some(v) if v != "" => v
+    _ => match joined { Some(v) if v != "" => v; _ => home.unwrap_or("") }
+  }
+  let org_no_claude_artifacts = ws_no_claude_artifacts(cloud_of(data), eff_ws)
   profile_view_with(
     data, p, check, quota, share, connects, joined, home,
     fn(path : String) -> Result[base_codec::Json, String] { disk_json(w, path) },
@@ -247,6 +255,7 @@ pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base
     all_ws=all_ws,
     manages=manages,
     viewer_ws=viewer_ws,
+    org_no_claude_artifacts~,
   )
 }
 
@@ -294,6 +303,7 @@ fn profile_view_with(
   viewer_ws~ : Option[String] = None,
   models~ : Option[(Array[base_codec::Json], Array[base_codec::Json], String)] = None,
   mar_fast~ : Bool = false,
+  org_no_claude_artifacts~ : Bool = false,
 ) -> base_codec::Json {
   let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
@@ -422,7 +432,7 @@ fn profile_view_with(
   out.push(("billedPerUse",base_codec::json_bool(billed_per_use)))
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
   if has_name(string_items(runtimes),"claude") {
-    out.push(("claudeArtifacts",base_codec::json_bool(claude_artifacts_enabled(p))))
+    out.push(("claudeArtifacts",base_codec::json_bool(!org_no_claude_artifacts && claude_artifacts_enabled(p))))
   }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))

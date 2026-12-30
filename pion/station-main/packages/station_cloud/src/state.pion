@@ -188,6 +188,7 @@ pub struct RigPendingEntry {
 pub struct AgentLimits {
   pub own_chats : Bool
   pub own_feishu : Bool
+  pub no_claude_artifacts : Bool
   pub rev : Int64
 }
 
@@ -196,6 +197,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
     Some(v) if v is base_codec::Json::Obj(_) => {
       let own_chats = station_common::json_bool_field(v, "own_chats").unwrap_or(false)
       let own_feishu = station_common::json_bool_field(v, "own_feishu").unwrap_or(false)
+      let no_claude_artifacts = station_common::json_bool_field(v, "no_claude_artifacts").unwrap_or(false)
       let rev = match base_codec::json_get(v, "rev") {
         None => 0L
         Some(rv) => match json_int64_opt(Some(rv)) {
@@ -203,7 +205,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
           _ => return None
         }
       }
-      Some(AgentLimits::{ own_chats, own_feishu, rev })
+      Some(AgentLimits::{ own_chats, own_feishu, no_claude_artifacts, rev })
     }
     _ => None
   }
@@ -231,6 +233,7 @@ fn agent_limits_to_json(l : AgentLimits) -> base_codec::Json {
   base_codec::json_obj([
     ("own_chats", base_codec::json_bool(l.own_chats)),
     ("own_feishu", base_codec::json_bool(l.own_feishu)),
+    ("no_claude_artifacts", base_codec::json_bool(l.no_claude_artifacts)),
     ("rev", base_codec::json_int64(l.rev)),
   ])
 }
