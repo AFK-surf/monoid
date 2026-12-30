@@ -200,11 +200,17 @@ fn sync_shadow_subs(sess : RuntimeSession) -> Unit {
 
 /// A recap stays on the account that owns its opening workspace. Its updates
 /// reach every window, without feeding an internal subscription back into itself.
-fn refresh_shadow_readers(dev : RuntimeSession, name : String) -> Unit {
+fn refresh_shadow_readers(dev : RuntimeSession, name : String, sliced : Bool = false) -> Unit {
   if name == "usageRecap" {
     for s in all_slots(dev) {
-      emit_topic_refresh(s, name, only=fn(t) { t.param("scope").is_some() })
+      if sliced {
+        refresh_later(s, name, only=Some(fn(t) { t.param("scope").is_some() }))
+      } else {
+        emit_topic_refresh(s, name, only=fn(t) { t.param("scope").is_some() })
+      }
     }
+  } else if sliced {
+    refresh_later(dev, name)
   } else {
     emit_topic_refresh(dev, name)
   }

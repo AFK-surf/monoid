@@ -16,11 +16,15 @@ fn comma_workspace_stands(sess : RuntimeSession, comma : CommaProvider, ws : Str
   !sess.stopped && comma.generation == gen && sess.core.can_read_workspace(ws) && sess.core.membership.cred_epoch_of(ws) == epoch
 }
 
-fn comma_workspace_commit(sess : RuntimeSession, view : sync::CloudWorkspace, seq : Int64, epoch : Int64, full : Bool) -> Bool {
+fn comma_workspace_commit(sess : RuntimeSession, view : sync::CloudWorkspace, seq : Int64, epoch : Int64, full : Bool, sliced : Bool = true) -> Bool {
   match sess.core.commit_cloud_workspace(view, req_seq=seq, now_ms=sess.sh.rt.now(), captured_cred_epoch=epoch, full_read=full) {
     Ok(true) => {
       sess.core.memberships_workspace_committed(view.id)
-      cloud_committed_refresh_later(sess, sync::RefreshCause::WorkspaceView, Some([view.id]))
+      if sliced {
+        cloud_committed_refresh_later(sess, sync::RefreshCause::WorkspaceView, Some([view.id]))
+      } else {
+        emit_refresh_for(sess, sync::RefreshCause::WorkspaceView, workspace=Some(view.id))
+      }
       let _ = reconcile_station_autodial(sess)
       true
     }
@@ -47,7 +51,7 @@ fn comma_workspace_401(sess : RuntimeSession, comma : CommaProvider, streaks : M
   }
 }
 
-fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : String, done : () -> Unit) -> Unit {
+fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : String, done : () -> Unit, sliced : Bool = true) -> Unit {
   let me = match comma.me { Some(me) => me; None => { done(); return } }
   let gen = comma.generation
   let req_me_seq = comma.me_seq
@@ -58,7 +62,7 @@ fn comma_workspace_read_k(sess : RuntimeSession, comma : CommaProvider, ws : Str
     if still() {
       match res {
         Ok(raw) => {
-          let committed = comma_workspace_commit(sess, sync::comma_cloud_workspace(ws, raw, me.raw), seq, epoch, true)
+          let committed = comma_workspace_commit(sess, sync::comma_cloud_workspace(ws, raw, me.raw), seq, epoch, true, sliced=sliced)
           if committed && comma.me_seq == req_me_seq { comma.stations_401.remove(ws) }
         }
         Err((401, _)) => comma_workspace_401(sess, comma, comma.stations_401, ws, req_me_seq)

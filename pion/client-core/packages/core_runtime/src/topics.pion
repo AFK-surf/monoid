@@ -87,7 +87,7 @@ fn emit_me_changes(sess : RuntimeSession, sliced : Bool = false) -> Unit {
     }
   }
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
-  slots_changed(sess)
+  slots_changed(sess, sliced=sliced)
   if changes.workspaces.length() == 0 {
     // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no
     // workspace, or one whose list came the same as kept, is said loaded now, never left loading; `workspaces.ts`
@@ -196,16 +196,42 @@ fn refresh_unseen_later(sess : RuntimeSession, runtime_too : Bool = false) -> Un
   for name in names { refresh_later(sess, name, deferred_only=true) }
 }
 
+/// Cursor for resumable sliced topic refreshes across both router and runtime subscribers,
+/// avoiding O(N) snapshot rebuilds and Map allocations on every yield turn.
+struct RefreshCursor {
+  router_readers : Array[protocol::ActiveSub]
+  mut router_idx : Int
+  mut router_done : Bool
+  mut readers : Array[RuntimeSub]
+  mut next_idx : Int
+  mut runtime_snapshotted : Bool
+}
+
+fn RefreshCursor::new(router_readers : Array[protocol::ActiveSub]) -> RefreshCursor {
+  RefreshCursor::{
+    router_readers,
+    router_idx: 0,
+    router_done: router_readers.length() == 0,
+    readers: [],
+    next_idx: 0,
+    runtime_snapshotted: false,
+  }
+}
+
+fn RefreshCursor::pos(self : RefreshCursor) -> Int {
+  if self.router_done { self.router_readers.length() + self.next_idx } else { self.router_idx }
+}
+
 /// What a refresh that gave way left (`emit_topic_refresh_sliced`).
 enum RefreshLeft {
   Done
   /// Pages of the topic still marked dirty: its readers not begun.
   DirtyPages
-  /// These readers, not yet made (their `unseen_change` as it was).
-  Readers(Map[Int64, Bool])
-  /// A chat list given up part way through for a chat being opened (`gives_way`): its reader and those after it, and
-  /// what of the rows marked it had taken (none where it had not begun).
-  GaveWay(Map[Int64, Bool], Option[sync::ChatsOwed])
+  /// Resumable cursor positioned at the next reader not yet made (keeping its `unseen_change`).
+  Readers(RefreshCursor)
+  /// A chat list given up part way through for a chat being opened (`gives_way`): cursor at the reader and those after
+  /// it, and what of the rows marked it had taken (none where it had not begun).
+  GaveWay(RefreshCursor, Option[sync::ChatsOwed])
 }
 
 fn emit_topic_refresh(
@@ -253,6 +279,7 @@ fn emit_topic_refresh_sliced(
   deferred_only : Bool = false,
   dirty_pages : Bool = false,
   only_sub_ids : Option[Map[Int64, Bool]] = None,
+  cursor : Option[RefreshCursor] = None,
   skip_core_deltas : Bool = false,
   should_yield : Option[() -> Bool] = None,
   why : Option[String] = None,
@@ -274,6 +301,7 @@ fn emit_topic_refresh_sliced(
       deferred_only=deferred_only,
       dirty_pages=dirty_pages,
       only_sub_ids=only_sub_ids,
+      cursor=cursor,
       skip_core_deltas=skip_core_deltas,
       should_yield=should_yield,
       why=why,
@@ -296,6 +324,7 @@ fn emit_topic_refresh_sliced(
     deferred_only=deferred_only,
     dirty_pages=dirty_pages,
     only_sub_ids=only_sub_ids,
+    cursor=cursor,
     skip_core_deltas=skip_core_deltas,
     should_yield=should_yield,
     why=why,
@@ -316,6 +345,7 @@ fn emit_topic_refresh_sliced_body(
   deferred_only : Bool = false,
   dirty_pages : Bool = false,
   only_sub_ids : Option[Map[Int64, Bool]] = None,
+  cursor : Option[RefreshCursor] = None,
   skip_core_deltas : Bool = false,
   should_yield : Option[() -> Bool] = None,
   why : Option[String] = None,
@@ -364,27 +394,98 @@ fn emit_topic_refresh_sliced_body(
     }
   }
   let mut dirty_more = false
-  let deltas = if skip_core_deltas { [] } else if dirty_pages {
-    let (out, more) = sess.core.refresh_dirty_pages_sliced(topic_name, fn() { spent() })
-    dirty_more = more
-    made = out.length()
-    out
-  } else if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
-  for i in 0..<deltas.length() {
-    let (topic, ev) = deltas[i]
-    clear_runtime_kept_tokens(sess, topic)
-    emit_sub(sess.core, topic, ev)
+  let mut active_cur = cursor
+  let resumable = should_yield.is_some() || gives_way.is_some()
+  if !skip_core_deltas {
+    if dirty_pages {
+      let (deltas, more) = sess.core.refresh_dirty_pages_sliced(topic_name, fn() { spent() })
+      dirty_more = more
+      made = deltas.length()
+      for i in 0..<deltas.length() {
+        let (topic, ev) = deltas[i]
+        clear_runtime_kept_tokens(sess, topic)
+        emit_sub(sess.core, topic, ev)
+      }
+    } else if header_only && topic_name == "chats" {
+      let deltas = sess.core.refresh_chats_headers()
+      for i in 0..<deltas.length() {
+        let (topic, ev) = deltas[i]
+        clear_runtime_kept_tokens(sess, topic)
+        emit_sub(sess.core, topic, ev)
+      }
+    } else if resumable {
+      let cur = match active_cur {
+        Some(c) => c
+        None => {
+          let c = RefreshCursor::new(sess.core.router.named_subs(topic_name))
+          active_cur = Some(c)
+          c
+        }
+      }
+      if !cur.router_done {
+        // Projection dedup is strictly scoped to a single turn so resumed turns never reuse stale values.
+        let router_projected : Map[String, (protocol::CoreEvent, Bool, Option[String])] = Map::new()
+        for ri in cur.router_idx..<cur.router_readers.length() {
+          let rsub = cur.router_readers[ri]
+          if !sess.core.router.current(rsub) || (deferred_only && !rsub.unseen_change) || !include(rsub.topic) {
+            continue
+          }
+          if made > 0 && spent() {
+            cur.router_idx = ri
+            return RefreshLeft::Readers(cur)
+          }
+          if gives_way is Some(waits) && waits() {
+            cur.router_idx = ri
+            return RefreshLeft::GaveWay(cur, None)
+          }
+          made += 1
+          match sess.core.router.refresh_one_candidate(rsub, fn(_t : protocol::Topic) -> Bool { true }, router_projected, deferred_only=false) {
+            Some((topic, ev)) => {
+              clear_runtime_kept_tokens(sess, topic)
+              emit_sub(sess.core, topic, ev)
+            }
+            None => ()
+          }
+        }
+        cur.router_idx = cur.router_readers.length()
+        cur.router_done = true
+      }
+    } else {
+      let deltas = if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+      for i in 0..<deltas.length() {
+        let (topic, ev) = deltas[i]
+        clear_runtime_kept_tokens(sess, topic)
+        emit_sub(sess.core, topic, ev)
+      }
+    }
   }
   if dirty_more {
     return RefreshLeft::DirtyPages
   }
   let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work(why=chat_list_why(why, changed_keys.is_some(), header_only, deferred_only)) } else { None }
-  let readers = if topic_name == "chat" && touched_threads is Some(keys) {
-    runtime_chat_readers(sess, sess.core.chat_frame_candidates(keys, unresolved_chat_ids))
-  } else {
-    sess.runtime_subs.named(topic_name)
+  let (readers, start_k) = match active_cur {
+    Some(cur) => {
+      if !cur.runtime_snapshotted {
+        cur.readers = if topic_name == "chat" && touched_threads is Some(keys) {
+          runtime_chat_readers(sess, sess.core.chat_frame_candidates(keys, unresolved_chat_ids))
+        } else {
+          sess.runtime_subs.named(topic_name)
+        }
+        cur.next_idx = 0
+        cur.runtime_snapshotted = true
+      }
+      (cur.readers, cur.next_idx)
+    }
+    None => {
+      let rs = if topic_name == "chat" && touched_threads is Some(keys) {
+        runtime_chat_readers(sess, sess.core.chat_frame_candidates(keys, unresolved_chat_ids))
+      } else {
+        sess.runtime_subs.named(topic_name)
+      }
+      (rs, 0)
+    }
   }
-  for k in 0..<readers.length() {
+  for k in start_k..<readers.length() {
     let sub = readers[k]
     if !runtime_current(sess, sub) || (deferred_only && !sub.unseen_change) || !include(sub.topic) || !runtime_current(sess, sub) {
       continue
@@ -424,25 +525,36 @@ fn emit_topic_refresh_sliced_body(
         continue
       }
     }
-    let rest_from = fn() -> Map[Int64, Bool] {
-      let left : Map[Int64, Bool] = Map::new()
-      for j in k..<readers.length() {
-        let rest = readers[j]
-        if (only_sub_ids is Some(ids) && !ids.contains(rest.id)) || (deferred_only && !rest.unseen_change) || !runtime_current(sess, rest) {
-          continue
+    let cursor_at_k = fn() -> RefreshCursor {
+      let cur = match active_cur {
+        Some(c) => c
+        None => {
+          let c = RefreshCursor::{
+            router_readers: [],
+            router_idx: 0,
+            router_done: true,
+            readers,
+            next_idx: k,
+            runtime_snapshotted: true,
+          }
+          active_cur = Some(c)
+          c
         }
-        left.set(rest.id, true)
       }
-      left
+      cur.router_done = true
+      cur.readers = readers
+      cur.next_idx = k
+      cur.runtime_snapshotted = true
+      cur
     }
     // (one made and the turn spent: this reader and those after it left for a later turn, as they are)
     if made > 0 && spent() {
       sess.core.finish_chat_list_work(chat_work)
-      return RefreshLeft::Readers(rest_from())
+      return RefreshLeft::Readers(cursor_at_k())
     }
     if gives_way is Some(waits) && waits() {
       sess.core.finish_chat_list_work(chat_work)
-      return RefreshLeft::GaveWay(rest_from(), None)
+      return RefreshLeft::GaveWay(cursor_at_k(), None)
     }
     made += 1
     if deferred_only && topic_name == "chat" && sub.unseen_focus_val is Some(pending) &&
@@ -475,7 +587,7 @@ fn emit_topic_refresh_sliced_body(
         if sess.core.chats_gave_way(turn) is Some(owed) {
           sub.unseen_change = unseen
           sess.core.finish_chat_list_work(chat_work)
-          return RefreshLeft::GaveWay(rest_from(), Some(owed))
+          return RefreshLeft::GaveWay(cursor_at_k(), Some(owed))
         }
         got
       }

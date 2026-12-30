@@ -262,6 +262,7 @@ fn ClientCore::vault_personal_lock_checked(
   let cache = self.vault.personal_lock_cache
   if !pre_ok {
     cache.clear()
+    self.vault.personal_lock_order.clear()
     self.vault.personal_lock_db = None
     self.vault.personal_lock_guard.clear()
     return (self.vault_personal_lock_on(ws, standing, self.personal_pinned(), my_signer=signer), false)
@@ -272,6 +273,7 @@ fn ClientCore::vault_personal_lock_checked(
   }
   if !same_handle || !self.vault.personal_lock_guard.same_epoch(db0) {
     cache.clear()
+    self.vault.personal_lock_order.clear()
     self.vault.personal_lock_db = Some(db0)
     self.vault.personal_lock_guard = pre.copy()
   }
