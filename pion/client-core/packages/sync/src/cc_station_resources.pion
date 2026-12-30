@@ -99,14 +99,8 @@ fn ClientCore::resources_wanted(self : ClientCore) -> Array[String] {
     if t.name != "resources" {
       continue
     }
-    let ws = match t.param("scope") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => self.workspace
-    }
-    let only = match t.param("station") {
-      Some(base_codec::Json::Str(s)) => Some(s)
-      _ => None
-    }
+    let ws = t.param_str("scope").unwrap_or(self.workspace)
+    let only = t.param_str("station")
     for s in self.station_infos(ws).unwrap_or([]) {
       let picked = match only { Some(o) => o == s.address; None => true }
       if picked && s.online && !out.contains(s.address) {
@@ -359,18 +353,12 @@ fn ClientCore::evaluate_station_resources_topic(self : ClientCore, id : Int64, t
 
 /// The `resources` topic: the scope's stations (or the one it names), each as it said its use in this authorization.
 fn ClientCore::evaluate_resources_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws = topic.param_str("scope").unwrap_or(self.workspace)
   let infos = match self.page_stations(id, ws) {
     Ok(s) => s
     Err(ev) => return Some(ev)
   }
-  let only = match topic.param("station") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  let only = topic.param_str("station")
   let sources : Array[present::ResourcesSource] = []
   for s in infos {
     match only {

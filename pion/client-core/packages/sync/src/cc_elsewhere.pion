@@ -246,13 +246,13 @@ fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_code
 
 /// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`).
 pub fn chat_ident(topic : protocol::Topic) -> String {
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
-    _ => ""
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int().to_string()
+    None => ""
   }
-  let sess = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => match topic.param("key") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let sess = match topic.param_str("session") {
+    Some(s) => s
+    None => topic.param_str("key").unwrap_or("")
   }
   topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
 }
@@ -694,10 +694,7 @@ pub fn ClientCore::chat_reads_touched(
     if slack.contains(pair) || names_changed.contains(pair.0) { return true }
   }
   // (one opened by its session with no thread yet, an archived one's: its detail come names it)
-  let has_thread = match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => true
-    _ => false
-  }
+  let has_thread = topic.param_num("thread").is_some()
   if !has_thread {
     let tst = topic_text(topic, "station")
     let sess = topic_text(topic, "session")

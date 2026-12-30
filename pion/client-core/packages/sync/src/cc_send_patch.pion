@@ -69,12 +69,9 @@ fn sp_none_or_null(obj : base_codec::Json, key : String) -> Bool {
 }
 
 fn sp_topic_session_param(topic : protocol::Topic) -> Option[String] {
-  match topic.param("session") {
-    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-    _ => match topic.param("key") {
-      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-      _ => None
-    }
+  match topic.param_nonempty_str("session") {
+    Some(s) => Some(s)
+    None => topic.param_nonempty_str("key")
   }
 }
 
@@ -212,7 +209,7 @@ pub fn ClientCore::make_chat_render_stamp(
   write_gen : Int64,
   resolved : Option[(String, Option[Int])],
 ) -> Option[ChatRenderStamp] {
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
+  if topic.param_bool("compact") == Some(true) { return None }
   if sp_topic_session_param(topic) is Some(s) && s.starts_with("new:") { return None }
   let (station, thread) = match resolved {
     Some((st, Some(th))) if st.length() > 0 && th > 0 => (st, th)
@@ -356,11 +353,8 @@ pub fn ClientCore::try_patch_chat_send(
   allow_decision_answer : Bool = false,
 ) -> Option[(core_bus::TypedChatView, Int64)] {
   if !self.chat_online(host, st) || !self.can_read_station(st) || (check_moving && self.any_moving(st)) { return None }
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
-  let sess_opt = match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => None
-    _ => sp_topic_session_param(topic)
-  }
+  if topic.param_bool("compact") == Some(true) { return None }
+  let sess_opt = if topic.param_num("thread").is_some() { None } else { sp_topic_session_param(topic) }
   if sess_opt is Some(s) && s.starts_with("new:") { return None }
   if allow_decision_answer && stamp.block_asker_row_fallback { return None }
   if stamp.write_gen != pre_write_gen ||

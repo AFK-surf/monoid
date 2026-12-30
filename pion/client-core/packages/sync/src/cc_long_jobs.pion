@@ -12,12 +12,9 @@ import "views"
 /// is of every one held, as `jobs.ts` `longNext` reads them.
 fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `views.ts` `longJobs`)
-  let every = match topic.param("every") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  let every = topic.param_bool("every").unwrap_or(false)
   // (`summary`: the bell's, `lit` and `ids` of the view whole: no row made, and a chat read only to tell whose a job is)
-  let summary = !every && topic.param("summary") is Some(base_codec::Json::Bool(true))
+  let summary = !every && topic.param_bool("summary") == Some(true)
   let now_ms = self.rt.now()
   let now_d = now_ms.to_double()
   let topic_key = protocol::topic_key(topic)
@@ -27,10 +24,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     Some(e) => if e.at > now_ms { e.at.to_double() } else { now_d }
     None => now_d
   }
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:", is_online=self.choose.online)
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="jobs:")
@@ -642,8 +636,8 @@ fn long_jobs_members_by_display(members : Array[base_codec::Json], out : Map[Str
 /// Where a `longJobs` subscription's next moment is kept: its workspace's, and apart from it 后台任务's (`every`) and the
 /// bell's (`summary`), whose next moments differ, so none drops another's.
 fn long_jobs_deadline_key(ws : String, topic : protocol::Topic) -> String {
-  if topic.param("every") is Some(base_codec::Json::Bool(true)) { ws + "\u{1}every" }
-  else if topic.param("summary") is Some(base_codec::Json::Bool(true)) { ws + "\u{1}summary" } else { ws }
+  if topic.param_bool("every") == Some(true) { ws + "\u{1}every" }
+  else if topic.param_bool("summary") == Some(true) { ws + "\u{1}summary" } else { ws }
 }
 
 fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {

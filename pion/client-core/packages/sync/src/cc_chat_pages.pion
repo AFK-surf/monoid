@@ -236,9 +236,9 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
 /// confirmed there; else what the topic answers meanwhile.
 fn ClientCore::page_chat(self : ClientCore, id : Int64, topic : protocol::Topic) -> Result[(String, Int), protocol::CoreEvent] {
   let raw = topic_text(topic, "station")
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => return Err(protocol::CoreEvent::Waiting(id))
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int()
+    None => return Err(protocol::CoreEvent::Waiting(id))
   }
   if !self.page_station_open(raw, Some(th)) { return Err(protocol::CoreEvent::Waiting(id)) }
   let st = self.page_station(raw)
@@ -960,47 +960,41 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
 /// chat held where it has a thread (its messages marked with what of the outbox they were), else of its page.
 fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let path = topic_text(topic, "path")
-  let own_media_first = topic.param("ownMediaFirst") is Some(base_codec::Json::Bool(true))
-  let at : Option[String] = match topic.param("at") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => {
-      let (st, th) = match self.page_chat(id, topic) {
-        Ok(c) => c
-        Err(ev) => return Some(ev)
-      }
-      let outgoing : Map[Int, String] = Map::new()
-      let (_, drawn, _, view) = match self.page_things(id, st, th, true, delivered_out=Some(outgoing)) {
-        Some(t) => t
-        None => return Some(protocol::CoreEvent::Waiting(id))
-      }
-      // (what of the outbox each was sent as, as the chat's page knows it)
-      for m in present::cj_arr(view, "messages") {
-        match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
-          (Some(n), Some(o)) => outgoing.set(n.to_int(), o)
-          _ => ()
-        }
-      }
-      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
-      Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
+  let own_media_first = topic.param_bool("ownMediaFirst") == Some(true)
+  let at : Option[String] = topic.param_str("at")
+  if topic.param_num("thread").is_some() {
+    let (st, th) = match self.page_chat(id, topic) {
+      Ok(c) => c
+      Err(ev) => return Some(ev)
     }
-    _ => {
-      // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
-      let raw = topic_text(topic, "station")
-      if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
-      let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
-      match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
-        Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
-          let v = present::typed_to_json(tv)
-          let agents = present::cj_arr(v, "agents")
-          let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
-          let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
-        }
-        other => other
+    let outgoing : Map[Int, String] = Map::new()
+    let (_, drawn, _, view) = match self.page_things(id, st, th, true, delivered_out=Some(outgoing)) {
+      Some(t) => t
+      None => return Some(protocol::CoreEvent::Waiting(id))
+    }
+    // (what of the outbox each was sent as, as the chat's page knows it)
+    for m in present::cj_arr(view, "messages") {
+      match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
+        (Some(n), Some(o)) => outgoing.set(n.to_int(), o)
+        _ => ()
       }
+    }
+    let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
+    Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
+  } else {
+    // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
+    let raw = topic_text(topic, "station")
+    if !self.page_station_open(raw, None) { return Some(protocol::CoreEvent::Waiting(id)) }
+    let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
+    match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
+        let v = present::typed_to_json(tv)
+        let agents = present::cj_arr(v, "agents")
+        let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
+        let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
+        Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
+      }
+      other => other
     }
   }
 }
@@ -1019,9 +1013,9 @@ pub fn ClientCore::page_topic_hidden(self : ClientCore, topic : protocol::Topic)
   if !chat_page_topic_names().contains(topic.name) {
     return
   }
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => return
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int()
+    None => return
   }
   let st = self.page_station(topic_text(topic, "station"))
   if self.page_held(st, th) { return }

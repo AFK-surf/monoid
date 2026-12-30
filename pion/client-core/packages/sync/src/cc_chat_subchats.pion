@@ -21,14 +21,11 @@ import "store"
 fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Option[(String, Option[Int], Option[String])] {
   let raw_st = topic_text(topic, "station")
   let mut st = raw_st
-  let mut th : Option[Int] = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
+  let mut th : Option[Int] = match topic.param_num("thread") {
+    Some(n) => Some(n.to_int())
+    None => None
   }
-  let mut sess : Option[String] = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
-  }
+  let mut sess : Option[String] = topic.param_nonempty_str("session")
   match sess {
     Some(key) => if key.starts_with("new:") {
       st = match self.resolve_pending_station(raw_st, key) {
@@ -180,7 +177,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   let pending = self.ensure_chat_opened(pst, parent)
   let raw_opened = self.chat_opened_raw(pst, parent)
   let loading = pending && raw_opened.length() == 0
-  let places = topic.param("places") is Some(base_codec::Json::Bool(true))
+  let places = topic.param_bool("places") == Some(true)
   let all_places = places && words.length() == 0
   let opened = if all_places {
     self.subchats_placed(pst, parent, named_ids)

@@ -403,9 +403,9 @@ fn card_of(topic : protocol::Topic) -> Option[(String, String)] {
   if topic.name == "filePeek" {
     let key = topic_text(topic, "key")
     let path = topic_text(topic, "path")
-    let line = match topic.param("line") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
+    let line = match topic.param_num("line") {
+      Some(n) => Some(n.to_int64())
+      None => None
     }
     let at = "/sessions/" + encode_uri_component(key) + "/peek?path=" + encode_uri_component(path) + match line {
       Some(n) => "&line=" + n.to_string()
@@ -415,9 +415,9 @@ fn card_of(topic : protocol::Topic) -> Option[(String, String)] {
   }
   if topic.name == "messagePeek" {
     let num = fn(k : String) -> Int64 {
-      match topic.param(k) {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => 0L
+      match topic.param_num(k) {
+        Some(n) => n.to_int64()
+        None => 0L
       }
     }
     let thread = num("thread")
@@ -684,7 +684,7 @@ fn ClientCore::evaluate_card_topic(self : ClientCore, id : Int64, topic : protoc
     Some(v) => {
       let clock = self.station_clock()
       if topic.name == "messagePeek" {
-        let th = match topic.param("thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => None }
+        let th = match topic.param_num("thread") { Some(n) => Some(n.to_int()); None => None }
         let hydrated = self.hydrate_message_peek(st, th, v.said)
         return Some(protocol::CoreEvent::Value(id, card_value(topic.name, hydrated, clock), None))
       }
