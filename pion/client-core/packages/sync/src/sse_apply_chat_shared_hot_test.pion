@@ -118,7 +118,7 @@ fn csh_audit(core : ClientCore, step : String) -> (Int, Int) {
   let rd = core.events.rd
   let hot = rd.hot_chats
   let mut rows = 0
-  if hot.held && hot.db == db.id && hot.chat_gen == db.table_generation("chat") && hot.tag_gen == db.table_generation("chat_tag") && hot.losses == db.soon_rollback_count() &&
+  if hot.held && (hot.db_handle is Some(d) && physical_equal(d, db)) && hot.guard_.is_current(db) &&
   hot.kept == db.verified_tables.contains("chat_row") {
     csh_must(hot.order.length() <= HOT_CHAT_ROWS_MAX, step + ": at most " + HOT_CHAT_ROWS_MAX.to_string() + " rows held")
     for key in hot.order {
@@ -158,7 +158,7 @@ fn csh_audit(core : ClientCore, step : String) -> (Int, Int) {
   }
   let memo = rd.marks_memo
   let mut marks = 0
-  if memo.db == db.id && memo.gen == db.table_generation("shared_mark") && memo.losses == db.soon_rollback_count() {
+  if (memo.db_handle is Some(d) && physical_equal(d, db)) && memo.guard_.is_current(db) {
     csh_must(memo.marks.length() <= SHARED_MARKS_MEMO_MAX, step + ": at most " + SHARED_MARKS_MEMO_MAX.to_string() + " marks held")
     for key in memo.marks.keys() {
       let sep = key.index_of(":")
