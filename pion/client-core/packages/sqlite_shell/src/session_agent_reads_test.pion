@@ -334,40 +334,64 @@ test "thread and outline projections match session_detail including marks, order
     }
   }
   for k in keys { sar_member(db, st, k, 1) }
-  for split in [true, false] {
-    db.verified_tables.set("session_detail", split)
-    for k in keys {
-      let old = store::session_detail(db, st, k)
-      let threads = store::session_detail_threads_of(db, st, k)
-      let both = store::session_detail_session_and_threads(db, st, k)
-      match (old, threads, both) {
-        (None, None, None) => ()
-        (Some(d), Some(ts), Some((session, other))) => {
-          let expected = sar_text(base_codec::json_get(d, "threads"))
-          let sm = base_codec::json_get(d, "session").unwrap_or(base_codec::Json::Null)
-          sar_must(base_codec::json_stringify(session) == base_codec::json_stringify(sm), "summary " + k)
-          sar_must(base_codec::json_stringify(base_codec::json_arr(ts)) == expected, "threads " + k)
-          sar_must(base_codec::json_stringify(base_codec::json_arr(other)) == expected, "outline threads " + k)
+  // Also seed split-only copies (inline=None) so session_detail_meta backfill populates v4 and duplicate/escaped rows.
+  for item in [("sar-v4-ord", large), ("sar-v4-dup", details[2]), ("sar-v4-esc", details[3]), ("sar-v4-esc2", details[4])] {
+    keys.push(item.0)
+    sar_session(db, st, item.0, 1, Some("{}"), None, Some(item.1))
+    sar_member(db, st, item.0, 1)
+  }
+  // Test both before session_detail_meta backfill (empty) and after backfill (v4 rows + ambiguous duplicate/escaped rows).
+  for fill in [false, true] {
+    if fill {
+      let mut more = true
+      while more {
+        match store::maint_session_detail_meta(db, None, 64) {
+          store::MaintStepped::More(m) => more = m
+          _ => panic("sdm fill failed")
         }
-        _ => panic("detail presence " + k)
       }
     }
-    for q in [store::sql_session_detail_threads_of(split), store::sql_session_detail_session_and_threads(split)] {
-      let params = [base_codec::json_str(st), base_codec::json_str("0")]
-      let mut searches = 0
-      for row in sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
-        let plan = sql::col_text(row, 3)
-        sar_must(!plan.contains("TEMP B-TREE") && (!plan.contains("SCAN ") || plan.contains("SCAN json_each VIRTUAL TABLE")), plan)
-        if plan.starts_with("SEARCH ") && plan.contains("(station=? AND key=?)") { searches += 1 }
+    for split in [true, false] {
+      db.verified_tables.set("session_detail", split)
+      for k in keys {
+        let old = store::session_detail(db, st, k)
+        let threads = store::session_detail_threads_of(db, st, k)
+        let both = store::session_detail_session_and_threads(db, st, k)
+        match (old, threads, both) {
+          (None, None, None) => ()
+          (Some(d), Some(ts), Some((session, other))) => {
+            let expected = sar_text(base_codec::json_get(d, "threads"))
+            let sm = base_codec::json_get(d, "session").unwrap_or(base_codec::Json::Null)
+            sar_must(base_codec::json_stringify(session) == base_codec::json_stringify(sm), "summary " + k)
+            sar_must(base_codec::json_stringify(base_codec::json_arr(ts)) == expected, "threads " + k)
+            sar_must(base_codec::json_stringify(base_codec::json_arr(other)) == expected, "outline threads " + k)
+          }
+          _ => panic("detail presence " + k)
+        }
       }
-      sar_must(searches == (if split { 2 } else { 1 }), "point reads")
-      if split {
-        let rows = sar_ok(db.all(q, params=params))
-        let text = sql::col_text(rows[0], rows[0].length() - 1)
-        sar_must(text.starts_with("[2,3,2]") && text.length() < 64, "no turns transferred")
+      if fill { continue }
+      for q in [store::sql_session_detail_threads_of(split), store::sql_session_detail_session_and_threads(split)] {
+        let params = [base_codec::json_str(st), base_codec::json_str("0")]
+        let mut searches = 0
+        for row in sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
+          let plan = sql::col_text(row, 3)
+          sar_must(!plan.contains("TEMP B-TREE") && (!plan.contains("SCAN ") || plan.contains("SCAN json_each VIRTUAL TABLE") || plan.contains("SCAN (subquery-")), plan)
+          if plan.starts_with("SEARCH ") && plan.contains("(station=? AND key=?)") { searches += 1 }
+        }
+        sar_must(searches == (if split { 2 } else { 1 }), "point reads")
+        if split {
+          let rows = sar_ok(db.all(q, params=params))
+          let text = sql::col_text(rows[0], rows[0].length() - 1)
+          sar_must(text.starts_with("[2,3,2]") && text.length() < 64, "no turns transferred")
+        }
       }
     }
   }
+  db.verified_tables.set("session_detail", true)
+  let dup_rows = sar_ok(db.all("SELECT key, meta FROM session_detail_meta WHERE key IN ('sar-v4-dup','sar-v4-esc','sar-v4-esc2','sar-v4-ord') ORDER BY key"))
+  let mut dup_desc = ""
+  for r in dup_rows { dup_desc = dup_desc + sql::col_text(r, 0) + "=" + sql::col_text(r, 1) + " " }
+  sar_must(dup_rows.length() == 4 && sql::col_text(dup_rows[0], 1).starts_with("10") && sql::col_text(dup_rows[1], 1).starts_with("10") && sql::col_text(dup_rows[2], 1).starts_with("13") && sql::col_text(dup_rows[3], 1).starts_with("13"), "v4 marks only unambiguous threadIds: " + dup_desc)
   sh.dispose()
 }
 

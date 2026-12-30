@@ -785,19 +785,17 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
   match answer {
     base_codec::Json::Obj(fs) => {
       for f in fs {
-        if f.0 == "threads" || f.0 == "threadIds" {
-          if f.0 == "threads" {
-            match f.1 {
-              base_codec::Json::Arr(ts) => {
-                for t in ts {
-                  match base_codec::json_get(t, "id") {
-                    Some(base_codec::Json::Num(n, r)) => if n >= 0.0 && n == n.floor() { ids.push(base_codec::Json::Num(n, r)) }
-                    _ => ()
-                  }
+        if f.0 == "threads" {
+          match f.1 {
+            base_codec::Json::Arr(ts) => {
+              for t in ts {
+                match base_codec::json_get(t, "id") {
+                  Some(base_codec::Json::Num(n, r)) => if n >= 0.0 && n == n.floor() { ids.push(base_codec::Json::Num(n, r)) }
+                  _ => ()
                 }
               }
-              _ => ()
             }
+            _ => ()
           }
           continue
         }

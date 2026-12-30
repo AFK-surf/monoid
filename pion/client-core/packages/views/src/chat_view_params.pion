@@ -389,7 +389,6 @@ pub fn project_chat_by_params(
   active_chat : Option[Array[store::OpenChatRead]] = None,
   out_thread_chat : Option[Array[ThreadChatRead]] = None,
   moved_resolved : Bool = false,
-  bound_thread_none : Bool = false,
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
@@ -463,7 +462,7 @@ pub fn project_chat_by_params(
             }
             None => ()
           }
-          if eff_thread.is_none() && !(bound_thread_none && eff_station == station && resolved_session == session) {
+          if eff_thread.is_none() {
             eff_thread = bound_thread_for_session(db, eff_station, sess)
           }
         }

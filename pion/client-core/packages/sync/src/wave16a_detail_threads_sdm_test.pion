@@ -1,20 +1,14 @@
-// Wave 16A tests:
-//   1. `store::session_detail_threads_of` pure `session_detail_meta` two-step fast path
-//      (4-state handle matrix, meta/storage-class boundary matrix, EQP & 0-detail-read assertions).
-//   2. `store::session_detail_put` stripping incoming `"threadIds"` (including escaped/duplicate/malformed keys).
-//   3. `cc_topics_chat` / `views::project_chat_by_params` deduplicating `bound_thread_for_session`
-//      while preserving `chat_record_for_session_any` (`eff_meta` / `eff_archived`) and safety guards.
-//   4. Real 4 KiB WAL disk ABBA benchmark (256 KB `session_detail`, hit & miss, cold & warm).
+// Wave 16A tests (R2 converged scope, 0 DDL / 0 triggers / 0 table_generation calls):
+//   1. `store::session_detail_threads_of` v4 `session_detail_meta` two-step fast path
+//      (EQP, 0-detail-read on '0'/'13'/'14'/'15', v3 '10'/'11'/'12' fallback, missing session row,
+//      inline detail fallback, malformed meta, SQLite BLOB/TEXT-affinity values, read-only & rollback).
+//   2. Real 4 KiB WAL disk ABBA benchmark (256 KB `session_detail`, hit & miss, cold & warm).
 
 import "base_codec"
-import "core_bus"
 import "effect"
-import "protocol"
-import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
-import "views"
 
 extern "C" fn w16a_getenv(name : Ptr) -> Ptr = "getenv"
 extern "C" fn w16a_puts(line : Ptr) -> Int = "puts"
@@ -68,34 +62,6 @@ fn w16a_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShe
   (sh, db)
 }
 
-fn w16a_open_stood_in(
-  rt : effect::Runtime,
-  name : String,
-  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
-) -> (sqlite_shell::SqliteShell, sql::Sql) {
-  let backing = sqlite_shell::SqliteShell::new(rt)
-  seed_empty_account(backing, name)
-  let sh = shell::Shell::stood_in(
-    rt,
-    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
-    fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      let res = backing.answer(op, args)
-      hook(backing, op, args)
-      res
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  let db = w16a_ok(store::open_account_db(sh, name), "open stood_in " + name).db
-  (backing, db)
-}
-
-fn w16a_sql_of(args : base_codec::Json) -> String {
-  match base_codec::json_get(args, "sql") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
 fn w16a_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
   let mut n = 0
   for i in from..<sh.ran.length() {
@@ -112,11 +78,11 @@ fn w16a_steps_sum(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
   sum
 }
 
-fn w16a_reads_detail_or_session(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+fn w16a_reads_detail(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   let mut n = 0
   for i in from..<sh.ran.length() {
     let q = sh.ran[i]
-    if q.contains("FROM session_detail ") || q.contains("JOIN session_detail ") || q.contains("FROM session ") || q.contains("FROM (SELECT coalesce(sd.detail") {
+    if q.contains("FROM session_detail ") || q.contains("JOIN session_detail ") || q.contains("FROM (SELECT coalesce(sd.detail") {
       n += 1
     }
   }
@@ -179,34 +145,9 @@ fn w16a_parse_json(text : String) -> base_codec::Json {
   }
 }
 
-fn w16a_count_raw_key(json : String, key : String) -> Int {
-  let needle = "\"" + key + "\""
-  let mut count = 0
-  let mut pos = 0
-  while pos < json.length() {
-    let hit = json.slice(pos, json.length()).index_of(needle)
-    if hit < 0 { break }
-    count += 1
-    pos = pos + hit + needle.length()
-  }
-  count
-}
-
 fn w16a_sdm_meta(db : sql::Sql, st : String, key : String) -> Option[String] {
   let rows = w16a_ok(db.all("SELECT meta FROM session_detail_meta WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]), "read sdm")
   if rows.length() == 1 { Some(sql::col_text(rows[0], 0)) } else { None }
-}
-
-fn w16a_core_with_db(rt : effect::Runtime, db : sql::Sql, ws : String, st : String) -> ClientCore {
-  let core = ClientCore::new(ws, st, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
-  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
-  core.membership.set_unauthenticated(false)
-  let _ = core.membership.bind_station(ws, st)
-  core
-}
-
-fn w16a_host() -> TopicHost {
-  TopicHost::{ now_ms: 1200000L, utc_offset_min: 0, lang: "en", viewer_email: "lin@example.com", is_online: Some(fn(_ : String) -> Bool { true }) }
 }
 
 fn w16a_fnv1a64(s : String) -> Int64 {
@@ -248,7 +189,7 @@ fn w16a_make_256kb_detail(body_prefix : String) -> String {
   for _ in 0..<256 {
     pad.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
   }
-  let block = pad.to_string() // 16 KB
+  let block = pad.to_string()
   let sb = StringBuilder::new()
   sb.write_string(body_prefix)
   sb.write_string(",\"turns\":[")
@@ -260,7 +201,7 @@ fn w16a_make_256kb_detail(body_prefix : String) -> String {
   sb.to_string()
 }
 
-test "wave16a session_detail_threads_of: EQP, 0-detail-read, boundaries, and SQLite storage classes" {
+test "wave16a session_detail_threads_of: v4 EQP, 0-detail-read, v3/malformed/BLOB fallback, and orphan session" {
   let rt = effect::Runtime::new()
   let (sh, db) = w16a_open_db(rt, "w16a-sdm-bound")
   let st = "ws/st0"
@@ -270,70 +211,93 @@ test "wave16a session_detail_threads_of: EQP, 0-detail-read, boundaries, and SQL
   w16a_seed_thread(db, st, 5, 250L, "chat")
   w16a_seed_thread(db, st, 100, 100L, "chat")
 
-  // Verify pure PK point lookup query plan (no JOIN, no SCAN, no TEMP B-TREE).
-  let eqp_rows = w16a_ok(db.all("EXPLAIN QUERY PLAN SELECT meta FROM session_detail_meta WHERE station = ?1 AND key = ?2", params=[base_codec::json_str(st), base_codec::json_str("k")]), "eqp")
+  // Verify PK point lookups on session and session_detail_meta (no JOIN session_detail, no SCAN, no TEMP B-TREE).
+  let eqp_rows = w16a_ok(
+    db.all(
+      "EXPLAIN QUERY PLAN SELECT s.detail IS NULL, CASE WHEN typeof(sdm.meta) = 'text' THEN sdm.meta END FROM session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station = s.station AND sdm.key = s.key WHERE s.station = ?1 AND s.key = ?2",
+      params=[base_codec::json_str(st), base_codec::json_str("k")],
+    ),
+    "eqp",
+  )
   let eqp_sb = StringBuilder::new()
   for r in eqp_rows {
     eqp_sb.write_string(sql::col_text(r, 3) + " | ")
   }
   let eqp = eqp_sb.to_string()
-  w16a_must(eqp.contains("SEARCH session_detail_meta") && eqp.contains("PRIMARY KEY"), "expected PK seek in EQP, got: " + eqp)
-  w16a_must(!eqp.contains("SCAN") && !eqp.contains("TEMP B-TREE") && !eqp.contains("session_detail "), "unexpected scan/sort/join in EQP: " + eqp)
+  w16a_must(eqp.contains("SEARCH s") && eqp.contains("SEARCH sdm") && eqp.contains("PRIMARY KEY"), "expected PK seeks in EQP, got: " + eqp)
+  w16a_must(!eqp.contains("SCAN") && !eqp.contains("TEMP B-TREE") && !eqp.contains("session_detail "), "unexpected scan/sort/detail join in EQP: " + eqp)
 
-  // Hit cases: must match oracle byte-for-byte AND perform 0 reads of session_detail or session.
+  // Missing session row with an orphan sdm row must return None immediately in 1 SQL statement.
+  w16a_run(db, "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, 'orphan', '13[2]\u{1e}')", params=[sql::SqlParam::Text(st)])
+  let f_orph = sh.ran.length()
+  w16a_must(store::session_detail_threads_of(db, st, "orphan").is_none(), "orphan sdm without session must return None")
+  w16a_must(sh.ran.length() == f_orph + 1 && w16a_reads_detail(sh, f_orph) == 0, "orphan miss must stop after 1 query")
+
+  // v4 hit cases: must match oracle byte-for-byte AND perform 0 reads of session_detail.
   w16a_seed_session_detail(db, st, "non-obj", Some("[1,2,3]"), None, Some("0"))
-  w16a_seed_session_detail(db, st, "empty-tids", Some("{\"x\":1}"), None, Some("10\u{1e}"))
-  w16a_seed_session_detail(db, st, "empty-arr", Some("{\"threadIds\":[]}"), None, Some("10[]\u{1e}"))
-  w16a_seed_session_detail(db, st, "dups", Some("{\"threadIds\":[2,3,2,999]}"), None, Some("10[2,3,2,999]\u{1e}"))
-  w16a_seed_session_detail(db, st, "jobs-11", Some("{\"jobs\":[{\"id\":\"j\"}],\"threadIds\":[2],\"session\":{\"connect\":\"slack\"}}"), None, Some("11[2]\u{1e}slack"))
-  w16a_seed_session_detail(db, st, "jobs-12", Some("{\"jobs\":[],\"threadIds\":[3]}"), None, Some("12[3]\u{1e}"))
-  w16a_seed_session_detail(db, st, "floats", Some("{\"threadIds\":[5.0,1e2,3.5]}"), None, Some("10[5.0,1e2,3.5]\u{1e}"))
-  // Add thread_member row for empty-tids so membership merge is tested on the fast path.
+  w16a_seed_session_detail(db, st, "empty-tids", Some("{\"x\":1}"), None, Some("13\u{1e}"))
+  w16a_seed_session_detail(db, st, "empty-arr", Some("{\"threadIds\":[]}"), None, Some("13[]\u{1e}"))
+  w16a_seed_session_detail(db, st, "dups", Some("{\"threadIds\":[2,3,2,999]}"), None, Some("13[2,3,2,999]\u{1e}"))
+  w16a_seed_session_detail(db, st, "jobs-14", Some("{\"jobs\":[{\"id\":\"j\"}],\"threadIds\":[2],\"session\":{\"connect\":\"slack\"}}"), None, Some("14[2]\u{1e}slack"))
+  w16a_seed_session_detail(db, st, "jobs-15", Some("{\"jobs\":[],\"threadIds\":[3]}"), None, Some("15[3]\u{1e}"))
+  w16a_seed_session_detail(db, st, "floats", Some("{\"threadIds\":[5.0,1e2,3.5]}"), None, Some("13[5.0,1e2,3.5]\u{1e}"))
   w16a_run(db, "INSERT INTO thread_member (station, session, thread) VALUES (?, 'empty-tids', 4)", params=[sql::SqlParam::Text(st)])
 
-  for k in ["non-obj", "empty-tids", "empty-arr", "dups", "jobs-11", "jobs-12", "floats"] {
+  for k in ["non-obj", "empty-tids", "empty-arr", "dups", "jobs-14", "jobs-15", "floats"] {
     let want = w16a_threads_sig(w16a_threads_oracle(db, st, k))
     let from = sh.ran.length()
     let got_v = store::session_detail_threads_of(db, st, k)
     let got = w16a_threads_sig(got_v)
-    let bad_reads = w16a_reads_detail_or_session(sh, from)
+    let detail_reads = w16a_reads_detail(sh, from)
     w16a_must(got == want, "hit mismatch for " + k + ": got=" + got + " want=" + want)
-    w16a_must(bad_reads == 0, "hit " + k + " must read 0 session_detail/session queries, got " + bad_reads.to_string())
+    w16a_must(detail_reads == 0, "hit " + k + " must read 0 session_detail queries, got " + detail_reads.to_string())
     if k == "non-obj" {
       w16a_must(got_v.is_none() && sh.ran.length() == from + 1, "meta='0' must return None in exactly 1 SQL statement")
     }
   }
   w16a_must(w16a_threads_sig(store::session_detail_threads_of(db, st, "empty-tids")).contains("\"id\":4"), "thread_member merged when tids empty")
 
-  // Fallback cases: missing sdm row, inline session.detail clearing sdm, and abnormal meta strings.
+  // Legacy v3 prefixes ('10'/'11'/'12') must all fall back cleanly to DETAIL_THREADS.
+  for pair in [("v3-10", "10[999]\u{1e}"), ("v3-11", "11[999]\u{1e}c"), ("v3-12", "12[999]\u{1e}")] {
+    let (k, m) = pair
+    w16a_seed_session_detail(db, st, k, Some("{\"threadIds\":[3]}"), None, Some(m))
+    let from = sh.ran.length()
+    let got = w16a_threads_sig(store::session_detail_threads_of(db, st, k))
+    let fell_back = w16a_reads_detail(sh, from)
+    let want = w16a_threads_sig(w16a_threads_oracle(db, st, k))
+    w16a_must(got == want && got.contains("\"id\":3") && fell_back == 1, k + " must fall back to DETAIL_THREADS")
+  }
+
+  // Missing sdm row falls back to DETAIL_THREADS.
   w16a_seed_session_detail(db, st, "no-sdm", Some("{\"threadIds\":[2,3]}"), None, None)
-  let want_no = w16a_threads_sig(w16a_threads_oracle(db, st, "no-sdm"))
   let f_no = sh.ran.length()
   let got_no = w16a_threads_sig(store::session_detail_threads_of(db, st, "no-sdm"))
-  w16a_must(got_no == want_no && w16a_reads_detail_or_session(sh, f_no) == 1, "missing sdm must fall back to DETAIL_THREADS")
+  let fb_no = w16a_reads_detail(sh, f_no)
+  let want_no = w16a_threads_sig(w16a_threads_oracle(db, st, "no-sdm"))
+  w16a_must(got_no == want_no && fb_no == 1, "missing sdm must fall back to DETAIL_THREADS")
 
-  // Updating inline session.detail triggers deletion of session_detail_meta -> falls back to inline detail.
+  // Inline session.detail update trigger clears sdm row and falls back to inline detail.
   w16a_run(db, "UPDATE session SET detail = '{\"threadIds\":[4]}' WHERE station = ? AND key = 'dups'", params=[sql::SqlParam::Text(st)])
   w16a_must(w16a_sdm_meta(db, st, "dups").is_none(), "inline update trigger must drop sdm row")
   let inline_got = w16a_threads_sig(store::session_detail_threads_of(db, st, "dups"))
   let inline_want = w16a_threads_sig(w16a_threads_oracle(db, st, "dups"))
   w16a_must(inline_got == inline_want && inline_got.contains("\"id\":4") && !inline_got.contains("\"id\":2"), "inline fallback matches oracle")
 
-  // Malformed meta strings must all fall back cleanly to DETAIL_THREADS.
+  // Corrupted/non-v4 text meta strings must all fall back cleanly to DETAIL_THREADS.
   let bad_metas : Array[String] = [
     "",
     "1",
-    "10",
+    "13",
     "1\u{1e}",
     "19[2]\u{1e}",
-    "10{bad\u{1e}",
-    "1042\u{1e}",
-    "10\"str\"\u{1e}",
-    "10null\u{1e}",
+    "13{bad\u{1e}",
+    "1342\u{1e}",
+    "13\"str\"\u{1e}",
+    "13null\u{1e}",
     "0\u{0}",
-    "10\u{0}\u{1e}",
-    "10[2]\u{0}\u{1e}",
-    "10[2,]\u{1e}",
+    "13\u{0}\u{1e}",
+    "13[2]\u{0}\u{1e}",
+    "13[2,]\u{1e}",
   ]
   for i in 0..<bad_metas.length() {
     let k = "bad-" + i.to_string()
@@ -345,31 +309,35 @@ test "wave16a session_detail_threads_of: EQP, 0-detail-read, boundaries, and SQL
     ])
     let from = sh.ran.length()
     let got = w16a_threads_sig(store::session_detail_threads_of(db, st, k))
-    let fell_back = w16a_reads_detail_or_session(sh, from)
+    let fell_back = w16a_reads_detail(sh, from)
     let want = w16a_threads_sig(w16a_threads_oracle(db, st, k))
     w16a_must(got == want && got.contains("\"id\":3"), "malformed meta[" + i.to_string() + "] must match oracle")
     w16a_must(fell_back == 1, "malformed meta[" + i.to_string() + "] must fall back, got " + fell_back.to_string())
   }
 
-  // SQLite dynamic storage classes: REAL, INTEGER, BLOB must return col_opt_text=None and fall back.
-  let sql_classes : Array[(String, String)] = [
-    ("cls-real", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, 1.5)"),
-    ("cls-int", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, 10)"),
-    ("cls-blob", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, X'31301E')"),
+  // SQLite TEXT-affinity column: BLOB stays 'blob' (filtered by typeof = 'text'); numeric literals convert to
+  // TEXT ('1.5' / '10') and are rejected by the v4 prefix guard. All three fall back to DETAIL_THREADS.
+  let sql_classes : Array[(String, String, String)] = [
+    ("cls-blob", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, X'31331E')", "blob"),
+    ("cls-real", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, 1.5)", "text"),
+    ("cls-int", "INSERT INTO session_detail_meta (station, key, meta) VALUES (?, ?, 10)", "text"),
   ]
-  for pair in sql_classes {
-    let (k, ins) = pair
+  for triple in sql_classes {
+    let (k, ins, want_typeof) = triple
     w16a_seed_session_detail(db, st, k, Some("{\"threadIds\":[5]}"), None, None)
     w16a_run(db, ins, params=[sql::SqlParam::Text(st), sql::SqlParam::Text(k)])
+    let got_typeof = sql::col_text(w16a_ok(db.all("SELECT typeof(meta) FROM session_detail_meta WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]), "typeof " + k)[0], 0)
+    w16a_must(got_typeof == want_typeof, k + " expected typeof=" + want_typeof + ", got " + got_typeof)
     let from = sh.ran.length()
     let got = w16a_threads_sig(store::session_detail_threads_of(db, st, k))
-    w16a_must(got.contains("\"id\":5") && w16a_reads_detail_or_session(sh, from) == 1, k + " must fall back to DETAIL_THREADS")
+    let fell_back = w16a_reads_detail(sh, from)
+    w16a_must(got.contains("\"id\":5") && fell_back == 1, k + " must fall back to DETAIL_THREADS")
   }
 
-  // Legacy handle without session_detail or unverified sdm.
+  // Unverified sdm and legacy DB without session_detail.
   db.verified_tables.set("session_detail_meta", false)
   let f_unv = sh.ran.length()
-  w16a_must(w16a_threads_sig(store::session_detail_threads_of(db, st, "jobs-11")).contains("\"id\":2") && w16a_reads_detail_or_session(sh, f_unv) == 1, "unverified sdm falls back")
+  w16a_must(w16a_threads_sig(store::session_detail_threads_of(db, st, "jobs-14")).contains("\"id\":2") && w16a_reads_detail(sh, f_unv) == 1, "unverified sdm falls back")
   db.verified_tables.set("session_detail_meta", true)
 
   w16a_seed_session_detail(db, st, "legacy", None, Some("{\"threadIds\":[2]}"), None)
@@ -382,22 +350,23 @@ test "wave16a session_detail_threads_of: EQP, 0-detail-read, boundaries, and SQL
   sh.dispose()
 }
 
-test "wave16a session_detail_threads_of: 4-state handle matrix (read-only, rollback, trigger drop/restore)" {
+test "wave16a session_detail_threads_of: writable, read-only, and rollback handle states" {
   let rt = effect::Runtime::new()
-  let path = w16a_tmpdir() + "/w16a-4state-" + unsafe { w16a_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let path = w16a_tmpdir() + "/w16a-states-" + unsafe { w16a_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   w16a_unlink_db(path)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sh.keep_wal_file("w16a-4s", path)
-  let db = w16a_ok(store::open_account_db(sh.sh, "w16a-4s"), "open").db
+  sh.keep_wal_file("w16a-st", path)
+  let db = w16a_ok(store::open_account_db(sh.sh, "w16a-st"), "open").db
   let st = "ws/st0"
   w16a_seed_thread(db, st, 1, 100L, "chat")
   w16a_seed_thread(db, st, 2, 200L, "chat")
   w16a_must(store::session_detail_put(db, st, "s1", w16a_parse_json("{\"threads\":[{\"id\":1}]}")), "seed s1")
+  w16a_must(w16a_sdm_meta(db, st, "s1") == Some("13[1]\u{1e}"), "put wrote v4 meta")
 
   // 1. Writable handle fast path.
   let f_rw = sh.ran.length()
   w16a_must(w16a_threads_sig(store::session_detail_threads_of(db, st, "s1")).contains("\"id\":1"), "rw read")
-  w16a_must(w16a_reads_detail_or_session(sh, f_rw) == 0, "rw fast path skips detail")
+  w16a_must(w16a_reads_detail(sh, f_rw) == 0, "rw fast path skips session_detail")
 
   // 2. Write tx failure + rollback preserves sdm/detail consistency.
   let rb_res = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
@@ -407,212 +376,20 @@ test "wave16a session_detail_threads_of: 4-state handle matrix (read-only, rollb
     sql::SqlResult::Err(shell::ShellError::{ message: "forced rollback" })
   })
   w16a_must(rb_res is sql::SqlResult::Err(_), "forced tx rollback failed")
-  w16a_must(w16a_sdm_meta(db, st, "s1") == Some("10[1]\u{1e}"), "rollback kept sdm row")
+  w16a_must(w16a_sdm_meta(db, st, "s1") == Some("13[1]\u{1e}"), "rollback kept v4 sdm row")
   w16a_must(w16a_threads_sig(store::session_detail_threads_of(db, st, "s1")).contains("\"id\":1"), "post-rollback reads id 1")
 
-  // 3. Read-only handle (freshly unverified verified_tables) verifies schema+triggers and uses sdm fast path.
+  // 3. Read-only handle (freshly unverified verified_tables) verifies schema+triggers and uses v4 fast path.
   db.set_read_only(true)
   db.verified_tables.remove("session_detail_meta")
   let f_ro = sh.ran.length()
   let ro_got = w16a_threads_sig(store::session_detail_threads_of(db, st, "s1"))
-  w16a_must(ro_got.contains("\"id\":1") && w16a_reads_detail_or_session(sh, f_ro) == 0, "read-only handle verifies and uses sdm fast path")
+  w16a_must(ro_got.contains("\"id\":1") && w16a_reads_detail(sh, f_ro) == 0, "read-only handle verifies and uses v4 fast path")
   db.set_read_only(false)
 
-  // 4. Dropped trigger makes fresh handle reject sdm, fall back to detail; reopen restores trigger and clears stale sdm.
-  w16a_run(db, "DROP TRIGGER session_detail_meta_det_upd")
-  w16a_run(db, "UPDATE session_detail SET detail = '{\"threadIds\":[2]}' WHERE station = ? AND key = 's1'", params=[sql::SqlParam::Text(st)])
-  w16a_must(w16a_sdm_meta(db, st, "s1") == Some("10[1]\u{1e}"), "stale sdm left when trigger missing")
-  db.verified_tables.remove("session_detail_meta")
-  let f_dt = sh.ran.length()
-  let dt_got = w16a_threads_sig(store::session_detail_threads_of(db, st, "s1"))
-  w16a_must(dt_got.contains("\"id\":2") && !dt_got.contains("\"id\":1") && w16a_reads_detail_or_session(sh, f_dt) == 1, "missing trigger forces DETAIL_THREADS fallback")
   db.close()
-
-  // Reopen repairs trigger and drops stale sdm rows; refill restores fast path.
-  let db2 = w16a_ok(store::open_account_db(sh.sh, "w16a-4s"), "reopen").db
-  w16a_must(w16a_sdm_meta(db2, st, "s1").is_none(), "reopen cleared stale sdm after retrigger")
-  let _ = store::maint_session_detail_meta(db2, None, 16)
-  w16a_must(w16a_sdm_meta(db2, st, "s1") == Some("10[2]\u{1e}"), "refill wrote updated meta")
-  let f_ok = sh.ran.length()
-  w16a_must(w16a_threads_sig(store::session_detail_threads_of(db2, st, "s1")).contains("\"id\":2") && w16a_reads_detail_or_session(sh, f_ok) == 0, "restored fast path works")
-  db2.close()
   sh.dispose()
   w16a_unlink_db(path)
-}
-
-test "wave16a session_detail_put strips incoming threadIds (order, escaped, duplicate, malformed)" {
-  let rt = effect::Runtime::new()
-  let (sh, db) = w16a_open_db(rt, "w16a-put-strip")
-  let st = "ws/st0"
-  for id in [1, 2, 3, 4, 5, 7, 8, 9] {
-    w16a_seed_thread(db, st, id, id.to_int64() * 10L, "chat")
-  }
-  let cases : Array[(String, String, String)] = [
-    ("before", "{\"threadIds\":[9],\"threads\":[{\"id\":1},{\"id\":2}]}", "10[1,2]\u{1e}"),
-    ("after", "{\"threads\":[{\"id\":3}],\"threadIds\":[8]}", "10[3]\u{1e}"),
-    ("alone", "{\"threadIds\":[7],\"session\":{\"connect\":\"c\"}}", "10[]\u{1e}c"),
-    ("escaped", "{\"thr\\u0065adIds\":[9],\"threads\":[{\"id\":4}]}", "10[4]\u{1e}"),
-    ("repeated", "{\"threadIds\":[1],\"threadIds\":[2],\"threads\":[{\"id\":5}]}", "10[5]\u{1e}"),
-    ("malformed", "{\"threadIds\":{\"bad\":true},\"threads\":[{\"id\":2},{\"id\":-1},{\"id\":1.5},{\"id\":\"x\"}]}", "10[2]\u{1e}"),
-  ]
-  for triple in cases {
-    let (k, raw, want_meta) = triple
-    let from = sh.ran.length()
-    w16a_must(store::session_detail_put(db, st, k, w16a_parse_json(raw)), "put " + k)
-    let stored = sql::col_text(w16a_ok(db.all("SELECT detail FROM session_detail WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(k)]), "stored " + k)[0], 0)
-    w16a_must(w16a_count_raw_key(stored, "threadIds") == 1, k + " must store exactly 1 threadIds key: " + stored)
-    w16a_must(w16a_sdm_meta(db, st, k) == Some(want_meta), k + " meta mismatch: got=" + w16a_sdm_meta(db, st, k).unwrap_or("none") + " want=" + want_meta)
-    w16a_must(w16a_ran_count(sh, from, "INSERT INTO session_detail_meta (station, key, meta) VALUES (?1, ?2, ?3)") == 1, k + " must take SDM_PUT_RAW fast writer")
-    let got = w16a_threads_sig(store::session_detail_threads_of(db, st, k))
-    let want = w16a_threads_sig(w16a_threads_oracle(db, st, k))
-    w16a_must(got == want, k + " read parity mismatch")
-  }
-  db.close()
-  sh.dispose()
-}
-
-test "wave16a subscribe:chat deduplicates bound_thread_for_session and preserves meta/archived and guards" {
-  let rt = effect::Runtime::new()
-  let ws = "ws-w16a"
-  let st = ws + "/st0"
-  let (sh_alt, db_alt) = w16a_open_db(rt, "w16a-chat-alt")
-  let mode = [""]
-  let db_cell : Array[Option[sql::Sql]] = [None]
-  let core_cell : Array[Option[ClientCore]] = [None]
-  let alt_cell : Array[Option[sql::Sql]] = [None]
-  let hook_hits = [0]
-  let needle = "first_member = ? AND +listed = 1"
-  let (sh, db) = w16a_open_stood_in(rt, "w16a-chat-main", fn(_backing : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
-    if mode[0] == "" { return }
-    let q = w16a_sql_of(args)
-    if op == "sql.all" && q.contains(needle) {
-      let cur = mode[0]
-      mode[0] = ""
-      hook_hits[0] += 1
-      if cur == "write" {
-        match db_cell[0] {
-          Some(d) => w16a_run(d, "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, state, json) VALUES (?, 'c-mid', 0, 9, 'sess-mid', 'Mid', 100, 1, 'open', '{\"id\":\"c-mid\",\"title\":\"Mid\",\"thread\":null}')", params=[sql::SqlParam::Text(st)])
-          None => ()
-        }
-      } else if cur == "rollback" {
-        match db_cell[0] { Some(d) => d.rollback_soon(); None => () }
-      } else if cur == "switch" {
-        match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
-      }
-    }
-  })
-  let core = w16a_core_with_db(rt, db, ws, st)
-  db_cell[0] = Some(db)
-  core_cell[0] = Some(core)
-  alt_cell[0] = Some(db_alt)
-  let host = w16a_host()
-
-  // Seed overview + session summary so chat view answers past gates without waiting.
-  w16a_run(db, "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', '{\"stations\":[],\"features\":{},\"slackUsers\":{},\"connects\":[]}', 1)", params=[sql::SqlParam::Text(st)])
-  w16a_run(db, "INSERT INTO session (station, key, listed, ord, last_active, summary) VALUES (?, 'sess-u', 1, 1, 100, '{\"key\":\"sess-u\",\"title\":\"Raw\"}')", params=[sql::SqlParam::Text(st)])
-  w16a_run(db, "INSERT INTO session (station, key, listed, ord, last_active, summary) VALUES (?, 'sess-meta', 1, 2, 100, '{\"key\":\"sess-meta\",\"title\":\"Raw2\"}')", params=[sql::SqlParam::Text(st)])
-  w16a_run(db, "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, state, json) VALUES (?, 'c-meta', 1, 1, 'sess-meta', 'Kept Title', 100, 1, 'closed', '{\"id\":\"c-meta\",\"title\":\"Kept Title\",\"archived\":true,\"thread\":null}')", params=[sql::SqlParam::Text(st)])
-  let _ = store::session_detail_put(db, st, "sess-u", w16a_parse_json("{\"turns\":[]}"))
-  let _ = store::session_detail_put(db, st, "sess-meta", w16a_parse_json("{\"turns\":[]}"))
-
-  // 1. Clean miss with no chat row: bound_thread_for_session runs exactly once.
-  let t_u = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("session", base_codec::json_str("sess-u"))] }
-  let s0 = sh.ran.length()
-  let ev_u = core.answer_chat_topic(1L, t_u, host, for_sub=false)
-  let q_u = w16a_ran_count(sh, s0, needle)
-  let ev_desc = match ev_u {
-    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(_))) => "View::Chat"
-    Some(protocol::CoreEvent::Value(_, _, _)) => "Value"
-    Some(protocol::CoreEvent::Waiting(_)) => "Waiting"
-    Some(protocol::CoreEvent::Err(_, e)) => "Err:" + e.code + ":" + e.message
-    None => "None"
-    _ => "Other"
-  }
-  w16a_must(ev_u is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(_))), "clean sess-u must return View::Chat, got " + ev_desc + " q_u=" + q_u.to_string())
-  w16a_must(q_u == 1, "clean miss must call bound_thread_for_session once, got " + q_u.to_string())
-
-  // 2. Chat row with thread:null + archived:1: dedup still runs once AND preserves eff_meta/eff_archived!
-  let t_m = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("session", base_codec::json_str("sess-meta"))] }
-  let s_m = sh.ran.length()
-  let ev_m = core.answer_chat_topic(2L, t_m, host, for_sub=false)
-  let q_m = w16a_ran_count(sh, s_m, needle)
-  w16a_must(q_m == 1, "chat row with null thread must call bound_thread_for_session once, got " + q_m.to_string())
-  match ev_m {
-    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
-      w16a_must(cv.title == "Kept Title" && cv.archived, "chat_record_for_session_any meta/archived must be preserved: title=" + cv.title + " archived=" + cv.archived.to_string())
-    }
-    _ => w16a_must(false, "sess-meta must return View::Chat")
-  }
-
-  // 3. Read-only handle falls back to 2 lookups.
-  db.set_read_only(true)
-  let s_ro = sh.ran.length()
-  let _ = core.answer_chat_topic(3L, t_u, host, for_sub=false)
-  let q_ro = w16a_ran_count(sh, s_ro, needle)
-  w16a_must(q_ro == 2, "read-only must fall back to 2 bound lookups, got " + q_ro.to_string())
-  db.set_read_only(false)
-
-  // 4. Mid-read write forces fallback (2 lookups).
-  mode[0] = "write"
-  let s_w = sh.ran.length()
-  let _ = core.answer_chat_topic(4L, t_u, host, for_sub=false)
-  let q_w = w16a_ran_count(sh, s_w, needle)
-  w16a_must(hook_hits[0] == 1 && q_w == 2, "mid-read write must fall back (2), got " + q_w.to_string())
-
-  // 5. Mid-read rollback forces fallback (2 lookups).
-  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
-    tx.run("UPDATE chat SET last_active = last_active WHERE station = ? AND id = 'c-mid'", params=[base_codec::json_str(st)])
-  })
-  mode[0] = "rollback"
-  let s_rb = sh.ran.length()
-  let _ = core.answer_chat_topic(5L, t_u, host, for_sub=false)
-  let q_rb = w16a_ran_count(sh, s_rb, needle)
-  w16a_must(hook_hits[0] == 2 && q_rb == 2, "mid-read rollback must fall back (2), got " + q_rb.to_string())
-
-  // 6. Mid-read handle switch forces fallback (1 on sh + 1 on sh_alt).
-  mode[0] = "switch"
-  let s_sw = sh.ran.length()
-  let s_alt = sh_alt.ran.length()
-  let _ = core.answer_chat_topic(6L, t_u, host, for_sub=false)
-  let q_sw = w16a_ran_count(sh, s_sw, needle)
-  let q_alt = w16a_ran_count(sh_alt, s_alt, needle)
-  w16a_must(hook_hits[0] == 3 && q_sw == 1 && q_alt == 1, "mid-read switch must fall back (1+1), got " + q_sw.to_string() + "+" + q_alt.to_string())
-  core.db = db
-
-  // 7. When moved_resolved=false redirects station to a new target, bound_thread_for_session MUST still run.
-  let st2 = ws + "/st1"
-  w16a_run(db, "INSERT INTO session (station, key, listed, ord, last_active, summary) VALUES (?, 'sess-src', 1, 3, 100, '{\"key\":\"sess-src\"}')", params=[sql::SqlParam::Text(st2)])
-  w16a_seed_thread(db, st2, 77, 500L, "chat")
-  w16a_run(db, "UPDATE thread SET first_member = 'sess-src' WHERE station = ? AND id = 77", params=[sql::SqlParam::Text(st2)])
-  w16a_run(db, "INSERT INTO moved (station, session, thread, there_station, there, at, came) VALUES (?, 'sess-src', NULL, ?, NULL, 1000, 0)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(st2)])
-  let s_mv = sh.ran.length()
-  let mv_th : Array[store::ThreadRead] = []
-  let mv_res = views::project_chat_by_params(
-    db,
-    st,
-    None,
-    Some("sess-src"),
-    false,
-    host.viewer_email,
-    host.now_ms,
-    moved_resolved=false,
-    bound_thread_none=true,
-    out_thread=Some(mv_th),
-  )
-  w16a_must(mv_res is sql::SqlResult::Ok(_), "moved redirect projection ok")
-  w16a_must(w16a_ran_count(sh, s_mv, needle) == 1, "moved redirect must re-run bound_thread_for_session for destination")
-  w16a_must(mv_th.length() == 1 && mv_th[0].station == st2 && mv_th[0].thread == 77, "moved redirect must resolve (st2, 77)")
-
-  db_cell[0] = None
-  core_cell[0] = None
-  alt_cell[0] = None
-  core.stop()
-  db.close()
-  let closed_ev = core.answer_chat_topic(7L, t_u, host, for_sub=false)
-  w16a_must(!(closed_ev is Some(protocol::CoreEvent::View(_, _))) && !(closed_ev is Some(protocol::CoreEvent::Value(_, _, _))), "closed handle must not return View/Value")
-  db_alt.close()
-  sh.dispose()
-  sh_alt.dispose()
 }
 
 fn w16a_bench_cold_once(sh : sqlite_shell::SqliteShell, name : String, st : String, key : String, sdm_on : Bool) -> (Int64, Int64, Int64, Int, String) {
@@ -673,12 +450,12 @@ test "wave16a real 4KiB WAL disk ABBA benchmark (256KB session_detail hit and mi
   w16a_seed_thread(db, st, 22, 200L, "slack")
   let detail_hit = w16a_make_256kb_detail("{\"threadIds\":[11,22],\"session\":{\"connect\":\"slack\"}")
   let detail_miss = w16a_make_256kb_detail("{\"threadIds\":[11,22],\"session\":{\"connect\":\"slack\"}")
-  w16a_seed_session_detail(db, st, "hit", Some(detail_hit), None, Some("10[11,22]\u{1e}slack"))
+  w16a_seed_session_detail(db, st, "hit", Some(detail_hit), None, Some("13[11,22]\u{1e}slack"))
   w16a_seed_session_detail(db, st, "miss", Some(detail_miss), None, None)
   let _ = w16a_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"), "checkpoint")
 
-  // Cold ABBA (5 rounds each arm, fresh reader connection each round) for hit and miss.
-  let rounds = 40
+  // Cold ABBA: 2 passes per arm (4 fresh readers total per scene) for hit and miss.
+  let warm_rounds = 40
   for scene in ["hit", "miss"] {
     let mut fnv_ref = ""
     for mode in [("base", false), ("sdm", true), ("sdm", true), ("base", false)] {
@@ -690,13 +467,13 @@ test "wave16a real 4KiB WAL disk ABBA benchmark (256KB session_detail hit and mi
         w16a_must(misses <= 6L, "256KB sdm hit cold misses must be tiny, got " + misses.to_string())
       }
       if scene == "hit" && !on {
-        // SQLITE_DIRECT_OVERFLOW_READ bypasses SQLITE_DBSTATUS_CACHE_MISS for overflow pages; check misses >= 4 and steps > 0.
+        // SQLITE_DIRECT_OVERFLOW_READ bypasses SQLITE_DBSTATUS_CACHE_MISS for overflow pages; check B-tree misses and steps.
         w16a_must(misses >= 4L && steps > 0L, "256KB baseline hit cold misses/steps sanity, got " + misses.to_string() + "/" + steps.to_string())
       }
     }
     for mode in [("base", false), ("sdm", true), ("sdm", true), ("base", false)] {
       let (label, on) = mode
-      let (med, mean, steps, sql_n, fnv) = w16a_bench_warm_abba(sh, db, st, scene, on, rounds)
+      let (med, mean, steps, sql_n, fnv) = w16a_bench_warm_abba(sh, db, st, scene, on, warm_rounds)
       w16a_must(fnv == fnv_ref, "warm fnv mismatch on " + scene)
       w16a_say("W16A_BENCH kind=warm scene=" + scene + " arm=" + label + " med_us=" + med.to_string() + " mean_us=" + mean.to_string() + " steps=" + steps.to_string() + " sql=" + sql_n.to_string() + " fnv=" + fnv)
     }

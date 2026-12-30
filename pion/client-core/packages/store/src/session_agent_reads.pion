@@ -188,7 +188,7 @@ let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FRO
 let META_FIELDS : String = CARD_COLS + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
 "CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
 "SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
-"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
+"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12','13','15')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
 "SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"
 let META_JOIN : String = "session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station=s.station AND sdm.key=s.key"
 let META_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
@@ -379,7 +379,7 @@ fn agent_projection(sm : String, listed : Bool, summary_connect : Option[String]
 fn meta_parts(meta : String, overlay : Option[String]) -> (Option[String], String, String) {
   if meta.starts_with("0") { return (None, "", "") }
   let sep = meta.index_of("\u{1e}")
-  let jobs = match overlay { Some(ov) => ov; None => if meta.starts_with("12") { "[]" } else { "" } }
+  let jobs = match overlay { Some(ov) => ov; None => if meta.starts_with("12") || meta.starts_with("15") { "[]" } else { "" } }
   (Some(jobs), meta.slice(sep + 1, meta.length()), meta.slice(2, sep))
 }
 
@@ -623,7 +623,7 @@ pub fn session_agent_cards_many(db : sql::Sql, st : String, keys : Array[String]
 // limit as session_detail_exists. SQLite reads the first duplicate key, so
 // check possible duplicates at the top level and let the codec read the last.
 // Neither a literal record separator nor a leading ! can occur in JSON.
-let DETAIL_SOURCE : String = " FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2)"
+let DETAIL_SOURCE : String = " FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2 LIMIT -1 OFFSET 0)"
 let DETAIL_CHECK : String = "CASE WHEN json_valid(d) THEN CASE WHEN substr(ltrim(d, char(9,10,13,32)),1,1) = '{' THEN CASE " +
 "WHEN (d GLOB '*\"threadIds\"*\"threadIds\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='threadIds' LIMIT 1 OFFSET 1) THEN '!'||d "
 let DETAIL_IDS : String = "coalesce(d -> '$.threadIds','[]')"
@@ -669,13 +669,13 @@ fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -
   Some((session.unwrap_or(base_codec::Json::Null), session_detail_threads(db, st, key, ids)))
 }
 
-let DETAIL_THREADS_META : String = "SELECT meta FROM session_detail_meta WHERE station = ?1 AND key = ?2"
+let DETAIL_THREADS_META : String = "SELECT s.detail IS NULL, CASE WHEN typeof(sdm.meta) = 'text' THEN sdm.meta END FROM session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station = s.station AND sdm.key = s.key WHERE s.station = ?1 AND s.key = ?2"
 
 fn session_detail_threads_meta_ids(meta : String) -> Option[Option[Array[base_codec::Json]]] {
   if meta == "0" { return Some(None) }
   if meta.length() < 3 || meta.code_unit_at(0) != 49 { return None }
   let j = meta.code_unit_at(1)
-  if j != 48 && j != 49 && j != 50 { return None }
+  if j != 51 && j != 52 && j != 53 { return None }
   let sep = meta.index_of("\u{1e}")
   if sep < 2 { return None }
   let tids = meta.slice(2, sep)
@@ -689,10 +689,11 @@ fn session_detail_threads_meta_ids(meta : String) -> Option[Option[Array[base_co
 /// The threads of a held detail, including membership and current marks.
 pub fn session_detail_threads_of(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
   if has_session_detail(db) && has_session_detail_meta(db) {
-    match row_typed(db, DETAIL_THREADS_META, tr_params_typed(st, key), fn(r : sql::SqlRow) -> Option[String] {
-      r.col_opt_text(0)
+    match row_typed(db, DETAIL_THREADS_META, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
+      (r.col_int(0) == 1, r.col_opt_text(1))
     }) {
-      sql::SqlResult::Ok(Some(Some(meta))) => match session_detail_threads_meta_ids(meta) {
+      sql::SqlResult::Ok(None) => return None
+      sql::SqlResult::Ok(Some((true, Some(meta)))) => match session_detail_threads_meta_ids(meta) {
         Some(None) => return None
         Some(Some(ids)) => return Some(session_detail_threads(db, st, key, ids))
         None => ()

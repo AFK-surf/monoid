@@ -394,19 +394,10 @@ fn ClientCore::answer_chat_view(
   if !self.page_station_open(final_st, final_th) {
     return self.chat_wait_event(id, "dest_station_unreadable")
   }
-  let bound_db = self.db
-  let bound_gen = bound_db.write_generation()
-  let bound_losses = bound_db.soon_rollback_count()
-  let bound_ok = !bound_db.is_closed() && !bound_db.is_read_only()
-  let mut bound_looked_none = false
   let eff_th = match final_th {
     Some(t) => Some(t)
     None => match final_sess {
-      Some(sk) => {
-        let found = self.lookup_thread_for_session(final_st, sk)
-        if found.is_none() { bound_looked_none = true }
-        found
-      }
+      Some(sk) => self.lookup_thread_for_session(final_st, sk)
       None => None
     }
   }
@@ -506,8 +497,6 @@ fn ClientCore::answer_chat_view(
   // a cycle, an access check stopping the walk or an ignored SQL error.
   let moved_proved_none = misses.length() == (if th_opt.is_some() && sess_opt.is_some() { 2 } else { 1 }) &&
   st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_ok && physical_equal(moved_db, self.db) && moved_guard.is_current(self.db)
-  let bound_proved_none = bound_looked_none && bound_ok && !self.db.is_closed() && !self.db.is_read_only() &&
-  physical_equal(bound_db, self.db) && self.db.write_generation() == bound_gen && self.db.soon_rollback_count() == bound_losses
   let compact = topic.param_bool("compact") == Some(true)
   let compact_view = compact && !self.chat_tabs_has_service(st + ":" + match topic.param_num("thread") {
     Some(n) => views::pk_num_text(n)
@@ -523,7 +512,6 @@ fn ClientCore::answer_chat_view(
     host.now_ms,
     tag_changes=self.tag_changes(self.membership.station_workspace(final_st)),
     moved_resolved=moved_proved_none,
-    bound_thread_none=bound_proved_none,
     answered=self.answered_fn(),
     rows=window.rows,
     page_entries=entries,
