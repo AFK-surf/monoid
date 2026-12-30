@@ -545,7 +545,7 @@ fn catalog_open_plan_unlocked(
   retries_exhausted_err : String = "S3 catalog changed repeatedly",
   step_open : (() -> Result[Catalog, String]) -> Result[Catalog, String] = fn(f) { f() },
   step_fence : (() -> Result[Option[(Catalog, Int, Int)], String]) -> Result[Option[(Catalog, Int, Int)], String] = fn(f) { f() },
-  leaf_cache_dir : String = "",
+  leaf_cache_root : String = "",
 ) -> Result[(Catalog, Int, Int), String] {
   let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
   let mut retries = 0
@@ -555,7 +555,7 @@ fn catalog_open_plan_unlocked(
     let mod_seq0 = catalog_mod_seq(t, ws, origin)
     let sweep_seq0 = catalog_sweep_seq(t, ws, origin)
     let read = catalog_read(Some(db), t, ws, origin)?
-    let ro_res = step_open(fn() { Catalog::open(client, ws, origin, None, read=Some(read), sink=sink, leaf_cache_dir=leaf_cache_dir) })
+    let ro_res = step_open(fn() { Catalog::open(client, ws, origin, None, read=Some(read), sink=sink, leaf_cache_root=leaf_cache_root) })
     let ro_cat = match ro_res {
       Ok(c) => c
       Err(e) if (e == not_found || e == "The backup pin changed. Open the catalog again.") &&
@@ -690,7 +690,6 @@ fn live_sync_with(
   let stamp_wm = if stamp == "" { -1L } else { let at = stamp.index_of(":"); base_codec::parse_int64_str(if at >= 0 { stamp.slice(0, at) } else { stamp }).unwrap_or(-1L) }
   // (the catalog keeps `check`: it holds the origin alone, never the whole head)
   let origin = head.origin
-  let leaf_cache_dir = catalog_leaf_cache_dir_of(real)
   let open_catalog = fn() -> Result[Catalog,String] {
     keep_generation = false
     let access = s3_step("store",fn() { catalog_access(db,target,ws,origin,origin,[],backup) })?
@@ -703,7 +702,7 @@ fn live_sync_with(
         Ok(())
       })
     }
-    let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink,leaf_cache_dir=leaf_cache_dir)?
+    let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink,leaf_cache_root=real)?
     opened = true
     let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
     if cat.replayed || pending_replay {
@@ -746,7 +745,7 @@ fn live_sync_with(
       retries_exhausted_err="S3 catalog changed repeatedly during upload",
       step_open=fn(f) { s3_step("publish",fn() { s3_step("catalog",f) }) },
       step_fence=fn(f) { s3_step("fence",f) },
-      leaf_cache_dir=leaf_cache_dir,
+      leaf_cache_root=real,
     )?
     let view = LiveView::new(level.client,ws,origin,cat)?
     Ok(LiveInit::{ cat:cat, view:view, mod_seq:mod_seq, sweep_seq:sweep_seq })

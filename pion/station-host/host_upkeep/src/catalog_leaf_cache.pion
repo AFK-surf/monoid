@@ -1,52 +1,53 @@
-// Bounded content-addressed disk cache for immutable P1 catalog leaf ciphertexts (`<real>/replica/idx-cache/`).
-// Leaves are named `<sha256>.enc`, written 0600 atomically only outside catalog write locks, verified on read
-// (SHA-256 + fail-closed unlink on mismatch/error), and pruned oldest-first by mtime when over budget.
+// Bounded content-addressed disk cache for immutable P1 catalog leaf ciphertexts (`<root>/replica/idx-cache/`).
+// Files are keyed by `sha256(cloud_target_scope(target) + "\n" + path)` (`.enc`), kept strictly within `root`
+// via `station_sys` `*_under_nofollow` primitives, written 0600 atomically with `sync=false` only outside
+// catalog write locks, verified against `expected_id` on read without unlinking, and hard-bounded per `root`
+// via pre-write budget reservation and single-flight oldest-first `mtime_ms` pruning.
 import "host_shim"
+import "station_jobs"
 import "station_replica"
 import "station_sys"
 
+let CATALOG_LEAF_CACHE_REL : String = "replica/idx-cache"
 let CATALOG_LEAF_CACHE_MAX_FILES : Int = 1024
 let CATALOG_LEAF_CACHE_PRUNE_FILES : Int = 768
 let CATALOG_LEAF_CACHE_MAX_BYTES : Int64 = 33554432L
 let CATALOG_LEAF_CACHE_PRUNE_BYTES : Int64 = 25165824L
 let CATALOG_LEAF_CACHE_MAX_BLOB : Int = 1048576
-let CATALOG_LEAF_CACHE_PRUNE_EVERY : Int = 64
 
-let CATALOG_LEAF_CACHE_WRITES : Mutex[Array[Int]] = Mutex::new([0])
+struct LeafCacheBudget {
+  mut count : Int
+  mut bytes : Int64
+  mut initialized : Bool
+  mut pruning : Bool
+}
 
-fn catalog_leaf_cache_dir_of(real : String) -> String {
-  if real != "" { real + "/replica/idx-cache" } else { "" }
+let CATALOG_LEAF_CACHE_BUDGETS : Mutex[Map[String, LeafCacheBudget]] = Mutex::new(Map::new())
+
+fn catalog_leaf_cache_key(target : station_replica::NormalizedS3Target, path : String) -> String {
+  host_shim::sha256_hex((station_replica::cloud_target_scope(target) + "\n" + path).to_bytes())
 }
 
 fn catalog_leaf_cache_entry_name(name : String) -> Bool {
   name.length() == 68 && name.ends_with(".enc") && station_replica::is_hash(name.slice(0, 64))
 }
 
-fn catalog_leaf_cache_remove(path : String) -> Bool {
-  let rc = unsafe { upkeep_remove_file(path.as_cstr()) }
-  let _ = path.length()
-  rc == 1
+fn catalog_leaf_cache_stat(root : String, rel : String) -> Option[station_jobs::FsStat] {
+  match station_sys::lstat_raw(root + "/" + rel) {
+    Some(raw) => station_jobs::parse_lstat_str(raw)
+    None => None
+  }
 }
 
-/// Returns the cached encrypted `P1` leaf bytes for `id`, verifying `sha256_hex(bytes) == id`.
-/// Removes any corrupt, mismatched, or unreadable entry and returns `None` so callers fall back to S3 GET.
-fn catalog_leaf_cache_get(dir : String, id : String) -> Option[Bytes] {
-  if dir == "" || !station_replica::is_hash(id) { return None }
-  let path = dir + "/" + id + ".enc"
-  match read_own(path, CATALOG_LEAF_CACHE_MAX_BLOB) {
-    Ok(Some(bytes)) => {
-      if host_shim::sha256_hex(bytes) == id {
-        Some(bytes)
-      } else {
-        let _ = catalog_leaf_cache_remove(path)
-        None
-      }
-    }
-    Ok(None) => None
-    Err(_) => {
-      let _ = catalog_leaf_cache_remove(path)
-      None
-    }
+/// Returns cached encrypted `P1` leaf bytes for `(root, cache_key)`, verifying `sha256_hex(bytes) == expected_id`.
+/// Never reads under a catalog write lock and never unlinks on read error/mismatch (remote reload overwrites atomically).
+fn catalog_leaf_cache_get(root : String, cache_key : String, expected_id : String) -> Option[Bytes] {
+  if catalog_write_locks_held() > 0 { return None }
+  if root == "" || !station_replica::is_hash(cache_key) || !station_replica::is_hash(expected_id) { return None }
+  let rel = CATALOG_LEAF_CACHE_REL + "/" + cache_key + ".enc"
+  match station_sys::read_file_under_nofollow_capped(root, rel, CATALOG_LEAF_CACHE_MAX_BLOB.to_int64()) {
+    Ok(bytes) => if host_shim::sha256_hex(bytes) == expected_id { Some(bytes) } else { None }
+    Err(_) => None
   }
 }
 
@@ -88,73 +89,173 @@ fn catalog_leaf_cache_sort(items : Array[(Int64, String, Int64)]) -> Unit {
   }
 }
 
-/// Evicts oldest `<64-hex>.enc` entries by `mtime_ns` (ties broken by name) until
-/// both `count <= prune_files` and `total_bytes <= prune_bytes`. Leaves unrelated files untouched.
-fn catalog_leaf_cache_prune(
-  dir : String,
-  max_files : Int = CATALOG_LEAF_CACHE_MAX_FILES,
-  prune_files : Int = CATALOG_LEAF_CACHE_PRUNE_FILES,
-  max_bytes : Int64 = CATALOG_LEAF_CACHE_MAX_BYTES,
-  prune_bytes : Int64 = CATALOG_LEAF_CACHE_PRUNE_BYTES,
-) -> Unit {
-  if dir == "" { return }
-  let entries = match station_sys::read_dir_kinds(dir) {
+fn catalog_leaf_cache_scan_and_prune(
+  root : String,
+  max_files : Int,
+  prune_files : Int,
+  max_bytes : Int64,
+  prune_bytes : Int64,
+  need_files : Int,
+  need_bytes : Int64,
+  skip_name : String = "",
+) -> Option[(Int, Int64)] {
+  let entries = match station_sys::read_dir_under_nofollow(root, CATALOG_LEAF_CACHE_REL) {
     Some(xs) => xs
-    None => return
+    None => return None
   }
   let items : Array[(Int64, String, Int64)] = []
   let mut total_bytes = 0L
-  for pair in entries {
-    let name = pair.0
-    let kind = pair.1
-    if !catalog_leaf_cache_entry_name(name) { continue }
-    if kind != 0 && kind != 2 { continue }
-    let info = station_sys::entry_info(dir + "/" + name)
-    if info.kind != 1 { continue }
-    total_bytes += info.size
-    items.push((info.mtime_ns, name, info.size))
+  for entry in entries {
+    let name = entry.0
+    if entry.1 != "file" || !catalog_leaf_cache_entry_name(name) { continue }
+    match catalog_leaf_cache_stat(root, CATALOG_LEAF_CACHE_REL + "/" + name) {
+      Some(st) if st.kind == "file" && st.size >= 0L => {
+        total_bytes += st.size
+        items.push((st.mtime_ms, name, st.size))
+      }
+      _ => ()
+    }
   }
   let mut count = items.length()
-  if count <= max_files && total_bytes <= max_bytes { return }
+  let add_files = if need_files > 0 { need_files } else { 0 }
+  let add_bytes = if need_bytes > 0L { need_bytes } else { 0L }
+  if count + add_files <= max_files && total_bytes + add_bytes <= max_bytes {
+    return Some((count, total_bytes))
+  }
+  let fit_files = if max_files - add_files > 0 { max_files - add_files } else { 0 }
+  let fit_bytes = if max_bytes - add_bytes > 0L { max_bytes - add_bytes } else { 0L }
+  let target_files = if prune_files < fit_files { prune_files } else { fit_files }
+  let target_bytes = if prune_bytes < fit_bytes { prune_bytes } else { fit_bytes }
   catalog_leaf_cache_sort(items)
   for item in items {
-    if count <= prune_files && total_bytes <= prune_bytes { break }
-    if catalog_leaf_cache_remove(dir + "/" + item.1) {
-      count -= 1
-      total_bytes -= item.2
+    if count <= target_files && total_bytes <= target_bytes { break }
+    if skip_name != "" && item.1 == skip_name { continue }
+    let rel = CATALOG_LEAF_CACHE_REL + "/" + item.1
+    match station_sys::unlink_under_nofollow(root, rel) {
+      Ok(()) | Err(-2) => {
+        count -= 1
+        total_bytes -= item.2
+        if total_bytes < 0L { total_bytes = 0L }
+      }
+      Err(_) => ()
     }
+  }
+  Some((count, total_bytes))
+}
+
+fn catalog_leaf_cache_release(root : String, delta_count : Int, delta_bytes : Int64) -> Unit {
+  CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) {
+    if let Some(b) = m.get(root) {
+      b.count -= delta_count
+      if b.count < 0 { b.count = 0 }
+      b.bytes -= delta_bytes
+      if b.bytes < 0L { b.bytes = 0L }
+    }
+  })
+}
+
+fn catalog_leaf_cache_put_bounded(
+  root : String,
+  cache_key : String,
+  body : Bytes,
+  overwrite : Bool,
+  max_files : Int,
+  prune_files : Int,
+  max_bytes : Int64,
+  prune_bytes : Int64,
+) -> Unit {
+  if root == "" || !station_replica::is_hash(cache_key) || body.length() <= 0 || body.length() > CATALOG_LEAF_CACHE_MAX_BLOB {
+    return
+  }
+  let body_bytes = body.length().to_int64()
+  if max_files <= 0 || body_bytes > max_bytes || catalog_write_locks_held() > 0 { return }
+  if station_sys::ensure_dir_mode_under_nofollow(root, CATALOG_LEAF_CACHE_REL, 448).is_err() { return }
+  let rel = CATALOG_LEAF_CACHE_REL + "/" + cache_key + ".enc"
+  let mut delta_count = 1
+  let mut old_bytes = 0L
+  match catalog_leaf_cache_stat(root, rel) {
+    Some(st) if st.kind == "file" => {
+      if !overwrite { return }
+      delta_count = 0
+      old_bytes = st.size
+    }
+    Some(_) => return
+    None => ()
+  }
+  let delta_bytes = body_bytes - old_bytes
+  let (need_sync, can_write) = CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) -> (Bool, Bool) {
+    let b = match m.get(root) {
+      Some(v) => v
+      None => {
+        let v = LeafCacheBudget::{ count: 0, bytes: 0L, initialized: false, pruning: false }
+        m.set(root, v)
+        v
+      }
+    }
+    if b.pruning { return (false, false) }
+    if !b.initialized || b.count + delta_count > max_files || b.bytes + delta_bytes > max_bytes {
+      b.pruning = true
+      (true, false)
+    } else {
+      b.count += delta_count
+      b.bytes += delta_bytes
+      if b.bytes < 0L { b.bytes = 0L }
+      (false, true)
+    }
+  })
+  let mut reserved = can_write
+  if need_sync {
+    if catalog_write_locks_held() > 0 {
+      CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) {
+        if let Some(b) = m.get(root) { b.pruning = false }
+      })
+      return
+    }
+    let need_bytes = if delta_bytes > 0L { delta_bytes } else { 0L }
+    let skip_name = if delta_count == 0 { cache_key + ".enc" } else { "" }
+    let scanned = catalog_leaf_cache_scan_and_prune(root, max_files, prune_files, max_bytes, prune_bytes, delta_count, need_bytes, skip_name=skip_name)
+    reserved = CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) -> Bool {
+      let b = match m.get(root) { Some(v) => v; None => return false }
+      b.pruning = false
+      match scanned {
+        Some((c, bt)) => {
+          b.count = c
+          b.bytes = bt
+          b.initialized = true
+          if catalog_write_locks_held() == 0 && b.count + delta_count <= max_files && b.bytes + delta_bytes <= max_bytes {
+            b.count += delta_count
+            b.bytes += delta_bytes
+            if b.bytes < 0L { b.bytes = 0L }
+            true
+          } else {
+            false
+          }
+        }
+        None => false
+      }
+    })
+  }
+  if !reserved { return }
+  if catalog_write_locks_held() > 0 {
+    catalog_leaf_cache_release(root, delta_count, delta_bytes)
+    return
+  }
+  if station_sys::write_atomic_under_nofollow(root, rel, body, 384, sync=false).is_err() {
+    catalog_leaf_cache_release(root, delta_count, delta_bytes)
   }
 }
 
-/// Stores a verified immutable `P1` ciphertext atomically (`0600`) when no catalog write lock is held.
-/// Skips rewriting existing entries and triggers periodic pruning every `CATALOG_LEAF_CACHE_PRUNE_EVERY` writes.
-fn catalog_leaf_cache_put(dir : String, id : String, body : Bytes) -> Unit {
-  if dir == "" || !station_replica::is_hash(id) || body.length() <= 0 || body.length() > CATALOG_LEAF_CACHE_MAX_BLOB {
-    return
-  }
-  if catalog_write_locks_held() > 0 { return }
-  let path = dir + "/" + id + ".enc"
-  if station_sys::entry_info(path).kind == 1 { return }
-  let _ = station_sys::mkdir_p(dir)
-  let rc = unsafe { upkeep_write_private(path.as_cstr(), bytes_data_ptr(body), body.length()) }
-  let _ = path.length() + body.length()
-  if rc != 1 { return }
-  let should_prune = CATALOG_LEAF_CACHE_WRITES.with_lock(fn(c) -> Bool {
-    c[0] += 1
-    if c[0] >= CATALOG_LEAF_CACHE_PRUNE_EVERY {
-      c[0] = 0
-      true
-    } else {
-      false
-    }
-  })
-  if should_prune && catalog_write_locks_held() == 0 {
-    catalog_leaf_cache_prune(
-      dir,
-      CATALOG_LEAF_CACHE_MAX_FILES,
-      CATALOG_LEAF_CACHE_PRUNE_FILES,
-      CATALOG_LEAF_CACHE_MAX_BYTES,
-      CATALOG_LEAF_CACHE_PRUNE_BYTES,
-    )
-  }
+/// Stores a verified `P1` ciphertext atomically (`0600`, `sync=false`) outside catalog write locks.
+/// `overwrite=true` is used after remote reload to atomically self-heal corrupt/truncated entries.
+fn catalog_leaf_cache_put(root : String, cache_key : String, body : Bytes, overwrite : Bool = false) -> Unit {
+  catalog_leaf_cache_put_bounded(
+    root,
+    cache_key,
+    body,
+    overwrite,
+    CATALOG_LEAF_CACHE_MAX_FILES,
+    CATALOG_LEAF_CACHE_PRUNE_FILES,
+    CATALOG_LEAF_CACHE_MAX_BYTES,
+    CATALOG_LEAF_CACHE_PRUNE_BYTES,
+  )
 }
