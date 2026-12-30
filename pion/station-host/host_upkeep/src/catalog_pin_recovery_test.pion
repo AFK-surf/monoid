@@ -26,7 +26,7 @@ fn cpr_domain(t : station_replica::NormalizedS3Target, ws : String, origin : Str
 }
 
 fn cpr_unsaved_key(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
-  catalog_unsaved_pin_key(live_ok(replay_database(db)), t, ws, origin)
+  catalog_unsaved_pin_key(catalog_unsaved_db_key(db), t, ws, origin)
 }
 
 fn cpr_has_unsaved(key : String) -> Bool {
@@ -200,7 +200,12 @@ test "catalog pin recovery: real remote replay on top of unsaved self-commit is 
   debug_assert(same_catalog_pin(acc_r1.pin, Some(p1)), "flushed self-commit P0 -> P1 first")
   debug_assert(!cpr_has_unsaved(ukey), "unsaved entry cleared after P1 flush")
   let reopen1 = Catalog::open(client, "ws", CA_ORIGIN, Some(acc_r1))
-  debug_assert(reopen1.is_err(), "reopen must block on matching tombstone from P1 -> P2")
+  let reopen1_err = match reopen1 {
+    Ok(_) => panic("reopen must block on matching tombstone from P1 -> P2")
+    Err(e) => e
+  }
+  debug_assert(reopen1_err.contains("Session cleanup"), "expected Session cleanup error, got: " + reopen1_err)
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "DB pin remains P1 while blocked on replay")
   debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel kept until replay finishes")
 
   // Remove the session to simulate replay cleanup completion, then reopen and verify full clear=true invalidation.
@@ -351,6 +356,99 @@ test "catalog pin recovery: concurrent SQLite pin advance cleanly discards stale
   let rec = live_ok(catalog_recover_unsaved_pin(rig.db, ukey, domain, Some(p0), "ws", CA_ORIGIN, t, true))
   debug_assert(same_catalog_pin(rec, Some(p_other)), "TOCTOU fallback re-reads DB pin p_other")
   debug_assert(!cpr_has_unsaved(ukey), "stale unsaved entry discarded on pin-changed error")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "catalog pin recovery: stale read snapshot must not evict newer unsaved self-commit pin" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, client, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let reader_db = live_ok(catalog_sql(sql_db::Db::attach(rig.root + "/stillfail.db", wait_ms=50)))
+  debug_assert(cpr_unsaved_key(reader_db, t, "ws", CA_ORIGIN) == ukey, "same file key across connections")
+  let fence = live_ok(local_fence(t, "ws", CA_ORIGIN))
+  let tomb1 = station_replica::S3Tombstone::{
+    session_tag: live_ok(catalog_s3(fence.session_tag("s-snap-1", 11L))),
+    deleted_at: 2000L,
+    archive_id: None,
+  }
+  let tomb2 = station_replica::S3Tombstone::{
+    session_tag: live_ok(catalog_s3(fence.session_tag("s-snap-2", 12L))),
+    deleted_at: 3000L,
+    archive_id: None,
+  }
+  let l0 = p0.ledger.unwrap_or("")
+  let mut locker_opt : Option[sqlite_ffi::Db] = None
+  let mut p2_hash = ""
+
+  let snap_res = reader_db.read_snapshot_err(fn(e) { e.message }, fn() -> Result[Unit, String] {
+    // 1) Pin Connection A's WAL read snapshot at P0.
+    let snap_p0 = cpr_db_pin(reader_db, t, "ws", CA_ORIGIN)
+    debug_assert(same_catalog_pin(snap_p0, Some(p0)), "Connection A pinned at P0")
+
+    // 2) Advance S3 and SQLite normally to P1 on the primary connection.
+    let acc1 = catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup)?
+    let c1 = Catalog::open(client, "ws", CA_ORIGIN, Some(acc1))?
+    c1.set("m:p1", Some("v1"))?
+    c1.commit([tomb1])?
+    let p1 = match cpr_db_pin(rig.db, t, "ws", CA_ORIGIN) {
+      Some(p) => p
+      None => panic("expected DB pin P1")
+    }
+    debug_assert(p1.hash != p0.hash, "DB advanced to P1")
+    debug_assert(p1.ledger.unwrap_or("") != l0, "P1 ledger distinct from P0")
+    debug_assert(same_catalog_pin(cpr_db_pin(reader_db, t, "ws", CA_ORIGIN), Some(p0)), "Connection A still sees P0")
+
+    // 3) Lock DB on Connection C and self-commit P1 -> P2 (S3 at P2, unsaved P1 -> P2 recorded).
+    let (locker, _) = cpr_commit_locked(rig, t, client, backup, [tomb2], "m:p2", "v2")
+    locker_opt = Some(locker)
+    let p2 = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+      Some(s) => s.pin
+      None => panic("expected S3 pin P2")
+    }
+    p2_hash = p2.hash
+    debug_assert(p2.hash != p1.hash, "S3 advanced to P2")
+    debug_assert(p2.ledger.unwrap_or("") != l0, "P2 ledger distinct from P0")
+    debug_assert(cpr_has_unsaved(ukey), "unsaved P1 -> P2 recorded")
+
+    // 4) Read stale snapshot's ledger: must return P0's ledger and keep unsaved P1 -> P2 intact.
+    let snap_ledger = live_stamp_ledger(reader_db, "ws", t, CA_ORIGIN, backup)?
+    debug_assert(snap_ledger == l0, "stale read snapshot returns P0 ledger")
+    debug_assert(cpr_has_unsaved(ukey), "stale read snapshot MUST NOT delete unsaved P1 -> P2")
+    Ok(())
+  })
+  live_ok(snap_res)
+  reader_db.close()
+  if let Some(locker) = locker_opt {
+    let _ = locker.exec("ROLLBACK;")
+    locker.close()
+  }
+
+  // 5) Reopen via catalog_open_plan_unlocked: recovers P1 -> P2 without false replay invalidation.
+  let plan_res = catalog_open_plan_unlocked(
+    client, None, rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup,
+    fn() { false }, fn() { false },
+    fn() {
+      let acc = catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup)?
+      Catalog::open(client, "ws", CA_ORIGIN, Some(acc))
+    },
+    op="cpr_snap_plan",
+  )
+  let (cat, _, _) = live_ok(plan_res)
+  debug_assert(!cat.replayed, "P1 -> P2 recovered without replayed=true")
+  cat.release_caches()
+  let final_pin = match cpr_db_pin(rig.db, t, "ws", CA_ORIGIN) {
+    Some(p) => p
+    None => panic("expected DB pin P2")
+  }
+  debug_assert(final_pin.hash == p2_hash, "SQLite pin recovered to P2")
+  debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel NOT deleted")
+  debug_assert(!cpr_retire_invalidated(rig.db, "ws"), "no '!' retire mark written")
+  debug_assert(!cpr_has_unsaved(ukey), "unsaved P1 -> P2 cleared after recovery")
 
   rig.db.close()
   ca_cleanup(rig.root)

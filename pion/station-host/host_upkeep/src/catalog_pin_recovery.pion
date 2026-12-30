@@ -15,9 +15,21 @@ struct UnsavedCatalogPin {
 
 let CATALOG_UNSAVED_PINS : Mutex[Map[String, UnsavedCatalogPin]] = Mutex::new(Map::new())
 
+fn catalog_unsaved_db_key(db : sql_db::Db) -> String {
+  match db.opened_file_key() {
+    Some(fk) if fk != "" => "f:" + fk
+    _ => match replay_database(db) {
+      Ok(path) if path != "" => "f:" + path
+      Ok(_) => "m:" + db.conn_token().to_string()
+      Err(_) => ""
+    }
+  }
+}
+
 fn catalog_unsaved_pin_key(
   db_key : String, t : station_replica::NormalizedS3Target, ws : String, origin : String,
 ) -> String {
+  if db_key == "" { return "" }
   db_key + "\n" + catalog_fence_key(t, ws, origin)
 }
 
@@ -28,6 +40,7 @@ fn catalog_unsaved_pin_record(
   pin : station_replica::FencePin,
   pending : Option[CatalogPending],
 ) -> Unit {
+  if key == "" { return }
   // After `save` fails, `Catalog::commit` skips `delete_retired`; always force compaction so swept keys are cleaned up.
   let (next_pending, reserve_pending) = match pending {
     Some(p) => (CatalogPending::{ legacy: p.legacy, compaction: true }, false)
@@ -50,12 +63,14 @@ fn catalog_unsaved_pin_record(
 }
 
 fn catalog_unsaved_pin_clear(key : String) -> Unit {
+  if key == "" { return }
   CATALOG_UNSAVED_PINS.with_lock(fn(m) { let _ = m.remove(key) })
 }
 
 fn catalog_unsaved_pin_clear_matching(
   key : String, expected : Option[station_replica::FencePin], pin_hash : String,
 ) -> Unit {
+  if key == "" { return }
   CATALOG_UNSAVED_PINS.with_lock(fn(m) {
     match m.get(key) {
       Some(u) if same_catalog_pin(u.expected, expected) && u.pin.hash == pin_hash => { let _ = m.remove(key) }
@@ -74,14 +89,17 @@ fn catalog_recover_unsaved_pin(
   target : station_replica::NormalizedS3Target,
   flush_unsaved : Bool,
 ) -> Result[Option[station_replica::FencePin], String] {
+  if unsaved_key == "" { return Ok(initial) }
   let entry = CATALOG_UNSAVED_PINS.with_lock(fn(m) { m.get(unsaved_key) })
   let u = match entry { Some(v) => v; None => return Ok(initial) }
+  // Read-snapshot callers (for example `live_stamp_ledger`) must never issue SQLite writes or mutate the pending cache.
+  if !flush_unsaved {
+    return Ok(if u.domain == domain && same_catalog_pin(initial, u.expected) { Some(u.pin) } else { initial })
+  }
   if u.domain != domain || !same_catalog_pin(initial, u.expected) {
     catalog_unsaved_pin_clear_matching(unsaved_key, u.expected, u.pin.hash)
     return Ok(initial)
   }
-  // Read-snapshot callers (for example `live_stamp_ledger`) must never issue SQLite writes or drop the pending pin.
-  if !flush_unsaved { return Ok(Some(u.pin)) }
   match save_catalog_pin(db, domain, u.expected, u.pin, false, ws, origin, target, Some(u.pending), reserve_pending=u.reserve_pending) {
     Ok(_) => {
       catalog_unsaved_pin_clear_matching(unsaved_key, u.expected, u.pin.hash)

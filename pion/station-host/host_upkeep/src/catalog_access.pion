@@ -719,7 +719,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
   let domain = host_shim::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let prior = formerly.contains(origin)
   let raw_initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
-  let db_key = replay_database(db).unwrap_or("")
+  let db_key = catalog_unsaved_db_key(db)
   let unsaved_key = catalog_unsaved_pin_key(db_key, target, ws, origin)
   let initial = catalog_recover_unsaved_pin(db, unsaved_key, domain, raw_initial, ws, origin, target, flush_unsaved)?
   let mut expected = initial; let mut pending : Option[CatalogPending] = None; let mut failed = false; let mut saw_remote_replay = false
