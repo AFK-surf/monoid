@@ -440,25 +440,28 @@ test "cmft_min_tier: pool-disabled bind fails closed without escaping to unbound
   let engine = r2_test_engine(data, admin)
 
   scope(w, fn(s : Scope) -> Unit {
-    // 1. Non-auto workerBind (matches cmft-dispatch.test.ts:569-584):
-    //    w3 lands on codex/gpt-6.2-sol -> w4 switches to disabled pool -> stays on p-codex (must NOT escape to unbound p-opus) -> w5 re-enables pool -> converges into [p-pool-a, p-pool-b].
+    // 1. Non-auto workerBind (matches cmft-dispatch.test.ts:569-587):
+    //    w3 lands on codex/gpt-6.2-sol -> w4 switches to disabled pool -> fails closed (Err, no inbound row, stays on p-codex, must NOT escape to unbound p-opus) -> pool re-enabled -> replaying w4 with same id converges into [p-pool-a, p-pool-b].
     let kw = "channel:c:comma-2:cmft:worker:non-auto-pool"
     cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-1\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w3\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na1")
     let cc_na1 = match cmft_session_row(db, kw) { Some(r) => r; None => panic("cc_na1") }
     cmt_check(cmft_read_auto_landed(text_column(cc_na1, "meta_json")).is_none(), "non-auto workerBind must never write _auto_landed_*")
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(false, true).to_bytes(), 420, false), "cfg non-auto pool disabled")
-    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na2")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_err(), "na2 must fail closed when bound pool is disabled")
     let r_na2 = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(kw)]) { Ok(Some(r)) => r; _ => panic("r_na2") }
     cmt_check(text_column(r_na2, "runtime") == "codex" && text_column(r_na2, "profile") == "p-codex" && text_column(r_na2, "model") == "gpt-6.2-sol", "disabled bound pool must not escape to unbound p-opus: " + text_column(r_na2, "profile"))
+    let in_na2 = db.first("SELECT id FROM cloud_channel_inbound WHERE id='na-2'", []).unwrap_or(None)
+    cmt_check(in_na2.is_none(), "rejected na-2 must not record cloud_channel_inbound")
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(true, true).to_bytes(), 420, false), "cfg non-auto pool enabled")
-    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-3\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w5\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na3")
+    // Replaying the same frame id (na-2) once the pool re-enables succeeds and converges into [p-pool-a, p-pool-b].
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na2 replay after pool re-enable")
     let r_na3 = match db.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(kw)]) { Ok(Some(r)) => r; _ => panic("r_na3") }
     let p_na3 = text_column(r_na3, "profile")
     cmt_check(p_na3 == "p-pool-a" || p_na3 == "p-pool-b", "non-auto workerBind converges back into re-enabled pool: " + p_na3)
 
     // 2. Auto session (is_auto_session=true): starts on auto medium (codex/gpt-6.2-sol) -> auto temporarily removed and
-    //    workerBind switches to claude/claude-opus-5-5 with disabled pool [p-pool-a, p-pool-b] -> fails closed and stays
-    //    on p-codex (applied=false, does not escape to unbound p-opus) ->
+    //    workerBind switches to claude/claude-opus-5-5 with disabled pool [p-pool-a, p-pool-b] -> fails closed (Err,
+    //    no inbound row, stays on p-codex without escaping to unbound p-opus) ->
     //    when pool re-enables, converges into [p-pool-a, p-pool-b] without false manual_override;
     //    sibling session where user genuinely switches model to claude-sonnet-5-5 keeps manual pick!
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_auto_cfg(false).to_bytes(), 420, false), "cfg auto initial")
@@ -468,15 +471,15 @@ test "cmft_min_tier: pool-disabled bind fails closed without escaping to unbound
     cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-1\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"med\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-1")
     // Switch connect to disabled-pool workerBind while both sessions carry _auto_tier="medium" (is_auto_session=true).
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(false, true).to_bytes(), 420, false), "cfg pool disabled")
-    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-2\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"pool off\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-2")
-    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-2\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"pool off\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-2")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-2\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"pool off\",\"metadata\":{\"role\":\"worker\"}}").is_err(), "ap1-2 fails closed")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-2\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"pool off\",\"metadata\":{\"role\":\"worker\"}}").is_err(), "ap2-2 fails closed")
     let r_ap1 = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(ka1)]) { Ok(Some(r)) => r; _ => panic("r_ap1") }
     cmt_check(text_column(r_ap1, "runtime") == "codex" && text_column(r_ap1, "profile") == "p-codex" && text_column(r_ap1, "model") == "gpt-6.2-sol", "auto session stays on p-codex when bound pool is disabled: " + text_column(r_ap1, "profile"))
     // User manually switches ka2 to claude/p-opus/claude-sonnet-5-5 while pool is disabled.
     cmt_check(db.run("UPDATE sessions SET runtime='claude', profile='p-opus', model='claude-sonnet-5-5' WHERE key=?1", [base_codec::json_str(ka2)]).is_ok(), "manual switch ka2")
     // Re-enable pool.
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(true, true).to_bytes(), 420, false), "cfg pool enabled")
-    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-3\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"pool back\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-3")
+    cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap1-2\",\"thread_key\":\"cmft:worker:auto-pool-recover\",\"text\":\"pool back\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap1-2 replay")
     cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"ap2-3\",\"thread_key\":\"cmft:worker:auto-pool-manual\",\"text\":\"pool back\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "ap2-3")
     let r_ap1b = match db.first("SELECT profile, model FROM sessions WHERE key=?1", [base_codec::json_str(ka1)]) { Ok(Some(r)) => r; _ => panic("r_ap1b") }
     let p_ap1b = text_column(r_ap1b, "profile")

@@ -209,12 +209,20 @@ struct CmftAccount {
 }
 
 fn cmft_accounts_with(cfg : base_codec::Json, ws : Option[String], home : Option[String], allow_borrowed : (String) -> Bool) -> Array[CmftAccount] {
+  let station_disabled = string_items(prop(cfg, "disabledRuntimes"))
   let out : Array[CmftAccount] = []
   for raw in values(prop(cfg, "profiles")) {
     let id = field(raw, "id")
     if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !allow_borrowed(id) { continue }
-    let runtimes = string_items(prop(raw, "runtimes"))
-    if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
+    let runtimes : Array[String] = []
+    for r in effective_profile_runtimes(raw) {
+      let off = match station_drivers::runtime_kind_from_str(r) {
+        Some(kind) => station_drivers::is_runtime_disabled(kind, station_disabled)
+        None => station_disabled.contains(r)
+      }
+      if !off && !runtimes.contains(r) { runtimes.push(r) }
+    }
+    if runtimes.length() == 0 { continue }
     out.push(CmftAccount::{ id, runtimes })
   }
   out
@@ -622,6 +630,8 @@ fn cmft_tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDeci
     }
     None => ()
   }
+  // Async auto-tier convergence preserves the already-created runnable medium row if the decided tier's
+  // target cannot be satisfied yet (leaving `_applied_target_sig` cleared so the next dispatch retries).
   let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, effective, owner.wall_ms(w))
   let landed_row = match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) => Some(r); _ => None }
   let landed = match landed_row { Some(r) => cmft_row_landed(db, r, effective); None => false }
