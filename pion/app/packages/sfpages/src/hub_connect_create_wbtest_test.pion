@@ -76,13 +76,16 @@ test "hub new connect: how it runs, routed by hand; Slack's workspace, app made,
     let made = hcc_calls(calls, "connect.hubAdmin", "createApp")
     if made.length() != 1 { panic("its app made") }
     let mp = settings::field(Some(made[0]), "params")
-    if settings::text(mp, "teamId") != "T01" || !settings::flag(mp, "socketMode") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") { panic("made as asked") }
-    // (installed: its token filled in, added)
+    if settings::text(mp, "teamId") != "T01" || settings::has(mp, "socketMode") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") { panic("made as asked") }
+    // (installed: old Hub with empty transport still gates on App-Level Token)
     installed[0] = true
     t.tap_text(sf::t("web-pages.connect.hub.checkInstall"))
     t.run_for(ui::move_most_ms)
     if t.find(sf::t("web-pages.connect.made.oauth")).is_some() { panic("installed: " + cw_words(t)) }
     hcc_geometry(t, "installed")
+    t.tap_text(sf::t("web-pages.connect.addConnect"))
+    t.run_for(ui::move_most_ms)
+    if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("added without app token on legacy Hub") }
     t.tap_text("xapp-…")
     t.type_text("xapp-1-A01")
     t.frame()
@@ -618,4 +621,151 @@ test "hub connect page: its model row says where the model runs on some stations
   mode.set("fault")
   t.run_for(ui::move_most_ms)
   if t.find("Willow could not be read").is_none() { panic("the fault: " + cw_words(t)) }
+}
+
+///|
+/// Hub answers with explicit Slack app `transport` (`"events_api"` or `"socket"`).
+fn hcc_transport_answers(installed : Array[Bool], transport : String) -> (String, codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  fn(name, params) {
+    let p = Some(params)
+    if name == "connect.hubUpsert" { return Some(Ok(settings::obj([("id", settings::str("hub-new"))]))) }
+    if name != "connect.hubAdmin" { return None }
+    match settings::text(p, "action") {
+      "overview" => Some(Ok(settings::obj([
+        ("slackTeams", codec::Json::Array([settings::obj([("teamId", settings::str("T01")), ("name", settings::str("Willow Lab"))])])),
+        ("slackApps", codec::Json::Array([settings::obj([
+          ("appId", settings::str("A01")), ("name", settings::str("Maple Bot")), ("teamId", settings::str("T01")),
+          ("transport", settings::str(transport)),
+          ("install", settings::str("https://slack.com/oauth/v2/authorize?client_id=C01")),
+          ("installed", if installed[0] { codec::Json::True } else { codec::Json::False }),
+          ("links", settings::obj([("appToken", settings::str("https://api.slack.com/apps/A01/general"))])),
+        ])])),
+      ])))
+      "createApp" => Some(Ok(settings::obj([("app", settings::obj([
+        ("appId", settings::str("A01")),
+        ("transport", settings::str(transport)),
+      ]))])))
+      _ => Some(Ok(settings::obj([])))
+    }
+  }
+}
+
+test "hub new connect: events_api Slack app omits socketMode, hides xapp-, and upserts after OAuth without appToken" {
+  for w in [390.0, 1280.0] {
+    let calls : Array[(String, codec::Json)] = []
+    let installed = [false]
+    let t = cw_tester(w, [], true, [], calls, answers=hcc_transport_answers(installed, "events_api"))
+    cw_add(t)
+    cw_next(t)
+    cw_next(t)
+    t.tap_text("Willow Lab")
+    t.frame()
+    cw_next(t)
+    t.tap_text(sf::t("web-pages.connect.createApp"))
+    t.run_for(ui::move_most_ms)
+    let made = hcc_calls(calls, "connect.hubAdmin", "createApp")
+    if made.length() != 1 { panic("its app made") }
+    let mp = settings::field(Some(made[0]), "params")
+    if settings::text(mp, "teamId") != "T01" || settings::has(mp, "socketMode") || settings::has(mp, "transport") || !settings::text(mp, "redirectUri").ends_with("/slack/installed") {
+      panic("createApp params should omit socketMode: " + made[0].stringify())
+    }
+    // (before OAuth install: xapp- steps and field are hidden, addConnect stays disabled)
+    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() || t.find(sf::t("web-pages.connect.made.fillOne")).is_some() {
+      panic("events_api showed Socket Mode UI: " + cw_words(t))
+    }
+    hcc_geometry(t, "events_api before install")
+    t.tap_text(sf::t("web-pages.connect.addConnect"))
+    t.run_for(ui::move_most_ms)
+    if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("added before OAuth install completed") }
+    // (after OAuth install: addConnect enabled without xapp- and upserts with empty credentials)
+    installed[0] = true
+    t.tap_text(sf::t("web-pages.connect.hub.checkInstall"))
+    t.run_for(ui::move_most_ms)
+    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.hub.madeOauth")).is_some() {
+      panic("events_api after install: " + cw_words(t))
+    }
+    hcc_geometry(t, "events_api after install")
+    t.tap_text(sf::t("web-pages.connect.addConnect"))
+    t.run_for(ui::move_most_ms)
+    let added = cw_calls(calls, "connect.hubUpsert")
+    if added.length() != 1 { panic("added once") }
+    let config = settings::field(Some(added[0]), "config")
+    let creds = settings::field(config, "credentials")
+    if settings::text(config, "kind") != "slack" || settings::text(config, "installedAppId") != "A01" ||
+    settings::has(creds, "appToken") || settings::text(creds, "appToken") != "" ||
+    !settings::flag(config, "enabled") || settings::text(settings::field(config, "settings"), "botName") != "Maple Bot" {
+      panic("events_api upsert payload: " + added[0].stringify())
+    }
+    if sf::presenting() { panic("added: its page") }
+  }
+}
+
+test "hub new connect: events_api transport from createApp hides xapp- before overview refreshes, and switching apps clears it" {
+  let calls : Array[(String, codec::Json)] = []
+  let held_overview : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let overview_count = [0]
+  let t = cw_tester(1280.0, [], true, [], calls, answers=fn(name, params) {
+    let p = Some(params)
+    if name == "connect.hubUpsert" { return Some(Ok(settings::obj([("id", settings::str("hub-new"))]))) }
+    if name != "connect.hubAdmin" { return None }
+    match settings::text(p, "action") {
+      "overview" => Some(Ok(settings::obj([
+        ("slackTeams", codec::Json::Array([settings::obj([("teamId", settings::str("T01")), ("name", settings::str("Willow Lab"))])])),
+        ("slackApps", codec::Json::Array([settings::obj([
+          ("appId", settings::str("A02")), ("name", settings::str("Socket Bot")), ("teamId", settings::str("T01")),
+          ("transport", settings::str("socket")), ("installed", codec::Json::True),
+          ("links", settings::obj([("appToken", settings::str("https://api.slack.com/apps/A02/general"))])),
+        ])])),
+      ])))
+      "createApp" => Some(Ok(settings::obj([("app", settings::obj([
+        ("appId", settings::str("A01")), ("transport", settings::str("events_api")),
+      ]))])))
+      _ => Some(Ok(settings::obj([])))
+    }
+  }, holds=fn(name, params, done) {
+    if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "overview" {
+      overview_count[0] = overview_count[0] + 1
+      if overview_count[0] >= 2 {
+        held_overview.push(done)
+        return true
+      }
+    }
+    false
+  })
+  cw_add(t)
+  cw_next(t)
+  cw_next(t)
+  t.tap_text("Willow Lab")
+  t.frame()
+  cw_next(t)
+  t.tap_text(sf::t("web-pages.connect.createApp"))
+  t.run_for(ui::move_most_ms)
+  // (overview refresh still in flight: transport from createApp already hides xapp-)
+  if held_overview.length() != 1 { panic("overview refresh held") }
+  if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() {
+    panic("flashed Socket Mode UI before overview refreshed: " + cw_words(t))
+  }
+  // (back to Step 3, pick existing socket app: xapp- gate is enforced)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.tap_text("Socket Bot")
+  t.frame()
+  cw_next(t)
+  if t.find("xapp-…").is_none() || t.find(sf::t("web-pages.connect.made.openSocket")).is_none() {
+    panic("socket app missing xapp- UI: " + cw_words(t))
+  }
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  if cw_calls(calls, "connect.hubUpsert").length() != 0 { panic("socket app added without xapp-") }
+  t.tap_text("xapp-…")
+  t.type_text("xapp-1-A02")
+  t.frame()
+  t.tap_text(sf::t("web-pages.connect.addConnect"))
+  t.run_for(ui::move_most_ms)
+  let added = cw_calls(calls, "connect.hubUpsert")
+  if added.length() != 1 { panic("socket app added once") }
+  let config = settings::field(Some(added[0]), "config")
+  if settings::text(config, "installedAppId") != "A02" || settings::text(settings::field(config, "credentials"), "appToken") != "xapp-1-A02" {
+    panic("socket app upsert payload: " + added[0].stringify())
+  }
 }

@@ -36,7 +36,8 @@ fn hub_kind_name(kind : String) -> String {
 
 fn hub_make_credentials(kind : String, app : String, secret : String) -> codec::Json {
   if kind == "slack" {
-    let fields = [("appToken", settings::str(app))]
+    let fields : Array[(String, codec::Json)] = []
+    if app != "" { fields.push(("appToken", settings::str(app))) }
     if secret != "" { fields.push(("botToken", settings::str(secret))) }
     settings::obj(fields)
   } else {
@@ -78,6 +79,8 @@ struct HubDraft {
   adding : signals::Signal[Bool]
   config_token : ui::Field
   app : signals::Signal[String]
+  // (appId, transport) returned by `createApp` so Step 4 knows `"events_api"` before `overview` refreshes
+  app_transport : signals::Signal[(String, String)]
   app_token : ui::Field
   // (the app `app_token` was typed for: another app's step never takes it; an app made by hand has its own)
   token_app : signals::Ref[String]
@@ -112,7 +115,7 @@ fn hub_draft_new(src : sfbase::Source, core : settings::Core, here : settings::H
     asked_route: signals::ref_new(None),
     mode: signals::signal(("multi-session", true, false)), busy: signals::signal(false),
     error: signals::signal(""), name: ui::Field::new(), slack: signals::signal(None), team: signals::signal(""),
-    adding: signals::signal(false), config_token: ui::Field::new(), app: signals::signal(""), app_token: ui::Field::new(),
+    adding: signals::signal(false), config_token: ui::Field::new(), app: signals::signal(""), app_transport: signals::signal(("", "")), app_token: ui::Field::new(),
     token_app: signals::ref_new(""), manual_app_token: ui::Field::new(), bot_token: ui::Field::new(), checked: signals::signal(None), way: signals::signal("scan"),
     registration: signals::signal(None), poll_gen: signals::signal(0), polling: signals::signal(false),
     app_id: ui::Field::new(), app_secret: ui::Field::new(), lark: signals::signal(false), alive: signals::signal(true), step_gen: signals::signal(0), scan_gen: signals::signal(0),
@@ -575,6 +578,14 @@ fn hub_slack_app(d : HubDraft) -> Option[codec::Json] {
   None
 }
 
+/// The transport Monoid Hub chose for the selected Slack app (`"events_api"`, `"socket"`, or `""` on older Hubs).
+fn hub_slack_transport(d : HubDraft) -> String {
+  let from_overview = settings::text(hub_slack_app(d), "transport")
+  if from_overview != "" { return from_overview }
+  let (app_id, transport) = d.app_transport.get()
+  if app_id != "" && app_id == d.app.get() { transport } else { "" }
+}
+
 /// Step 2: the Slack workspace its app is made in, read of the Hub as it opens: a configuration token added where
 /// there is none (or another is), else the workspaces to choose; making the app by hand beside them.
 fn hub_go_team(d : HubDraft) -> Unit {
@@ -668,6 +679,7 @@ fn hub_slack_token_node(p : view::View, d : HubDraft) -> Unit {
 fn hub_go_app(d : HubDraft) -> Unit {
   hub_step_moved(d)
   d.app.set("")
+  d.app_transport.set(("", ""))
   let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.createSlack"), 3, sf::t("web-pages.connect.hub.createLead"))
   sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
     b.show(fn() { hub_slack_apps(d).length() > 0 }, fn(c) {
@@ -682,6 +694,7 @@ fn hub_go_app(d : HubDraft) -> Unit {
         // (another app: the token typed for the one before not carried over)
         if id != d.app.untracked() {
           d.app.set(id)
+          d.app_transport.set(("", ""))
           d.app_token.set("")
           d.error.set("")
         }
@@ -699,19 +712,24 @@ fn hub_go_app(d : HubDraft) -> Unit {
     }
     let typed = utf16::trim(d.name.text(), chars=" \t\n")
     hub_draft_admin(d, "createApp", settings::obj([
-      ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })), ("socketMode", hub_bool(true)),
+      ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })),
       ("redirectUri", settings::str(sfbase::cloud_origin() + "/slack/installed")),
     ]), fn(result) {
-      let nested = settings::text(settings::field(Some(result), "app"), "appId")
-      d.app.set(if nested != "" { nested } else { settings::text(Some(result), "appId") })
+      let app_obj = settings::field(Some(result), "app")
+      let nested = settings::text(app_obj, "appId")
+      let id = if nested != "" { nested } else { settings::text(Some(result), "appId") }
+      let nested_transport = settings::text(app_obj, "transport")
+      let transport = if nested_transport != "" { nested_transport } else { settings::text(Some(result), "transport") }
+      d.app.set(id)
+      d.app_transport.set((id, transport))
       hub_go_install(d)
       hub_slack_refresh(d)
     })
   }, in_turn=fn() { [sf::t("web-pages.connect.createApp"), sf::t("web-pages.connect.next")] }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
-/// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token), Socket Mode's App-Level Token
-/// made, filled in; added.
+/// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token); for `events_api` apps no
+/// App-Level Token is needed, while Socket Mode apps ask for the `xapp-` token before adding.
 fn hub_go_install(d : HubDraft) -> Unit {
   hub_step_moved(d)
   if d.app.untracked() != d.token_app.v {
@@ -720,41 +738,52 @@ fn hub_go_install(d : HubDraft) -> Unit {
   }
   let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, sf::t("web-pages.connect.hub.installLead"))
   let installed = fn() { settings::flag(hub_slack_app(d), "installed") }
+  let events_api = fn() { hub_slack_transport(d) == "events_api" }
   let links = fn() { settings::field(hub_slack_app(d), "links") }
   let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore }
-  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
-    sf::steps_node(b, [fn(s) {
-      s.pick(installed, fn(p, done) {
-        if done {
-          sf::verify_ok_node(p, fn() { hub_slack_installed(hub_slack_app(d)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-        } else {
-          hub_step_part(p, fn(p) {
-            words(p, fn() { sf::t("web-pages.connect.hub.madeOauth") })
-            p.box(fn(r) {
-              sf::style_node(r, fn() { nc_foot_row().then(ui::style(justify=.JStart)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-              r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-              sf::button_node(r, fn() { sf::t("web-pages.connect.made.install") }, fn() {
-                (d.core.open_link)(settings::text(hub_slack_app(d), "install"))
-              }, tone=.Primary, icon="external", disabled=fn() { settings::text(hub_slack_app(d), "install") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-              sf::button_node(r, fn() { sf::t("web-pages.connect.hub.checkInstall") }, fn() { hub_slack_refresh(d) }, tone=.Ghost, icon="refresh", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-            }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-            |> ignore
-          })
-        }
-      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-    }, fn(s) {
-      hub_step_part(s, fn(s) {
-        words(s, fn() { sf::t("web-pages.connect.made.appToken") })
-        sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (d.core.open_link)(settings::text(links(), "appToken")) }, icon="external", disabled=fn() { settings::text(links(), "appToken") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-      })
-    }, fn(s) { words(s, fn() { sf::t("web-pages.connect.made.fillOne") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
-    sf::field_node(b, fn() { "App-Level Token" }, fn(f) {
-      sf::input_node(f, d.app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore
+  let install_step = fn(s : view::View) {
+    s.pick(installed, fn(p, done) {
+      if done {
+        sf::verify_ok_node(p, fn() { hub_slack_installed(hub_slack_app(d)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      } else {
+        hub_step_part(p, fn(p) {
+          words(p, fn() { sf::t("web-pages.connect.hub.madeOauth") })
+          p.box(fn(r) {
+            sf::style_node(r, fn() { nc_foot_row().then(ui::style(justify=.JStart)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            sf::button_node(r, fn() { sf::t("web-pages.connect.made.install") }, fn() {
+              (d.core.open_link)(settings::text(hub_slack_app(d), "install"))
+            }, tone=.Primary, icon="external", disabled=fn() { settings::text(hub_slack_app(d), "install") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            sf::button_node(r, fn() { sf::t("web-pages.connect.hub.checkInstall") }, fn() { hub_slack_refresh(d) }, tone=.Ghost, icon="refresh", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          |> ignore
+        })
+      }
     }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.addConnect") }, fn() { installed() && utf16::trim(d.app_token.text(), chars=" \t\n") != "" }, fn() {
+  }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    b.pick(events_api, fn(p, zero_xapp) {
+      if zero_xapp {
+        sf::steps_node(p, [install_step], loc="src/sfpages/hub_connect_create.pion@stillfail")
+      } else {
+        sf::steps_node(p, [install_step, fn(s) {
+          hub_step_part(s, fn(s) {
+            words(s, fn() { sf::t("web-pages.connect.made.appToken") })
+            sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (d.core.open_link)(settings::text(links(), "appToken")) }, icon="external", disabled=fn() { settings::text(links(), "appToken") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          })
+        }, fn(s) { words(s, fn() { sf::t("web-pages.connect.made.fillOne") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
+        sf::field_node(p, fn() { "App-Level Token" }, fn(f) {
+          sf::input_node(f, d.app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      }
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.addConnect") }, fn() {
+    installed() && (events_api() || utf16::trim(d.app_token.text(), chars=" \t\n") != "")
+  }, fn() {
+    let app_token = if signals::untracked(events_api) { "" } else { utf16::trim(d.app_token.text(), chars=" \t\n") }
     let more = [
       ("installedAppId", settings::str(d.app.untracked())),
-      ("credentials", hub_make_credentials("slack", utf16::trim(d.app_token.text(), chars=" \t\n"), "")),
+      ("credentials", hub_make_credentials("slack", app_token, "")),
       ("settings", hub_draft_settings(d, settings::text(hub_slack_app(d), "name"))),
     ]
     hub_draft_upsert(d, more)
