@@ -582,6 +582,10 @@ pub struct ClientCore {
   mut workspaces_merge : Option[(core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView]
   // (the other accounts' cores signed in here, for what is said of all of them together: `cc_slot_peers.pion`)
   mut slot_peers : Option[SlotPeers]
+  // Single synchronous `refresh_row_readers` batch memo for xshare places/roles (`cc_row_readers.pion` / `cc_slot_peers.pion`).
+  mut batch_xshare_active : Bool
+  mut batch_xshare_places : Option[Array[XsharePlace]]
+  batch_xshare_roles : Map[String, Option[Array[(String, Option[String])]]]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
   mut auth_listener : Int
   // Per-call outbound `WireOutGen` captured when a call begins on a handshaked connection (`core.ts` `callGen`),
@@ -1078,6 +1082,9 @@ pub fn ClientCore::new(
     pending_device_meta: None,
     workspaces_merge: None,
     slot_peers: None,
+    batch_xshare_active: false,
+    batch_xshare_places: None,
+    batch_xshare_roles: Map::new(),
     auth_listener: -1,
     call_wire_gens: Map::new(),
     auth_seq: 0,

@@ -289,6 +289,11 @@ fn ClientCore::refresh_indexed_chat_rows(
   for id in ids {
     if readers.get(id) is Some(r) { batch.push((id, r)) }
   }
+  if batch.length() > 0 {
+    self.batch_xshare_active = true
+    self.batch_xshare_places = None
+    self.batch_xshare_roles.clear()
+  }
   for pair in batch {
     let (id, r) = pair
     if skip_chat_watch && r.topic.name == "chatWatch" {
@@ -318,6 +323,9 @@ fn ClientCore::refresh_indexed_chat_rows(
       if self.router.refresh_sub(id) is Some(ev) { out.push((r.topic, ev)) }
     }
   }
+  self.batch_xshare_active = false
+  self.batch_xshare_places = None
+  self.batch_xshare_roles.clear()
   out
 }
 
