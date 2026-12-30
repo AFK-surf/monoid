@@ -139,6 +139,16 @@ fn keep_moving(w : World, data : String, m : ConnectMoving) -> Result[Unit,Strin
 
 fn done_moving(w : World, data : String, id : String) -> Unit { let _ = fs_remove(w,moving_file(data,id)) }
 
+/// Whether connect `id` has an unsettled move record on disk (`<data>/replica/connects-moving/`).
+/// Checked without a `World` so plugin activation matches built-in `live_connects.pion` (`moving_away`).
+pub fn connect_move_pending(data : String, id : String) -> Bool {
+  if data == "" || id == "" { return false }
+  match read_json_disk(moving_file(data, id)) {
+    Some(j) => jstr(j, "id") == id && jstr(j, "to") != ""
+    None => false
+  }
+}
+
 // The moves kept under way (to `peer`, where given).
 fn moves_kept(w : World, data : String, peer : String) -> Array[ConnectMoving] {
   let out : Array[ConnectMoving] = []

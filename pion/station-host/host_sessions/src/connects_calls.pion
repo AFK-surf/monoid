@@ -137,9 +137,9 @@ fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id :
   let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
   let there = claimed_elsewhere(w,job.data,job.plane,ws,id)
   if there != "" { return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",there)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(there))])) }
-  let held = held_by(job.plane,ws,kind,own)
+  let held = held_by(job.plane,ws,kind,own,entry_id=id)
   if held != "" { return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",held)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(held))])) }
-  if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
+  if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_entry_print(id,kind,own))? }
   // (the directory is looked at again where the connect is written: another station may have claimed the id meanwhile)
   let here = match job.plane { Some(p) => here_of(p).0; None => "" }
   let enforced = connect_policy_enforced(job.data,ws)
@@ -198,7 +198,7 @@ fn check_connect_enable(w : World, job : MemberConnects, asker : Asker, id : Str
   let next = match hub_move_entry(proposed,id) { Some(c) => c; None => return Err(refusal(404,"Connector not found")) }
   let kind = optional(field(next,"kind")).unwrap_or("slack")
   let ws = optional(host_connects::connect_workspace(next)).unwrap_or(asker.home)
-  hub_check_duplicate(job,ws,connect_print(kind,prop(next,kind)))?
+  hub_check_duplicate(job,ws,connect_entry_print(id,kind,prop(next,kind)))?
   Ok(route_answer(base_codec::json_obj([]),"*",false))
 }
 

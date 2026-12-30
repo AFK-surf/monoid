@@ -435,6 +435,9 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  if ev.kind == "plugin-card" {
+    return Ok(plugin_card_pressed(db, now, ev, home_ws=home_ws_str))
+  }
   if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
     let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
     return Ok(false)
@@ -1482,6 +1485,9 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
       wdb.close()
       match tx_out {
         Ok(c) => {
+          if job.is_plugin && job.card_raw.is_some() && c.tid > 0L && c.n > 0L {
+            plugin_supersede_previous_cards(wdb, job.home_ws, c.tid, c.n)
+          }
           if letter_rows.length() > 0 { rows_to_actor(Some(job.box), letter_rows) }
           Ok(c)
         }
@@ -1639,7 +1645,7 @@ fn try_post_connect_async(
   let sender = base_codec::json_str(session)
   // First check if `to` matches an existing non-'chat' thread for this session.
   let existing = if target.is_some() { target } else { match db.first(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' ORDER BY t.id DESC LIMIT 1",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.links, m.connect, s.model, s.effort, s.runtime FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface!='chat' AND COALESCE(t.hidden_by,'')!='manual' ORDER BY t.id DESC LIMIT 1",
     [sender, base_codec::json_str(to)],
   ) {
     Ok(r) => r
@@ -1717,12 +1723,18 @@ fn try_post_connect_async(
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
+      let eff_tts = if surf.starts_with("plugin:") && (tts == "" || tts == ch) {
+        let link_tid = station_store::thread_links_plugin_thread_id(text_column(row, "links"))
+        if link_tid != "" { link_tid } else { tts }
+      } else {
+        tts
+      }
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
       let resolved_cid = match effective_existing_post_connect_id(db, owner.data, session, cid, session_connect, session_profile, session_runtime, session_model, surf, want_ws, home_ws) {
         Ok(c) => c
         Err(e) => return Some(Some(text_result(e, true)))
       }
-      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), resolved_cid, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), resolved_cid, ch, Some(eff_tts), tid_n)
     }
     None => {
       let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {

@@ -25,14 +25,21 @@ fn chat_event_of(
       ("text", base_codec::json_str(ev.text)),
     ])
   } else if ev.kind == "plugin-card" {
-    base_codec::json_obj([
+    let fs : Array[(String, base_codec::Json)] = [
       ("type", base_codec::json_str("cardAnswered")),
       ("channel", base_codec::json_str(ev.channel)),
       ("threadTs", base_codec::json_str(ev.thread_ts)),
       ("ts", base_codec::json_str(ev.message_ts)),
       ("user", base_codec::json_str(ev.author)),
       ("text", base_codec::json_str(ev.text)),
-    ])
+    ]
+    if ev.text.trim().starts_with("[") {
+      match base_codec::json_parse(ev.text.trim()) {
+        Ok(Arr(xs)) if xs.length() > 0 => fs.push(("choices", base_codec::json_arr(xs)))
+        _ => ()
+      }
+    }
+    base_codec::json_obj(fs)
   } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
     let local_at_json = if ev.kind == "slack-stop" {
       let from_text = if ev.text.trim() != "" {
@@ -165,7 +172,11 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
   }
   if typ == "changed" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: if kind == "plugin" { "plugin-edit" } else { "slack-edit" }, text: field(event, "text") }) }
   if typ == "cardAnswered" && kind == "plugin" {
-    return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "plugin-card", author: field(event, "user"), text: field(event, "text") })
+    let choice_text = match prop(event, "choices") {
+      Arr(xs) if xs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(xs))
+      _ => field(event, "text")
+    }
+    return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "plugin-card", author: field(event, "user"), text: choice_text })
   }
   // (when it was stopped on the platform, as the station's own stop reads it: its text)
   if typ == "stop" {

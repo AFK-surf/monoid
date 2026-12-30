@@ -130,16 +130,17 @@ test "R3 P1-02 & P1-04: move pause blocks restart until ended and drain timeout 
   PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, r) })
 
   // Move pause returns false while driver has not closed `ended`
-  let gone_before = collect_plugin_runs_for_move_pause(data, "ws_a", "mv-1")
+  let gone_before = collect_plugin_runs_for_move_pause(data, "mv-1", "one:1")
   let ok_before = gone_before.length() == 0 || drained_in(gone_before, 20L)
   r3_ck(!ok_before, "pause must not report drained before driver exits")
   r3_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "move pause keeps restart blocked")
 
   // Once driver ends, subsequent pause succeeds; resume re-allows restart
   plugin_connect_ended(k, r)
-  let gone_after = collect_plugin_runs_for_move_pause(data, "ws_a", "mv-1")
+  let gone_after = collect_plugin_runs_for_move_pause(data, "mv-1", "one:2")
   let ok_after = gone_after.length() == 0 || drained_in(gone_after, 50L)
   r3_ck(ok_after, "pause reports drained once exited")
+  resume_plugin_move_pause("mv-1")
   resume_plugin_move_pause("mv-1")
   r3_ck(plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "resume clears move pause")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
@@ -239,9 +240,9 @@ test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multip
 
   // Multi-select answer
   r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,5,'message','c-mul','agent','s-1','pick many',?1,?2)", [base_codec::json_str(multi_card), sql_db::int64_to_json(now + 5L)]) is Ok(_), "c-mul")
-  let ev_mul_bad = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "A, Nope" }
+  let ev_mul_bad = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "[\"A\",\"Nope\"]" }
   r3_ck(!plugin_card_pressed(db, now + 6L, ev_mul_bad, home_ws="ws_1"), "invalid multi option refused")
-  let ev_mul_ok = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "A, B" }
+  let ev_mul_ok = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "[\"A\",\"B\"]" }
   r3_ck(plugin_card_pressed(db, now + 7L, ev_mul_ok, home_ws="ws_1"), "multi-select answer accepted")
 
   // Cross-station cardAnswered round-trip

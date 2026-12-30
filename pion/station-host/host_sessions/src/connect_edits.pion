@@ -116,6 +116,15 @@ fn edit_inbound_in_db(
     let body = fn() -> Result[Bool, sql_db::SqlError] {
       let tid = match find_workspace_thread_in_tx(t, ev.surface, ev.channel, ev.thread_ts, target_ws, home_ws, ev.connect_id)? {
         (Some((id, _)), _) => id
+        _ if ev.kind == "plugin-edit" && ev.message_ts != "" => {
+          match t.first(
+            "SELECT t.id AS id FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND e.kind='message' AND COALESCE(s.ws,?4)=?5 ORDER BY t.id DESC LIMIT 1",
+            [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(home_ws), base_codec::json_str(target_ws)],
+          )? {
+            Some(r) => row_id(r, "id")?
+            None => return Ok(false)
+          }
+        }
         _ => return Ok(false)
       }
       let orig = match t.first(
@@ -232,7 +241,17 @@ fn record_deferred_files_in_tx(
         let raw_ref = field(f, "ref")
         let raw_handle = field(f, "mediaHandle")
         let fid = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
-        let url = if raw_url != "" { raw_url } else if raw_handle != "" { "plugin-handle:" + raw_handle } else if raw_ref != "" { "plugin-media:" + raw_ref } else { "" }
+        let url = if raw_url != "" {
+          raw_url
+        } else if raw_handle != "" && raw_ref != "" {
+          "plugin-handle:" + raw_handle + "|ref:" + raw_ref
+        } else if raw_handle != "" {
+          "plugin-handle:" + raw_handle
+        } else if raw_ref != "" {
+          "plugin-media:" + raw_ref
+        } else {
+          ""
+        }
         if fid == "" && url == "" { continue }
         if fid != "" {
           match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(fid)])? {

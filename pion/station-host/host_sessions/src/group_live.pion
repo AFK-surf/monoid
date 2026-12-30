@@ -776,12 +776,12 @@ fn group_notify_live(
 ) -> Unit {
   let row_res = if thread_id > 0L {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, t.links, m.connect, COALESCE(s.ws, ?3) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.id=?2 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'plugin:%') LIMIT 1",
       [base_codec::json_str(session_key), sql_db::int64_to_json(thread_id), base_codec::json_str(home_ws)],
     )
   } else {
     db.first(
-      "SELECT t.surface, t.channel, t.thread_ts, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%') ORDER BY m.joined_at DESC LIMIT 1",
+      "SELECT t.surface, t.channel, t.thread_ts, t.links, m.connect, COALESCE(s.ws, ?2) AS eff_ws FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND m.left_at IS NULL AND (t.surface LIKE 'group:%' OR t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'telegram:%' OR t.surface LIKE 'weixin:%' OR t.surface LIKE 'plugin:%') ORDER BY m.joined_at DESC LIMIT 1",
       [base_codec::json_str(session_key), base_codec::json_str(home_ws)],
     )
   }
@@ -789,11 +789,17 @@ fn group_notify_live(
     Ok(Some(r)) => {
       let surface = text_column(r, "surface")
       let space = text_column(r, "channel")
-      let thread_ts = text_column(r, "thread_ts")
+      let raw_thread_ts = text_column(r, "thread_ts")
+      let thread_ts = if surface.starts_with("plugin:") && (raw_thread_ts == "" || raw_thread_ts == space) {
+        let link_tid = station_store::thread_links_plugin_thread_id(text_column(r, "links"))
+        if link_tid != "" { link_tid } else { raw_thread_ts }
+      } else {
+        raw_thread_ts
+      }
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
       if space != "" && connect_id != "" {
-        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:") || surface.starts_with("telegram:")) {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:") || surface.starts_with("telegram:") || surface.starts_with("plugin:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
           match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {

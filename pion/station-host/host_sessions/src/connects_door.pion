@@ -715,15 +715,24 @@ fn connects_have(cfg : base_codec::Json, home : String, ws : String, request : b
     if active_only && prop(c,"enabled") is Bool(false) { continue }
     let at = host_connects::connect_workspace(c)
     let kind = if field(c,"kind") == "" { "slack" } else { field(c,"kind") }
-    let fp = if kind == "plugin" { host_upkeep::connect_entry_fingerprint(c) } else { connect_print(kind,prop(c,kind)) }
+    let fp = connect_entry_print(field(c,"id"), kind, prop(c,kind))
     if (if at == "" { home } else { at }) == ws && print != "" && fp == print { has = true }
   }
   base_codec::json_obj([("has",base_codec::json_bool(has))])
 }
 
+// Unified entry fingerprint matching `connects_have` on the receiving station (P1-03).
+fn connect_entry_print(entry_id : String, kind : String, own : base_codec::Json) -> String {
+  if kind == "plugin" {
+    host_upkeep::connect_entry_fingerprint(base_codec::json_obj([("id", base_codec::json_str(entry_id)), ("kind", base_codec::json_str(kind)), ("plugin", own)]))
+  } else {
+    connect_print(kind, own)
+  }
+}
+
 // The station of `ws` a connect of `kind` with this part runs on already, by its name ("" none, or none answered).
-fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, own : base_codec::Json) -> String {
-  let print = connect_print(kind,own)
+fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, own : base_codec::Json, entry_id~ : String = "") -> String {
+  let print = connect_entry_print(entry_id, kind, own)
   let p = match plane { Some(p) => p; None => return "" }
   if print == "" || ws == "" { return "" }
   let (here,_) = here_of(p)

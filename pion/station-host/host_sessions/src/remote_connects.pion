@@ -1492,9 +1492,13 @@ fn remote_inbound(
       message_position: "",
     }))
     "cardAnswered" => if kind == "plugin" {
+      let choice_text = match prop(event, "choices") {
+        Arr(xs) if xs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(xs))
+        _ => field(event, "text")
+      }
       Ok(Some(host_connects::ConnectInboundEvent::{
         kind: "plugin-card", connect_id: local, workspace, surface, channel: field(event, "channel"),
-        thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: field(event, "user"), text: field(event, "text"),
+        thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: field(event, "user"), text: choice_text,
         is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
         quoted: "",
         from_bot: false,
@@ -2400,7 +2404,8 @@ fn submit_remote_group_live(
   match remote_connect_of(data, connect_id) {
     None => {
       // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
-      match local_connect_entry(data, connect_id) {
+      let lookup_id = config_connect_lookup_id(connect_id)
+      match local_connect_entry(data, lookup_id) {
         Some(c) if c.kind == "feishu" => {
           let ticket = feishu_work_ticket(connect_id, space, thread_ts)
           let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ feishu_ticket: ticket, data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
@@ -2410,7 +2415,11 @@ fn submit_remote_group_live(
         // (a Telegram connect's "typing" and 👀: `telegram_shown.pion`)
         Some(c) if c.kind == "telegram" => telegram_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text, trigger_ts)
         Some(c) if c.kind == "weixin" => weixin_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text)
-        Some(c) if c.kind == "plugin" => plugin_working_submit(connect_pool, waits, want_ws, c, space, thread_ts, trigger_ts.unwrap_or(""), status_text)
+        Some(c) if c.kind == "plugin" => plugin_working_submit(connect_pool, waits, want_ws, connect_id, c.plugin_id, c.id, space, thread_ts, trigger_ts.unwrap_or(""), status_text)
+        None => match plugin_instance_of_connect(connect_id) {
+          Some((pid, iid)) => plugin_working_submit(connect_pool, waits, want_ws, connect_id, pid, iid, space, thread_ts, trigger_ts.unwrap_or(""), status_text)
+          None => ()
+        }
         _ => ()
       }
       return

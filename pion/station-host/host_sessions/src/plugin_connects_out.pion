@@ -123,6 +123,7 @@ fn plugin_connect_post_v2(
     if !caps.contains("attachments_out") {
       return Err("capability_missing: connect does not declare `attachments_out`")
     }
+    sweep_orphan_outbound_media(run.media_dir, host_shim::wall_ms())
     stage_outbound_media_tracked(run.media_dir, staged_files)?
   } else {
     ([], [])
@@ -147,7 +148,8 @@ fn plugin_connect_post_v2(
       Err(e)
     }
     _ => {
-      sweep_orphan_outbound_media(run.media_dir, 0L)
+      // Never sweep live sibling `.tmp-*` files on timeout; defer handle + quota release until reply or exit (P1-10).
+      track_deferred_media_release(run.media_dir, staged_handles, reply, run.ended)
       Err("the plugin " + pid + "'s connect did not answer in time")
     }
   }
@@ -245,6 +247,8 @@ fn plugin_connect_card_v2(
     return Ok(())
   }
   if !is_v2 {
+    // v1alpha1 has no `action` field; never deliver `ended` or empty answers to v1 plugins (P1-07).
+    if action != "answered" || choice.trim() == "" { return Ok(()) }
     if run.inbox.card(channel, card, choice) { return Ok(()) }
     return Err("the plugin " + pid + "'s connect is not running on this station")
   }

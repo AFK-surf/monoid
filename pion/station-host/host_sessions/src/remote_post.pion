@@ -74,14 +74,18 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(RemotePosted(Err("remote connect workspace mismatch"))) }
   let p = match plane { Some(p) => p; None => return Some(RemotePosted(Err("station mesh unavailable"))) }
   let here = field(remote_connects_here(data), "station")
-  let (id, origin) = match (held_by != "", plugin_instance_of_connect(local)) {
-    (true, Some((pid, iid))) if iid != "" => (pid + "@" + iid, PLUGIN_ORIGIN)
+  let d_kind = field(d, "kind")
+  let is_plugin = held_by != "" || want_kind == "plugin" || d_kind == "plugin"
+  // Explicit plugin instances ALWAYS encode as `(raw_id, origin_station)` via `connect_known_of`,
+  // never as `("pid@iid", "plugin")`, so A->B migrations resolve `bot-1@A` symmetrically on both ends (P1-01).
+  let (id, origin) = match plugin_instance_of_connect(local) {
+    Some((_, iid)) if iid != "" => connect_known_of(iid, here)
+    Some((pid, _)) if held_by != "" => (pid, PLUGIN_ORIGIN)
     _ => connect_known_of(local, here)
   }
   let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
   match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
-  let d_kind = field(d, "kind")
   let post = RemotePost::{
     stop, plane: p, data, home_ws, ws: route_ws, station, local,
     kind: if want_kind != "" { want_kind } else { d_kind },
@@ -91,7 +95,8 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
     card: base_codec::json_stringify(card),
     text, title, edit_ts: edit_ts.unwrap_or(""), session, idempotency_key,
     root_dir: "", files: ImmArray::new(), staged: ImmArray::new(), asked: AskedPost,
-    before: held_by == "" && station != station_mesh::HUB_PEER && !(prop(d, "beginPost") is Bool(true)), begun: None,
+    // Plugin posts always go directly to `connect.call` `op="post"`, never `begin` (P1-01).
+    before: !is_plugin && station != station_mesh::HUB_PEER && !(prop(d, "beginPost") is Bool(true)), begun: None,
   }
   if post.edit_ts != "" {
     if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_edit(remote_hub_wire_id(data, local)))) }
@@ -185,7 +190,7 @@ fn RemotePost::go_on(self : RemotePost) -> RemotePostStep {
   for i in 0..<self.staged.length() {
     staged.push(base_codec::json_obj([("name", base_codec::json_str(self.files[i].1)), ("path", base_codec::json_str(self.staged[i]))]))
   }
-  if !self.held && self.thread_ts == "" {
+  if !self.held && self.kind != "plugin" && self.thread_ts == "" {
     return self.ask(AskedBegin, "begin", [base_codec::json_str(self.channel), base_codec::json_str(self.text), base_codec::json_str(self.title), base_codec::json_arr(staged), tool_json(self.card)], None)
   }
   self.ask(AskedPost, "post", [self.thread_json(), base_codec::json_str(self.text), base_codec::json_arr(staged), tool_json(self.card)], None)

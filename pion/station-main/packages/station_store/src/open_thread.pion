@@ -115,21 +115,34 @@ pub fn merge_thread_links_json(prev_raw : String, patch_raw : String) -> String 
   let prev_app = match prev_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
   let prev_tid = match prev_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
   let prev_pos = match prev_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let prev_ptid = match prev_obj { Some(o) => links_last_nonempty_str(o, "pluginThreadId").trim(); None => "" }
   let patch_web = match patch_obj { Some(o) => links_last_nonempty_str(o, "web"); None => "" }
   let patch_app = match patch_obj { Some(o) => links_last_nonempty_str(o, "app"); None => "" }
   let patch_tid = match patch_obj { Some(o) => links_last_nonempty_str(o, "openThreadId").trim(); None => "" }
   let patch_pos = match patch_obj { Some(o) => links_last_pos_str(o); None => "" }
+  let patch_ptid = match patch_obj { Some(o) => links_last_nonempty_str(o, "pluginThreadId").trim(); None => "" }
   let web = if patch_web != "" { patch_web } else { prev_web }
   let app = if patch_app != "" { patch_app } else { prev_app }
   let tid = if patch_tid != "" { patch_tid } else { prev_tid }
   let tid_changed = prev_tid != "" && patch_tid != "" && patch_tid != prev_tid
   let pos = if patch_pos != "" { patch_pos } else if tid_changed { "" } else { prev_pos }
+  let ptid = if patch_ptid != "" { patch_ptid } else { prev_ptid }
   let out : Array[(String, base_codec::Json)] = []
   if web != "" { out.push(("web", base_codec::json_str(web))) }
   if app != "" { out.push(("app", base_codec::json_str(app))) }
   if tid != "" { out.push(("openThreadId", base_codec::json_str(tid))) }
   if pos != "" { out.push(("messagePosition", base_codec::json_str(pos))) }
+  if ptid != "" { out.push(("pluginThreadId", base_codec::json_str(ptid))) }
   if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_obj(out)) }
+}
+
+/// Reads the persisted server-assigned `pluginThreadId` from a `threads.links` JSON string, if any.
+pub fn thread_links_plugin_thread_id(links_raw : String) -> String {
+  if links_raw == "" { return "" }
+  match base_codec::json_parse(links_raw) {
+    Ok(base_codec::Json::Obj(fs)) => links_last_nonempty_str(base_codec::Json::Obj(fs), "pluginThreadId").trim()
+    _ => ""
+  }
 }
 
 /// Builds a JSON patch for Feishu topic coordinates (`openThreadId`, optional `messagePosition`), or `""` when both are blank.

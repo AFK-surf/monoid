@@ -245,23 +245,32 @@ fn remote_or_local_download_inbound_files(
                     Some(x) => x
                     None => (surface.slice(7, surface.length()), connect_id)
                   }
-                  let inst_key = if iid != "" { iid } else { pid }
-                  let mdir = plugin_media_dir(data, eff_ws, inst_key)
-                  if url.starts_with("plugin-handle:") {
-                    let handle = url.slice(14, url.length())
-                    if !is_valid_media_handle(handle) {
-                      Err("invalid plugin media handle")
-                    } else {
-                      match station_sys::read_file_strict_capped(mdir + "/" + handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
-                        Ok(b) => Ok(b)
-                        Err(_) => Err("plugin media file unavailable")
-                      }
+                  let mdir = plugin_media_dir_for(data, eff_ws, pid, iid)
+                  let (local_handle, fallback_ref) = if url.starts_with("plugin-handle:") {
+                    let rest = url.slice(14, url.length())
+                    let sep = rest.index_of("|ref:")
+                    if sep >= 0 { (rest.slice(0, sep), rest.slice(sep + 5, rest.length())) } else { (rest, "") }
+                  } else if url.starts_with("plugin-media:") {
+                    ("", url.slice(13, url.length()))
+                  } else {
+                    ("", fid)
+                  }
+                  let local_got : Option[Bytes] = if local_handle != "" && is_valid_media_handle(local_handle) {
+                    match station_sys::read_file_strict_capped(mdir + "/" + local_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+                      Ok(b) => Some(b)
+                      Err(_) => None
                     }
                   } else {
-                    match plugin_connect_run(eff_ws, pid, instance_id=iid) {
+                    None
+                  }
+                  match local_got {
+                    Some(b) => Ok(b)
+                    None if fallback_ref == "" && local_handle != "" =>
+                    if !is_valid_media_handle(local_handle) { Err("invalid plugin media handle") } else { Err("plugin media file unavailable") }
+                    None => match plugin_connect_run(eff_ws, pid, instance_id=iid) {
                       None => Err("the plugin " + pid + "'s connect is not running on this station")
                       Some(run) => {
-                        let ref_val = if url.starts_with("plugin-media:") { url.slice(13, url.length()) } else { fid }
+                        let ref_val = if fallback_ref != "" { fallback_ref } else { fid }
                         let fjson = base_codec::json_stringify(base_codec::json_obj([
                           ("id", base_codec::json_str(fid)),
                           ("ref", base_codec::json_str(ref_val)),
@@ -271,7 +280,9 @@ fn remote_or_local_download_inbound_files(
                         run.inbox.media_download(fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), reply)
                         match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
                           Ok(Some(Ok(res))) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
-                            match station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+                            let read_res = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
+                            release_staged_media_handles(run.media_dir, [res.media_handle])
+                            match read_res {
                               Ok(b) => Ok(b)
                               Err(_) => Err("downloaded plugin media file unavailable")
                             }

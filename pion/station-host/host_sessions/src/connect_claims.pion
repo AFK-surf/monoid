@@ -134,11 +134,9 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         if field(entry,"kind") == "plugin" {
           let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
           let pid = field(prop(entry,"plugin"),"pluginId")
-          let drained = if pid != "" { stop_and_drain_plugin_instance(w, pws, pid, id) } else { true }
-          if drained {
-            cleanup_plugin_media_dir(data, pws, id)
-          } else {
-            io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; keeping media_dir")
+          let drained = if pid != "" { stop_and_drain_plugin_instance(w, data, pws, pid, id) } else { true }
+          if !drained {
+            io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; deferred cleanup until exit")
             if failed == "" { failed = "plugin instance " + id + " is still draining" }
           }
         }
