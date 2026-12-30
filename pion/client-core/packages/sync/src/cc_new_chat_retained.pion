@@ -122,9 +122,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  let kept_target = station_target_from_last_json(kept_raw)
   let picked = self.choose_picked_one(scope_ws)
-  let target = self.choose_effective_target(scope_ws, picked, kept_override=Some(kept_target))
+  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw, has_kept_raw=true)
   let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),

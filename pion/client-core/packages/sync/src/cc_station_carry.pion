@@ -711,7 +711,7 @@ fn ClientCore::carry_presets_put_turns(
     address,
     "PUT",
     "/presets/kept",
-    base_codec::json_obj([("records", base_codec::json_arr(chunks[idx]))]),
+    base_codec::json_obj([("records", base_codec::json_arr(chunks[idx])), ("presetStationTargets", base_codec::json_bool(true))]),
     "presets-kept-put",
     fn(put : StationGot) -> Unit {
       match put {
@@ -719,7 +719,7 @@ fn ClientCore::carry_presets_put_turns(
         if s2 >= 200 && s2 < 300 && (present::cj_at(back, "records") is base_codec::Json::Arr(_)) {
           let peer_supports = present::cj_true(back, "presetStationTargets")
           let _ = self.presets_take(ws, presets_records_of(present::cj_at(back, "records")), legacy_peer=!peer_supports)
-          self.carry_presets_put_turns(ws, id, address, chunks, idx + 1, keep_owed=keep_owed || !peer_supports)
+          self.carry_presets_put_turns(ws, id, address, chunks, idx + 1, keep_owed=keep_owed)
         } else {
           self.stars_mark(ws, id, "owed", true)
         }

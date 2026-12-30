@@ -207,12 +207,15 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     if own { return NewKind::On }
     let now = view()
     match settings::field(now, "stations") {
-      Some(codec::Json::Array(_)) =>
-      match settings::field(now, "station") {
-        Some(codec::Json::Object(_)) => if settings::text(now, "blocked") != "" { NewKind::Blocked } else { NewKind::On }
-        _ => {
-          let b = settings::text(now, "blocked")
-          if b == "auto_empty" || b == "all_empty" || b == "labels_empty" || b == "stations_empty" { NewKind::AutoEmpty } else if settings::flag(now, "any") { NewKind::NoneUp } else { NewKind::First }
+      Some(codec::Json::Array(_)) => {
+        let b = settings::text(now, "blocked")
+        if b == "auto_empty" || b == "all_empty" || b == "labels_empty" || b == "stations_empty" {
+          NewKind::AutoEmpty
+        } else {
+          match settings::field(now, "station") {
+            Some(codec::Json::Object(_)) => if b != "" { NewKind::Blocked } else { NewKind::On }
+            _ => if settings::flag(now, "any") { NewKind::NoneUp } else { NewKind::First }
+          }
         }
       }
       // (its stations not read yet: the page as it will be on the station it last started on)
@@ -1445,10 +1448,28 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
           let cur = signals::untracked(view)
           let picked_id = settings::text(cur, "preset")
           let at = settings::text(cur, "presetStation")
-          let stations = settings::items(cur, "stations")
-          let fallback_at = settings::text(settings::field(cur, "station"), "station")
-          let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
-          preset_dialog(src, w, if up { at } else { fallback_at }, picked_id, stations, browse_station=fallback_at)
+          let live_stations = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
+            Some(codec::Json::Array(xs)) => xs
+            _ => settings::items(cur, "stations")
+          }
+          let cur_at = settings::text(settings::field(cur, "station"), "station")
+          let fallback_at = if cur_at != "" {
+            cur_at
+          } else {
+            let mut first = ""
+            for s in live_stations {
+              if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
+                first = settings::text(Some(s), "station")
+                break
+              }
+            }
+            if first != "" { first } else if !live_stations.is_empty() { settings::text(Some(live_stations[0]), "station") } else { "" }
+          }
+          let up = collections::arr_iter(live_stations).any(fn(s) { settings::text(Some(s), "station") == at })
+          let use_at = if up { at } else { fallback_at }
+          if use_at != "" {
+            preset_dialog(src, w, use_at, picked_id, live_stations, browse_station=fallback_at)
+          }
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
         sf::button_node(ep, fn() { sf::t("web-main.preset.none") }, fn() {

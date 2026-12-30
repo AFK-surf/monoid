@@ -57,6 +57,19 @@ fn connect_offline(ws : String, station : String) -> base_codec::Json {
   base_codec::json_obj(row)
 }
 
+// Last cached `scheduling.labels` for peer `station` in `ws` (None if never described).
+fn peer_last_labels(ws : String, station : String) -> Option[base_codec::Json] {
+  let mut said : Option[String] = None
+  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, String]) -> Unit { said = m.get(ws + "\n" + station) })
+  match said {
+    Some(text) => match base_codec::json_parse(text) {
+      Ok(Obj(fs)) => Some(prop(base_codec::Json::Obj(fs), "labels"))
+      _ => None
+    }
+    None => None
+  }
+}
+
 // Whether a hand-off that never began a chat there (`may_have_taken_connect_error` false) failed because the station
 // answered that it does not take it, not because it could not be reached.
 fn connect_station_said_no(error : String) -> Bool {

@@ -218,7 +218,7 @@ fn peer_opening(
   let copy = if preset=="" { base_codec::json_null() } else {
     match preset_row {
       Some(p) => {
-        if preset_station_refusal(p,station) is Some(why) { return Err(why) }
+        if preset_station_refusal(p,station,target_labels?=peer_last_labels(ws,station)) is Some(why) { return Err(why) }
         preset_copy_for(p,field(cloud,"station"),station,fn(id : String) -> String { local_device_station_name(cloud,id) })
       }
       None => return Err("unknown preset: "+preset)

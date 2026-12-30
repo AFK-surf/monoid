@@ -1265,7 +1265,25 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     }
   }
   let model_bound = n.preset != "" && n.model_bound
-  codec::Json::Object(collections::ordered_map_from_array([("kept", codec::Json::String(n.station)), ("stations", if n.preset != "" && n.bound {
+  let pool_rows = if n.station_many { fix_station_many() } else if n.station_console_only { [fix_station("st1"), fix_station("st2"), fix_station("st3")] } else { [fix_station("st1"), fix_station("st2")] }
+  let pool_cnt = match n.station_labels {
+    Some(codec::Json::Object(want)) => {
+      let mut cnt = 0
+      for row in pool_rows {
+        if !settings::flag(Some(row), "online") { continue }
+        let have = settings::field(Some(row), "labels")
+        let mut ok = true
+        for k in want.keys() {
+          if settings::field(have, k) != want.get(k) { ok = false; break }
+        }
+        if ok { cnt += 1 }
+      }
+      cnt
+    }
+    _ => if n.selected_stations.length() >= 2 { n.selected_stations.length() } else if n.station_many { 11 } else { 2 }
+  }
+  let labels_empty = n.station_labels is Some(_) && pool_cnt == 0
+  let fields : Array[(String, codec::Json)] = [("kept", codec::Json::String(n.station)), ("stations", if n.preset != "" && n.bound {
     codec::Json::Array([lend(fix_station(n.station))])
   } else if model_bound {
     // the one it is on, and those that run the preset's model (Willow)
@@ -1280,29 +1298,17 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     codec::Json::Array([lend(fix_station("st1")), lend(fix_station("st2")), lend(fix_station("st3"))])
   } else {
     codec::Json::Array([lend(fix_station("st1")), lend(fix_station("st2"))])
-  }), ("presetModel", (if (n.preset != "" && (n.bound || n.model_bound)) { codec::Json::True } else { codec::Json::False })), ("problem", if model_bound && n.station != "st1" {
+  }), ("presetModel", (if (n.preset != "" && (n.bound || n.model_bound)) { codec::Json::True } else { codec::Json::False })), ("problem", if labels_empty {
+    codec::Json::String("当前没有匹配所选标签的在线 station。")
+  } else if model_bound && n.station != "st1" {
     codec::Json::String("Maple 上没有预设「still.fail 开发」的模型 Claude Opus 5.5：请换到有它的 station，或编辑预设、选「不用预设」")
   } else {
     codec::Json::Null
-  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.auto_station || n.all_stations || n.station_labels is Some(_) || n.selected_stations.length() >= 2 { codec::Json::True } else { codec::Json::False })), ("stationMode", codec::Json::String(if n.station_labels is Some(_) { "labels" } else if n.selected_stations.length() >= 2 { "stations" } else if n.all_stations { "all" } else if n.auto_station { "auto" } else { "station" })), ("stationLabels", match n.station_labels { Some(ls) => ls, None => codec::Json::Null }), ("selectedStations", codec::Json::Array(collections::arr_map(n.selected_stations, fn(id) { codec::Json::String(id) }))), ("autoPoolCount", codec::Json::Number({
-    let all_rows = if n.station_many { fix_station_many() } else if n.station_console_only { [fix_station("st1"), fix_station("st2"), fix_station("st3")] } else { [fix_station("st1"), fix_station("st2")] }
-    match n.station_labels {
-      Some(codec::Json::Object(want)) => {
-        let mut cnt = 0
-        for row in all_rows {
-          if !settings::flag(Some(row), "online") { continue }
-          let have = settings::field(Some(row), "labels")
-          let mut ok = true
-          for k in want.keys() {
-            if settings::field(have, k) != want.get(k) { ok = false; break }
-          }
-          if ok { cnt += 1 }
-        }
-        cnt.to_double()
-      }
-      _ => if n.selected_stations.length() >= 2 { n.selected_stations.length().to_double() } else if n.station_many { 11.0 } else { 2.0 }
-    }
-  }, Option::None)), ("any", codec::Json::True), ("station", lend(fix_station(n.station))), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face(acp=f.mode == "newchat-model-acp")), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
+  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.auto_station || n.all_stations || n.station_labels is Some(_) || n.selected_stations.length() >= 2 { codec::Json::True } else { codec::Json::False })), ("stationMode", codec::Json::String(if n.station_labels is Some(_) { "labels" } else if n.selected_stations.length() >= 2 { "stations" } else if n.all_stations { "all" } else if n.auto_station { "auto" } else { "station" })), ("stationLabels", match n.station_labels { Some(ls) => ls, None => codec::Json::Null }), ("selectedStations", codec::Json::Array(collections::arr_map(n.selected_stations, fn(id) { codec::Json::String(id) }))), ("autoPoolCount", codec::Json::Number(pool_cnt.to_double(), Option::None))]
+  if labels_empty {
+    fields.push(("blocked", codec::Json::String("labels_empty")))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat(fields, [("any", codec::Json::True), ("station", if labels_empty { codec::Json::Null } else { lend(fix_station(n.station)) }), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face(acp=f.mode == "newchat-model-acp")), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
     fix_preset_row_meta(p, ({ let pairs : Array[(String, codec::Json)] = [("id", settings::field(Some(p), "id").unwrap_or(codec::Json::String(""))), ("name", settings::field(Some(p), "name").unwrap_or(codec::Json::String(""))), ("station", codec::Json::String(settings::text(Some(fix_station(n.station)), "station"))), ("stationName", codec::Json::String(settings::text(Some(fix_station(n.station)), "name")))]; collections::ordered_map_from_array(pairs) }))
   }))), ("presetMarks", if n.preset == "" {
     codec::Json::Array([])
@@ -1335,7 +1341,7 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     }
 
     name
-  }))]))
+  }))])))
 }
 
 ///|

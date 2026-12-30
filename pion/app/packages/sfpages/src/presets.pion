@@ -1994,7 +1994,7 @@ fn preset_foot(v : view::View, src : sfbase::Source, w : sfbase::Workspace, addr
         }
     }))), ("instructions", codec::Json::String(signals::untracked(fn() { e.instructions.text() })))])
     let ls = e.station_labels.untracked()
-    let is_pool = !ls.is_empty() || e.all_stations.untracked() || e.auto_station.untracked() || (e.station.untracked() == "" && e.stations.untracked().length() > 1)
+    let is_pool = !ls.is_empty() || e.all_stations.untracked() || e.auto_station.untracked()
     if !ls.is_empty() {
       params.set("stationLabels", sp_labels_json(ls))
     } else if e.station.untracked() != "" {
@@ -2947,7 +2947,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Prese
   let checked = fn(sid : String) {
     e.station_labels.get().is_empty() && !e.all_stations.get() && !e.auto_station.get() && (e.station.get() == sid || e.stations.get().contains(sid))
   }
-  let show_whitelist = fn() { sp_has_allowlist_subset(stations.shown()) || is_auto() }
+  let show_whitelist = fn() { sp_allowlist_count(stations.shown()) > 0 || is_auto() }
   let allow_count = fn() { sp_allowlist_count(stations.shown()) }
   let modes = fn(n : view::View, close : () -> Unit) {
     sf::choice_row_node(n, fn() { sf::t("web-main.preset.anyStation") }, unrestricted, compact=true, note=fn() { sf::t("web-main.preset.anyStationHint") }, press=fn() {
@@ -2972,6 +2972,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Prese
       let role : StationPickRole = StationPickRole::{
         many: true,
         chosen: fn(en) { checked(preset_station_id(en.station)) },
+        checked: fn(en) { checked(preset_station_id(en.station)) },
         press: fn(en) { toggle(preset_station_id(en.station)) },
         check_toggle: Option::None,
       }

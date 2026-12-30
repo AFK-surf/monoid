@@ -215,11 +215,11 @@ const SAID = [
   ]],
   ["pion/station-host/host_sessions/src/presets_routes.pion", presetRoutes, [
     'if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",',
-    'if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",',
+    'if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email))),("presetStationTargets",base_codec::json_bool(true))]))),false)) }',
     'if method == "PUT" && path == "/presets/kept" {',
     "if body.to_bytes().length() > 1000000 {",
     "if given.length() > 100 {",
-    '[("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused))]',
+    '[("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused)),("presetStationTargets",base_codec::json_bool(true))]',
   ]],
   ["pion/station-host/host_sessions/src/member_reads.pion", memberReads, [
     'if http::ascii_lower(f.0) == "stillfail-runtimes" {',

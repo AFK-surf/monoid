@@ -287,12 +287,12 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   let bound = match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(_)) => None
     _ => match self.choose_picked_one(scope_ws) {
-      Some((p, _)) => Some((present::cj_text(p, "name").unwrap_or(""), present::preset_binds(p).0, preset_binds_restricted_target(p)))
+      Some((p, _)) => Some((present::cj_text(p, "id").unwrap_or(""), preset_rev_of(p), present::cj_text(p, "name").unwrap_or(""), present::preset_binds(p).0, preset_binds_restricted_target(p)))
       None => None
     }
   }
   match bound {
-    Some((name, model, restricted)) => {
+    Some((_, _, name, model, restricted)) => {
       if model.is_some() && any_field {
         return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model", args=[("name", name)])))
       }
@@ -315,7 +315,12 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     None => ()
   }
   match req_target {
-    Some(t) => self.choose_keep_target(scope_ws, t)
+    Some(t) => match bound {
+      Some((pid, prev, _, _, Some(present::StationTarget::Many(_)))) | Some((pid, prev, _, _, Some(present::StationTarget::Labels(_)))) => {
+        self.choose_keep_preset_narrow(scope_ws, pid, prev, t)
+      }
+      _ => self.choose_keep_target(scope_ws, t)
+    }
     None => ()
   }
   // the preset, whichever station it is of (`presetStation`, its address; "" for none)
@@ -374,17 +379,10 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
                   self.choose_keep_target(scope_ws, present::StationTarget::Single(target_id))
                 }
               }
-              present::StationTarget::Many(ids) => {
-                self.choose_keep_target(scope_ws, present::StationTarget::Many(ids))
-              }
-              present::StationTarget::Labels(ls) => {
-                self.choose_keep_target(scope_ws, present::StationTarget::Labels(ls))
-              }
-              present::StationTarget::All => {
-                self.choose_keep_target(scope_ws, present::StationTarget::All)
-              }
-              present::StationTarget::AutoWhitelist => {
-                self.choose_keep_target(scope_ws, present::StationTarget::AutoWhitelist)
+              present::StationTarget::Many(_) | present::StationTarget::Labels(_) | present::StationTarget::All | present::StationTarget::AutoWhitelist => {
+                // Do not copy a preset's pool into `ws:<scope>:last`: editing the preset (e.g. `gpu` -> `All`)
+                // takes effect immediately, and user narrowing inside a restricted preset uses `presetNarrow`.
+                self.choose_keep_target(scope_ws, present::StationTarget::Unrestricted)
               }
               present::StationTarget::Unrestricted => {
                 match pm {
@@ -585,7 +583,13 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
 
 /// `assertCreateStation`: in pool mode (`all` / `auto` / `labels` / `stations`), a station outside the resolved
 /// pool up now is refused, never silently swapped.
-fn ClientCore::choose_assert_create_station(self : ClientCore, station : String, of_name : String, placed : Option[ChoosePlacement]) -> Result[Unit, protocol::CoreError] {
+fn ClientCore::choose_assert_create_station(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  placed : Option[ChoosePlacement],
+  target_override? : Option[present::StationTarget] = None,
+) -> Result[Unit, protocol::CoreError] {
   if of_name != "new" {
     return Ok(())
   }
@@ -598,8 +602,10 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
     Ok((up, _)) => up
     Err(_) => return Ok(())
   }
-  let picked = self.choose_picked_one(scope_ws)
-  let target = self.choose_effective_target(scope_ws, picked)
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+  }
   let (pool, is_pool) = self.choose_target_pool(scope_ws, target, online)
   if !is_pool {
     return Ok(())

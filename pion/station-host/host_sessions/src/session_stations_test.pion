@@ -443,3 +443,85 @@ test "session stations regressions: label preset checks on chat_create and hando
   db_a.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
 }
+
+test "session stations round3: empty string label value, legacy PUT preserve, and presetless /sessions label check" (w : World) {
+  station_sys::set_world(w)
+  // 1) Empty string label value {"gpu": "", "region": "tokyo"} preserved through preset_record_of -> session_stations -> match
+  let empty_val = base_codec::json_obj([
+    ("id", base_codec::json_str("p-emp")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(1)),
+    ("updatedAt", base_codec::json_int(10)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("EmptyVal")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("")), ("region", base_codec::json_str("tokyo"))])),
+  ])
+  let rec = match preset_record_of(empty_val) {
+    Ok(r) => r
+    Err(e) => panic("empty-string label value rejected: " + e)
+  }
+  let ss = session_stations_of_preset(rec)
+  debug_assert(ss.labels.length() == 2 && ss.labels[0] == ("gpu", "") && ss.labels[1] == ("region", "tokyo"), "empty label preserved in session_stations")
+  let ok_labels = base_codec::json_obj([("gpu", base_codec::json_str("")), ("region", base_codec::json_str("tokyo"))])
+  let miss_gpu = base_codec::json_obj([("region", base_codec::json_str("tokyo"))])
+  debug_assert(preset_labels_match_json(ss.labels, ok_labels), "empty label matches present empty key")
+  debug_assert(!preset_labels_match_json(ss.labels, miss_gpu), "empty label distinguishes missing key")
+
+  // 2) Legacy PUT (peer_supports_targets=false) renaming a preset preserves stationLabels / allStations
+  let legacy_dir = "/tmp/ss-legacy-carry-" + clock_now_ms(w).to_string()
+  let _ = station_sys::mkdir_p(legacy_dir)
+  let at = PresetsAt::{ home: legacy_dir, me: "st1", address: "ws-1/st1" }
+  match presets_carry(at, "u-1", "lin@example.com", [empty_val], peer_supports_targets=true) {
+    Ok(_) => ()
+    Err(e) => panic("seed carry failed: " + e)
+  }
+  let renamed_legacy = base_codec::json_obj([
+    ("id", base_codec::json_str("p-emp")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(2)),
+    ("updatedAt", base_codec::json_int(20)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("RenamedByOldClient")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+  ])
+  match presets_carry(at, "u-1", "lin@example.com", [renamed_legacy], peer_supports_targets=false) {
+    Ok((recs, refused, _)) => {
+      debug_assert(refused.length() == 0 && recs.length() == 1, "legacy rename accepted")
+      debug_assert(field(recs[0], "name") == "RenamedByOldClient", "name updated")
+      debug_assert(preset_labels_bound(recs[0]).length() == 2, "stationLabels preserved across legacy rename")
+    }
+    Err(e) => panic("legacy rename failed: " + e)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(legacy_dir)
+
+  // 3) Presetless /sessions with top-level stationLabels rejects when host lacks label
+  let resolve_none = fn(_id : String) -> Option[base_codec::Json] { None }
+  let asked_lbl = base_codec::json_obj([("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str(""))]))])
+  debug_assert(parse_open_local_options("claude", asked_lbl, resolve_none, here_labels=ok_labels).is_ok(), "matching top-level stationLabels allowed")
+  debug_assert(parse_open_local_options("claude", asked_lbl, resolve_none, here_labels=miss_gpu).is_err(), "missing top-level stationLabels rejected")
+
+  // 4) 64-station cap rejected in preset_record_of
+  let too_many : Array[base_codec::Json] = []
+  for i in 0..<65 { too_many.push(base_codec::json_str("s" + i.to_string())) }
+  let over_64 = base_codec::json_obj([
+    ("id", base_codec::json_str("p-65")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(1)),
+    ("updatedAt", base_codec::json_int(10)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("Over64")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+    ("stations", base_codec::json_arr(too_many)),
+  ])
+  debug_assert(preset_record_of(over_64).is_err(), "65 stations rejected")
+}

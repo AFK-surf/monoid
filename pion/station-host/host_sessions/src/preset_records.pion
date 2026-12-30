@@ -72,12 +72,53 @@ fn js_sorted(items : Array[String]) -> Array[String] {
 fn record_rev(r : base_codec::Json) -> Int64 { json_count(prop(r,"rev"),0L).unwrap_or(0L) }
 fn record_at(r : base_codec::Json) -> Int64 { json_count(prop(r,"updatedAt"),0L).unwrap_or(0L) }
 
+fn preset_has_station_targets(r : base_codec::Json) -> Bool {
+  if prop(r, "allStations") is Bool(true) { return true }
+  match base_codec::json_get(r, "stationLabels") {
+    Some(Obj(fs)) => fs.length() > 0
+    _ => false
+  }
+}
+
+fn preset_mentions_station_targets(r : base_codec::Json) -> Bool {
+  base_codec::json_get(r, "allStations").is_some() || base_codec::json_get(r, "stationLabels").is_some()
+}
+
+fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
+  if !preset_has_station_targets(existing) || preset_mentions_station_targets(incoming) {
+    return incoming
+  }
+  match (base_codec::json_get(incoming, "station"), base_codec::json_get(incoming, "stations")) {
+    (Some(Str(s)), _) if s.trim() != "" => return incoming
+    (_, Some(Arr(xs))) if xs.length() > 0 => return incoming
+    _ => ()
+  }
+  if prop(incoming, "autoStation") is Bool(true) { return incoming }
+  match incoming {
+    Obj(fs) => {
+      let out = fs.copy()
+      if prop(existing, "allStations") is Bool(true) {
+        base_codec::json_obj_set(out, "allStations", base_codec::json_bool(true))
+      }
+      match base_codec::json_get(existing, "stationLabels") {
+        Some(Obj(ls)) if ls.length() > 0 => base_codec::json_obj_set(out, "stationLabels", base_codec::json_obj(ls))
+        _ => ()
+      }
+      base_codec::json_obj(out)
+    }
+    _ => incoming
+  }
+}
+
 // The newer of two records of one preset (`newerRecord`): the higher `rev`; then the deleted one; then the later
-// `updatedAt`; then the larger as canonical text.
+// `updatedAt`; then intact station target fields; then the larger as canonical text.
 fn newer_record(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   if record_rev(a) != record_rev(b) { return if record_rev(a) > record_rev(b) { a } else { b } }
   if is_gone_record(a) != is_gone_record(b) { return if is_gone_record(a) { a } else { b } }
   if record_at(a) != record_at(b) { return if record_at(a) > record_at(b) { a } else { b } }
+  let ha = preset_has_station_targets(a)
+  let hb = preset_has_station_targets(b)
+  if ha != hb { return if ha { a } else { b } }
   if js_json::js_less(canonical_json(a),canonical_json(b)) { b } else { a }
 }
 
@@ -239,8 +280,7 @@ fn preset_station_labels_lenient(v : base_codec::Json) -> Array[(String, String)
         if k == "" || js_json::utf16_len(k) > PRESET_LABEL_LEN_MOST { continue }
         match kv.1 {
           Str(s) => {
-            let lv = s.trim()
-            if lv != "" && js_json::utf16_len(lv) <= PRESET_LABEL_LEN_MOST { out.push((k, lv)) }
+            if js_json::utf16_len(s) <= PRESET_LABEL_LEN_MOST { out.push((k, s)) }
           }
           _ => ()
         }
@@ -325,6 +365,21 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
+  }
+  match base_codec::json_get(raw, "stations") {
+    Some(Arr(xs)) => {
+      let seen_ids : Array[String] = []
+      for x in xs {
+        match x {
+          Str(s) if s.trim() != "" && !seen_ids.contains(s.trim()) => seen_ids.push(s.trim())
+          _ => ()
+        }
+      }
+      if seen_ids.length() > PRESET_LABELS_MOST {
+        return Err("stations: at most " + PRESET_LABELS_MOST.to_string() + " stations")
+      }
+    }
+    _ => ()
   }
   for f in preset_stations_of(raw) { out.push(f) }
   match preset_model_of(prop(raw,"model")) { Some(m) => out.push(("model",m)); None => () }

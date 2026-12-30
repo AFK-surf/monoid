@@ -375,6 +375,9 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
             _ => ()
           }
         }
+        if list.length() > STATION_LABELS_MOST {
+          return Err("stations: at most " + STATION_LABELS_MOST.to_string() + " stations")
+        }
         if list.length() == 1 {
           st_one = Some(list[0])
         } else if list.length() > 1 {

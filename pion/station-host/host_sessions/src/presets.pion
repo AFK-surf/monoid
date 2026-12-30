@@ -159,7 +159,7 @@ fn records_kept(order : Array[String], all : Map[String,base_codec::Json]) -> Ma
 
 // PUT /presets/kept (`carry`): each record checked (`preset_record_of`), taken only where it is the asker's and newer
 // than what is kept, as it was brought; what is kept now of each id asked, and each refused with why.
-fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[base_codec::Json]) -> Result[(Array[base_codec::Json],Array[base_codec::Json],Bool),String] {
+fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[base_codec::Json], peer_supports_targets~ : Bool = true) -> Result[(Array[base_codec::Json],Array[base_codec::Json],Bool),String] {
   let (presets,gone) = read_presets(at)
   let (order,was) = preset_records(at,presets,gone)
   let all : Map[String,base_codec::Json] = Map::new()
@@ -184,6 +184,10 @@ fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[bas
       _ => ()
     }
     if !asked.contains(id) { asked.push(id) }
+    let r = match held {
+      Some(h) if !peer_supports_targets => preserve_stripped_station_targets(h, r)
+      _ => r
+    }
     match held {
       Some(h) if canonical_json(newer_record(h,r)) == canonical_json(h) || canonical_json(h) == canonical_json(r) => continue
       _ => ()

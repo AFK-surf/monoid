@@ -517,7 +517,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       } else {
         next
       }
-      let is_pool_form = form == "preset-auto" || form == "preset-all" || form.starts_with("preset-labels:") || form.starts_with("preset-stations:")
+      let is_pool_form = form == "preset-auto" || form == "preset-all" || form.starts_with("preset-labels:")
       let kept = if is_pool_form { auto_clean_choice(preset_next) } else { preset_next }
       self.choose.adding.set(choose_adding_key(station, form), kept)
       // (said here: a dialog holds what was saved by this answer, the topic comes after it)

@@ -143,17 +143,6 @@ fn sp_labels_toggle(cur : Array[(String, String)], kv : (String, String)) -> Arr
   sp_sort_labels(next)
 }
 
-/// Equality check for two label arrays regardless of input order.
-fn sp_labels_eq(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
-  let sa = sp_sort_labels(a)
-  let sb = sp_sort_labels(b)
-  if sa.length() != sb.length() { return false }
-  for i in 0..<sa.length() {
-    if sa[i].0 != sb[i].0 || sa[i].1 != sb[i].1 { return false }
-  }
-  true
-}
-
 /// Dynamic AND match between wanted labels and a station row.
 fn sp_labels_match_station(want : Array[(String, String)], st : Option[codec::Json]) -> Bool {
   if want.is_empty() { return false }
@@ -259,20 +248,13 @@ fn sp_view_selected_ids(v : Option[codec::Json]) -> Array[String] {
   out
 }
 
-/// Allowlist subset helper: count online chat stations marked `acceptAutoChats: true`,
-/// and whether the allowlist is a strict non-empty subset (0 < allowlisted < total online chat).
+/// Allowlist helper: count online chat stations marked `acceptAutoChats: true`.
 fn sp_allowlist_count(stations : Array[codec::Json]) -> Int {
   let mut n = 0
   for s in stations {
     if sp_is_online_chat(Some(s)) && settings::flag(Some(s), "acceptAutoChats") { n += 1 }
   }
   n
-}
-
-fn sp_has_allowlist_subset(stations : Array[codec::Json]) -> Bool {
-  let total = sp_online_chat_count(stations)
-  let allowed = sp_allowlist_count(stations)
-  allowed > 0 && allowed < total
 }
 
 let sp_stations_max : Int = 64

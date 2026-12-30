@@ -143,7 +143,8 @@ pub fn preset_labels_form_parse(form : String) -> Option[Array[(String, String)]
   }
 }
 
-/// Build the persisted `ws:<scope>:stationTarget` JSON value for non-single/non-legacy targets.
+/// Build the persisted `ws:<scope>:last` JSON value for pool targets (`All`, `Labels`, `Many`).
+/// Single stations and legacy whitelist stay plain strings in `ws:<scope>:last`.
 pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
   match t {
     StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
@@ -159,10 +160,42 @@ pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
   }
 }
 
-/// Decode a persisted `ws:<scope>:stationTarget` JSON value.
+/// Serialize any `StationTarget` variant (including `AutoWhitelist`, `Single`, and `Unrestricted`)
+/// for frozen placement snapshots so retries and off/shadow fallbacks never re-read live preferences.
+pub fn station_target_snapshot_json(t : StationTarget) -> Option[base_codec::Json] {
+  match t {
+    StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
+    StationTarget::AutoWhitelist => Some(base_codec::json_obj([("mode", base_codec::json_str("auto"))]))
+    StationTarget::Labels(ls) if ls.length() > 0 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("labels")),
+      ("labels", views::station_labels_to_json(ls)),
+    ]))
+    StationTarget::Many(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("stations")),
+      ("stations", ch_str_arr(ids)),
+    ]))
+    StationTarget::Single(id) if id.length() > 0 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("station")),
+      ("station", base_codec::json_str(choose_station_id(id))),
+    ]))
+    StationTarget::Unrestricted => Some(base_codec::json_obj([("mode", base_codec::json_str("unrestricted"))]))
+    _ => None
+  }
+}
+
+/// Decode a persisted `ws:<scope>:last` or frozen placement snapshot JSON value.
 pub fn station_target_from_pref_json(v : base_codec::Json) -> Option[StationTarget] {
   match cj_text(v, "mode") {
     Some("all") => Some(StationTarget::All)
+    Some("auto") => Some(StationTarget::AutoWhitelist)
+    Some("unrestricted") => Some(StationTarget::Unrestricted)
+    Some("station") => match cj_text(v, "station") {
+      Some(s) => {
+        let bare = choose_station_id(s)
+        if bare.length() > 0 { Some(StationTarget::Single(bare)) } else { None }
+      }
+      None => None
+    }
     Some("labels") => {
       let ls = views::station_labels_from_json_opt(cj_at(v, "labels"))
       if ls.length() > 0 { Some(StationTarget::Labels(ls)) } else { None }

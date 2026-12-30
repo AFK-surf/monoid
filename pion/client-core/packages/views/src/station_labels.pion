@@ -112,11 +112,6 @@ pub fn station_labels_to_json(labels : Array[(String, String)]) -> base_codec::J
   base_codec::json_obj(fs)
 }
 
-/// Canonical JSON string for sorted label pairs (safe for UTF-8 keys and values).
-pub fn station_labels_canonical(labels : Array[(String, String)]) -> String {
-  protocol::digest_canonical(station_labels_to_json(labels))
-}
-
 /// Check exact equality of two label maps regardless of input order.
 pub fn station_labels_equal(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
   let sa = sort_station_labels(a)

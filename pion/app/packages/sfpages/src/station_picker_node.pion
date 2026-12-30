@@ -75,6 +75,7 @@ struct StationPickEntry {
 struct StationPickRole {
   many : Bool
   chosen : (StationPickEntry) -> Bool
+  checked : (StationPickEntry) -> Bool
   press : (StationPickEntry) -> Unit
   check_toggle : Option[(StationPickEntry) -> Unit]
 }
@@ -319,7 +320,7 @@ fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option
   let fallback = settings::items(v, "stations")
   if w.id == "" { return fallback }
   match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
-    Some(codec::Json::Array(xs)) if !xs.is_empty() => xs
+    Some(codec::Json::Array(xs)) => xs
     _ => fallback
   }
 }
@@ -344,11 +345,26 @@ fn sp_preset_constraint_bar(
     sf::button_node(bar, fn() { sf::t("web-main.preset.edit") }, fn() {
       let picked_id = settings::text(v, "preset")
       let at = settings::text(v, "presetStation")
-      let stations = settings::items(v, "stations")
-      let fallback_at = settings::text(settings::field(v, "station"), "station")
+      let stations = sp_picker_stations_of(src, w, v)
+      let cur_at = settings::text(settings::field(v, "station"), "station")
+      let fallback_at = if cur_at != "" {
+        cur_at
+      } else {
+        let mut first = ""
+        for s in stations {
+          if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
+            first = settings::text(Some(s), "station")
+            break
+          }
+        }
+        if first != "" { first } else if !stations.is_empty() { settings::text(Some(stations[0]), "station") } else { "" }
+      }
       let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
+      let use_at = if up { at } else { fallback_at }
       close()
-      preset_dialog(src, w, if up { at } else { fallback_at }, picked_id, stations, browse_station=fallback_at)
+      if use_at != "" {
+        preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
+      }
     }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::button_node(bar, fn() { sf::t("web-main.preset.none") }, fn() {
       sfbase::pick_new(src, w.id, collections::ordered_map_from_array([("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]))
@@ -798,7 +814,7 @@ fn station_few_picker_node(
   let is_auto = fn() { mode_sig.get() == "auto" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
   let allow_count = fn() { sp_allowlist_count(stations_fn()) }
-  let show_whitelist = fn() { sp_has_allowlist_subset(stations_fn()) || is_auto() }
+  let show_whitelist = fn() { sp_allowlist_count(stations_fn()) > 0 || is_auto() }
   let snap_state = fn() { (mode_sig.untracked(), labels_sig.untracked(), ids_sig.untracked()) }
   let restore_state = fn(prev : (String, Array[(String, String)], Array[String])) {
     fn() {
@@ -1011,7 +1027,7 @@ fn station_many_picker_node(
   let is_auto = fn() { mode_sig.get() == "auto" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
   let allow_count = fn() { sp_allowlist_count(stations_fn()) }
-  let show_whitelist = fn() { sp_has_allowlist_subset(stations_fn()) || is_auto() }
+  let show_whitelist = fn() { sp_allowlist_count(stations_fn()) > 0 || is_auto() }
   let snap_state = fn() { (mode_sig.untracked(), labels_sig.untracked(), ids_sig.untracked()) }
   let restore_state = fn(prev : (String, Array[(String, String)], Array[String])) {
     fn() {
@@ -1074,6 +1090,9 @@ fn station_many_picker_node(
   let role : StationPickRole = StationPickRole::{
     many: false,
     chosen: fn(e) {
+      mode_sig.get() == "station" && ids_sig.get().contains(e.id)
+    },
+    checked: fn(e) {
       let m = mode_sig.get()
       (m == "station" || m == "stations") && ids_sig.get().contains(e.id)
     },
@@ -1216,6 +1235,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
       let online = settings::flag(st, "online")
       let running = settings::number(settings::field(settings::field(st, "overview"), "counts"), "running")
       let chosen = fn() { (role.chosen)(entry) }
+      let checked = fn() { (role.checked)(entry) }
       let press = fn() {
         list.pointed_at(idx)
         (role.press)(entry)
@@ -1246,10 +1266,10 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
           c1.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           sf::col_keeps(c1, sp_col_name_keeps)
           if role.many {
-            sp_check_box(c1, chosen)
+            sp_check_box(c1, checked)
           } else {
             match role.check_toggle {
-              Some(on_toggle) => sp_check_toggle_box(c1, fn() { entry.name }, chosen, fn() { on_toggle(entry) })
+              Some(on_toggle) => sp_check_toggle_box(c1, fn() { entry.name }, checked, fn() { on_toggle(entry) })
               None => ()
             }
           }
@@ -1456,6 +1476,7 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
     guard collections::ordered_map_get_mapkey(d.entry_by_row.untracked(), k) is Option::Some(idx) else { return }
     let entry = entries.untracked()[idx]
     let chosen = fn() { (role.chosen)(entry) }
+    let checked = fn() { (role.checked)(entry) }
     let press = fn() {
       list.pointed_at(idx)
       (role.press)(entry)
@@ -1465,14 +1486,14 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
       let st = Some(entry.station)
       sf::choice_row_node(row_host, fn() { entry.name }, fn() { false }, compact=true, lead=fn(l) {
         l.gap(.Is(8.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-        sf::check_mark_node(l, chosen, loc="src/sfpages/station_picker_node.pion@stillfail")
+        sf::check_mark_node(l, checked, loc="src/sfpages/station_picker_node.pion@stillfail")
         preset_station_mark_node(l, settings::text(st, "station"), settings::text(st, "emoji"), settings::text(st, "icon"), sfbase::StationMarkAt::Row, fn() {
           sf::theme().p.muted
         })
       }, note=fn() { settings::text(Some(entries.get()[idx].station), "summary") }, press=press, held=fn() { is_highlighted(idx) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     } else {
       let row_toggle = match role.check_toggle {
-        Some(on_toggle) => Some((chosen, fn() { on_toggle(entry) }))
+        Some(on_toggle) => Some((checked, fn() { on_toggle(entry) }))
         None => None
       }
       sp_compact_station_row_node(row_host, Some(entry.station), entry.name, entry.net, busy, chosen, fn() {

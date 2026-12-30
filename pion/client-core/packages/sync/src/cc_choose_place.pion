@@ -341,8 +341,8 @@ fn ClientCore::choose_bound_carry(
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
 /// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
 /// the scheduler was asked: the preset picked meanwhile is never read.
-fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
-  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true) is Some(pool) else { return None }
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None) -> Option[ChoosePlacement] {
+  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override) is Some(pool) else { return None }
   let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
   (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
     present::cj_with(pm, "runtime", base_codec::json_str("mar"))
@@ -539,7 +539,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
-        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen) is Some(moved) { return Ok(moved) }
+        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target)) is Some(moved) { return Ok(moved) }
       } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target)) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
@@ -836,7 +836,7 @@ fn ClientCore::place_pending_snapshot(
     ("preview", preview),
     ("autoMode", base_codec::json_bool(true)),
   ]
-  match present::station_target_pref_json(eff_target) {
+  match present::station_target_snapshot_json(eff_target) {
     Some(tj) => fields.push(("target", tj))
     None => ()
   }
@@ -1056,7 +1056,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
       }
       None => ()
     }
-    match self.choose_assert_create_station(there, of_name, Some(placement)) {
+    match self.choose_assert_create_station(there, of_name, Some(placement), target_override=frozen_target) {
       Ok(_) => ()
       Err(e) => {
         op.place_ask = Some(pa)

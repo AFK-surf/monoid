@@ -159,4 +159,40 @@ test "station target regressions: model change keeps label pool, in-range preset
     Some(present::StationTarget::Many(ids)) => ch_must(ids == ["st1", "st2"], "snapshot kept frozen Many target")
     _ => panic("expected frozen Many target in snapshot: " + base_codec::json_stringify(snap))
   }
+
+  // 5) Round 3 P1 #2: legacy last="st1" never shrinks a 2-station preset; editing gpu preset -> All takes effect;
+  //    explicit presetNarrow binds exact (presetId, presetRev) and invalidates when rev bumps.
+  let two_st_p = search_decode("{\"id\":\"p-two\",\"name\":\"Two\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}")
+  let gpu_rev1 = search_decode("{\"id\":\"p-gpu\",\"name\":\"GPU\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let gpu_rev2_all = search_decode("{\"id\":\"p-gpu\",\"name\":\"GPU\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"instructions\":\"\",\"dirs\":[],\"allStations\":true}")
+  core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
+  match core.choose_effective_target(CH_WS, Some((two_st_p, ch_st("st1")))) {
+    present::StationTarget::Many(ids) => ch_must(ids == ["st1", "st2"], "legacy last=st1 never shrinks 2-station preset")
+    _ => panic("expected Many(st1,st2) despite legacy last=st1")
+  }
+  core.choose_keep_preset_narrow(CH_WS, "p-gpu", 1L, present::StationTarget::Single("st3"))
+  match core.choose_effective_target(CH_WS, Some((gpu_rev1, ch_st("st1")))) {
+    present::StationTarget::Single(s) => ch_must(s == "st3", "matching presetNarrow narrows restricted preset")
+    _ => panic("expected Single(st3) under matching presetNarrow")
+  }
+  // When preset rev bumps and changes to allStations: true, stale presetNarrow automatically invalidates
+  match core.choose_effective_target(CH_WS, Some((gpu_rev2_all, ch_st("st1")))) {
+    present::StationTarget::All => ()
+    _ => panic("expected All after preset edited from gpu to allStations")
+  }
+
+  // 6) Round 3 P1 #5: all StationTarget variants round-trip through snapshot JSON
+  for t in [
+    present::StationTarget::All,
+    present::StationTarget::AutoWhitelist,
+    present::StationTarget::Unrestricted,
+    present::StationTarget::Single("st2"),
+    present::StationTarget::Many(["st1", "st2"]),
+    present::StationTarget::Labels([("gpu", ""), ("region", "tokyo")]),
+  ] {
+    let sj = present::station_target_snapshot_json(t)
+    ch_must(sj.is_some(), "snapshot json present")
+    let decoded = present::station_target_from_pref_json(sj.unwrap_or(base_codec::Json::Null))
+    ch_must(decoded.is_some(), "snapshot json decoded")
+  }
 }

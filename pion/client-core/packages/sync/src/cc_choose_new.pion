@@ -410,13 +410,11 @@ fn ClientCore::choose_is_auto_mode(
   pool? : Array[base_codec::Json],
   kept? : String,
 ) -> Bool {
-  let kept_override : Option[present::StationTarget] = match kept {
-    Some(id) if id == present::AUTO_STATION => Some(present::StationTarget::AutoWhitelist)
-    Some(id) if id.length() > 0 => Some(present::StationTarget::Single(present::choose_station_id(id)))
-    Some(_) => None
-    None => None
+  let (has_kept_raw, kept_raw_override) : (Bool, Option[base_codec::Json]) = match kept {
+    Some(id) if id.length() > 0 => (true, Some(base_codec::json_str(id)))
+    _ => (false, None)
   }
-  let target = self.choose_effective_target(scope_ws, picked, kept_override=kept_override)
+  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw_override, has_kept_raw=has_kept_raw)
   match target {
     present::StationTarget::All | present::StationTarget::AutoWhitelist | present::StationTarget::Labels(_) | present::StationTarget::Many(_) => true
     present::StationTarget::Single(_) => false
