@@ -368,7 +368,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
     const tx = this.#db.ctx.storage.transactionSync(() => {
       const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
       if (expectedInstanceId !== undefined) {
@@ -391,7 +391,7 @@ export class DirectoryWorkspaces {
       );
       const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
       const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof, onlyOrg);
       this.#joinAdded(identity.sub, identity.email);
       this.#takePending(identity.sub, identity.email);
       return { old, nextName, nextPicture, instanceId };

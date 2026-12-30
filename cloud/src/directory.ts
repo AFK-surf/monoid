@@ -398,8 +398,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
-    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
+    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId, onlyOrg);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {

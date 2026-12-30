@@ -757,3 +757,140 @@ test("R2 P2-3: repeated fake ?org= probes from shared corporate IP do not starve
     await h.close();
   }
 });
+
+test("one-step org SSO scopes onUserSignIn to target org (first-time link, relogin, and device poll) while normal login passes undefined", async () => {
+  const idp = await makeIdp();
+  const h = await harness({ ssoEnabled: true, mail: true, push: idp.push, clock: "real" });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.setOrgSsoLoginPolicy({
+      enabled: true,
+      configs: [ssoConfig()],
+      resolve: {
+        [`${ORG_ID}\0${ISSUER}\0oidc-first`]: {
+          status: "not_linked",
+          org: ORG_ID,
+          orgName: "Acme Robotics",
+          label: "Acme SSO",
+          domains: [DOMAIN],
+          hintEmail: "first@acme.example",
+        },
+        [`${ORG_ID}\0${ISSUER}\0oidc-bound`]: {
+          status: "linked",
+          org: ORG_ID,
+          orgName: "Acme Robotics",
+          label: "Acme SSO",
+          identity: { sub: "bound-sub", email: "bound@acme.example", name: "Bound", picture: "" },
+        },
+      },
+      candidates: {
+        "first@acme.example": { ok: true, existing: false, targetEmail: "first@acme.example" },
+      },
+    });
+
+    // (1) First-time OTP binding via one-step SSO (web exchange) scopes onUserSignIn to ORG_ID.
+    const sFirst = await startWeb(h, "10.7.0.1", { org: ORG_ID });
+    assert.equal(sFirst.res.status, 302);
+    const cFirst = cookiePair(sFirst.res);
+    const iFirst = idp.issueCode(sFirst.res.headers.get("location")!, "oidc-first", "first@acme.example");
+    const cbFirst = await h.fetch(`/v1/auth/sso/callback?${new URLSearchParams({ state: iFirst.state, code: iFirst.code })}`, {
+      redirect: "manual",
+      headers: { cookie: cFirst },
+    });
+    assert.equal(cbFirst.status, 303);
+    const sentFirst = await postForm(h, iFirst.state, "10.7.0.1", cFirst, { via: "org-sso-link-send", email: "first@acme.example" });
+    assert.equal(sentFirst.status, 200);
+    const otpFirst = codeFor(h, "first@acme.example");
+    const verFirst = await postForm(h, iFirst.state, "10.7.0.1", cFirst, { via: "code", code: otpFirst });
+    assert.equal(verFirst.status, 302);
+    const finFirst = new URL(verFirst.headers.get("location")!);
+    const tokFirstRes = await h.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: finFirst.searchParams.get("code"), code_verifier: sFirst.verifier, redirect_uri: sFirst.callback }),
+    });
+    assert.equal(tokFirstRes.status, 200);
+    const tokFirst = (await tokFirstRes.json()) as Tokens;
+    const recFirst = await dir.signInRecord(tokFirst.subject);
+    assert.equal(recFirst.proof, "code");
+    assert.equal(recFirst.onlyOrg, ORG_ID);
+
+    // (2a) Already-linked one-step SSO relogin (web exchange) scopes onUserSignIn to ORG_ID.
+    const sBound = await startWeb(h, "10.7.0.2", { org: ORG_ID });
+    assert.equal(sBound.res.status, 302);
+    const cBound = cookiePair(sBound.res);
+    const iBound = idp.issueCode(sBound.res.headers.get("location")!, "oidc-bound");
+    const cbBound = await h.fetch(`/v1/auth/sso/callback?${new URLSearchParams({ state: iBound.state, code: iBound.code })}`, {
+      redirect: "manual",
+      headers: { cookie: cBound },
+    });
+    assert.equal(cbBound.status, 302);
+    const finBound = new URL(cbBound.headers.get("location")!);
+    const tokBoundRes = await h.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: finBound.searchParams.get("code"), code_verifier: sBound.verifier, redirect_uri: sBound.callback }),
+    });
+    assert.equal(tokBoundRes.status, 200);
+    const recBound = await dir.signInRecord("bound-sub");
+    assert.equal(recBound.proof, undefined);
+    assert.equal(recBound.onlyOrg, ORG_ID);
+
+    // (2b) Already-linked one-step SSO relogin via device pollDevice() also scopes onUserSignIn to ORG_ID.
+    const devId = randomSecret();
+    const devVerifier = randomSecret();
+    const devStart = await h.fetch("/v1/auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "10.7.0.3" },
+      body: JSON.stringify({ id: devId, code_challenge: await digest(devVerifier), name: "CLI" }),
+    });
+    assert.equal(devStart.status, 200);
+    const devPage = await h.fetch(`/v1/auth/device/${devId}`, { headers: { "cf-connecting-ip": "10.7.0.3" } });
+    assert.equal(devPage.status, 200);
+    const devCookie = cookiePair(devPage);
+    await postForm(h, devId, "10.7.0.3", devCookie, { via: "org-sso-page" });
+    await postForm(h, devId, "10.7.0.3", devCookie, { via: "org-sso", email: "bound@acme.example" });
+    const devGo = await h.fetch(`/v1/auth/login/${devId}/sso`, { redirect: "manual", headers: { cookie: devCookie } });
+    assert.equal(devGo.status, 302);
+    const devIssued = idp.issueCode(devGo.headers.get("location")!, "oidc-bound");
+    const devCb = await h.fetch(`/v1/auth/sso/callback?${new URLSearchParams({ state: devIssued.state, code: devIssued.code })}`, {
+      redirect: "manual",
+      headers: { cookie: devCookie },
+    });
+    assert.equal(devCb.status, 302);
+    const devPoll = await h.fetch("/v1/auth/device/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: devId, code_verifier: devVerifier }),
+    });
+    assert.equal(devPoll.status, 200);
+    const recDev = await dir.signInRecord("bound-sub");
+    assert.equal(recDev.proof, undefined);
+    assert.equal(recDev.onlyOrg, ORG_ID);
+
+    // (3) Normal email login (non-SSO) passes onlyOrg === undefined.
+    const sEmail = await startWeb(h, "10.7.0.4");
+    assert.equal(sEmail.res.status, 200);
+    const htmlEmail = await sEmail.res.text();
+    const idEmail = /action="\/v1\/auth\/login\/([A-Za-z0-9_-]{43})"/.exec(htmlEmail)![1]!;
+    const cEmail = cookiePair(sEmail.res);
+    const sendEmail = await postForm(h, idEmail, "10.7.0.4", cEmail, { via: "email", email: "plain@acme.example" });
+    assert.equal(sendEmail.status, 200);
+    const otpEmail = codeFor(h, "plain@acme.example");
+    const verEmail = await postForm(h, idEmail, "10.7.0.4", cEmail, { via: "code", code: otpEmail });
+    assert.equal(verEmail.status, 302);
+    const finEmail = new URL(verEmail.headers.get("location")!);
+    const tokEmailRes = await h.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: finEmail.searchParams.get("code"), code_verifier: sEmail.verifier, redirect_uri: sEmail.callback }),
+    });
+    assert.equal(tokEmailRes.status, 200);
+    const tokEmail = (await tokEmailRes.json()) as Tokens;
+    const recEmail = await dir.signInRecord(tokEmail.subject);
+    assert.equal(recEmail.proof, "code");
+    assert.equal(recEmail.onlyOrg, undefined);
+  } finally {
+    await h.close();
+  }
+});
