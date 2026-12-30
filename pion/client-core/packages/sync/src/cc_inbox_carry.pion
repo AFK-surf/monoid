@@ -14,6 +14,8 @@ import "present"
 // One that failed is owed: the next edit, a state taken from another station, its own event or its stream opening carries
 // it. With its stream up none of these may come, so one that may pass (no answer, a 5xx) is tried again by itself, a few
 // times (`INBOX_AGAIN_MS`), counted anew only once a carry settles or its stream opens.
+// A carry is no person's ask of its station (`passive`): one the Hub keeps asleep is not woken for it, and is owed it
+// till its stream opens.
 
 /// The bytes of whole inbox states out at once across stations, and the most stations at once.
 let INBOX_CARRY_BUDGET : Int = 96 * 1024
@@ -604,7 +606,7 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
     ("want", base_codec::json_str(want.digest)),
   ])
   let fail = fn() -> Unit { self.inbox_run_unknown(run) }
-  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, within=true, fn(got : StationReply) -> Unit {
+  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", body, "inboxState-put", on_drop=fail, within=true, passive=true, fn(got : StationReply) -> Unit {
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
       None => return
@@ -650,7 +652,7 @@ fn ClientCore::inbox_carry_whole(self : ClientCore, run : InboxRun, now : InboxS
 
 fn ClientCore::inbox_carry_whole_go(self : ClientCore, run : InboxRun, now : InboxState) -> Unit {
   let fail = fn() -> Unit { self.inbox_run_unknown(run) }
-  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, within=true, fn(got : StationReply) -> Unit {
+  let sent = self.station_send_reply_k(run.address, "PUT", "/inbox-state", base_codec::json_obj([("state", inbox_state_json(now))]), "inboxState-put", on_drop=fail, seed_get=true, within=true, passive=true, fn(got : StationReply) -> Unit {
     let peer = match self.inbox_run_peer(run) {
       Some(p) => p
       None => return
