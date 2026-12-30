@@ -76,3 +76,50 @@ test "attachment owner: a room two agents could have is its author's, else no ag
   ao_is(agents, path, Some("bot@hub.W:C1_20.25"), "bot@hub.W:C1_20.25")
   ao_is(agents, path, Some("chat:c-9"), "chat:c-9")
 }
+
+fn ao_typed_agent(key : String, workspace : Option[String]) -> core_bus::TypedChatAgent {
+  let session = core_bus::TypedSession::{
+    key, conv: None, connect: None, session_scope: None, title: None,
+    created_by: None, creator: None, runtime: "claude", profile: None,
+    profile_pinned: None, profiles: None, model: None, effort: None,
+    fast: None, tui: None, agy_file_input: None, speed: None, afresh: None,
+    context: None, workspace, running: None, created_at: None,
+    last_active_at: None, process: "idle", pending: 0L, last_turn: None,
+    status_text: "", status_lead: None, status_rest: None, tone: "",
+    mark: None, badge_text: None, title_text: "", agent_text: "",
+    model_name: None, model_short: None, maker: None, runtime_text: "",
+    process_text: None, efforts: core_bus::Rows::of([]), can_compact: None,
+    can_clear: None, can_afresh: None, compactions: None, time: None,
+    chat: None, description: None, current: None, watch: None,
+  }
+  core_bus::TypedChatAgent::{
+    session, fast_text: None, status: "idle", badge: None, connect: None,
+    profile: None, account: None, attention: core_bus::Rows::of([]),
+    since: None, wait: None, started: None, jobs: core_bus::Rows::of([]),
+    has_jobs: None, station_auto: None, held: None, nth: None,
+  }
+}
+
+test "attachment_owner_typed matches attachment_owner on empty workspace and empty key" {
+  let typed_pair = core_bus::Rows::of([ao_typed_agent("a", Some("")), ao_typed_agent("b", Some("/b"))]).items
+  let json_pair = ao_agents([("a", ""), ("b", "/b")])
+  let got_t = attachment_owner_typed(typed_pair)(Some("/b/p.png"), None)
+  let got_j = attachment_owner(json_pair)(Some("/b/p.png"), None)
+  if got_t != got_j || got_t != Some("b") {
+    panic("empty workspace stole path: typed=" + got_t.unwrap_or("none") + " json=" + got_j.unwrap_or("none"))
+  }
+
+  let typed_empty_key = core_bus::Rows::of([ao_typed_agent("", Some("/x"))]).items
+  let json_empty_key = ao_agents([("", "/x")])
+  let pfx_t = attachment_owner_typed(typed_empty_key)(Some("/x/p.png"), None)
+  let pfx_j = attachment_owner(json_empty_key)(Some("/x/p.png"), None)
+  if pfx_t != pfx_j || pfx_t.is_some() {
+    panic("empty key prefix hit: typed=" + pfx_t.unwrap_or("none") + " json=" + pfx_j.unwrap_or("none"))
+  }
+
+  let fb_t = attachment_owner_typed(typed_empty_key)(Some("/other/p.png"), None)
+  let fb_j = attachment_owner(json_empty_key)(Some("/other/p.png"), None)
+  if fb_t != fb_j || fb_t.is_some() {
+    panic("empty key fallback: typed=" + fb_t.unwrap_or("none") + " json=" + fb_j.unwrap_or("none"))
+  }
+}
