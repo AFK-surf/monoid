@@ -23,6 +23,9 @@ struct LaProcess {
   /// The calls made of any kind, and the one after whose answer the task is over and the other station says so.
   steps : Array[Int]
   over_at : Array[Int]
+  /// The times the clock was asked for, and the one that fails.
+  clock : Array[Int]
+  no_clock : Array[Int]
 }
 
 fn la_json(text : String) -> base_codec::Json {
@@ -49,7 +52,7 @@ fn LaProcess::new(fs : MemFs) -> LaProcess {
   state.root = "/data/remote"
   gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
   let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
-  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000], steps: [0], over_at: [0] }
+  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000], steps: [0], over_at: [0], clock: [0], no_clock: [0] }
 }
 
 fn LaProcess::step(self : LaProcess) -> Unit {
@@ -59,7 +62,10 @@ fn LaProcess::step(self : LaProcess) -> Unit {
 
 fn LaProcess::pump(self : LaProcess) -> Unit {
   let answer = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
-    if f == "store.now" { return Ok(sessions_core::jnum(2000.0)) }
+    if f == "store.now" {
+      self.clock[0] = self.clock[0] + 1
+      return if self.clock[0] == self.no_clock[0] { la_failed("Failed", "no clock") } else { Ok(sessions_core::jnum(2000.0)) }
+    }
     if f == "node.notify" { self.told.push(sessions_core::str_of(Some(args[1])).unwrap_or("")); return Ok(base_codec::json_null()) }
     if f != "node.ask" { return Ok(base_codec::json_null()) }
     let method = sessions_core::text_of(args[1], "method")
@@ -268,4 +274,22 @@ test "a task followed from before the station's start is told once, whenever its
     }
     assert(at > 8)
   }
+}
+
+test "a task followed from before the station's start is told once where a look at it broke off" {
+  let mut at = 1
+  let mut broke = true
+  while broke {
+    let p = la_station("")
+    p.fs.add_file(p.path(), p.kept().replace("\"delivered\":true", "\"delivered\":false"))
+    p.task[0] = la_over()
+    p.no_clock[0] = at
+    p.resume()
+    p.settle()
+    broke = at <= p.clock[0]
+    assert(p.told.length() == 1 && p.kept().contains("\"delivered\":true"))
+    at += 1
+    assert(at < 20)
+  }
+  assert(at > 2)
 }

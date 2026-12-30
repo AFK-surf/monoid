@@ -102,9 +102,12 @@ test "another station's task is stopped from the pages by a member of the worksp
     let status = match now { Some(r) => r.status; None => match later { Some(r) => r.status; None => 0 } }
     (status, job_store_state(st.db, id))
   }
-  debug_assert(stop(viewer_of("ws2", false, "owner")) == (404, "running"), "another workspace's member finds no such job")
-  debug_assert(stop(viewer_of("ws1", true, "viewer")) == (403, "running"), "a read-only member stops none")
-  debug_assert(stop(viewer_of("ws1", true, "member")) == (200, "stopped"), "a member of its workspace stops it")
+  // (whichever of the two is the station's home, the other joined)
+  for home in [true, false] {
+    debug_assert(stop(viewer_of("ws2", home, "owner")) == (404, "running"), "another workspace's member finds no such job")
+    debug_assert(stop(viewer_of("ws1", home, "viewer")) == (403, "running"), "a read-only member stops none")
+  }
+  debug_assert(stop(viewer_of("ws1", false, "member")) == (200, "stopped"), "a member of its workspace stops it")
   st.close()
   ds_rm_rf(root)
 }

@@ -176,7 +176,10 @@ try {
     assert(mirrors.mirrors?.length === 1, () => `mirrors: ${brief(mirrors)}`);
     room = dirname(first.job.cwd);
     const mirror = mirrors.mirrors[0].name;
-    for (let pending = true; pending; ) [{ pending }] = await calls(den, task(box, "clean", "", { mirror }));
+    for (let pending = true, n = 0; pending; n++) {
+      assert(n < 50, () => `the mirror was not let go in ${n} asks`);
+      [{ pending }] = await calls(den, task(box, "clean", "", { mirror }));
+    }
     const [left] = await calls(den, task(box, "mirrors", ""));
     assert(left.mirrors?.length === 0, () => `left: ${brief(left)}`);
   });
@@ -221,6 +224,7 @@ try {
     assert(second.job.queued === true && second.queue.why === "small" && second.queue.place === 1, () => `the second: ${brief(second)}`);
     assert(!ordinary.job.queued, () => `the ordinary one: ${brief(ordinary)}`);
     await endedWith("beside", "exited", 0);
+    await wrote("small-1");
     assert(!existsSync(file("small-2")), () => "the second small task ran beside the first");
     letGo("small-1.gate");
     await endedWith("small-1", "exited", 0);

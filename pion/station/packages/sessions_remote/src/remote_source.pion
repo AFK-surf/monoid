@@ -98,13 +98,14 @@ pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -
                               }
                               self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
                                 self.round_k(station, ws, mine, true, fn(oex : effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit {
-                                  let outcomes = match oex {
+                                  // (one the round says nothing of was told before, or the round broke off: looked at again then)
+                                  let (outcomes, unsaid) = match oex {
                                     effect::Exit::Interrupted => {
                                       fk(effect::Exit::Interrupted)
                                       return
                                     }
-                                    effect::Exit::Failed(_) => []
-                                    effect::Exit::Succeeded(outcomes) => outcomes
+                                    effect::Exit::Failed(_) => ([], "again")
+                                    effect::Exit::Succeeded(outcomes) => (outcomes, "over")
                                   }
                                   let ended : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
                                   for each in outcomes {
@@ -112,7 +113,7 @@ pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -
                                     ended.set(path, (outcome, got))
                                   }
                                   for path in mine {
-                                    let (outcome, got) = ended.get(path).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
+                                    let (outcome, got) = ended.get(path).unwrap_or((sessions_core::jstr(unsaid), base_codec::json_null()))
                                     self.look_ended(path, outcome, got)
                                   }
                                   fk(effect::Exit::Succeeded(()))
