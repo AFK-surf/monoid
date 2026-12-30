@@ -1035,7 +1035,7 @@ test "async PDF open shows loading, retry on failure, and pages after retry succ
   preview_src.v = Some(src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1024.0, h=844.0, platform=4, loc="src/sfapp/pdf_marks_wbtest.mbt:1040:11-1040:103@stillfail")
   t.pdfs_by_hand()
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let mut pdf_file : Option[sfbase::Attachment] = Option::None
   for f in sffixture::preview_files() {
     if f.0.name == "设计说明.pdf" {

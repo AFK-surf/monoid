@@ -143,7 +143,7 @@ fn clp_query_parts(
     if reads_json is Some(rj) {
       let ri = params.length() + 1
       params.push(sql::SqlParam::Text(rj))
-      ctes.push("rd(k, seq) AS MATERIALIZED (SELECT CAST(key AS TEXT) AS k, CAST(value AS INTEGER) AS seq FROM json_each(?" + ri.to_string() + "))")
+      ctes.push("rd(k, seq, cseq) AS MATERIALIZED (SELECT CAST(key AS TEXT) AS k, CAST(json_extract(value, '$[0]') AS INTEGER) AS seq, CAST(json_extract(value, '$[1]') AS INTEGER) AS cseq FROM json_each(?" + ri.to_string() + "))")
       joins.write_string(" LEFT JOIN rd ON c.unread IS NULL AND c.thread IS NOT NULL AND rd.k = (c.station || char(0) || c.thread)")
     }
     let mut hid_where = ""
@@ -486,7 +486,7 @@ fn clp_make_candidate(
   } else {
     None
   }
-  let eff_unread = clp_eff_unread(row, doc, mark_sql.reads, marks.db_reads_i64, marks.db_reads, marks.extra_db_reads)
+  let eff_unread = clp_eff_unread(row, doc, mark_sql.reads, marks.db_reads_i64, marks.db_reads, marks.extra_db_reads, conf_override=Some(mark_sql.reads_conf))
   let eff_arch = match ov.archive_override {
     Some(b) => b
     None => row.archived == 1
@@ -726,6 +726,7 @@ fn clp_collect_overlaid_delta(
     }
   }
   let cte_reads : Map[String, Int64] = if mark_sql.reads_json.is_some() { mark_sql.reads } else { Map::new() }
+  let cte_conf : Option[Map[String, Int64]] = if mark_sql.reads_json.is_some() { Some(mark_sql.reads_conf) } else { None }
   let cte_hidden : Map[String, Bool] = if mark_sql.hidden_json.is_some() { mark_sql.hidden } else { Map::new() }
   let restore_plan : Array[(String, base_codec::Json, ClpRow)] = []
   let restore_seen : Map[String, Bool] = Map::new()
@@ -769,7 +770,7 @@ fn clp_collect_overlaid_delta(
       if prefer_arch { if chosen.archived == 0 && r.archived != 0 { chosen = r } } else { if chosen.archived != 0 && r.archived == 0 { chosen = r } }
       let doc = match base_codec::json_parse(r.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(_) => { if let Some(b) = ov_bad_out { b[0] = true }; continue } }
       let base_tags = clp_row_tags(doc, views::empty_change_overlay())
-      let base_unread = clp_eff_unread(r, doc, cte_reads, marks.db_reads_mirror, Map::new(), base_sm)
+      let base_unread = clp_eff_unread(r, doc, cte_reads, marks.db_reads_mirror, Map::new(), base_sm, conf_override=cte_conf)
       let base_hidden = r.hidden_col != 0 || match r.thread { Some(th) => cte_hidden.get(views::viewer_mark_key(r.station, th.to_string())) == Some(true); None => false }
       if clp_matches_scope_filters(r, doc, base_tags, r.archived == 1, r.archived_mark, false, base_hidden, base_unread, r.watched_col == 1, q, mine_forced) { base_sql_matches += 1 }
     }

@@ -27,7 +27,7 @@ test "a chat down as this device is off the network says so at its foot, offerin
         let src = sffixture::fixture("chat-handoff-network")
         let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
           new_run()
-          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
           app_tree(src)(root)
         }, w=w, h=h, platform=if w > 1000.0 { 0 } else { 2 }, corners_held=!comma, env=env, loc="src/sfapp/chat_handoff_wbtest.pion:network@stillfail")
         t.set_font_scale(if w < 400.0 { 1.3 } else { 1.0 })
@@ -55,7 +55,7 @@ test "a chat whose station is not reached, the device on the network, offers 在
   let src = sffixture::fixture("chat-handoff-away")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
     new_run()
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     app_tree(src)(root)
   }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_handoff_wbtest.pion:away@stillfail")
   t.run_for(ui::move_most_ms)
@@ -69,7 +69,7 @@ test "one chat's foot and its cards' line follow why its station is down as it c
   let src = sffixture::fixture("chat-handoff-network")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
     new_run()
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
     app_tree(src)(root)
   }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_away_network_wbtest.pion:switch@stillfail")
   t.run_for(ui::move_most_ms)
@@ -102,7 +102,7 @@ test "a chat whose station is not back since its update, or not let in by safe m
       let src = sffixture::fixture("chat-handoff-away")
       let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
         new_run()
-        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
         app_tree(src)(root)
       }, w=w, h=h, platform=if w > 1000.0 { 0 } else { 2 }, corners_held=!comma, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/chat_away_network_wbtest.pion:late@stillfail")
       t.set_font_scale(if w < 330.0 { 1.3 } else { 1.0 })

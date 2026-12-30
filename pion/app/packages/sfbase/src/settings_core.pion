@@ -107,7 +107,7 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
         Some(x) => name = x.name
         None => ()
       }
-      open_page(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: name }))
+      open_page(.Chat(ChatRef::{ station: station, session: session, title: title, station_name: name, chat_id: "" }))
     },
     open_drive: fn(station) { open_page(.Drive(DriveAt::{ station: station, root: Option::None, path: "" })) },
     open_folder: fn(station, root) { open_page(.Drive(DriveAt::{ station: station, root: Some(root), path: "" })) },

@@ -167,7 +167,7 @@ test "a row's 归档 key pressed wide over a whole row 1 s late, something else 
 test "the chat's … waiting for its whole row 1 s late, then the chat left, the workspace switched or something else put up: on 小屏, 中屏 and 大屏 it does not open when the row comes, and the chat left, what it read is let go of" {
   let late = row_late_ms
   let faults : Array[String] = []
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   // Run "workspace switched" last per screen so one Tester serves all three leave cases per screen.
   let leaves = ["chat left", "something else put up", "workspace switched"]
   for s in wait_screens {

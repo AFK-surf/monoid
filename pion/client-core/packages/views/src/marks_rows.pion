@@ -9,19 +9,23 @@ struct MarkedRow {
   /// Its agent's session (its id where none), and its thread or, before it has one, its origin's: what a change asked
   /// from here names it by (`local.ts` `#matchesRow`).
   session : String
-  change_thread : Option[Int]
+  change_thread : Option[Int64]
   title : String
   at : Int64
   /// When it is listed waiting on them, and failed (`marks_at.pion`): `at`, or later where that was asked after it.
   wait_at : Int64
   alert_at : Int64
   thread : Option[Int]
+  thread_i64 : Option[Int64]
   ask_key : Option[String]
-  decision_seq : Option[Int]
+  decision_seq : Option[Int64]
   login : Option[String]
   /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
   quick : Option[Quick]
   last_seq : Option[Int]
+  last_seq_i64 : Option[Int64]
+  mut said_seq_i64 : Option[Int64]
+  mut said_seq_checked : Bool
   waits : Bool
   system : Bool
   mine : Bool
@@ -153,8 +157,8 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
 /// A marked chat's row as `marks.ts` reads it; its state line (`what`) made now only where `said` asks it and the row
 /// may be listed (`marks_may_list`), else as a list first names it (`MarkedRow::what_of`).
 fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
-  me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
-  read_marked_row_parsed(station, id, last_active, parse_json_or_null(text), Some(text), unread_col, me, lang, said)
+  me : base_codec::Json, lang : String, said : Bool, viewer_read~ : Option[Int64] = None) -> Option[MarkedRow] {
+  read_marked_row_parsed(station, id, last_active, parse_json_or_null(text), Some(text), unread_col, me, lang, said, viewer_read~)
 }
 
 fn marks_with_unread(raw : base_codec::Json, unread : Bool) -> base_codec::Json {
@@ -166,13 +170,16 @@ fn marks_with_unread(raw : base_codec::Json, unread : Bool) -> base_codec::Json 
 
 /// `read_marked_row` of `text` as it was parsed (`raw`); `None` where it was read without one, `raw` kept in its place.
 fn read_marked_row_parsed(station : String, id : String, last_active : Int64, raw : base_codec::Json, text : Option[String],
-  unread_col : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  unread_col : Option[Int64], me : base_codec::Json, lang : String, said : Bool, viewer_read~ : Option[Int64] = None) -> Option[MarkedRow] {
   if json_is_archived(raw) || is_led_subchat(raw) { return None }
   let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
   let unread = match unread_col {
     Some(v) => v != 0L
-    None => j_bool(raw, "unread")
+    None => match viewer_read {
+      Some(rm) if rm >= 0L => parse_strict_last_seq_i64(raw) > rm
+      _ => j_json_unread(raw)
+    }
   }
   let state = session_state::row_state(agents)
   // (one rule with the sidebar's mark: `attention`, of its record with its unread as kept; what it is with what it
@@ -204,13 +211,26 @@ fn read_marked_row_parsed(station : String, id : String, last_active : Int64, ra
       None => (None, "", Some(raw))
     }
   }
-  let thread = j_opt_int(raw, "thread")
+  let thread_i64 = j_opt_int64(raw, "thread")
+  let thread : Option[Int] = match thread_i64 {
+    Some(t) if t >= -2147483648L && t <= 2147483647L => Some(t.to_int())
+    _ => None
+  }
+  let last_seq_i64 = match j_opt_int64(last, "seq") {
+    Some(s) if s > 0L => Some(s)
+    _ => None
+  }
+  let last_seq = match j_opt_int(last, "seq") {
+    Some(s) if s > 0 => Some(s)
+    _ => None
+  }
+  let decision_seq = j_opt_int64(decision.unwrap_or(base_codec::Json::Null), "seq")
   let at = j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active)
   let failure_at = if failed { failure_at_of(agents) } else { 0L }
   Some(MarkedRow::{
-    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
+    id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread_i64), title: chat_row_title_opt(raw, lang).unwrap_or(""),
     at, wait_at: if tone == Some("wait") { marks_later(at, wait_at_of(agents, decision)) } else { at },
-    alert_at: marks_later(at, failure_at), thread, decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
+    alert_at: marks_later(at, failure_at), thread, thread_i64, decision_seq, last_seq, last_seq_i64, said_seq_i64: None, said_seq_checked: false,
     ask_key, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
     failure: if failed { Some(failure_key_at(station, raw, failure_at)) } else { None }, what, said_raw, said_parsed,
@@ -409,7 +429,7 @@ fn marks_row_inputs(
   row : MarkedRow,
   st_unsent : Map[Int, base_codec::Json],
   st_active : Map[Int, Bool],
-  st_sent_in : Map[Int, Int],
+  st_sent_in : Map[Int64, Int64],
   changing : MarksChanging,
   fails_gone : Map[String, Bool],
   st_reach : Map[Int, Int],
@@ -422,7 +442,10 @@ fn marks_row_inputs(
     Some(th) => {
       // (words on their way answer only a card they were sent after: `answered_here.pion` `outbox_answers`)
       match row.decision_seq {
-        Some(cseq) => st_sent_in.get(th).unwrap_or(0) > cseq || st_reach.get(th).unwrap_or(0) > cseq
+        Some(cseq) => {
+          let th64 = match row.thread_i64 { Some(t64) => t64; None => th.to_int64() }
+          st_sent_in.get(th64).unwrap_or(0L) > cseq || st_reach.get(th).unwrap_or(0).to_int64() > cseq
+        }
         None => st_active.contains(th)
       }
     }
@@ -437,8 +460,20 @@ fn marks_row_inputs(
 }
 
 /// The seq a listed item of `tone` says (`MarkItem.seq`): its card's where it waits, its last message's where unread.
-fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int] {
-  if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int64] {
+  if tone == "wait" {
+    row.decision_seq
+  } else if tone == "done" {
+    match row.last_seq_i64 {
+      Some(s) if s > 0L => Some(s)
+      _ => match row.said_seq_i64 {
+        Some(s) if s > 0L => Some(s)
+        _ => None
+      }
+    }
+  } else {
+    None
+  }
 }
 
 /// A listed row's `MarkItem` as it was last made, and what it was made of: taken again by reference while each is the
@@ -465,7 +500,7 @@ struct MarksStation {
   sum_snapshot : Option[MarksSumSnapshot]
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
-  dirty_threads : Map[Int, Bool]
+  dirty_threads : Map[Int64, Bool]
   /// Rows put or removed since the overlays' summary was last made (`marks_overlay.pion`).
   dirty_row_ids : Map[String, Bool]
   mut overlay : Option[MarksOverlaySummaryCache]
@@ -475,7 +510,7 @@ struct MarksStation {
   login_counts : Map[String, Int]
   by_ask : Map[String, Array[MarkedRow]]
   by_failure : Map[String, Array[MarkedRow]]
-  by_thread : Map[Int, Array[MarkedRow]]
+  by_thread : Map[Int64, Array[MarkedRow]]
   by_session : Map[String, Array[MarkedRow]]
   mut ordered : Array[MarkedRow]
   mut ordered_dirty : Bool
@@ -541,7 +576,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     Some(fk) => marks_idx_push(self.by_failure, fk, row)
     None => ()
   }
-  match row.thread {
+  match row.thread_i64 {
     Some(th) => {
       marks_idx_push(self.by_thread, th, row)
       self.dirty_threads.set(th, true)
@@ -549,7 +584,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     None => ()
   }
   match row.change_thread {
-    Some(cth) if row.change_thread != row.thread => {
+    Some(cth) if cth != row.thread_i64.unwrap_or(-1L) => {
       marks_idx_push(self.by_thread, cth, row)
       self.dirty_threads.set(cth, true)
     }
@@ -579,7 +614,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
         Some(fk) => marks_idx_remove(self.by_failure, fk, id)
         None => ()
       }
-      match row.thread {
+      match row.thread_i64 {
         Some(th) => {
           marks_idx_remove(self.by_thread, th, id)
           self.dirty_threads.set(th, true)
@@ -587,7 +622,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
         None => ()
       }
       match row.change_thread {
-        Some(cth) if row.change_thread != row.thread => {
+        Some(cth) if cth != row.thread_i64.unwrap_or(-1L) => {
           marks_idx_remove(self.by_thread, cth, id)
           self.dirty_threads.set(cth, true)
         }
@@ -685,15 +720,15 @@ pub struct MarksMemo {
   dirty_outbox_summary_threads : Map[String, Map[Int, Bool]]
   dirty_unsent_outbox_threads : Map[String, Map[Int, Bool]]
   outbox_full_reloaded_stations : Map[String, Bool]
-  sent_in_order : Array[(String, Int, Int)]
-  sent_in_by_station : Map[String, Map[Int, Int]]
+  sent_in_order : Array[(String, Int64, Int64)]
+  sent_in_by_station : Map[String, Map[Int64, Int64]]
   /// What `store::person_said_after` answered, by `station\u{1}thread\u{1}seq`, as of the database and its `entry` and
   /// `thread` generations then (`answered_here.pion`).
   said_after : Map[String, (Int, Int64, Int64, Int64, Bool)]
   empty_unsent : Map[Int, base_codec::Json]
   empty_active_outbox : Map[Int, Bool]
   empty_reach : Map[Int, Int]
-  empty_sent_in : Map[Int, Int]
+  empty_sent_in : Map[Int64, Int64]
   changing_by_station : Map[String, MarksChanging]
   empty_changing : MarksChanging
   unsent_chats_by_station : Map[String, MarksUnsentStation]
@@ -721,6 +756,7 @@ pub struct MarksMemo {
   mut prefs_loaded : Bool
   mut prefs_doc : base_codec::Json
   mut viewer : String
+  mut viewer_marks : Option[ViewerMarks]
   mut email : String
   mut lang : String
   mut next_rev : Int
@@ -766,6 +802,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     station_names: Map::new(),
     station_rank: Map::new(),
     db_id: -1,
+    viewer_marks: None,
     db_losses: -1L,
     outbox_gen: -1L,
     outbox_notified_gen: -1L,
@@ -897,7 +934,7 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
     let _ = marks_forget_stations(self.sent_in_by_station, st_prefix, stations)
   }
   if !keep_sent_in && self.sent_in_order.length() > 0 {
-    let kept_sent : Array[(String, Int, Int)] = []
+    let kept_sent : Array[(String, Int64, Int64)] = []
     for entry in self.sent_in_order {
       if !(entry.0.starts_with(st_prefix) || stations.contains(entry.0)) {
         kept_sent.push(entry)
@@ -925,12 +962,27 @@ pub fn MarksMemo::outbox_changed(self : MarksMemo, st : String, th : Int, before
 /// capped at 256 FIFO entries) so an answered non-system card stays settled between outbox retirement and the
 /// next `ChatsChanged` row update.
 pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq : Int) -> Unit {
-  if seq <= 0 { return }
+  self.outbox_resolved_i64(st, th.to_int64(), seq.to_int64())
+}
+
+pub fn MarksMemo::outbox_resolved_i64(self : MarksMemo, st : String, th : Int64, seq : Int64) -> Unit {
+  if seq <= 0L { return }
   self.sent_in_order.push((st, th, seq))
-  let prev = match self.sent_in_by_station.get(st) { Some(m) => m.get(th).unwrap_or(0); None => 0 }
+  let st_map = match self.sent_in_by_station.get(st) {
+    Some(m) => m
+    None => {
+      let m : Map[Int64, Int64] = Map::new()
+      self.sent_in_by_station.set(st, m)
+      m
+    }
+  }
+  let prev = st_map.get(th).unwrap_or(0L)
   if seq > prev {
-    marks_map2_set(self.sent_in_by_station, st, th, seq)
-    self.bump_outbox(st, th)
+    st_map.set(th, seq)
+    if th >= -2147483648L && th <= 2147483647L { self.bump_outbox(st, th.to_int()) } else {
+      self.next_rev += 1
+      self.outbox_station_rev.set(st, self.next_rev)
+    }
   }
   if self.sent_in_order.length() > 256 {
     let evicted = self.sent_in_order[0]
@@ -940,18 +992,24 @@ pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq :
     let _ = self.sent_in_order.pop()
     let ost = evicted.0
     let oth = evicted.1
-    let mut best = 0
+    let mut best = 0L
     for e in self.sent_in_order {
-      if e.0 == ost && e.1 == oth && e.2 > best {
-        best = e.2
-      }
+      if e.0 == ost && e.1 == oth && e.2 > best { best = e.2 }
     }
     match self.sent_in_by_station.get(ost) {
       Some(om) => {
-        let old = om.get(oth).unwrap_or(0)
+        let old = om.get(oth).unwrap_or(0L)
         if best != old {
-          if best == 0 { marks_map2_del(self.sent_in_by_station, ost, oth) } else { om.set(oth, best) }
-          self.bump_outbox(ost, oth)
+          if best == 0L {
+            om.remove(oth)
+            if om.length() == 0 { self.sent_in_by_station.remove(ost) }
+          } else {
+            om.set(oth, best)
+          }
+          if oth >= -2147483648L && oth <= 2147483647L { self.bump_outbox(ost, oth.to_int()) } else {
+            self.next_rev += 1
+            self.outbox_station_rev.set(ost, self.next_rev)
+          }
         }
       }
       None => ()
@@ -959,12 +1017,17 @@ pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq :
   }
 }
 
+pub fn MarksMemo::sent_in_of_i64(self : MarksMemo, st : String, th : Int64) -> Int64 {
+  match self.sent_in_by_station.get(st) {
+    Some(m) => m.get(th).unwrap_or(0L)
+    None => 0L
+  }
+}
+
 /// The newest entry station `st` said it took in `th` of what was sent here this run (`outbox_resolved`), 0 none.
 pub fn MarksMemo::sent_in_of(self : MarksMemo, st : String, th : Int) -> Int {
-  match self.sent_in_by_station.get(st) {
-    Some(m) => m.get(th).unwrap_or(0)
-    None => 0
-  }
+  let v = self.sent_in_of_i64(st, th.to_int64())
+  if v > 2147483647L { 2147483647 } else if v < 0L { 0 } else { v.to_int() }
 }
 
 /// An empty key list means the station must be read anew.
@@ -1205,7 +1268,7 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
 /// Whether a chat (its id, its session, its thread or, before it has one, its origin's) is being archived from here:
 /// the latest of the changes naming it that archives or takes back says, as `chats_view.pion` puts its overlays over
 /// a row (by id, then session, then thread).
-fn MarksChanging::being_archived(self : MarksChanging, id : String, session : String, thread : Option[Int]) -> Bool {
+fn MarksChanging::being_archived(self : MarksChanging, id : String, session : String, thread : Option[Int64]) -> Bool {
   if self.rev == 0 { return false }
   let mut archived : Option[Bool] = None
   match self.by_id.get(id) {
@@ -1230,7 +1293,7 @@ fn MarksChanging::being_archived(self : MarksChanging, id : String, session : St
 
 /// Whether a specific card `seq` on a chat has been dismissed (`decision.dismiss`) or closed (`decision.close`)
 /// in `changing` before the station echoes the updated chat row.
-fn MarksChanging::card_settled(self : MarksChanging, id : String, session : String, thread : Option[Int], seq : Option[Int]) -> Bool {
+fn MarksChanging::card_settled(self : MarksChanging, id : String, session : String, thread : Option[Int64], seq : Option[Int64]) -> Bool {
   if self.rev == 0 { return false }
   let s = match seq {
     Some(n) => n
@@ -1257,11 +1320,11 @@ fn MarksChanging::card_settled(self : MarksChanging, id : String, session : Stri
 }
 
 /// The thread a change asked from here names a chat by: its own, else its origin's (`local.ts` `#matchesRow`).
-fn marks_change_thread(raw : base_codec::Json, thread : Option[Int]) -> Option[Int] {
+fn marks_change_thread(raw : base_codec::Json, thread : Option[Int64]) -> Option[Int64] {
   match thread {
     Some(th) => Some(th)
     None => match base_codec::json_get(raw, "origin") {
-      Some(o) => j_opt_int(o, "thread")
+      Some(o) => j_opt_int64(o, "thread")
       None => None
     }
   }

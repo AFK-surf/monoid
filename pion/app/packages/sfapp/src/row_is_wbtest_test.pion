@@ -4,7 +4,7 @@ import "sfbase"
 
 ///|
 test "a chat asked for here is its row's before and after its station makes it (its clientKey)" {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "new:chat-1", title: "新对话", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "new:chat-1", title: "新对话", station_name: "Willow", chat_id: "" }
   let asked = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("new:chat-1")), ("session", codec::Json::String("new:chat-1")), ("station", codec::Json::String("ws1/st1"))])))
   let made = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c20")), ("session", codec::Json::String("s-c20")), ("clientKey", codec::Json::String("new:chat-1")), ("station", codec::Json::String("ws1/st1"))])))
   let other = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c21")), ("session", codec::Json::String("s-c21")), ("station", codec::Json::String("ws1/st1"))])))
@@ -16,4 +16,9 @@ test "a chat asked for here is its row's before and after its station makes it (
   if !(sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "s-c20" })) { panic("assertion failed at row_is_wbtest.mbt:12: expected true") }
   if !(sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "c20" })) { panic("assertion failed at row_is_wbtest.mbt:13: expected true") }
   if sfbase::row_is(other, sfbase::ChatRef::{ ..r, session: "" }) { panic("assertion failed at row_is_wbtest.mbt:14: expected false") }
+  let pending_ref = sfbase::ChatRef::{ station: "ws1/st1", session: "new:1", title: "新对话", station_name: "Willow", chat_id: "new:1" }
+  let created_item = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("chat:real")), ("session", codec::Json::String("chat:real")), ("clientKey", codec::Json::String("new:1")), ("station", codec::Json::String("ws1/st1"))])))
+  if !(sfbase::row_is(created_item, pending_ref)) { panic("created item must match pending new:1 ChatRef by clientKey even when chat_id is new:1") }
+  let same_sess_diff_id = sfbase::ChatRef::{ station: "ws1/st1", session: "chat:real", title: "别的对话", station_name: "Willow", chat_id: "chat:other" }
+  if sfbase::row_is(created_item, same_sess_diff_id) { panic("distinct real chat_id sharing session must not match") }
 }

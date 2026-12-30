@@ -142,7 +142,7 @@ fn fs_send_sample(seed : Int, n : Int, mention : Bool, snapshot : sqlite_ffi::Db
   let text = if mention { "请看 [标题](https://app.still.fail/w/\{FS_WS}/s/st1/chats/k-2)" } else { "请看 标题" }
   t.paste(text)
   t.frame()
-  let page = sfbase::page_source_for_chat(fs.src, sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo" })
+  let page = sfbase::page_source_for_chat(fs.src, sfbase::ChatRef::{ station: FS_ST, session: "k-1", title: "Release notes", station_name: "Tokyo", chat_id: "" })
   let field = sfbase::writing(page, FS_ST + ":k-1").field
   let shown = if mention { "请看 @标题" } else { text }
   // Tester.words lists a tree editor's hint. The IME receives its actual display text.

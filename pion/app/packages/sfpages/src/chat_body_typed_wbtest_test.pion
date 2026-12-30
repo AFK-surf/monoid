@@ -230,7 +230,7 @@ fn tbt_draw(run : TbtRun, body : ChatBodyList, shown : Int) -> (Array[String], I
       }
     }
   })
-  let r = sfbase::ChatRef::{ station: "ws/st1", session: "k9", title: "", station_name: "" }
+  let r = sfbase::ChatRef::{ station: "ws/st1", session: "k9", title: "", station_name: "", chat_id: "" }
   sfbase::chat_opens(r, fn(name, _) {
     if name == "chat" {
       sfbase::TopicState::{ value: run.sub.value, error: None, version: run.sub.version, waiting: false }

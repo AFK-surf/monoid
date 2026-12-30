@@ -449,6 +449,11 @@ fn ClientCore::drop_workspace_locked(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    let ws_pref = ws + "/"
+    match read_asked_purge_legacy_in_burst(b, fn(st : String) -> Bool { stations.contains(st) || st.starts_with(ws_pref) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     if has_bound_sub {
       match self.membership.persist_meta_state_in_burst(b, include_bindings=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

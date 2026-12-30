@@ -563,7 +563,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           if !clean_send || !try_fast_chat_send(sess, call, target) {
             if target is Some((station, thread)) {
               let threads : Map[String, Bool] = Map::new()
-              threads.set(sync::chat_thread_key(station, thread), true)
+              threads.set(sync::chat_thread_key_i64(station, thread.to_int64()), true)
               emit_topic_refresh(sess, tname, touched_threads=Some(threads))
             } else {
               emit_topic_refresh(sess, tname, changed_keys=ck)
@@ -574,7 +574,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           sess.telemetry.steps.note_part("refresh", "chat", chat_from, unsafe { pion_core_mono_us() })
         } else if tname == "chat" && target is Some((station, thread)) {
           let threads : Map[String, Bool] = Map::new()
-          threads.set(sync::chat_thread_key(station, thread), true)
+          threads.set(sync::chat_thread_key_i64(station, thread.to_int64()), true)
           emit_topic_refresh(sess, tname, touched_threads=Some(threads))
         } else if policy.yield_first && tname == "prefs" && call_ok && !reread_tried && app_waits() && frame_refreshes_may(sess) {
           drop_queued_whole_refresh(sess, tname)
@@ -763,8 +763,8 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
   let readers = sess.runtime_subs.named("chat")
   let matching : Array[RuntimeSub] = []
   for sub in readers {
-    match sess.core.chat_sub_resolved_target(sub.id) {
-      Some((res_st, Some(res_th))) => if res_st == st && res_th == th { matching.push(sub) }
+    match sess.core.chat_sub_resolved_target_i64(sub.id) {
+      Some((res_st, Some(res_th))) => if res_st == st && res_th == th.to_int64() { matching.push(sub) }
       _ => return false
     }
   }
@@ -824,7 +824,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
   }
   if failed_ids.length() > 0 {
     let threads : Map[String, Bool] = Map::new()
-    threads.set(sync::chat_thread_key(st, th), true)
+    threads.set(sync::chat_thread_key_i64(st, th.to_int64()), true)
     let _ = emit_topic_refresh_sliced(sess, "chat", touched_threads=Some(threads), only_sub_ids=Some(failed_ids), skip_core_deltas=true)
   }
   true

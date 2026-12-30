@@ -216,7 +216,7 @@ test "opened bench: unread writes on a lead of 450 sub-chats" {
     let _ = read("", false)
     let before = core.chat_gen_now()
     if asked {
-      match core.show_read_asked(CO_ST, th, 30) {
+      match core.show_read_asked(CO_ST, th.to_int64(), 30L) {
         sql::SqlResult::Ok(true) => ()
         _ => panic("read asked")
       }

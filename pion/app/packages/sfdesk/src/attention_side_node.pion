@@ -57,7 +57,7 @@ fn attention_unread_in(flat : Array[(String, String, core_bus::TypedMarkItem)]) 
   let out : Array[core_bus::TypedMarkItem] = []
   for x in flat {
     let i = x.2
-    if i.kind == "done" && !attention_read_kept(i) && i.thread.unwrap_or(0L) > 0L && i.seq is Some(_) {
+    if i.kind == "done" && !attention_read_kept(i) && attention_can_read(i) {
       out.push(i)
     }
   }

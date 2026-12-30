@@ -37,7 +37,7 @@ fn wide_tester(calls : Array[Made], mode? : String, w? : Double, h? : Double, pl
     (base.call)(name, params, done)
   } }
   if mode.starts_with("chat") {
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   }
   // (what the run is made with, said after it is begun and before the window is: a window of its own's page)
   before(src)
@@ -399,7 +399,7 @@ test "wide: where this machine is no station of the chat's workspace, files from
     let t = wide_tester(calls, mode="chat")
     sfbase::machine_here.v = here
     let said = here.unwrap_or("none")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
     // (what the draft holds: each its name, the bytes read that go up with it, and whether it is named by a path
     // instead; the bytes go to the core by call_bytes, which this source does not count)
     let went = fn() {
@@ -463,7 +463,7 @@ test "wide: where this machine is a station, files from the Finder let go on the
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   sfbase::machine_here.v = Some("ws1/st1")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let refs = fn() { collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([]) }
   // on a message: each by where it is on this machine's station (named by its path: the chat's default)
   let (x, y) = collections::opt_unwrap(t.find("做完了："))
@@ -595,7 +595,7 @@ test "wide: next and previous move the stroke between occurrences in one message
       _ => (base.call)(name, params, done)
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:572:11-572:101@stillfail")
   t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
   t.type_text("一起")
@@ -1188,7 +1188,7 @@ test "wide: words picked in a message are what ⌘C copies while the composer ke
 test "wide: a right click on the composer's words as the desktop app's: 剪切, 复制, 粘贴, 全选 as they can be done" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let (fx, fy) = match t.find("发消息") {
     Some(at) => at
     Option::None => { panic("abort: fail at wide_wbtest.mbt:1181: no composer") }
@@ -2385,7 +2385,7 @@ test "wide: 用量: what it counts beside its title, the summary, the days split
 test "wide: ⌘V with a picture or files on the clipboard puts them in as files (as a page's paste takes them); its words where it has none" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   t.tap_text("发消息")
   // (the host's ⌘V with a picture on the clipboard: the app's key, mac_app.m)
   t.clipboard_gives_png(pixels::png(2, 2, FixedArray::make(16, 255.to_byte())))
@@ -2451,7 +2451,7 @@ test "wide: Finder drops and folder pastes use this Mac's address in a second wo
 test "wide: a folder copied in the Finder and pasted goes into the draft by this machine's station and its path, a file beside it as a file; where this machine is no station of the workspace it is said so, its name not left as words" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let draft = fn() { collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)) }
   let paste = fn(files : Array[(String, Bytes)], text : String, folders : Array[String]) {
     t.clipboard_gives_files(files, text=text, folders=folders)
@@ -2650,7 +2650,7 @@ test "wide: a file an agent names by its path opens itself over the whole window
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at wide_wbtest.mbt:2554: beside the chat, where there is a side panel") }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
   let tabs = match sfbase::view_of_chat(collections::opt_unwrap(made.v), r).0 {
     Some(cv) => collections::arr_filter(cv.tabs.open.to_array(), fn(k) { k.starts_with("view:") })
     Option::None => []
@@ -2708,7 +2708,7 @@ test "wide: a notice that a chat was opened has the chat's card while the pointe
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2590:11-2590:80@stillfail")
   let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
   let said = "待处理 · 分组的标题用相对日期还是具体日期？"
@@ -2813,7 +2813,7 @@ fn working_agent_card(stands? : String) -> ui::Tester {
       _ => got
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2682:11-2682:101@stillfail")
 
   let last = collections::arr_iter(collections::arr_filter(t
@@ -2886,7 +2886,7 @@ fn lines_card(latest : signals::Signal[(Array[(String, String)], Int)]) -> (ui::
       base.topic(name, params).get().snapshot()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2759:11-2759:101@stillfail")
 
   let last = collections::arr_iter(collections::arr_filter(t
@@ -3162,7 +3162,7 @@ test "wide: a row pressed on its state line while the core says which message th
       Option::None => r
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:3047:11-3047:101@stillfail")
   t.draw()
   // (message ts8 lit)
@@ -3310,7 +3310,7 @@ test "wide Android & Web system_bars bottom inset: composer clears bottom system
     let (label, w, h, plat) = item
     new_run()
     let src = sffixture::fixture("chat")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=plat, pointing=.Finger, loc="src/sfapp/wide_wbtest_test.pion:3173:13-3173:119@stillfail")
     t.run_for(ui::move_most_ms)

@@ -474,6 +474,7 @@ fn StationEvents::can_commit_sql(self : StationEvents) -> Bool {
 /// Discard uncommitted in-memory cursor/reconciliation state after a SQLite write failure and reload from disk
 /// (`link.ts` `replayWrites`). Leaves transport and pending local outbox actions intact.
 fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
+  self.sync_soon_confirmed_null_sigs()
   let was_structured_cursor = self.cursor.since().is_some()
   self.cancel_marks_retry()
   self.clear_handover()
@@ -925,11 +926,11 @@ fn StationEvents::write_thread_one(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match self.reproject_shared_thread_in_burst(b, thread, affected) {
+      let (_has_viewer, prior_sc) = match self.reproject_shared_thread_in_burst_checked(b, thread, affected) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
+        sql::SqlResult::Ok(pair) => pair
       }
-      match store::clear_thread_chat_unread_split_i64_seq(b, self.station, thread, kept, local_pending=(self.woke.local_pending_read_i64)(thread)) {
+      match self.clear_thread_chat_covered_in_burst(b, self.station, thread, kept, prior_has_sc=prior_sc, strict_null=true, local_pending=(self.woke.local_pending_read_i64)(thread)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(c) => {
           if thread >= -2147483648L && thread <= 2147483647L {
@@ -959,11 +960,13 @@ fn StationEvents::write_thread_one(
   })
   match res {
     sql::SqlResult::Ok(read) => {
+      self.commit_pending_confirmed_null_sigs()
       for th in due { (self.on_revision_due)(th) }
       if reply is Some(r) { for th in r { (self.on_read_partial)(th) } }
       Some((read, affected))
     }
     sql::SqlResult::Err(_) => {
+      self.discard_pending_confirmed_null_sigs()
       if confirmed { self.rows_told_clear() }
       None
     }

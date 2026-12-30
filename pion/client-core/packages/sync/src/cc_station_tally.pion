@@ -223,8 +223,35 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     // (said as `thread:<n>` by the page calls, as the page's own reads say it: `page_overlay`)
     let raw = if target.starts_with("thread:") { target.slice(7, target.length()) } else { target }
     match base_codec::parse_int64_str(raw) {
-      Some(th) => t.threads.set(chat_thread_key(at, th.to_int()), true)
+      Some(th) => t.threads.set(chat_thread_key_i64(at, th), true)
       None => t.chat_all = true
+    }
+  } else if kind == "read" {
+    t.chats = true
+    t.subchats_unscoped = true
+    t.marks = true
+    t.chat = true
+    t.non_row_touch = true
+    let raw = if target.starts_with("thread:") { target.slice(7, target.length()) } else { target }
+    match base_codec::parse_int64_str(raw) {
+      Some(th) => {
+        t.threads.set(chat_thread_key_i64(at, th), true)
+        match store::get_chat_ids_by_thread_i64(self.db, at, th) {
+          sql::SqlResult::Ok(ids) if ids.length() > 0 => {
+            self.workspace_marks_changed(at, ids)
+            for id in ids { t.key(at, id) }
+          }
+          _ => {
+            t.all_dirty = true
+            self.workspace_marks_changed(at, [])
+          }
+        }
+      }
+      None => {
+        t.chat_all = true
+        t.all_dirty = true
+        self.workspace_marks_changed(at, [])
+      }
     }
   } else if kind == "tags" {
     // The runtime owns the chat list and the open chat. The other two views belong to the core router.

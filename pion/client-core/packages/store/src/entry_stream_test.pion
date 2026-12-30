@@ -127,37 +127,37 @@ fn es_ref_window(
   }
   match at {
     Some(a) => {
-      match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(a - rows), sql::SqlParam::Int(a + rows - 1)]) {
+      match entry_rows_i64(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(a - rows), sql::SqlParam::Int(a + rows - 1)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => {
-          for r in rs { if append(r).kind == "edit" { flags[0] = true } }
+          for r in rs { if append((r.0.to_int(), r.1)).kind == "edit" { flags[0] = true } }
         }
       }
     }
     None => {
       let chunk = if rows < limit { rows } else { limit }
       let mut page = match before {
-        Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
+        Some(n) => match entry_rows_i64(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => reversed_page(rs)
         }
-        None => match entry_rows(store.db, sql_window_end(), [station, id, sql::SqlParam::Int(chunk)]) {
+        None => match entry_rows_i64(store.db, sql_window_end(), [station, id, sql::SqlParam::Int(chunk)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => rs
         }
       }
       let mut shown = 0
       let mut weight = 0
-      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { page[0].0 } else { 0 } }
+      let mut expected = match before { Some(n) => n - 1; None => if page.length() > 0 { page[0].0.to_int() } else { 0 } }
       while page.length() > 0 {
         let mut done = false
         for r in page {
-          if r.0 != expected {
+          if r.0.to_int() != expected {
             done = true
             break
           }
           expected -= 1
-          let e = append(r)
+          let e = append((r.0.to_int(), r.1))
           if e.kind == "edit" { flags[0] = true }
           if e.shown() {
             shown += 1
@@ -171,7 +171,7 @@ fn es_ref_window(
         if done || expected < 1 || page.length() < chunk || entries.length() >= limit || !weighted { break }
         let next = if chunk < limit - entries.length() { chunk } else { limit - entries.length() }
         let first = if expected < next { 1 } else { expected - next + 1 }
-        page = match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(expected)]) {
+        page = match entry_rows_i64(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(expected)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => reversed_page(rs)
         }
@@ -216,8 +216,8 @@ fn es_ref_range(store : MdStore, thread : Int, first : Int, last : Int, known_ma
           if known_max is Some(top) {
             gap = top > hi
           } else {
-            match log_max_n(store.db, "entry", store.station, thread) {
-              sql::SqlResult::Ok(top) => gap = top > hi
+            match row_typed(store.db, "SELECT COALESCE(MAX(n), 0) FROM entry WHERE station = ? AND thread = ?", [sql::SqlParam::Text(store.station), sql::SqlParam::Int64(thread.to_int64())], fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) }) {
+              sql::SqlResult::Ok(top) => gap = top.unwrap_or(0L) > hi.to_int64()
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             }
           }
@@ -415,19 +415,20 @@ test "a window read from the end stops at the row that ends it: a full window, o
     ("text", base_codec::json_str(es_text(EsRng::{ s: 3L }, 0) + "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl")),
   ]))
   // (each long reply weighs 6 rows: 30 rows are whole at the sixth shown)
-  let w = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  let s = es_store(FakeDb::new())
+  let w = WindowWalk::{ entries: [], raw: [], expected: 0L, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
   let mut taken = 0
   for n in [100, 99, 98, 97, 96, 95, 94, 93, 92] {
-    if !w.step_row(row(n, long)) { break }
+    if !w.step_row(row(n, long), s) { break }
     taken += 1
   }
   es_must(w.done && w.entries.length() == 6 && taken == 5, "stops at the sixth: " + w.entries.length().to_string() + " " + taken.to_string())
   // (a hole: the row past it is not parsed, an unreadable text there never read)
-  let g = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
-  es_must(g.step_row(row(50, "{\"kind\":\"edit\"}")), "first row")
-  es_must(g.step_row(row(49, "{}")), "second row")
-  es_must(!g.step_row(row(47, "not json at all")), "stops past the hole")
-  es_must(g.done && g.entries.length() == 2 && g.raw.length() == 2 && g.entries[0].kind == "edit" && g.expected == 48, "two taken, an edit")
+  let g = WindowWalk::{ entries: [], raw: [], expected: 0L, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  es_must(g.step_row(row(50, "{\"kind\":\"edit\"}"), s), "first row")
+  es_must(g.step_row(row(49, "{}"), s), "second row")
+  es_must(!g.step_row(row(47, "not json at all"), s), "stops past the hole")
+  es_must(g.done && g.entries.length() == 2 && g.raw.length() == 2 && g.entries[0].kind == "edit" && g.expected == 48L, "two taken, an edit")
 }
 
 /// `chat_entry_range` held to the reference over the same rows.

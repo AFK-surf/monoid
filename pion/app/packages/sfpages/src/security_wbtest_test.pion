@@ -1691,7 +1691,7 @@ test "trusted devices: both modes offer the same instructions, first device asks
 }
 
 fn trust_return(kind : String) -> sfbase::SecurityReturn {
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "修 CI", station_name: "Willow", chat_id: "" }
   sfbase::SecurityReturn::{ kind, chat, request: if kind == "phone" { "p-1" } else { "r-1" }, title: "测试", station: chat.station, ws: "ws1", sub: "u1" }
 }
 

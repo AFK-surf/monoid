@@ -737,7 +737,7 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       return
     }
     close()
-    let r = sfbase::ChatRef::{ station: c.station, session: c.session, title: c.title, station_name: "" }
+    let r = sfbase::ChatRef::{ station: c.station, session: c.session, title: c.title, station_name: "", chat_id: "" }
     if signals::untracked(sfbase::shell.v.beside_room) {
       open_chat_ref(r)
     } else {

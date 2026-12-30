@@ -34,7 +34,7 @@ fn desk_composer_tester(calls : Array[Made], pointing? : ui::Pointing, platform?
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     (base.call_bytes)(name, params, bytes, done)
   } }
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   // (the chat's composer made as nodes (sfpages' chat_composer_node)
   // drawn on its own in the window, over what the presenters show)
   sf::set_words(sfbase::fill)
@@ -945,7 +945,7 @@ test "a chat's composer growing a line as it is typed in keeps its send whole on
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=400.0, h=800.0, platform=2, pointing=.Finger, loc="src/sfapp/desk_composer_wbtest.mbt:949:13-949:119@stillfail")
     t.run_for(ui::move_most_ms)
@@ -1087,7 +1087,7 @@ test "desk composer: where 抄送 copies to is said just before send in either s
   both_pages(fn() {
     new_run()
     let src = sffixture::fixture("chat-cc")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
     sfbase::open_chat(r)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=.Mouse, loc="src/sfapp/desk_composer_wbtest.mbt:1091:13-1091:119@stillfail")
     t.run_for(ui::move_most_ms)
@@ -1394,7 +1394,7 @@ fn desk_over_composer_tester(over_h : Option[Double], collapsed? : Bool) -> ui::
   let collapsed = collapsed.unwrap_or(false)
   new_run()
   let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sf::set_words(sfbase::fill)
   ui::Tester::new(fn(c) {
     sf::set_words(sfbase::fill)

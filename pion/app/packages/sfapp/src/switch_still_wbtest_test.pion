@@ -45,7 +45,7 @@ struct StillScreen {
 ///|
 /// A chat of the made-up workspace, by its session and title.
 fn still_chat(session : String, title : String) -> sfbase::ChatRef {
-  sfbase::ChatRef::{ station: if session == "s-c3" { "ws1/st2" } else { "ws1/st1" }, session: session, title: title, station_name: "Willow" }
+  sfbase::ChatRef::{ station: if session == "s-c3" { "ws1/st2" } else { "ws1/st1" }, session: session, title: title, station_name: "Willow", chat_id: "" }
 }
 
 ///|

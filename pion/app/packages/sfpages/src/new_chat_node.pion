@@ -1744,7 +1744,7 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing,
   let runs = sent_runs(d, words)
   let rk = station + "\u{1}" + key
   // called what the page was (新对话) until someone names it, as the core calls it
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: key, title: sf::t("web-main.newChat.title"), station_name: name }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: key, title: sf::t("web-main.newChat.title"), station_name: name, chat_id: "" }
   // (its words, cards and files flying from where they stand in this page's composer: composer_sent_from_node, as a
   // chat's own)
   let from = composer_sent_from_node(src, d, box_key=composer_node_key(on.page, d.key), station=station)

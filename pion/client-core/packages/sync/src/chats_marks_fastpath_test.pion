@@ -70,8 +70,8 @@ fn cm_case(force : Bool) -> String {
   for pass in 0..<5 {
     cm_stage(ev, rows)
     if pass == 0 {
-      ev.woke.reads_confirmed.set(12L, 5)
-      ev.woke.reads_asked.set(13L, 2)
+      ev.woke.reads_confirmed.set(12L, 5L)
+      ev.woke.reads_asked.set(13L, 2L)
       ev.shared_events.set("c-18", Some(cm_row(18, true)))
     }
     if pass == 1 { ev.shared_lang = "en" }
@@ -122,11 +122,12 @@ test "chats marks digest guards and indexed metadata" {
     j_set_field(row, "archived", base_codec::json_bool(true)), j_set_field(row, "archived", cue_json("{}")),
     j_set_field(row, "archived", base_codec::json_int(1)), cue_json("{\"id\":\"c-1\"}"),
   ] { check([item], [], [], 1) }
-  ev.woke.reads_asked.set(1L, 1)
+  ev.woke.reads_asked.set(1L, 1L)
   check([row], [], [], 1)
   ev.woke.reads_asked.clear()
-  ev.woke.reads_confirmed.set(1L, 1)
-  check([row], [], [], 1)
+  // Confirmed reads are durable in `shared_mark` and changed threads arrive in `targets.threads`, so unchanged rows stay skipped.
+  ev.woke.reads_confirmed.set(1L, 1L)
+  check([row], [], [], 0)
   ev.woke.reads_confirmed.clear()
   ev.shared_events.set("c-1", Some(row))
   check([row], [], [], 1)

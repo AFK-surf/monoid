@@ -201,7 +201,7 @@ fn tape_open_one(p : codec::Json) -> Unit {
       Some(codec::Json::Number(n, _)) => "thread:" + n.to_int64().to_string()
       _ => settings::text(pv, "session")
     }
-    sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" })
+    sfbase::open_chat(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" })
   }
 }
 

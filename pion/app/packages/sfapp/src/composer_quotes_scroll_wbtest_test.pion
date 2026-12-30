@@ -26,7 +26,7 @@ fn qs_open_chat(w : Double, h : Double, platform? : Int) -> (ui::Tester, sfbase:
       _ => ()
     }
   } }
-  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, pointing=if platform == 2 { .Finger } else { .Mouse }, loc="src/sfapp/composer_quotes_scroll_wbtest_test.pion:29:11-29:120@stillfail")
   t.run_for(ui::move_most_ms)
   (t, src, calls)
@@ -426,7 +426,7 @@ test "a quote waiting in the composer is concentric with it: its corner the comp
           Some(s) => s
           Option::None => {
             let s = sffixture::fixture("chat")
-            sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+            sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
             src_ref.v = Some(s)
             s
           }
@@ -548,7 +548,7 @@ test "a picture waiting in the composer is concentric with it, in either look" {
         Some(s) => s
         Option::None => {
           let s = sffixture::fixture("chat")
-          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" })
           src_ref.v = Some(s)
           s
         }

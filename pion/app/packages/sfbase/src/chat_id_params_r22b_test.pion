@@ -1,0 +1,67 @@
+import "codec"
+import "settings"
+
+test "r23 P1-1: ChatRef carries chat_id and chat_params emits chatId when chat_id != session or ambiguous" {
+  reset()
+  let item_b = chat_item(settings::obj([
+    ("id", settings::str("row-B")),
+    ("station", settings::str("ws1/st-a")),
+    ("session", settings::str("sess-B")),
+    ("title", settings::str("Row B")),
+  ]))
+  let item_x = chat_item(settings::obj([
+    ("id", settings::str("row-X")),
+    ("station", settings::str("ws1/st-a")),
+    ("session", settings::str("sess-B")),
+    ("title", settings::str("Row X")),
+  ]))
+  let item_plain = chat_item(settings::obj([
+    ("id", settings::str("plain-1")),
+    ("station", settings::str("ws1/st-a")),
+    ("session", settings::str("plain-1")),
+    ("title", settings::str("Plain")),
+  ]))
+  let item_plain_dup = chat_item(settings::obj([
+    ("id", settings::str("alias-1")),
+    ("station", settings::str("ws1/st-a")),
+    ("session", settings::str("plain-1")),
+    ("title", settings::str("Alias")),
+  ]))
+
+  // Plain unambiguous row (chat_id == session): ChatRef carries chat_id, chat_params omits chatId.
+  note_chat_list_sessions([ChatDay::{ key: "Today", label: "Today", group_kind: "", group_folder: None, group_icon: "", chat_count: 1, running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false, day_breaks: [], items: [item_plain] }])
+  let r_plain = chat_ref_of(item_plain)
+  if r_plain.chat_id != "plain-1" { panic("expected ChatRef.chat_id=plain-1, got: " + r_plain.chat_id) }
+  if chat_params(r_plain).get("chatId") is Some(_) { panic("expected no chatId for unambiguous plain row") }
+  if chat_ref_key(r_plain) != chat_params_key(chat_params(r_plain)) { panic("expected chat_ref_key == chat_params_key for plain row") }
+
+  // R24 P1-1: row whose chat_id != session emits chatId even when alone in a partial list/search result.
+  let r_b = chat_ref_of(item_b)
+  if r_b.chat_id != "row-B" { panic("expected ChatRef.chat_id=row-B, got: " + r_b.chat_id) }
+  let solo_b = match chat_params(r_b).get("chatId") { Some(codec::Json::String(s)) => s; _ => "" }
+  if solo_b != "row-B" { panic("expected chatId=row-B when chat_id != session even when solo, got: " + solo_b) }
+
+  // Same (station, session) with two distinct row ids: chat_params includes ChatRef.chat_id for both,
+  // including plain-1 once it shares its session with alias-1.
+  note_chat_list_sessions([ChatDay::{ key: "Today", label: "Today", group_kind: "", group_folder: None, group_icon: "", chat_count: 4, running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false, day_breaks: [], items: [item_x, item_b, item_plain, item_plain_dup] }])
+  let cid_b = match chat_params(r_b).get("chatId") { Some(codec::Json::String(s)) => s; _ => "" }
+  if cid_b != "row-B" { panic("expected chatId=row-B for ambiguous session, got: " + cid_b) }
+  if chat_ref_key(r_b) != chat_params_key(chat_params(r_b)) { panic("expected chat_ref_key == chat_params_key for row-B") }
+
+  let r_x = chat_ref_of(item_x)
+  let cid_x = match chat_params(r_x).get("chatId") { Some(codec::Json::String(s)) => s; _ => "" }
+  if cid_x != "row-X" { panic("expected chatId=row-X for ambiguous session, got: " + cid_x) }
+  if chat_ref_key(r_x) != chat_params_key(chat_params(r_x)) { panic("expected chat_ref_key == chat_params_key for row-X") }
+  if chat_ref_key(r_x) == chat_ref_key(r_b) { panic("expected distinct chat_ref_key for row-X vs row-B") }
+
+  let cid_plain_ambig = match chat_params(r_plain).get("chatId") { Some(codec::Json::String(s)) => s; _ => "" }
+  if cid_plain_ambig != "plain-1" { panic("expected chatId=plain-1 when session is ambiguous, got: " + cid_plain_ambig) }
+
+  // row_is distinguishes two rows sharing the same session via chat_id.
+  if row_is(item_x, r_b) { panic("row_is must not treat row-X as row-B when chat_id differs") }
+  if !row_is(item_b, r_b) { panic("row_is must match row-B with itself") }
+
+  // Reset clears ambiguous_chat_sessions.
+  reset()
+  if chat_params(r_plain).get("chatId") is Some(_) { panic("expected reset() to clear ambiguity for plain row") }
+}

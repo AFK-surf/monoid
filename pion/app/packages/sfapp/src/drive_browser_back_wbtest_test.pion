@@ -20,7 +20,7 @@ fn drive_picture_fixture(file : String) -> (sfbase::Source, Bytes, sfbase::ChatR
       (base.read_going)(name, params, progress, done)
     }
   } }
-  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let chat = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   (src, png, chat)
 }
 

@@ -26,6 +26,11 @@ pub fn Sql::run_soon(
   }, deadline_ms=deadline_ms)
 }
 
+/// True while inside an `in_soon_tx` / `Burst` soon-tx callback on this connection.
+pub fn Sql::in_soon_callback(self : Sql) -> Bool {
+  self.in_soon_depth > 0
+}
+
 /// Borrow the caller's non-fresh transaction or share a deferred commit on this connection.
 pub fn Sql::in_soon_tx[T](
   self : Sql,
@@ -163,6 +168,7 @@ fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
     TxOwner::Soon(gen, batch) => TxOwner::Soon(gen, batch)
     _ => return
   }
+  let settled_batch = match owner { TxOwner::Soon(_, batch) => batch; _ => 0L }
   let had_writes = self.soon_write_count > 0L || self.tx_fatal_gen == owner_gen(owner)
   self.settling = true
   self.soon_before_commit.clear()
@@ -195,6 +201,7 @@ fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
     if !loss_counted && (force_loss || had_writes) { self.soon_losses += 1L }
   }
   self.settling = false
+  self.notify_soon_settled(settled_batch, false)
   self.run_savepoint_undo(1)
   self.maybe_finish_close()
 }
@@ -230,6 +237,36 @@ fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
   }
   self.soon_before_commit.clear()
   for item in rest { self.soon_before_commit.push(item) }
+}
+
+pub fn Sql::on_soon_settled(self : Sql, key : String, cb : (Int64, Bool) -> Unit) -> Unit {
+  if self.closed { return }
+  for i in 0..<self.soon_on_settled.length() {
+    if self.soon_on_settled[i].0 == key {
+      self.soon_on_settled[i] = (key, cb)
+      return
+    }
+  }
+  self.soon_on_settled.push((key, cb))
+}
+
+pub fn Sql::clear_soon_settled(self : Sql, key : String) -> Unit {
+  let rest : Array[(String, (Int64, Bool) -> Unit)] = []
+  for item in self.soon_on_settled {
+    if item.0 != key { rest.push(item) }
+  }
+  self.soon_on_settled.clear()
+  for item in rest { self.soon_on_settled.push(item) }
+}
+
+fn Sql::notify_soon_settled(self : Sql, batch : Int64, committed : Bool) -> Unit {
+  if self.soon_on_settled.length() == 0 { return }
+  let snap : Array[(String, (Int64, Bool) -> Unit)] = []
+  for item in self.soon_on_settled { snap.push(item) }
+  for item in snap {
+    let cb = item.1
+    cb(batch, committed)
+  }
 }
 
 pub fn Sql::on_soon_flush_due(self : Sql, key : String, check : (Sql) -> Bool) -> Unit {
@@ -376,6 +413,8 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
       self.soon_write_count = 0L
       if self.full_error.is_some() { self.full_error = None; self.full_changed = true }
       self.soon_commits += 1L
+      let settled_batch = match owner { TxOwner::Soon(_, batch) => batch; _ => 0L }
+      self.notify_soon_settled(settled_batch, true)
       if self.closed {
         self.maybe_finish_close()
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })

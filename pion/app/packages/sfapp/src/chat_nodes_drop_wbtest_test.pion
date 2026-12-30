@@ -14,7 +14,7 @@ import "ui"
 /// The fixture's chat s-c1 on 大屏 with its page's inside nodes, its 文件 tab open beside it at the made-up station's 文档.
 fn drop_nodes_open(calls : Array[(String, codec::Json)]) -> ui::Tester {
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)

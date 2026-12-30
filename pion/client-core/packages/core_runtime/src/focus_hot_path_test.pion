@@ -174,12 +174,12 @@ test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 s
   fhp_must(rrs_find_row_unread(chats0, "k1") == Some(true), "initial chats shows k1 unread")
   fhp_must(rrs_ws_mark_unread(marks0, IT_WS1) == 1, "initial workspaceMarks shows 1 unread")
 
-  // Focus unread chat k1 at end -> auto-keep + show_read_asked + remember_focus_place.
+  // Focus unread chat k1 at end -> auto-keep + immediate atomic read-asked commit + remember_focus_place.
   unsafe { pion_rt_test_emitted_clear() }
   let sql_start = sqlite.ran.length()
   fhp_assert_focus(h, sqlite, sess, fhp_open_unread(station), false)
   let commits_during_focus = fhp_count_commits(sqlite, sql_start)
-  fhp_must(commits_during_focus == 0, "client.focus must perform 0 sync WAL COMMITs, got " + commits_during_focus.to_string())
+  fhp_must(commits_during_focus == 1, "client.focus must perform 1 atomic WAL COMMIT for immediate read persistence, got " + commits_during_focus.to_string())
 
   let ok_idx = fhp_emitted_index_of(101L)
   let marks_idx = fhp_emitted_index_of(91L)
@@ -198,17 +198,30 @@ test "B5-ck runtime: client.focus opening unread chat with inbox ON performs 0 s
   rgn_settle(h, sess)
   fhp_must(puts[0] == 1 && held_puts.length() == 1, "PUT /threads/7/read dispatched and held")
 
-  // Refuse PUT with 503 -> chats and workspaceMarks roll back to unread=1.
+  // Transient 503 keeps k1 read and parked (no flip back to unread).
   unsafe { pion_rt_test_emitted_clear() }
   match held_puts.pop() {
     Some(cb) => cb(effect::Exit::Succeeded(sync::HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
     None => panic("expected held PUT")
   }
   rgn_settle(h, sess)
+  fhp_must(sess.core.read_recovery.parked.length() == 1, "503 must keep read parked")
+  fhp_must(pf_int(sess, "SELECT unread FROM chat WHERE id = 'k1'") == 0, "503 must keep k1 unread=0")
+
+  // Reconnect replays PUT; permanent 403 refusal rolls back chats and workspaceMarks to unread=1.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_reached_again(station)
+  rgn_settle(h, sess)
+  fhp_must(puts[0] == 2 && held_puts.length() == 1, "reconnect replayed parked PUT")
+  match held_puts.pop() {
+    Some(cb) => cb(effect::Exit::Succeeded(sync::HttpReply::{ status: 403, headers: [], body: "{}".to_bytes() }))
+    None => panic("expected replayed held PUT")
+  }
+  rgn_settle(h, sess)
   let chats2 = emitted_view(90L, previous=chats1)
   let marks2 = emitted_view(91L, previous=marks1)
-  fhp_must(rrs_find_row_unread(chats2, "k1") == Some(true), "503 must roll back chats k1 unread=true")
-  fhp_must(rrs_ws_mark_unread(marks2, IT_WS1) == 1, "503 must restore workspaceMarks unread=1")
+  fhp_must(rrs_find_row_unread(chats2, "k1") == Some(true), "403 must roll back chats k1 unread=true")
+  fhp_must(rrs_ws_mark_unread(marks2, IT_WS1) == 1, "403 must restore workspaceMarks unread=1")
   sqlite.dispose()
 }
 
@@ -251,9 +264,11 @@ test "B5-ck runtime: client.focus visible=false flushes deferred soon_tx durably
   rgn_settle(h, sess)
   let s0 = sqlite.ran.length()
   send(h, sess, "{\"id\":101,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")
-  fhp_must(fhp_count_commits(sqlite, s0) == 0, "visible focus does not commit synchronously")
+  fhp_must(fhp_count_commits(sqlite, s0) == 1, "visible focus commits new read-asked atomically once")
 
-  // Hiding the app flushes soon_tx immediately so writes are durable on another connection.
+  // Stage an unrelated deferred soon_tx write, then hide: visible=false flushes it immediately.
+  let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+  let _ = sess.core.db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES ('fhp-deferred', '1')", [], noop)
   let s1 = sqlite.ran.length()
   send(h, sess, "{\"id\":102,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
   fhp_must(fhp_count_commits(sqlite, s1) >= 1, "visible=false must flush_soon immediately")
@@ -263,6 +278,10 @@ test "B5-ck runtime: client.focus visible=false flushes deferred soon_tx durably
   }
   match verify_db.all("SELECT unread FROM chat WHERE station = ? AND id = 'k1'", params=[base_codec::json_str(station)]) {
     sql::SqlResult::Ok(rows) => fhp_must(rows.length() == 1 && sql::col_int64(rows[0], 0) == 0L, "unread=0 durable after visible=false")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match verify_db.all("SELECT value FROM meta WHERE key = 'fhp-deferred'") {
+    sql::SqlResult::Ok(rows) => fhp_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "1", "deferred soon_tx durable after visible=false")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   verify_db.close()
@@ -282,7 +301,7 @@ test "B5-ck runtime: call:chat.read performs 0 sync WAL COMMITs and coalesces wo
   let s0 = sqlite.ran.length()
   send(h, sess, "{\"id\":105,\"call\":\"chat.read\",\"params\":{\"station\":\"" + station + "\",\"thread\":7,\"seq\":3}}")
   let commits = fhp_count_commits(sqlite, s0)
-  fhp_must(commits == 0, "call:chat.read must perform 0 sync WAL COMMITs, got " + commits.to_string())
+  fhp_must(commits == 1, "call:chat.read must perform 1 atomic WAL COMMIT for immediate read persistence, got " + commits.to_string())
   let marks_emits = fhp_emitted_for(91L)
   fhp_must(marks_emits.length() == 1, "call:chat.read must push workspaceMarks once, got " + marks_emits.length().to_string())
   let marks1 = emitted_view(91L, previous=marks0)

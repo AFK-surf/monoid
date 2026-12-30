@@ -558,3 +558,121 @@ test "B6e3b Comma R3: retrying explicit signout completes cleanup after a transi
   comma_test_must(!r.disk.contains(COMMA_ACCOUNT_KEY) && r.h.deleted.contains(encode_account_db_name("usr_1")), "successful retry left persisted account=" + r.disk.contains(COMMA_ACCOUNT_KEY).to_string() + " and database deleted=" + r.h.deleted.contains(encode_account_db_name("usr_1")).to_string())
   stop_runtime_session(r.sess)
 }
+
+test "B6e3b Comma R6b: real SQLite offline comma_mount_k preserves persisted p and l until real auth.bump_all" {
+  unsafe { pion_rt_test_emitted_clear() }
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let sh_cell : Array[Option[shell::Shell]] = [None]
+  let sh = shell::Shell::stood_in(
+    base.rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _b : Option[Bytes]) -> Unit {
+      if let Some(s) = sh_cell[0] {
+        if op == "storage.get" {
+          s.answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+          return
+        }
+        if op == "storage.set" || op == "storage.delete" {
+          s.answer(id, base_codec::json_obj([]))
+          return
+        }
+      }
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "storage.get" {
+        return shell::AskResult::Ok(base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      }
+      if op == "storage.set" || op == "storage.delete" {
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      sqlite.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_cell[0] = Some(sh)
+  let db_name = encode_account_db_name("usr_1")
+  sqlite.seed_empty_account(db_name)
+  let seed_db = match open_and_migrate_account_db(sh, db_name) {
+    Ok(d) => d
+    Err(e) => panic("seed open failed: " + e)
+  }
+  let st = "ws1/st"
+  let _ = store::put_account_doc(seed_db, "me", "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}]}")
+  let _ = store::upsert_workspace(seed_db, "ws1", "{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\",\"stations\":[{\"id\":\"st\",\"name\":\"studio\",\"online\":false}]}", confirmed=Some(1000L))
+  let _ = seed_db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'k7', 7, 'k7', 7, 0, 1, 'done', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str("{\"id\":\"k7\",\"session\":\"k7\",\"thread\":7,\"title\":\"Chat 7\",\"mine\":true,\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"author\":\"k7\",\"text\":\"m5\",\"createdAt\":5},\"lastActiveAt\":1795460000000}")],
+  )
+  let _ = seed_db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'k8', 8, 'k8', 8, 0, 1, 'done', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str("{\"id\":\"k8\",\"session\":\"k8\",\"thread\":8,\"title\":\"Chat 8\",\"mine\":true,\"last\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"k8\",\"text\":\"m3\",\"createdAt\":3},\"lastActiveAt\":1795460000000}")],
+  )
+  let _ = seed_db.run(
+    "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 7, 1, 5, 2, 1, 1000, 1000, 'ember', 'k7', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str("{\"id\":7,\"surface\":\"ember\",\"title\":\"Chat 7\",\"last\":5,\"read\":2,\"unread\":1,\"createdAt\":1,\"updatedAt\":5,\"people\":[]}")],
+  )
+  let _ = seed_db.run(
+    "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 8, 1, 3, 2, 1, 1000, 1000, 'ember', 'k8', ?)",
+    params=[base_codec::json_str(st), base_codec::json_str("{\"id\":8,\"surface\":\"ember\",\"title\":\"Chat 8\",\"last\":3,\"read\":2,\"unread\":1,\"createdAt\":1,\"updatedAt\":3,\"people\":[]}")],
+  )
+  let k7 = "read-asked:" + st + "\u{01}7"
+  let k8 = "read-asked:" + st + "\u{01}8"
+  let _ = seed_db.run(store::sql_meta_put(), params=[base_codec::json_str(k7), base_codec::json_str("{\"p\":5,\"l\":null,\"u\":true,\"r\":[[\"k7\",\"done\",5,7]]}")])
+  let _ = seed_db.run(store::sql_meta_put(), params=[base_codec::json_str(k8), base_codec::json_str("{\"p\":null,\"l\":3,\"u\":true,\"r\":[[\"k8\",\"done\",3,8]]}")])
+  let _ = seed_db.flush_soon()
+  let _ = seed_db.close()
+
+  let mem_db = match open_and_migrate_account_db(sh, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+  let core = sync::ClientCore::new("", "", base.rt, mem_db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.membership.set_unauthenticated(true)
+  let sess = new_runtime_session("", 0L, sh, mem_db, core, [], Map::new(), None, "", 1L, false)
+  wire_core_session_hooks(sess)
+  wire_asks_host(core, sh, false)
+  let provider = CommaProvider::new(CommaOptions::{
+    origin: TEST_COMMA_ORIGIN + "/",
+    session: CommaSession::Bearer(fn(k : (Result[String, String]) -> Unit) -> Unit { k(Err("offline")) }),
+  })
+  sess.comma = Some(provider)
+  core.changelog_start()
+
+  let mounted : Array[Result[Unit, String]] = []
+  comma_mount_k(sess, AccountInfo::{ sub: "usr_1", email: "ada@example.com", name: "Ada", picture: "", session: "sess-1", access: "", refresh: "", access_expires: 0L }, fn(res : Result[Unit, String]) -> Unit {
+    mounted.push(res)
+  })
+  let _ = base.rt.run_ready()
+  comma_test_must(mounted.length() == 1 && mounted[0] is Ok(_), "comma_mount_k succeeded offline")
+  comma_test_must(sess.core.db_account_sub == Some("usr_1"), "usr_1 mounted")
+  let check_int = fn(q : String) -> Int {
+    match sess.db.all(q) {
+      sql::SqlResult::Ok(rows) if rows.length() > 0 => match rows[0][0] {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => -1
+      }
+      _ => -1
+    }
+  }
+  comma_test_must(check_int("SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 1, "mount preserved p meta row")
+  comma_test_must(check_int("SELECT count(*) FROM meta WHERE key = '" + k8 + "'") == 1, "mount preserved l meta row")
+  comma_test_must(check_int("SELECT unread FROM chat WHERE id = 'k7'") == 0, "mount preserved k7 unread=0")
+  comma_test_must(check_int("SELECT unread FROM chat WHERE id = 'k8'") == 0, "mount preserved k8 unread=0")
+  comma_test_must(sess.core.read_recovery.parked.get(st + "\u{01}7") == Some(7L) && sess.core.read_recovery.queued_target.get(st + "\u{01}7") == Some(5L), "mount hydrated parked p=5")
+  comma_test_must(sess.core.read_recovery.local_only_reads.get(st + "\u{01}8") == Some(3L), "mount hydrated local_only l=3")
+  match sess.core.station_events(st) {
+    Some(ev) => {
+      comma_test_must(ev.woke.reads_asked.get(7L) == Some(5L) && ev.woke.reads_asked.get(8L) == Some(3L), "mount hydrated woke.reads_asked for p=5 and l=3")
+    }
+    None => ()
+  }
+  // Real mid-session global auth revocation (session invalidated) clears everything and rolls back both rows.
+  sess.core.membership.mark_session_invalidated()
+  let _ = sess.core.auth.bump_all()
+  let _ = base.rt.run_ready()
+  comma_test_must(check_int("SELECT count(*) FROM meta WHERE key = '" + k7 + "'") == 0, "real bump_all deleted p meta")
+  comma_test_must(check_int("SELECT count(*) FROM meta WHERE key = '" + k8 + "'") == 0, "real bump_all deleted l meta")
+  comma_test_must(check_int("SELECT unread FROM chat WHERE id = 'k7'") == 1, "real bump_all rolled back k7 unread=1")
+  comma_test_must(check_int("SELECT unread FROM chat WHERE id = 'k8'") == 1, "real bump_all rolled back k8 unread=1")
+  comma_test_must(sess.core.read_recovery.parked.length() == 0 && sess.core.read_recovery.local_only_reads.length() == 0, "real bump_all cleared parked and local_only_reads")
+  stop_runtime_session(sess)
+  sh_cell[0] = None
+  sqlite.dispose()
+}

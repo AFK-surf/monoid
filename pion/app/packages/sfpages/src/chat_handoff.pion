@@ -167,7 +167,7 @@ fn handoff_confirm(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase
             "" => orig.title
             t => t
           }
-          let made : sfbase::ChatRef = sfbase::ChatRef::{ station: to.address, session: settings::text(Some(v), "session"), title: title, station_name: to.name }
+          let made : sfbase::ChatRef = sfbase::ChatRef::{ station: to.address, session: settings::text(Some(v), "session"), title: title, station_name: to.name, chat_id: "" }
           if shown.v {
             // (the dialog leaves as it stands, its words at work and 接着做 turning: a line let go of as it leaves
             // goes at once, its column a step shorter in a frame)
@@ -289,7 +289,7 @@ fn chat_away_standing(cv : sfbase::ChatView, elsewhere : Bool) -> Standing {
 /// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed here
 /// (open_chat_handoff).
 fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "", chat_id: "" }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
   let elsewhere = fn(cv : sfbase::ChatView) {

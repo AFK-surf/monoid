@@ -166,6 +166,8 @@ test "open batch: marks use the same listed chat as the projection" {
   core.live = true
   core.events.woke.sql_replay_wait_ms = 1000
   core.read_recovery.marks_loaded.set(CO_ST, true)
+  ts_must(core.effective_read_position(CO_ST, 99, thread_read=Some(Some(5))) == Some(0), "unsettled shared list clamps unshared thread")
+  core.events.woke.shared_list_committed = true
   for th in [7, 99] {
     let expected = core.effective_read_position(CO_ST, th, thread_read=Some(Some(5)))
     let held = ChatOpenHeld::new()

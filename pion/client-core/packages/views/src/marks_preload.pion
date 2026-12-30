@@ -261,9 +261,10 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   let made : Map[String, MarksStation] = Map::new()
   for st in cold { made.set(st, MarksStation::new()) }
   let read : Array[(MarkedRow, ColdMarkRow)] = []
+  let disk_marks = cold_read_marks_batch(db, held, viewer_marks=self.viewer_marks)
   for r in held {
     if !made.contains(r.station) { continue }
-    match cold_marked_row(r, me, lang, need.get(r.station).unwrap_or(false)) {
+    match cold_marked_row(r, me, lang, need.get(r.station).unwrap_or(false), viewer_read=cold_read_mark_for(db, r, viewer_marks=self.viewer_marks, disk_marks=Some(disk_marks))) {
       Some(row) => read.push((row, r))
       None => ()
     }
@@ -277,23 +278,34 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   answered_ahead(db, self, asked)
   // (what is kept as counts: those of the rows that wait on no card, and the ids of those that do, told apart before
   // `answered_ahead` settled any, as an entry or a message sent can settle a card for this read alone)
+  let batch_said : Map[String, Array[MarkedRow]] = Map::new()
   for pair in read {
     let (row, r) = pair
     match made.get(r.station) {
       Some(st) => {
-        let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need.get(r.station).unwrap_or(false))
+        let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need.get(r.station).unwrap_or(false), disk_marks=Some(disk_marks))
         st.unsettled_put(row.waits, r.id, settled_opt)
         match settled_opt {
-          Some(settled) => st.put_row(settled)
+          Some(settled) => {
+            match batch_said.get(r.station) {
+              Some(xs) => xs.push(settled)
+              None => batch_said.set(r.station, [settled])
+            }
+            st.put_row(settled)
+          }
           None => ()
         }
       }
       None => ()
     }
   }
+  let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }
   for station in cold {
     match made.get(station) {
       Some(st) => {
+        if let Some(bs) = batch_said.get(station) {
+          batch_fill_shared_said_seq(db, station, bs, self.email, self.viewer, selves)
+        }
         self.next_rev += 1
         st.rev = self.next_rev
         st.ordered_dirty = true

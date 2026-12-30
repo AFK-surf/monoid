@@ -45,7 +45,7 @@ fn head_chat(folder : Option[String], pinned : Bool, messages : Array[codec::Jso
 test "a chat's head tells its folder, its pin state, not only as its other fields change" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   let topic = signals::ref_new(head_chat(Some("monoid"), true, []))
   let changes = signals::signal(0)
   let src = head_source(topic, changes)
@@ -114,6 +114,7 @@ fn chat_view_fields_covered(v : ChatView) -> ChatView {
     thread_moved: v.thread_moved,
     thread_station: v.thread_station,
     thread: v.thread,
+    thread_i64: v.thread_i64,
     unread: v.unread,
     people: v.people,
     agents: v.agents,
@@ -125,6 +126,7 @@ fn chat_view_fields_covered(v : ChatView) -> ChatView {
     room: v.room,
     first_entry: v.first_entry,
     last_entry: v.last_entry,
+    last_entry_i64: v.last_entry_i64,
     older: v.older,
     older_failed: v.older_failed,
     letters: v.letters,
@@ -151,6 +153,7 @@ fn chat_view_fields_covered(v : ChatView) -> ChatView {
     muted: v.muted,
     pending: v.pending,
     key: v.key,
+    chat_id: v.chat_id,
     asks: v.asks,
     mine_asks: v.mine_asks,
     station_update: v.station_update,
@@ -325,7 +328,7 @@ test "chat_head_same detects every ChatView head field and ignores messages" {
   }
   // End-to-end chat_head notification on handoffStage change alone.
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切换测试", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切换测试", station_name: "Willow", chat_id: "" }
   let topic = signals::ref_new(base_json)
   let changes = signals::signal(0)
   let src = head_source(topic, changes)
@@ -350,7 +353,7 @@ test "chat_head_same detects every ChatView head field and ignores messages" {
 test "chat_entries_same rebuilds when switch_station changes or offline toggles with switch_station" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切站测试", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切站测试", station_name: "Willow", chat_id: "" }
   let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
   let sw1 = head_json("{\"session\":\"s-c1\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\"}]}")
   let sw2 = head_json("{\"session\":\"s-c1\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st3\",\"name\":\"Birch\",\"fit\":\"good\"}]}")
@@ -414,7 +417,7 @@ test "chat_entries_same rebuilds when switch_station changes or offline toggles 
 test "chat_entries_same rebuilds empty chat when chat_hides_empty flips under updating=true" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:402@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-empty", title: "空态测试", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-empty", title: "空态测试", station_name: "Willow", chat_id: "" }
   let online = head_chat(Option::None, false, [])
   let updating_offline = head_with_field(head_with_field(online, "offline", codec::Json::True), "updating", codec::Json::True)
   let topic = signals::ref_new(online)
@@ -456,7 +459,7 @@ test "chat_entries_same rebuilds empty chat when chat_hides_empty flips under up
 test "chat_entries_same hides and restores switch_station while updating=true keeps chat_away false" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:444@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-upd-sw", title: "更新中切站", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-upd-sw", title: "更新中切站", station_name: "Willow", chat_id: "" }
   let sw = head_json("{\"session\":\"s-upd-sw\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\"}]}")
   let base = head_with_field(
     head_with_field(
@@ -503,7 +506,7 @@ test "chat_entries_same hides and restores switch_station while updating=true ke
 test "chat_typed normalizes non-canonical switch_station and tabs for head and list reuse" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion:491@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-norm", title: "规范化", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-norm", title: "规范化", station_name: "Willow", chat_id: "" }
   let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
   let sw_a = head_json("{\"session\":\"s-norm\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\",\"left\":84}]}")
   let sw_b = head_json("{\"session\":\"s-norm\",\"reason\":\"quota\",\"at\":10,\"targets\":[{\"id\":\"\",\"name\":\"bad\",\"fit\":\"good\"},{\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"good\",\"left\":84}]}")
@@ -570,7 +573,7 @@ test "chat_typed reuses non-empty tabs identity across absent and false flags" {
   ]
   for c in cases {
     let (label, sid, t_absent, t_false) = c
-    let r = ChatRef::{ station: "ws1/st1", session: sid, title: label, station_name: "Willow" }
+    let r = ChatRef::{ station: "ws1/st1", session: sid, title: label, station_name: "Willow", chat_id: "" }
     let topic = signals::ref_new(head_with_field(base, "tabs", head_json(t_absent)))
     let changes = signals::signal(0)
     let src = head_source(topic, changes)
@@ -639,7 +642,7 @@ test "chat_typed reuses non-empty tabs identity across absent and false flags" {
 test "chat_moving_norm reuses canonical identity and collapses false flags and empty detail" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
-  let r = ChatRef::{ station: "ws1/st1", session: "s-moving-norm", title: "迁移归一", station_name: "Willow" }
+  let r = ChatRef::{ station: "ws1/st1", session: "s-moving-norm", title: "迁移归一", station_name: "Willow", chat_id: "" }
   let base = head_chat(Option::None, false, [head_json("{\"seq\":1,\"authorKind\":\"person\",\"text\":\"hi\"}")])
   let mv_canon = "{\"to\":\"st2\",\"text\":\"moving\",\"held\":false,\"progress\":{\"unit\":\"bytes\",\"done\":2,\"total\":4,\"text\":\"2 / 4\"}}"
   let mv_false = "{\"canMove\":false,\"canPause\":false,\"paused\":false,\"stopping\":false,\"to\":\"st2\",\"text\":\"moving\",\"held\":false,\"detail\":\"\",\"progress\":{\"unit\":\"bytes\",\"done\":2,\"total\":4,\"text\":\"2 / 4\"}}"

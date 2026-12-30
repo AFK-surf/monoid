@@ -2178,7 +2178,8 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   let r = fn() { collections::opt_map(item(), fn(i) { row_ref(i) }) }
   let stands = fn() { if head.get().done { "done" } else { "" } }
   let open = fn() {
-    guard signals::untracked(r) is Some(r) else { return }
+    guard signals::untracked(item) is Some(i) else { return }
+    let r = row_ref(i)
     if wide && signals::untracked(own.side) {
       let opening = match (sfbase::board_pick.untracked(), signals::untracked(item)) {
         (Some(p), Some(i)) => !sfbase::row_is(i, p)

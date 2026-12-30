@@ -478,7 +478,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
                     sf::style_node(head, fn() { restart_card_item_head() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
                     sf::action_box_node(head, label, fn(_) {
                       let c = sig.untracked()
-                      sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name() })
+                      sfbase::open_chat(sfbase::ChatRef::{ station: station, session: c.key, title: label(), station_name: station_name(), chat_id: "" })
                     }, fn(row) {
                       sf::style_node(row, fn() { restart_card_item_text() }, loc="src/sfpages/news_node.pion@stillfail")
                       row.min_width(.Is(Some(0.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore

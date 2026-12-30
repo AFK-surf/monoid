@@ -128,6 +128,7 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     lane_key: overlay_lane_key(dest.station, ov.op_kind, path, t_lane),
     resolved_session: res_sess,
     resolved_thread: dest.thread,
+    resolved_thread_i64: match dest.thread { Some(t) => Some(t.to_int64()); None => None },
     is_restore: ov.is_restore,
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,

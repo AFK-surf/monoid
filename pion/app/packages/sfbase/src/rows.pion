@@ -630,7 +630,7 @@ pub fn open_listed(view : ChatsView) -> Unit {
           station: item.station,
           session: item.session,
           title: item.title,
-          station_name: item.station_name,
+          station_name: item.station_name, chat_id: item.id,
         }))
         return
       }
@@ -1203,8 +1203,10 @@ pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
 /// Whether `item`'s row is chat `r`'s: by its agent or its id, and a chat asked for here also by the key it went by
 /// before its station made it (`clientKey`), the key the page opened as it was sent keeps.
 pub fn row_is(item : ChatItem, r : ChatRef) -> Bool {
-  r.station == item.station &&
-  (r.session == item.session || r.session == item.id || (item.client_key != "" && r.session == item.client_key))
+  if r.station != item.station { return false }
+  if item.client_key != "" && (r.chat_id == item.client_key || r.session == item.client_key) { return true }
+  if r.chat_id != "" && item.id != "" && r.chat_id != item.id { return false }
+  r.session == item.session || r.session == item.id
 }
 
 ///|

@@ -31,6 +31,11 @@ test "an offline chat's menu offers 归档 alone; chosen, it asks the core's cha
   let sessionless = sfbase::ChatItem::{ ..offline, session: "" }
   if row_menu_offered(sessionless) { panic("an offline chat with no session offers no menu") }
   if labels(chat_menu_items(src, sessionless, share_from=fn() { sf::at_point(0.0, 0.0) })).contains(sf::t("web-main.chat.archive")) { panic("an offline chat with no session offers no 归档") }
+  // (R22 P1-1: an offline unread chat offers 标为已读 alongside 归档; moving still blocks it)
+  let unread_off = sfbase::ChatItem::{ ..offline, unread: true }
+  if !row_menu_offered(unread_off) { panic("an offline unread chat offers its menu") }
+  let unread_labels = labels(chat_menu_items(src, unread_off, share_from=fn() { sf::at_point(0.0, 0.0) }))
+  if !unread_labels.contains(sf::t("web-main.chat.markRead")) || !unread_labels.contains(sf::t("web-main.chat.archive")) { panic("offline unread menu missing markRead/archive: " + unread_labels.join(", ")) }
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/chat_row_offline_wbtest.pion:35@stillfail") |> ignore

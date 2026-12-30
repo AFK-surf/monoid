@@ -272,7 +272,7 @@ fn service_beside_node(v : view::View, src : sfbase::Source, station : String, j
 /// let go as it goes, never by the frame's node for as long as that lives.
 fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   let src = src.owned_by(v)
-  let tabs_of = fn(station : String, session : String) { side_now(src, sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" }) }
+  let tabs_of = fn(station : String, session : String) { side_now(src, sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" }) }
   v.reacts(fn() {
     { let subject = (sfbase::app.nav.top()); match subject {
       .Service(station, job) => { let p = subject; {
@@ -345,7 +345,7 @@ fn chat_on_top(r : sfbase::ChatRef) -> sfbase::ChatRef {
 /// Tab `tab` opened in front beside chat `session` on `station` (its tabs as they are `now`), its page on top
 /// (chat_on_top); over the whole window where `full` asks it (sfbase's tab_full.mbt).
 fn tab_beside(src : sfbase::Source, station : String, session : String, tab : String, now : (Array[String], String), full~ : Bool) -> Unit {
-  let r = chat_on_top(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" })
+  let r = chat_on_top(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "", chat_id: "" })
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
     return

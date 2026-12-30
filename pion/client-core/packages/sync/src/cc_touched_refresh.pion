@@ -97,7 +97,12 @@ fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
   }
   match ev {
     CoreEvent::EntryAdded(st, th, _, _) => self.frame_touched.threads.set(frame_thread_key(self.page_station(st), th), true)
-    CoreEvent::OutboxQueued(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => self.page_thread_changed(st, th)
+    CoreEvent::OutboxQueued(st, th, _, _) => self.page_thread_changed(st, th)
+    CoreEvent::OutboxResolved(st, th64, _, _) => if th64 >= -2147483648L && th64 <= 2147483647L {
+      self.page_thread_changed(st, th64.to_int())
+    } else {
+      self.frame_touched.threads.set(chat_thread_key_i64(self.page_station(st), th64), true)
+    }
     CoreEvent::OverlayApplied(st, target, kind) | CoreEvent::OverlayRolledBack(st, target, kind, _, _) => self.page_overlay(st, target, kind)
     CoreEvent::ConnectionChanged(st, _) => {
       self.chat_page_reads.deps.changed("station:" + self.page_station(st))

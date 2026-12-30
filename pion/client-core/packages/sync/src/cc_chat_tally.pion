@@ -89,14 +89,11 @@ pub fn chat_thread_key(st : String, th : Int) -> String {
 /// `ev` tallied where it is of a chat's entries, its rows or how far it was read; whether it was.
 pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreEvent) -> Bool {
   match ev {
-    CoreEvent::EntryAdded(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => {
+    CoreEvent::EntryAdded(st, th, _, _) => {
       match ev {
         CoreEvent::EntryAdded(_, _, entry, _) => {
           self.chat_entry_changed(st, th, entry.n, edits=Some(entry.edits))
           t.search_stations.set(st, true)
-        }
-        CoreEvent::OutboxResolved(_, _, _, seq) => {
-          self.workspace_marks_outbox_resolved(st, th, seq)
         }
         _ => ()
       }
@@ -104,7 +101,6 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
       // its row is told: its whole row and 待处理 read it again by its key, whatever else of its thread this tally took)
       let person = match ev {
         CoreEvent::EntryAdded(_, _, entry, _) => entry.kind == "message" && entry.author_kind == "person"
-        CoreEvent::OutboxResolved(_, _, _, _) => true
         _ => false
       }
       let tk = chat_thread_key(st, th)
@@ -139,6 +135,36 @@ pub fn ClientCore::tally_chat_event(self : ClientCore, t : ChatTally, ev : CoreE
             _ => t.all_dirty = true
           }
         }
+      }
+      true
+    }
+    CoreEvent::OutboxResolved(st, th64, _, seq) => {
+      let in_i32 = th64 >= -2147483648L && th64 <= 2147483647L
+      self.workspace_marks_outbox_resolved(st, th64, seq)
+      let tk = chat_thread_key_i64(st, th64)
+      self.frame_touched.threads.remove(chat_thread_key_i64(self.page_station(st), th64))
+      let first = t.seen_entry_threads.get(tk).is_none()
+      let ids = store::get_chat_ids_by_thread_i64(self.db, st, th64)
+      match ids {
+        sql::SqlResult::Ok(ks) if ks.length() > 0 => {
+          self.workspace_marks_changed(st, ks)
+          for k in ks { t.key(st, k) }
+          t.rows_meta = true
+        }
+        _ => if first { t.all_dirty = true }
+      }
+      if first {
+        t.seen_entry_threads.set(tk, true)
+        if in_i32 {
+          self.page_thread_changed(st, th64.to_int())
+          self.history_caught_up(st, th64.to_int(), false)
+        }
+        t.chat = true
+        t.non_row_touch = true
+        t.subchats_unscoped = true
+        t.threads.set(tk, true)
+        t.chats = true
+        t.marks = true
       }
       true
     }
@@ -243,9 +269,9 @@ pub fn ClientCore::chat_tally_refresh(
       let umap : Map[Int64, Bool] = Map::new()
       for sub in chat_subs {
         let (id, topic) = sub
-        match self.chat_sub_resolved_target(id) {
+        match self.chat_sub_resolved_target_i64(id) {
           Some((res_st, Some(res_th))) => {
-            let tk = chat_thread_key(res_st, res_th)
+            let tk = chat_thread_key_i64(res_st, res_th)
             if t.threads.get(tk).is_none() {
               for sc in t.scopes {
                 if sc.has_unfound_ids && self.chat_sub_matches_changed_scope(id, topic, sc) {

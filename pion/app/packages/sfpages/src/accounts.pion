@@ -2383,7 +2383,7 @@ fn machine_chat_of(m : Option[codec::Json]) -> Option[sfbase::ChatRef] {
   if station == "" || session == "" {
     return None
   }
-  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "" })
+  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "", chat_id: "" })
 }
 
 ///|

@@ -22,6 +22,40 @@ fn is_lock_station_waiting(e : effect::EffectError) -> Bool {
   }
 }
 
+/// Whether a safe-mode refusal should park & retry rather than permanently roll back an optimistic read:
+/// `lock_unconfirmed` (unless `station_removed`) and `lock_station` with `why == "waiting"` or `"pending"`.
+fn is_transient_lock_handshake_refusal(e : effect::EffectError) -> Bool {
+  match station_mesh_refusal_json(e) {
+    Some(said) => {
+      let code = j_str(said, "code")
+      let why = j_str(said, "why")
+      let err = j_str(said, "error")
+      if why == "station_removed" || err == "station_removed" || code == "station_removed" {
+        return false
+      }
+      if code == "lock_unconfirmed" || (code.length() == 0 && effect_error_text(e).starts_with("lock_unconfirmed:")) {
+        return true
+      }
+      let is_lock_station = code == "lock_station" ||
+      (code.length() == 0 && effect_error_text(e).starts_with("lock_station:"))
+      is_lock_station && (why == "waiting" || why == "pending")
+    }
+    None => false
+  }
+}
+
+fn is_http_403_lock_unconfirmed(reply : HttpReply) -> Bool {
+  if reply.status != 403 { return false }
+  match base_codec::json_parse(bytes_to_str(reply.body)) {
+    base_codec::JsonParseResult::Ok(j) => {
+      j_str(j, "code") == "lock_unconfirmed" ||
+      j_str(j, "error") == "lock_unconfirmed" ||
+      j_str(j, "error") == "credential_expired"
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
 /// Format a `lock_station` / `lock_unconfirmed` refusal for `bring_lock_k`'s error field, preserving the
 /// localized refusal wording.
 fn lock_bring_refusal_message(e : effect::EffectError, lang : String, origin : String) -> String {

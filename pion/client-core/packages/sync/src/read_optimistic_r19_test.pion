@@ -1,0 +1,439 @@
+// Round 19 end-to-end regression suite covering all 8 P1 + 5 P2 architectural unifications.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+test "optimistic read persist r19 P1-1: normal thread with 2 NULL rows offline click clears both in live workspaceMarks" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-1")
+  let th_doc = "{\"id\":1901,\"surface\":\"ember\",\"title\":\"TwoNull\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":5,\"people\":[]}"
+  let _ = db.run("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, 'read', '1901', '1')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1901, 1, 5, 1, 1, 1000, 1000, 'ember', 'n1901a', ?)", params=[base_codec::json_str(st), base_codec::json_str(th_doc)])
+  // Row A: NULL column + JSON `unread: true` (cleared directly by SQLite update).
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'n1901a', 100, 'n1901a', 1901, NULL, 1, 'done', '{\"id\":\"n1901a\",\"session\":\"n1901a\",\"thread\":1901,\"mine\":true,\"unread\":true,\"last\":{\"seq\":5}}')", params=[base_codec::json_str(st)])
+  // Row X: NULL column + NO `$.unread`, derived unread via `last.seq=3 > shared_mark=1` (flipped by `viewer_marks` alone).
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'n1901b', 200, 'n1901b', 1901, NULL, 1, 'done', '{\"id\":\"n1901b\",\"session\":\"n1901b\",\"thread\":1901,\"mine\":true,\"last\":{\"seq\":3}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  core.set_online(false)
+  let wm_frames : Array[String] = []
+  core.set_wire_sink(fn(line : String, _b : Option[Bytes]) -> Unit {
+    if line.contains("\"id\":19010") { wm_frames.push(line) }
+  })
+  let _ = core.handle_wire("{\"id\":19010,\"subscribe\":{\"topic\":\"workspaceMarks\",\"scope\":\"ws\"}}")
+  rhr_pump(rt, 10)
+  let wm0 = match core.own_workspace_marks() { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => panic(e) }
+  rop_must(wm0.contains("n1901a") && wm0.contains("n1901b") && wm0.contains("\"unread\":2"), "both A and X start unread (2) in workspaceMarks: " + wm0)
+  let before_n = wm_frames.length()
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1901,\"seq\":5}}")
+  rhr_pump(rt, 20)
+  rop_must(wm_frames.length() > before_n, "offline read pushed workspaceMarks update")
+  let wm1 = match core.own_workspace_marks() { Ok(j) => base_codec::json_stringify(wmt_json(j)); Err(e) => panic(e) }
+  rop_must(wm1.contains("\"unread\":0") && !wm1.contains("n1901a") && !wm1.contains("n1901b"), "both NULL rows cleared (2->0) in workspaceMarks: " + wm1)
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-2: no-confirmed 404 then NULL-seq B writes base_floor null, survives restart, and revokes cleanly" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-2")
+  // No `thread` row and no `shared_mark`: seed chat row A only.
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'r1902a', 100, 'r1902a', 1902, 1, 1, 'done', '{\"id\":\"r1902a\",\"thread\":1902,\"mine\":true,\"last\":{\"seq\":3}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, _b, k) -> Unit {
+      if m == "PUT" && p == "/threads/1902/read" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not found\"}".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let core = rop_make_core(rt, db, st, 1L)
+  core.attach_station_transport(st, tr, workspace="ws")
+  core.start()
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1902,\"seq\":3}}")
+  rhr_pump(rt, 20)
+  // Now insert a late NULL-seq row B and click explicit row read(id='r1902b', seq=0) with NO thread row and NO confirmed floor.
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'r1902b', 200, 'r1902b', 1902, 1, 1, 'done', '{\"id\":\"r1902b\",\"thread\":1902,\"mine\":true,\"last\":{\"text\":\"late-b\"}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1902,\"id\":\"r1902b\",\"seq\":0}}")
+  rhr_pump(rt, 20)
+  let raw_m = rop_meta_val(db, read_asked_key(st, 1902L)).unwrap_or("")
+  rop_must(!raw_m.contains(",-1,"), "meta must NEVER persist base_floor -1: " + raw_m)
+  rop_must(read_asked_entry_parse(raw_m).is_some(), "persisted meta parses cleanly (not Corrupt): " + raw_m)
+  // Verify legacy persisted `base_floor == -1` also decodes as `None` (not Corrupt).
+  let legacy_raw = "{\"p\":null,\"l\":3,\"u\":true,\"r\":[[\"r1902b\",\"done\",null,200,-1,\"sig-b\",3]]}"
+  match read_asked_entry_parse(legacy_raw) {
+    Some(e) => rop_must(e.rows.length() == 1 && e.rows[0].base_floor.is_none(), "legacy base_floor -1 normalized to None")
+    None => panic("legacy base_floor -1 must not fail parse as Corrupt")
+  }
+  core.stop()
+  // Restart & verify B stays cleared, then revoke workspace and verify B restores to 1.
+  let core2 = rop_make_core(rt, db, st, 1L)
+  core2.start()
+  rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='r1902b'") == 0, "r1902b stays 0 across restart")
+  core2.drop_read_recovery_workspace("ws")
+  rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='r1902b'") == 1, "r1902b restored to 1 on workspace revoke")
+  // New read after revoke clears r1902b cleanly again.
+  let _ = core2.handle_wire("{\"id\":3,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1902,\"id\":\"r1902b\",\"seq\":0}}")
+  rhr_pump(rt, 20)
+  rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='r1902b'") == 0, "r1902b cleared again by new read after revoke")
+  core2.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-3: inbox keep defers push until state installed and drop_read_recovery_workspace revokes cold disk meta" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-3")
+  rop_seed_chat_and_thread(db, st, "r1903a", 1903, 5, 1, false)
+  let _ = db.flush_soon()
+  // Pre-seed an on-disk `read-asked:*` row while memory is completely cold (hydrated_db is None).
+  let entry = ReadAskedEntry::{
+    ..ReadAskedEntry::empty(),
+    pending: Some(5L),
+    masked: true,
+    rows: [ReadAskedRow::{ id: "r1903a", tone: Some("done"), last_seq: Some(5L), has_seq: true, ord_opt: Some(100L), base_floor: None, sig: None, cleared_n: Some(5L), prev_unread: 1, prev_unread_is_null: false }],
+  }
+  let _ = db.run("UPDATE chat SET unread = 0 WHERE id = 'r1903a'")
+  let _ = db.run(store::sql_meta_put(), params=[base_codec::json_str(read_asked_key(st, 1903L)), base_codec::json_str(read_asked_entry_json(entry))])
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  // Mark DB as already hydrated WITHOUT populating memory maps — `drop_read_recovery_workspace` MUST still revoke disk meta!
+  core.read_recovery.hydrated_db = Some(db)
+  core.drop_read_recovery_workspace("ws")
+  rop_must(rop_meta_val(db, read_asked_key(st, 1903L)).is_none(), "disk read-asked meta revoked even when memory was empty")
+  rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='r1903a'") == 1, "r1903a restored to 1 by cold disk revoke")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-4: real SSE read(5) in open soon batch survives detach before flush_soon" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-4")
+  let row_j = "{\"id\":\"s1904\",\"session\":\"s1904\",\"thread\":1904,\"mine\":true,\"last\":{\"text\":\"null-seq-1904\"}}"
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1904, 1, 5, 0, 1, 1000, 1000, 'ember', 's1904', '{\"id\":1904,\"surface\":\"ember\",\"last\":5,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 's1904', 100, 's1904', 1904, 1, 1, 'done', ?)", params=[base_codec::json_str(st), base_codec::json_str(row_j)])
+  let _ = db.flush_soon()
+  let sig = legacy_row_activity_sig(rop_parse_json(row_j), 100L)
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing ev") }
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = db.in_soon_tx(noop_sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":1904,\"n\":5}" }])
+    sql::SqlResult::Ok(())
+  })
+  rop_must(db.has_soon_open(), "soon batch stays open after SSE read(5)")
+  // Detach BEFORE flush_soon (even if detach itself flushes `soon` via `forget_station_contact` / `clear_sync_tag`).
+  core.detach_station_transport(st)
+  let _ = db.flush_soon()
+  core.sync_soon_read_batches()
+  rop_must(core.read_recovery.confirmed_reads.get(rr_mark_key_i64(st, 1904L)) == Some(5L), "confirmed_reads survived detach-before-flush")
+  rop_must(match core.read_recovery.confirmed_null_sigs.get(rr_thread_key_i64(st, 1904L)) { Some(m) => sig_set_contains(m, "s1904", sig); None => false }, "confirmed_null_sigs survived detach-before-flush")
+  // Real re-attach + replay of the same SSE read(5) must keep confirmed state intact.
+  let tr1904 = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() })) },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  core.attach_station_transport(st, tr1904, workspace="ws")
+  let ev2 = match core.station_events(st) { Some(e) => e; None => panic("missing ev2") }
+  rop_must(ev2.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":1904,\"n\":5}" }]) is sql::SqlResult::Ok(_), "replayed SSE read(5) ok after re-attach")
+  rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='s1904'") == 0, "s1904 stays 0 after re-attach and replay")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-5: rollback_soon rebuilds confirmed_reads so replayed SSE read(5) clears row" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-5")
+  rop_seed_chat_and_thread(db, st, "r1905", 1905, 5, 1, false)
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing ev") }
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = db.in_soon_tx(noop_sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":1905,\"n\":5}" }])
+    sql::SqlResult::Ok(())
+  })
+  rop_must(db.has_soon_open(), "soon batch open before rollback")
+  db.rollback_soon()
+  // No manual `sync_soon_read_batches`: `handle_deferred_commit_loss` consumes rollback before a SINGLE replay!
+  ev.handle_deferred_commit_loss()
+  let cr_after = core.read_recovery.confirmed_reads.get(rr_mark_key_i64(st, 1905L))
+  let cr_str = match cr_after { Some(n) => n.to_string(); None => "None" }
+  rop_must(cr_after.is_none(), "rolled-back SSE read(5) did not leave stale confirmed_reads: " + cr_str)
+  let u_after = rop_count(db, "SELECT unread FROM chat WHERE id='r1905'")
+  rop_must(u_after == 1, "r1905 is back to 1 after rollback_soon: " + u_after.to_string())
+  let rp = ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":1905,\"n\":5}" }])
+  match rp {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("single replayed SSE read(5) err: " + e.to_string())
+  }
+  let u_final = rop_count(db, "SELECT unread FROM chat WHERE id='r1905'")
+  rop_must(u_final == 0, "single replayed SSE read(5) cleared r1905: " + u_final.to_string())
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-6: session-only focus does not collide with thread 1 and ambiguous session returns None" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let wid = 4294967297L
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-6")
+  rop_seed_chat_and_thread(db, st, "shared_sess", 1, 5, 1, false)
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 4294967297, 1, 9, 0, 1, 1000, 1000, 'ember', 'wide_only', '{\"id\":4294967297,\"surface\":\"ember\",\"last\":9,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'wide_only', 100, 'sess_wide_only', 4294967297, 1, 1, 'done', '{\"id\":\"wide_only\",\"session\":\"sess_wide_only\",\"thread\":4294967297,\"mine\":true,\"last\":{\"seq\":9}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'amb_1', 101, 'sess_amb', 1, 1, 1, 'done', '{\"id\":\"amb_1\",\"session\":\"sess_amb\",\"thread\":1,\"mine\":true,\"last\":{\"seq\":5}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'amb_2', 102, 'sess_amb', 4294967297, 1, 1, 'done', '{\"id\":\"amb_2\",\"session\":\"sess_amb\",\"thread\":4294967297,\"mine\":true,\"last\":{\"seq\":9}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 4294967297, 9, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"wide\",\"at\":1000}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  // Ambiguous session across two threads returns Ok(Some(None)).
+  rop_must(match store::chat_thread_by_session_i64(db, st, "sess_amb") { sql::SqlResult::Ok(Some(None)) => true; _ => false }, "ambiguous session returns None")
+  rop_must(views::bound_thread_for_session_i64(db, st, "sess_wide_only") == Some(wid), "lossless Int64 bound thread lookup")
+  let paths : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, _b, k) -> Unit {
+      if m == "PUT" { paths.push(p); k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":9}".to_bytes() })); return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let core = rop_make_core(rt, db, st, 1L)
+  core.attach_station_transport(st, tr, workspace="ws")
+  core.start()
+  core.read_recovery.marks_loaded.set(st, true)
+  let _ = core.handle_wire("{\"id\":19059,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":1}}")
+  let _ = core.handle_wire("{\"id\":1906,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":4294967297}}")
+  rhr_pump(rt, 20)
+  // Session-only focus (no `thread` field!) for `sess_wide_only` must hit 4294967297, NOT thread 1.
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st\",\"session\":\"sess_wide_only\",\"end\":true,\"endSeq\":9,\"seen\":9}}}")
+  rhr_pump(rt, 30)
+  rop_must(paths.contains("/threads/4294967297/read"), "session-only focus read wide thread 4294967297: " + paths.join(","))
+  rop_must(!paths.contains("/threads/1/read"), "session-only focus must NEVER hit thread 1: " + paths.join(","))
+  // Updating thread.first_member without touching `chat` must refresh cached session lookup.
+  let _ = db.run("UPDATE thread SET first_member = 'moved_fm' WHERE station = ? AND id = 1", params=[base_codec::json_str(st)])
+  let _ = db.run("UPDATE thread SET first_member = 'sess_fm_r19' WHERE station = ? AND id = 4294967297", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  rop_must(core.lookup_thread_for_session_cached(core.focus_session_thread_map(), st, "sess_fm_r19") == Some(wid), "thread.first_member update resolves to wide thread")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-7: normal thread 7 with real SQLite entries 3000000009 and 4294967297 auto-reads 2/2" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-7")
+  rop_seed_chat_and_thread(db, st, "k1907", 7, 1, 1, false)
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 7, 3000000009, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"m1\",\"at\":1000}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let bodies : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, body, k) -> Unit {
+      if m == "PUT" && p == "/threads/7/read" {
+        let bs = bytes_to_str(body)
+        bodies.push(bs)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: bs.to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let core = rop_make_core(rt, db, st, 1L)
+  core.attach_station_transport(st, tr, workspace="ws")
+  core.start()
+  core.read_recovery.marks_loaded.set(st, true)
+  let _ = core.handle_wire("{\"id\":1907,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":7}}")
+  rhr_pump(rt, 20)
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st\",\"thread\":7,\"end\":true,\"endSeq\":3000000009,\"seen\":3000000009}}}")
+  rhr_pump(rt, 30)
+  rop_must(bodies.length() == 1 && bodies[0].contains("3000000009"), "first auto-read emitted 3000000009: " + bodies.join(","))
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 7, 4294967297, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"m2\",\"at\":2000}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let _ = core.handle_wire("{\"id\":1908,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/st\",\"thread\":7}}")
+  rhr_pump(rt, 20)
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st\",\"thread\":7,\"end\":true,\"endSeq\":4294967297,\"seen\":4294967297}}}")
+  rhr_pump(rt, 30)
+  rop_must(bodies.length() == 2 && bodies[1].contains("4294967297"), "second auto-read emitted 4294967297: " + bodies.join(","))
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P1-8: in-flight PUT(3) + compat read(0) clears unique shared row said.n=6 and queues PUT(6)" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p1-8")
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1908, 1, 6, 0, 1, 1000, 1000, 'ember', 'a1908', '{\"id\":1908,\"surface\":\"ember\",\"last\":6,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'a1908', 100, 'a1908', 1908, NULL, 1, 'done', '{\"id\":\"a1908\",\"thread\":1908,\"mine\":true,\"last\":{\"seq\":3}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'b1908', 200, 'b1908', 1908, 1, 1, 'done', '{\"id\":\"b1908\",\"thread\":1908,\"mine\":true,\"last\":{\"text\":\"no-seq\"}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, 'b1908', 'd1', '{\"n\":6,\"author\":\"agent\",\"authorKind\":\"agent\"}', NULL, 0, 0)", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let held : Array[(String, (effect::Exit[HttpReply]) -> Unit)] = []
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, body, k) -> Unit {
+      if m == "PUT" && p == "/threads/1908/read" { held.push((bytes_to_str(body), k)); return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let core = rop_make_core(rt, db, st, 1L)
+  core.attach_station_transport(st, tr, workspace="ws")
+  core.start()
+  core.read_recovery.marks_loaded.set(st, true)
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1908,\"seq\":3}}")
+  rhr_pump(rt, 10)
+  rop_must(held.length() == 1 && held[0].0.contains("3"), "PUT(3) in flight")
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":1908,\"seq\":0}}")
+  rhr_pump(rt, 10)
+  rop_must(core.read_recovery.queued_target.get(rr_thread_key_i64(st, 1908L)) == Some(6L), "compat read(0) resolved unique shared said.n=6 and queued PUT(6)")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P2-3: push_row_unique tracks prev_unread changes and explicit -1 is distinct from SQL NULL" {
+  let entry = ReadAskedEntry::empty()
+  let r1 = ReadAskedRow::{ id: "x", tone: Some("done"), last_seq: Some(5L), has_seq: true, ord_opt: Some(100L), base_floor: None, sig: None, cleared_n: Some(5L), prev_unread: 1, prev_unread_is_null: false }
+  let r2 = ReadAskedRow::{ ..r1, prev_unread: 2 }
+  let r3 = ReadAskedRow::{ ..r1, prev_unread: -1, prev_unread_is_null: false }
+  let r4 = ReadAskedRow::{ ..r1, prev_unread: 1, prev_unread_is_null: true }
+  rop_must(entry.push_row_unique(r1), "push 1")
+  rop_must(entry.push_row_unique(r2) && entry.rows[0].prev_unread == 2, "1 -> 2 updates prev_unread")
+  rop_must(entry.push_row_unique(r1) && entry.rows[0].prev_unread == 1, "2 -> 1 updates prev_unread")
+  rop_must(entry.push_row_unique(r3) && entry.rows[0].prev_unread == -1 && !entry.rows[0].prev_unread_is_null, "explicit -1 round-trips distinctly")
+  let encoded = read_asked_entry_json(entry)
+  match read_asked_entry_parse(encoded) {
+    Some(decoded) => rop_must(decoded.rows[0].prev_unread == -1 && !decoded.rows[0].prev_unread_is_null, "JSON round-trip preserves explicit -1 vs NULL: " + encoded)
+    None => panic("failed to parse explicit -1 entry: " + encoded)
+  }
+  rop_must(entry.push_row_unique(r4) && entry.rows[0].prev_unread_is_null, "SQL NULL flag updates distinctly")
+  let encoded_null = read_asked_entry_json(entry)
+  match read_asked_entry_parse(encoded_null) {
+    Some(decoded) => rop_must(decoded.rows[0].prev_unread_is_null, "JSON round-trip preserves SQL NULL: " + encoded_null)
+    None => panic("failed to parse SQL NULL entry: " + encoded_null)
+  }
+}
+
+test "optimistic read persist r19 P2-4: thread-removed clears core seen_confirmed_high_water and pending soon by_batch" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p2-4")
+  rop_seed_chat_and_thread(db, st, "r1924", 1924, 5, 1, false)
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  let rk = rr_thread_key_i64(st, 1924L)
+  core.read_recovery.seen_confirmed_high_water.set(rk, 9L)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing ev") }
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = db.in_soon_tx(noop_sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"thread\":1924,\"n\":5}" }])
+    let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "thread-removed", data: "{\"id\":1924}" }])
+    sql::SqlResult::Ok(())
+  })
+  let _ = db.flush_soon()
+  core.sync_soon_read_batches()
+  rop_must(core.read_recovery.seen_confirmed_high_water.get(rk).is_none(), "seen_confirmed_high_water cleared by thread-removed")
+  rop_must(core.read_recovery.soon_read.by_batch.length() == 0, "soon_read.by_batch cleared")
+  rop_must(core.read_recovery.confirmed_reads.get(rr_mark_key_i64(st, 1924L)).is_none(), "removed thread confirmed_reads stayed absent after flush")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P2-5: 200 cold pending threads without shared_mark run 1 batch SELECT, 0 per-thread SELECTs" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p2-5")
+  let entry = ReadAskedEntry::{ ..ReadAskedEntry::empty(), pending: Some(5L), masked: true }
+  let ej = read_asked_entry_json(entry)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 1..<201 {
+      let th = 5000L + i.to_int64()
+      let _ = b.run(store::sql_meta_put(), params=[base_codec::json_str(read_asked_key(st, th)), base_codec::json_str(ej)])
+    }
+    sql::SqlResult::Ok(())
+  })
+  let _ = db.flush_soon()
+  let s0 = sq.ran.length()
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  let batch_q = frhp_count_sub(sq, s0, "FROM shared_mark")
+  rop_must(batch_q == 1, "expected exactly 1 batch SELECT FROM shared_mark for 200 cold pending threads, got " + batch_q.to_string())
+  rop_must(core.read_recovery.confirmed_reads_checked_absent.get(rr_mark_key_i64(st, 5001L)) == Some(true), "negative cache populated on Ok miss")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P2-1: inbox_record_put(immediate=true) flushes outer soon_tx and rejects uncommitted host tx" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p2-1")
+  let core = rop_make_core(rt, db, st, 1L)
+  core.start()
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = db.in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = b.run(store::sql_meta_put(), params=[base_codec::json_str("soon-p21"), base_codec::json_str("1")])
+    sql::SqlResult::Ok(())
+  })
+  rop_must(db.has_soon_open(), "soon batch open before immediate inbox_record_put")
+  let r_soon = core.inbox_record_put("ws", "u-alice", inbox_held_none(), fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(store::sql_meta_put(), params=[base_codec::json_str("soon-p21-imm"), base_codec::json_str("2")]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }, immediate=true)
+  rop_must(r_soon is Ok(_), "immediate inbox_record_put inside open soon_tx succeeds")
+  rop_must(!db.has_soon_open(), "immediate inbox_record_put flushed outer soon_tx")
+  rop_must(rop_meta_val(db, "soon-p21") == Some("1") && rop_meta_val(db, "soon-p21-imm") == Some("2"), "both outer and immediate writes durable")
+  let r_host = db.exec("BEGIN")
+  rop_must(r_host is sql::SqlResult::Ok(_), "host BEGIN ok")
+  let r_imm = core.inbox_record_put("ws", "u-alice", inbox_held_none(), fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }, immediate=true)
+  rop_must(r_imm is Err(_), "immediate inbox_record_put refuses uncommitted outer host tx")
+  let _ = db.exec("ROLLBACK")
+  core.stop()
+  sq.dispose()
+}
+
+test "optimistic read persist r19 P2-2: inbox_keep_records_for_scope honors shared said.other and ingress entry lookup stays Int64" {
+  let rt = effect::Runtime::new()
+  let st = "ws/st"
+  let (sq, db) = rop_open_real_sqlite(rt, "rop19-p2-2")
+  let _ = db.run("INSERT OR REPLACE INTO shared_meta (station, me, selves, lang, hidden_known, muted_known) VALUES (?, 'alice@example.com', '[\"alice@example.com\"]', 'zh', 1, 1)", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1922, 1, 6, 0, 1, 1000, 1000, 'ember', 'sh1922', '{\"id\":1922,\"surface\":\"ember\",\"last\":6,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'sh1922', 100, 'sh1922', 1922, 1, 1, 'done', '{\"id\":\"sh1922\",\"session\":\"sh1922\",\"thread\":1922,\"mine\":true,\"last\":{\"seq\":6}}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, 'sh1922', 'd1', '{\"n\":6,\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"other\":5}', NULL, 0, 0)", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 1, 1, '{\"kind\":\"message\",\"authorKind\":\"user\",\"author\":\"alice@example.com\",\"text\":\"narrow\",\"at\":1000}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 4294967297, 4294967297, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a1\",\"text\":\"wide\",\"at\":2000}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st, 1L)
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = bp_call(core, 92, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core.start()
+  let recs = match core.inbox_keep_records_for_scope(st, 1922L, NullRowScope::OnlyRow("sh1922"), max_seq=Some(5L)) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("inbox_keep_records_for_scope err: " + e.to_string())
+  }
+  rop_must(recs.length() == 1 && recs[0].0.id == "sh1922", "shared row with said.other=5 < last.seq=6 kept under max_seq=5")
+  let wide_e = store::row_typed(db, store::sql_entry_by_seq(), [sql::SqlParam::Text(st), sql::SqlParam::Int64(4294967297L), sql::SqlParam::Int64(4294967297L)], fn(r : sql::SqlRow) -> String { r.col_text(0) })
+  rop_must(match wide_e { sql::SqlResult::Ok(Some(s)) => s.contains("\"wide\"") && !s.contains("\"narrow\""); _ => false }, "lossless Int64 entry lookup did not collide with thread 1 / seq 1")
+  core.stop()
+  sq.dispose()
+}

@@ -186,7 +186,7 @@ test "fb258: 120-msg never-read feishu chat (weighted=false & true) opens at lat
   for weighted in [false, true] {
     let label = if weighted { "weighted=true" } else { "weighted=false" }
     let acct = if weighted { "acct-fb258-120-w" } else { "acct-fb258-120-p" }
-    let (rt, s, core, st) = fb258_sqlite_rig(acct, 120, Some(0), 120, fb258_range(1, 120))
+    let (rt, s, core, st) = fb258_sqlite_rig(acct, 120, Some(0), 120, fb258_range(1, 120), online_stream=true)
     if weighted {
       let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + CO_ST + "\",\"thread\":77,\"rows\":30}")
     }

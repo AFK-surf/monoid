@@ -270,13 +270,13 @@ test "outbox index: two moved POSTs with the same key answer in reverse order af
   lor_must(box.move_chat_work(rt, st, "one", Some(7), store::ChatLocation::{ station: dest, session: "one", thread: Some(41) }), "first moved")
   lor_must(box.move_chat_work(rt, other, "two", Some(7), store::ChatLocation::{ station: dest, session: "two", thread: Some(42) }), "second moved")
   box.clear_station(st)
-  let seq = fn(th : Int) -> Option[Int] {
+  let seq = fn(th : Int) -> Option[Int64] {
     match box.outbox_entry(dest, th, "same") { Some(m) => m.seq; None => panic("missing copy") }
   }
   lor_answer(rt, b, 200, "{\"n\":20}")
-  lor_must(seq(41).is_none() && seq(42) == Some(20), "only second answered")
+  lor_must(seq(41).is_none() && seq(42) == Some(20L), "only second answered")
   lor_answer(rt, a, 200, "{\"n\":10}")
-  lor_must(seq(41) == Some(10) && seq(42) == Some(20) && box.delivering_threads.length() == 0, "each answered once")
+  lor_must(seq(41) == Some(10L) && seq(42) == Some(20L) && box.delivering_threads.length() == 0, "each answered once")
   core.stop()
 }
 
@@ -359,7 +359,7 @@ test "outbox: an upload that moved away and back ignores both old answers" {
     let _ = rt.run_ready()
     lor_must(sent.asked.length() == 1, "only the new attempt can send")
     lor_answer(rt, sent, 200, "{\"n\":4}")
-    lor_must(match box.outbox_entry(a, 7, "x") { Some(m) => m.seq == Some(4) && base_codec::json_stringify(m.raw_json).contains("/current"); None => false }, "new file acknowledged")
+    lor_must(match box.outbox_entry(a, 7, "x") { Some(m) => m.seq == Some(4L) && base_codec::json_stringify(m.raw_json).contains("/current"); None => false }, "new file acknowledged")
     core.stop()
   }
 }
@@ -390,8 +390,8 @@ test "outbox: uploading two messages with one key changes only the answering thr
   (answers[0])(Ok([b6e1a_ct_parse("{\"path\":\"/seven\"}")]))
   let _ = rt.run_ready()
   lor_answer(rt, sent, 200, "{\"n\":7}")
-  lor_must(read(7).seq == Some(7) && base_codec::json_stringify(read(7).raw_json).contains("/seven"), "seven received its file")
-  lor_must(read(8).seq == Some(8) && base_codec::json_stringify(read(8).raw_json).contains("/eight"), "eight received its file")
+  lor_must(read(7).seq == Some(7L) && base_codec::json_stringify(read(7).raw_json).contains("/seven"), "seven received its file")
+  lor_must(read(8).seq == Some(8L) && base_codec::json_stringify(read(8).raw_json).contains("/eight"), "eight received its file")
 }
 
 test "outbox index: station flush walks live first queues after a peak, clear and switch drop only their owners" {
@@ -532,7 +532,7 @@ test "outbox: after a round trip only the current inline upload can resume, fail
     lor_answer(rt, sent, 200, "{\"file\":{\"path\":\"/current\"}}")
     lor_must(box.delivering_threads.get(lane).is_some(), "new upload kept")
     lor_answer(rt, sent, 200, "{\"n\":3}")
-    lor_must(match box.outbox_entry(a, 7, "x") { Some(m) => m.seq == Some(3) && base_codec::json_stringify(m.raw_json).contains("/current"); None => false }, "new upload answered")
+    lor_must(match box.outbox_entry(a, 7, "x") { Some(m) => m.seq == Some(3L) && base_codec::json_stringify(m.raw_json).contains("/current"); None => false }, "new upload answered")
     core.stop()
   }
 }
