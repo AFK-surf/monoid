@@ -97,25 +97,18 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
     let id = ask().id
     signin_card_made(id, true)
     v.owns(fn() { signin_card_made(id, false) }) |> ignore
-    // (its message moved on (filling, a code asked, the person's step, left, over): a run of op under way ended and what
-    // it read let go of, here as it does, before its nodes leave)
-    let status = fn() { collections::opt_map(collections::opt_bind(card(), fn(c) { c.signin }), fn(a) { a.status.unwrap_or("") }) }
-    v.reacts(status, fn(_) { signals::untracked(fn() { signin_run_drop(id) }) }, at_start=false)
-    // (what was sent from here, or asked of Bitwarden, is on its way till the message says something else of it than it
-    // did: its being filled in, then what came of that. Taken, and nothing said in 3 s, this device was away as it was)
+    // (its message no longer waiting for a login (filling, a code asked, the person's step, left, over): a run of op
+    // under way ended and what it read let go of, here as the message moves on, before its nodes leave)
+    v.reacts(still, fn(waits) { if !waits { signals::untracked(fn() { signin_run_drop(id) }) } })
+    // (what is on its way is over as its message says how it went: looked at as the card is made too, where no other
+    // node of it was there to see that)
+    let status = fn() { collections::opt_bind(collections::opt_bind(card(), fn(c) { c.signin }), fn(a) { a.status }).unwrap_or("") }
+    v.reacts(status, fn(now) { signals::untracked(fn() { signin_moved(id, now) }) }, at_start=signin_cards_here.get(id) == Some(1))
+    // (taken by the station, and not said to be filled in in 3 s: this device was away as it was)
     let told = signals::ref_new(fn() { () })
-    v.reacts(fn() { (signin_steps.get(id).unwrap_or(""), status().unwrap_or("")) }, fn(now) {
+    v.reacts(fn() { signin_steps.get(id) == Some("sent") && status() != "filling" }, fn(waits) {
       (told.v)()
-      let (step, says) = now
-      let (turn, said) = signin_turn_now(id)
-      guard step == "bitwarden" || step == "sending" || step == "sent" else { return }
-      if says == "filling" {
-        signin_turns.set(id, (turn, says))
-      } else if says != said {
-        signin_steps.remove(id)
-      } else if step == "sent" {
-        told.v = ui::after(v, 3000.0, fn() { signin_steps.remove(id) }, later=true)
-      }
+      if waits { told.v = ui::after(v, 3000.0, fn() { signin_stop(id) }, later=true) }
     })
   })
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
@@ -236,11 +229,10 @@ fn signin_waits_words(a : core_bus::TypedSignInAsk, step : String) -> String {
 
 ///|
 /// All that is said in the reason's place of sign-in `a`'s card, answered with `core` on `station` (None: not here): the
-/// reason, and until the card moves on what the password managers here are asked, which may take a line more.
+/// reason, and what the password managers here are asked, which may take a line more.
 fn signin_reason_says(core : Option[settings::Core], station : String, a : core_bus::TypedSignInAsk) -> Array[String] {
   let says = [a.reason]
-  let status = a.status.unwrap_or("")
-  guard core is Some(core) && (signin_waits_login(status) || status == "filling") else { return says }
+  guard core is Some(core) else { return says }
   if signin_manager() {
     says.push(signin_waits_words(a, if hostapi::passwords() { "listing" } else { "auto" }))
   }
@@ -470,13 +462,13 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           // (Bitwarden is asked with it)
           let keep_sent = fn() { busy_end() || step() == "bitwarden" }
           let keep_chooser = fn(at : view::View) {
-            let keep = fn() { signin_keep.get(id()).unwrap_or(true) }
+            let keep = fn() { signin_keeps(ask()) }
             let words = fn(k : Bool) { sf::t(if k { "android-misc.signin.keep" } else { "android-misc.signin.keepNot" }) }
             sf::foot_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=keep_sent, flush=comma, loc="src/sfpages/message_signin_node.pion@stillfail")
             |> ignore
           }
           let keep_over_chooser = fn(at : view::View) {
-            let keep = fn() { signin_keep.get(id()).unwrap_or(true) }
+            let keep = fn() { signin_keeps(ask()) }
             let words = fn(k : Bool) { sf::t(if k { "android-misc.signin.keep" } else { "android-misc.signin.keepNot" }) }
             sf::capsule_chooser_node(at, fn() { words(keep()) }, fn() { [("keep", words(true)), ("not", words(false))] }, fn() { if keep() { "keep" } else { "not" } }, fn(k) { signin_keep.put(now().id, k == "keep") }, disabled=keep_sent, side=view::Side::Top, loc="src/sfpages/message_signin_node.pion@stillfail")
             |> ignore

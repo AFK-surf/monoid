@@ -17151,9 +17151,6 @@ let signin_bitwarden_as : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 let signin_cards_here : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
-// monoid-process-global: what a sign-in's card asked is on its way in the whole app, whichever windows show the card
-let signin_turns : collections::OrderedMap[String, (Int, String)] = collections::ordered_map_new()
-
 // origin: signin_card.mbt:77:1:47:47
 let signin_keep : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 

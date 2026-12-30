@@ -347,17 +347,9 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
       t.click(.Button, label="用 1Password 登录")
       post.set(stage("code"))
       t.run_for(ui::move_most_ms)
-      let typed = fn(code : String) {
-        let (x, y) = collections::opt_unwrap(t.find_last("验证码"))
-        t.tap(x, y)
-        t.type_text(code)
-        t.run_for(ui::move_most_ms)
-      }
-      typed("123456")
+      ow_code_typed(t, "123456")
       ow_turns(tag, t, row(["继续", "打开画面"]), [fn() { t.click(.Button, label="继续") }, filling, answered]) |> ignore
-      typed("654321")
-      t.enter()
-      t.run_for(ui::move_most_ms)
+      ow_code_sent(t, "654321")
       if held.length() != 1 { panic("\{tag}: \{held.length()} codes sent") }
       // (the system's own list of logins asked for, on a phone)
       let t = card(stage(""), .Autofill, signin_src())
@@ -396,7 +388,7 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
 }
 
 ///|
-test "a sign-in's card of a short reason, narrow: what a password manager is asked takes a line more than the reason, and nothing under it moves; no room for it on a card that waits for none, or is another's" {
+test "a sign-in's card of a short reason, narrow: what a password manager is asked takes a line more than the reason, and nothing under it moves, nor as a code is sent then; no room for it on another's card" {
   let ways = [("en", 1.0, SignInHost::Autofill, ow_t("android-misc.signin.withAuto")), ("zh", 2.0, SignInHost::NoManager, ow_t("android-misc.signin.withBitwarden"))]
   for comma in [false, true] {
     for one in ways {
@@ -417,7 +409,9 @@ test "a sign-in's card of a short reason, narrow: what a password manager is ask
       let bitwarden = signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) })
       let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
       let t = card(stage("", false), host, sfbase::Source::{ ..bitwarden, call: fn(_, _, done) { held.push(done) } })
-      let labels = collections::arr_concat([way(), sf::t("android-misc.signin.onScreen")], if comma { [sf::t("common.cancel")] } else { [] })
+      let row = fn(words : Array[String]) { if comma { collections::arr_concat(words, [sf::t("common.cancel")]) } else { words } }
+      let labels = row([way(), sf::t("android-misc.signin.onScreen")])
+      let filling = fn() { post.set(stage("filling", false)) }
       let tag = "\{way()}, Comma's look \{comma}"
       let at = ow_row(t, labels)
       t.click(.Button, label=way())
@@ -428,17 +422,18 @@ test "a sign-in's card of a short reason, narrow: what a password manager is ask
         if now != at { panic("\{tag}: \{aw_moved(at, now)}") }
       }
       if host is SignInHost::Autofill {
-        let then = ow_turns(tag, t, labels, [fn() { ui::fake_autofill_picks("github.com", "lin", "pw") }, fn() { post.set(stage("filling", false)) }])
+        let then = ow_turns(tag, t, labels, [fn() { ui::fake_autofill_picks("github.com", "lin", "pw") }, filling])
         if then != at { panic("\{tag}, one picked: \{aw_moved(at, then)}") }
       }
-      // (what is under the reason, where nothing here is asked: as high on a device with a password manager as on one
-      // with none)
-      for over in [(stage("left", false), ow_t("android-misc.signin.left")), (stage("", true), fn() { "等 陈 完成" })] {
-        let (m, words) = over
-        let under = fn(host : SignInHost, src : sfbase::Source) { collections::opt_unwrap(card(m, host, src).find(words())).1 }
-        let (here, none) = (under(host, bitwarden), under(.NoManager, signin_src()))
-        if (here - none).abs() > 0.01 { panic("\{tag}, \{words()}: at \{here}, \{none} with none") }
-      }
+      post.set(stage("code", false))
+      t.run_for(ui::move_most_ms)
+      ow_code_typed(t, "123456")
+      let send = sf::t("android-misc.signin.codeSend")
+      ow_turns(tag, t, row([send, sf::t("android-misc.signin.openScreen")]), [fn() { t.click(.Button, label=send) }, filling]) |> ignore
+      // (another's: what is under the reason as high on a device with a password manager as on one with none)
+      let under = fn(host : SignInHost, src : sfbase::Source) { collections::opt_unwrap(card(stage("", true), host, src).find("等 陈 完成")).1 }
+      let (here, none) = (under(host, bitwarden), under(.NoManager, signin_src()))
+      if (here - none).abs() > 0.01 { panic("\{tag}, another's: at \{here}, \{none} with none") }
       sf::set_comma_look(false)
       sf::set_language(Option::None)
     }
@@ -453,11 +448,18 @@ fn ow_signin_held(held : Array[(codec::Json, (Result[codec::Json, codec::Json]) 
 }
 
 ///|
-/// `code` typed in the field of `t`'s sign-in, and sent.
-fn ow_code_sent(t : ui::Tester, code : String) -> Unit {
-  let (x, y) = collections::opt_unwrap(t.find_last("验证码"))
+/// `code` typed in the field of `t`'s sign-in.
+fn ow_code_typed(t : ui::Tester, code : String) -> Unit {
+  let (x, y) = collections::opt_unwrap(t.find_last(sf::t("android-misc.signin.codeField")))
   t.tap(x, y)
   t.type_text(code)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// `code` typed in the field of `t`'s sign-in, and sent.
+fn ow_code_sent(t : ui::Tester, code : String) -> Unit {
+  ow_code_typed(t, code)
   t.enter()
   t.run_for(ui::move_most_ms)
 }
@@ -478,14 +480,17 @@ test "a code sent from a sign-in's card, whichever of its message, the station's
     let answer = fn() { (held[held.length() - 1].1)(Ok(settings::obj([]))) }
     let before = fn() { (held[held.length() - 2].1)(Ok(settings::obj([]))) }
     let waits = fn() { t.run_for(1500.0) }
+    let lock = fn() { clear_vault_ui_secrets("", "") }
     // (each: what comes in turn, and whether the ring turns still)
+    let late = [(before, true), (waits, true), (waits, true), (filling, true), (code, false)]
     let orders = [
-      ("answered first", [(answer, true), (filling, true), (code, false)]),
+      ("answered first", [(answer, true), (filling, true), (waits, true), (waits, true), (code, false)]),
       ("never told it is filled in, soon after the first", [(answer, true), (waits, true), (waits, false)]),
       ("filled in first", [(filling, true), (answer, true), (code, false)]),
       ("asked again before the answer", [(filling, true), (code, false), (answer, false)]),
       ("asked again, never answered", [(filling, true), (code, false)]),
-      ("the one before answered meanwhile", [(before, true), (waits, true), (waits, true), (filling, true), (answer, true), (code, false)]),
+      ("the one before answered meanwhile", collections::arr_concat(late, [(lock, false)])),
+      ("the one before answered meanwhile, the vault locked since", late),
     ]
     for i in 0..<orders.length() {
       let (name, steps) = orders[i]
@@ -572,39 +577,130 @@ test "a sign-in's card away as what it sent is filled in, and back once a code i
 }
 
 ///|
-test "a sign-in's card away and back before anything is said of what it sent: its ring turns on, for 3 s more" {
-  let shown = signals::signal(true)
-  let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
-  let asks = signin_post_with()
-  let t = card_new(760.0, ow_signin_held(held), fn() { asks }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
-    b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { asks }) })
-  }))
-  t.run_for(ui::move_most_ms)
-  signin_press(t, "用 1Password 登录")
-  (held[0].1)(Ok(settings::obj([])))
-  let turns = fn() { aw_key_shows(t, "用 1Password 登录").1 is Some(_) }
-  for there in [false, true] {
-    shown.set(there)
+test "a sign-in's card away and back before anything is said of what it sent, a login or a code: its ring turns on, for 3 s more" {
+  for sent in [("", "用 1Password 登录"), ("code", "继续")] {
+    let (status, answers) = sent
+    let shown = signals::signal(true)
+    let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let asks = signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))]))
+    let t = card_new(760.0, ow_signin_held(held), fn() { asks }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
+      b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { asks }) })
+    }))
     t.run_for(ui::move_most_ms)
+    if status == "code" { ow_code_sent(t, "123456") } else { signin_press(t, answers) }
+    (held[0].1)(Ok(settings::obj([])))
+    let turns = fn() { aw_key_shows(t, answers).1 is Some(_) }
+    for there in [false, true] {
+      shown.set(there)
+      t.run_for(ui::move_most_ms)
+    }
+    if !turns() { panic("\{answers}, back: nothing turns in it") }
+    t.run_for(3000.0)
+    if turns() { panic("\{answers}, 3 s later: a ring in it still") }
   }
-  if !turns() { panic("back: nothing turns in it") }
-  t.run_for(3000.0)
-  if turns() { panic("3 s later: a ring in it still") }
 }
 
 ///|
-test "Bitwarden asked from a sign-in's card, then that called off, or signed in on the screen instead: the logins it gives after are not taken" {
+test "a sign-in's card in two places, the second made while its message says still what it did before the first's: a code sent from the first turns in it till its message says how it went" {
+  let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
+  let (post, other, two) = (signals::signal(stage("code")), signals::signal(stage("code")), signals::signal(false))
+  let t = card_new(760.0, ow_signin_held([]), fn() { post.get() }, begun=signin_host(.NoManager), body=Some(fn(b, here, core) {
+    message_card_node(b, here, core, fn() { post.get() })
+    b.show(fn() { two.get() }, fn(s) { message_card_node(s, here, core, fn() { other.get() }) })
+  }))
+  t.resize(760.0, 1000.0)
+  t.run_for(ui::move_most_ms)
+  ow_code_sent(t, "123456")
+  // (each: what comes in turn, and whether a ring turns in 继续, in each place)
+  let steps = [
+    (fn() { post.set(stage("filling")) }, [true]),
+    (fn() { two.set(true) }, [true, true]),
+    (fn() { other.set(stage("filling")) }, [true, true]),
+    (fn() { two.set(false) }, [true]),
+    (fn() { post.set(stage("code")) }, [false]),
+  ]
+  for i in 0..<steps.length() {
+    let (step, turns) = steps[i]
+    step()
+    t.run_for(ui::move_most_ms)
+    let now = collections::arr_map(t.all(.Button, label="继续"), fn(b) { aw_shows(t, b.rect).1 is Some(_) })
+    if now != turns { panic("step \{i}: \{now.length()} of 继续, a ring in \{collections::arr_filter(now, fn(x) { x }).length()}") }
+  }
+}
+
+///|
+test "a sign-in asked again once its page went to another tab, not to be kept as it was sent before: its menu says so, and each way in sends it so; chosen here, as chosen" {
+  let asks = signin_post_with(more=collections::ordered_map_from_array([("origin", settings::str("https://github.com")), ("farview", codec::Json::False), ("keep", codec::Json::False)]))
+  for look in [(false, 360.0), (false, 760.0), (true, 760.0)] {
+    let (comma, w) = look
+    for chosen in [false, true] {
+      for way in [["用 1Password 登录"], ["用 Bitwarden 登录", "手动选择条目", "NPM Registry", "确认填入"]] {
+        let calls : Array[(String, codec::Json)] = []
+        let t = card_new(w, signin_bitwarden_manual_src(calls, signin_manual_items(1)), fn() { asks }, begun=fn() {
+          (signin_host(.OnePassword(signin_one_login, false, false)))()
+          sf::set_comma_look(comma)
+        })
+        t.run_for(ui::move_most_ms)
+        let tag = "\{w}, Comma's look \{comma}, \{way[0]}, to be kept \{chosen}"
+        if t.find("不存入密钥库") is Option::None { panic("\{tag}: its menu says otherwise") }
+        for words in if chosen { collections::arr_concat(["不存入密钥库", "登录后存入密钥库"], way) } else { way } {
+          signin_press(t, words)
+          t.run_for(motion::dialog_ms)
+        }
+        let keep = if chosen { codec::Json::True } else { codec::Json::False }
+        let sent = collections::arr_filter(calls, fn(c) { c.0 == "signin.fill" || c.0 == "password.signinFill" })
+        let so = collections::arr_filter(sent, fn(c) { settings::field(Some(c.1), "keep") == Some(keep) }).length()
+        if so != sent.length() || so != if way.length() == 1 { 1 } else { 3 } { panic("\{tag}: \{so} of \{sent.length()} sent so") }
+        sf::set_comma_look(false)
+      }
+    }
+  }
+}
+
+///|
+test "a workspace's vault locked as Bitwarden is asked from a sign-in's card, then as the logins it gave are to be picked from: what is asked comes still, what it gave goes" {
   let asks = signin_post_with(more=collections::ordered_map_from_array([("origin", settings::str("https://github.com")), ("farview", codec::Json::False)]))
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) })
+  let t = card_new(760.0, sfbase::Source::{ ..src, call: fn(name, _, done) { if name == "password.signinFill" { held.push(done) } } }, fn() { asks }, begun=signin_host(.NoManager))
+  t.run_for(ui::move_most_ms)
+  signin_press(t, "用 Bitwarden 登录")
+  let lock = fn() {
+    clear_vault_ui_secrets("ws1", "v1")
+    t.run_for(ui::move_most_ms)
+  }
+  lock()
+  if aw_key_shows(t, "用 Bitwarden 登录").1 is Option::None { panic("locked as it is asked: nothing turns in it") }
+  held[0](signin_bitwarden_matched("GitHub", "lin"))
+  t.run_for(ui::move_most_ms)
+  if t.find("GitHub · lin") is Option::None { panic("locked as it was asked: none of its logins") }
+  lock()
+  if t.find("GitHub · lin") is Some(_) { panic("locked with its logins there: there still") }
+}
+
+///|
+test "Bitwarden asked from a sign-in's card for the site's logins, or none being there for all it has, then that called off, or signed in on the screen instead: what it says after is not taken" {
+  let asks = signin_post_with(more=collections::ordered_map_from_array([("origin", settings::str("https://github.com")), ("farview", codec::Json::False)]))
+  let trouble = fn(code : String) { Err(settings::obj([("code", settings::str(code))])) }
   for instead in ["取消登录", "在画面中登录"] {
-    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-    let src = signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) })
-    let t = card_new(760.0, sfbase::Source::{ ..src, call: fn(name, _, done) { if name == "password.signinFill" { held.push(done) } } }, fn() { asks }, begun=signin_host(.NoManager))
-    t.run_for(ui::move_most_ms)
-    signin_press(t, "用 Bitwarden 登录")
-    t.click(.Button, label=instead)
-    held[0](signin_bitwarden_matched("GitHub", "lin"))
-    t.run_for(ui::move_most_ms)
-    if t.find("GitHub · lin") is Some(_) { panic("\{instead}: its logins to pick from") }
+    for all in [false, true] {
+      let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+      let src = signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) })
+      let t = card_new(760.0, sfbase::Source::{ ..src, call: fn(name, _, done) { if name == "password.signinFill" { held.push(done) } } }, fn() { asks }, begun=signin_host(.NoManager))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      if all {
+        held[0](trouble("password_no_match"))
+        t.run_for(ui::move_most_ms)
+        signin_press(t, "手动选择条目")
+      }
+      t.click(.Button, label=instead)
+      held[held.length() - 1](if all { trouble("password_locked") } else { signin_bitwarden_matched("GitHub", "lin") })
+      t.run_for(ui::move_most_ms)
+      for words in ["GitHub · lin", "password_locked"] {
+        if t.find(words) is Some(_) { panic("\{instead}, all it has asked for \{all}: \{words} on it") }
+      }
+    }
   }
 }
 
