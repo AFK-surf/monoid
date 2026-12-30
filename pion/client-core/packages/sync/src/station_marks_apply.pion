@@ -307,7 +307,8 @@ pub fn StationEvents::apply_marks_to_db(
         }
       }
       Some(snapshot) => {
-        let rows = self.retold_shared_rows(snapshot.rows, watermark=shared_wm)
+        let patched = self.shared_rows_as_told(snapshot.rows, shared_wm)
+        let rows = self.retold_shared_rows(patched, watermark=shared_wm)
         match self.reconcile_listing_in_burst(b, rows, staged_ids, watermark=shared_wm) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()

@@ -118,58 +118,72 @@ fn StationEvents::apply_sse_session_pending(
   b : sql::Burst,
   payload : base_codec::Json,
   pending_events : Array[CoreEvent],
+  changed_chats : Array[String] = [],
+  pending_told : Option[Array[(String, LeftTold)]] = None,
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
   let waits = base_codec::json_get(payload, "waits")
-  self.note_left_told(key, payload)
+  match pending_told {
+    Some(arr) => arr.push((key, LeftTold::{ at: self.woke.sse_event_id, pending, waits }))
+    None => self.note_left_told(key, payload)
+  }
   match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => {
-      if found is Some(row) {
-        let prev_vol = store::session_volatile_get(b.db, self.station, key)
-        let had_vol = prev_vol.is_some()
-        let base_json = prev_vol.unwrap_or(row.summary)
-        let parsed = if base_json.length() > 0 {
-          match base_codec::json_parse(base_json) {
-            base_codec::JsonParseResult::Ok(v) => Some(v)
-            base_codec::JsonParseResult::Err(_) => None
-          }
-        } else {
-          // `session_detail_put` inserts `summary = NULL` when no summary row existed yet.
-          match store::session_detail_session(b.db, self.station, key) {
-            Some(base_codec::Json::Obj(fs)) => {
-              let v = base_codec::Json::Obj(fs)
-              if j_opt_str(v, "key") == Some(key) { Some(v) } else { None }
-            }
-            _ => None
-          }
-        }
-        match parsed {
-          Some(held) => {
-            let prev_pending = j_opt_u64(held, "pending")
-            // (a letter come as a message is taken leaves the number as it was)
-            if prev_pending == Some(pending) && opt_json_equal(base_codec::json_get(held, "waits"), waits) {
-              if !had_vol && self.volatile_keys.contains(key) { self.volatile_keys.remove(key); pending_events.push(CoreEvent::SessionPendingChanged(self.station, key)) }
-            } else {
-              let prev_n = match prev_pending { Some(v) => v; None => 0.to_int64() }
-              let taken = pending < prev_n
-              let mut now_j = summary_with_left(j_without_keys(held, ["startFailed"]), pending, waits)
-              if taken {
-                now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
-              }
-              // (its row as just read, where the summary names it)
-              let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
-              match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(SummaryPut::Written(skey, _)) | sql::SqlResult::Ok(SummaryPut::VolatileOnly(skey, _, _, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
-                sql::SqlResult::Ok(_) => ()
-              }
-            }
-          }
-          None => ()
+    sql::SqlResult::Ok(Some(row)) => {
+      let prev_vol = store::session_volatile_get(b.db, self.station, key)
+      let had_vol = prev_vol.is_some()
+      let base_json = prev_vol.unwrap_or(row.summary)
+      let parsed = if base_json.length() > 0 {
+        match base_codec::json_parse(base_json) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
+      } else {
+        // `session_detail_put` inserts `summary = NULL` when no summary row existed yet.
+        match store::session_detail_session(b.db, self.station, key) {
+          Some(base_codec::Json::Obj(fs)) => { let v = base_codec::Json::Obj(fs); if j_opt_str(v, "key") == Some(key) { Some(v) } else { None } }
+          _ => None
         }
       }
+      match parsed {
+        Some(held) => match session_with_pending_update(held, pending, waits) {
+          None => if !had_vol && self.volatile_keys.contains(key) { self.volatile_keys.remove(key); pending_events.push(CoreEvent::SessionPendingChanged(self.station, key)) }
+          Some(now_j) => {
+            let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(Some(row)) } else { None }
+            match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(SummaryPut::Written(skey, _)) | sql::SqlResult::Ok(SummaryPut::VolatileOnly(skey, _, _, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    sql::SqlResult::Ok(None) => {
+      let keys = match store::chat_keys_for_session(b.db, self.station, key) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(ks) => ks
+      }
+      let mut any_updated = false
+      for pair in keys {
+        let (archived, cid) = pair
+        let need_counts = if archived == 0 { self.old_columns() } else { views::CountRead::Skip }
+        let ex = match read_chat_alone(b.db, self.station, archived, cid, need_counts) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(r)) => r
+          sql::SqlResult::Ok(None) => continue
+        }
+        let row_j = match base_codec::json_parse(ex.json) { base_codec::JsonParseResult::Ok(v) => v; _ => continue }
+        let next_row = match chat_row_with_pending_update(row_j, key, pending, waits) { Some(v) => v; None => continue }
+        if chat_archive_key(next_row) != archived { continue }
+        match upsert_chat_change_in_burst(b, self.station, next_row, self.kept_docs, prior_row=Some(ex), need_counts~, diffs=Some(self.rd.hot_chats), source=ChatWriteSource::Live) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(put) => {
+            self.note_chat_put(put, touch_slice=false)
+            if put.changed { changed_chats.push(cid); any_updated = true }
+          }
+        }
+      }
+      if any_updated { pending_events.push(CoreEvent::SessionPendingChanged(self.station, key)) }
     }
   }
   sql::SqlResult::Ok(1)
@@ -180,12 +194,13 @@ fn StationEvents::apply_sse_session_removed(
   b : sql::Burst,
   payload : base_codec::Json,
   pending_events : Array[CoreEvent],
+  pending_told : Option[Array[(String, LeftTold)]] = None,
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   if key.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
-  self.handoff.detail_left.remove(key)
+  if pending_told.is_none() { self.handoff.detail_left.remove(key) }
   // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
   match self.remove_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -506,6 +521,7 @@ fn StationEvents::apply_one_sse_event_untimed(
   sub_ends : Array[Int] = [],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
+  pending_told : Option[Array[(String, LeftTold)]] = None,
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
@@ -655,17 +671,23 @@ fn StationEvents::apply_one_sse_event_untimed(
     return sql::SqlResult::Ok(1)
   }
   if ev_name == "session" {
-    self.note_left_told(j_str(payload, "key"), payload)
+    let skey = j_str(payload, "key")
+    match (pending_told, j_opt_u64(payload, "pending")) {
+      (Some(arr), Some(p)) if skey.length() > 0 =>
+      arr.push((skey, LeftTold::{ at: self.woke.sse_event_id, pending: p, waits: base_codec::json_get(payload, "waits") }))
+      (None, _) => self.note_left_told(skey, payload)
+      _ => ()
+    }
     match self.put_summary_in_burst(b, payload, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(outcome) => return sql::SqlResult::Ok(outcome.tell(self.station, pending_events))
     }
   }
   if ev_name == "session-pending" {
-    return self.apply_sse_session_pending(b, payload, pending_events)
+    return self.apply_sse_session_pending(b, payload, pending_events, changed_chats, pending_told~)
   }
   if ev_name == "session-removed" {
-    return self.apply_sse_session_removed(b, payload, pending_events)
+    return self.apply_sse_session_removed(b, payload, pending_events, pending_told~)
   }
   if ev_name == "thread-removed" {
     return self.apply_sse_thread_removed(b, payload, changed_chats)
