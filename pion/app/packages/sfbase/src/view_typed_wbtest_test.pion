@@ -173,3 +173,26 @@ test "profile_places_of reads native mark, last_said, and wire JSON (notReady an
   if profile_places_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profilePlaces accepted") }
   if profile_places_of(Option::None) is Some(_) || profile_places_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "profile_models_of reads native mark, last_said, and wire JSON (bare defaults and full page)" {
+  let raw = "{\"state\":\"fresh\",\"items\":[{\"id\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"maker\":\"anthropic\",\"series\":\"Claude\",\"named\":true,\"added\":false,\"disabled\":false,\"saving\":true}],\"enabledCount\":1,\"totalCount\":2,\"nextCursor\":\"1\",\"hasMore\":true,\"profileModelDelta\":true,\"profileModelPolicy\":true,\"modelPolicy\":\"allowlist\",\"profileDisabledModels\":true,\"modelsReading\":false,\"modelsSaving\":true}"
+  guard profile_models_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profileModels not decoded") }
+  if a.state != "fresh" || a.enabled_count != Some(1) || a.total_count != Some(2) || a.next_cursor != Some("1") || !a.has_more { panic("top fields") }
+  if !a.profile_model_delta || a.profile_model_policy != Some(true) || a.model_policy != Some("allowlist") || !a.profile_disabled_models || a.models_reading || !a.models_saving { panic("flags") }
+  if a.items.items.length() != 1 { panic("items len") }
+  let r = a.items.items[0]
+  if r.id != "claude-opus-5-5" || r.name != "Opus 5.5" || r.maker != "anthropic" || r.series != "Claude" || !r.named || r.added || r.disabled || !r.saving { panic("row fields") }
+  let mark = codec::Json::String("profileModels mark 1")
+  guard core_bus::view_read("profileModels", raw) is Some(view) else { panic("profileModels view_read") }
+  guard dl_marked(mark, view, fn() { profile_models_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "profileModels", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = profile_models_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard profile_models_of(Some(tt_codec("{\"state\":\"notReady\"}"))) is Some(nr) && nr == core_bus::TypedProfileModelsView::bare("notReady") else { panic("bare notReady") }
+  if profile_models_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profileModels accepted") }
+  if profile_models_of(Some(tt_codec("{\"state\":\"fresh\",\"items\":[{\"id\":\"m1\"}]}"))) is Some(_) { panic("incomplete ProfileModel accepted") }
+  if profile_models_of(Option::None) is Some(_) || profile_models_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

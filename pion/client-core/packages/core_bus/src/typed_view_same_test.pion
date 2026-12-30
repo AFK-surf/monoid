@@ -33,6 +33,39 @@ test "bus json == is bus_json_equal" {
   if !(BusJson::RawJson("[1]", 3) == j("[1]")) || BusJson::RawJson("[1]", 3) == j("[2]") { panic("raw") }
 }
 
+test "profileModels typed view compares rows and decodes minimal bare JSON with defaults" {
+  let row = fn(id : String, disabled : Bool) {
+    TypedProfileModel::{ id, name: id, maker: "anthropic", series: "Claude", named: false, added: false, disabled, saving: false }
+  }
+  let a = TypedView::ProfileModels(TypedProfileModelsView::{
+    ..TypedProfileModelsView::bare("fresh"),
+    items: Rows::of([row("m1", false)]),
+    enabled_count: Some(1),
+    total_count: Some(1),
+    profile_model_delta: true,
+    profile_model_policy: Some(true),
+    model_policy: Some("allowlist"),
+  })
+  let b = TypedView::ProfileModels(TypedProfileModelsView::{
+    ..TypedProfileModelsView::bare("fresh"),
+    items: Rows::of([row("m1", true)]),
+    enabled_count: Some(1),
+    total_count: Some(1),
+    profile_model_delta: true,
+    profile_model_policy: Some(true),
+    model_policy: Some("allowlist"),
+  })
+  if !typed_view_same(a, a) || typed_view_same(a, b) { panic("profileModels equality") }
+  let nr = TypedView::ProfileModels(TypedProfileModelsView::bare("notReady"))
+  let (_, nr_text) = view_text(nr)
+  guard view_read("profileModels", "{\"state\":\"notReady\"}") is Some(min_back) && typed_view_same(min_back, nr) else {
+    panic("minimal bare JSON did not decode to defaults")
+  }
+  guard view_read("profileModels", nr_text) is Some(full_back) && typed_view_same(full_back, nr) else {
+    panic("full bare wire JSON did not round-trip")
+  }
+}
+
 test "profilePlaces typed_view_same ignores label order, uses last-value-wins, and keeps wire order" {
   let mk = fn(labels : Option[Array[(String, String)]]) {
     let ls = match labels {

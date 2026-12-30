@@ -104,16 +104,22 @@ fn pb_models_available(d : Option[codec::Json]) -> Bool {
 
 fn pb_model_change(pages : ProfileModelPages, op : String, model : String) -> ProfileChange {
   let h = pages.head
-  if !pages.complete || settings::flag(h, "modelsSaving") || settings::flag(h, "modelsReading") { return .Unconfirmed }
-  let policy = settings::flag(h, "profileModelPolicy")
-  let expected = if settings::text(h, "modelPolicy") == "allowlist" { "allowlist" } else { "blocklist" }
+  let saving = match h { Some(x) => x.models_saving; None => false }
+  let reading = match h { Some(x) => x.models_reading; None => false }
+  if !pages.complete || saving || reading { return .Unconfirmed }
+  let policy = match h { Some(x) => x.profile_model_policy == Some(true); None => false }
+  let expected = match h {
+    Some(x) => if x.model_policy == Some("allowlist") { "allowlist" } else { "blocklist" }
+    None => "blocklist"
+  }
   if op == "blocklist" || op == "allowlist" {
     if !policy { return .Unsupported }
     if expected == op { return .Same }
     return .Put(settings::obj([("modelPolicy", settings::str(op)), ("expectedPolicy", settings::str(expected))]))
   }
-  if !settings::flag(h, "profileModelDelta") || pages.series.is_empty() { return .Unsupported }
-  if model != "" && !settings::has(Some(pages.rows), model) { return .Unsupported }
+  let delta = match h { Some(x) => x.profile_model_delta; None => false }
+  if !delta || pages.series.is_empty() { return .Unsupported }
+  if model != "" && pages.row(model).is_none() { return .Unsupported }
   let latest = if op == "latest" { newest_models(pages.series) } else { [] }
   if op == "latest" && latest.is_empty() { return .Unsupported }
   let enable : Array[codec::Json] = []
@@ -122,7 +128,8 @@ fn pb_model_change(pages : ProfileModelPages, op : String, model : String) -> Pr
     for id in group.1 {
       if model != "" && id != model { continue }
       let want = if op == "latest" { latest.contains(id) } else { op == "on" }
-      if settings::flag(settings::field(Some(pages.rows), id), "disabled") == want {
+      let is_disabled = match pages.row(id) { Some(r) => r.disabled; None => false }
+      if is_disabled == want {
         if want { enable.push(settings::str(id)) } else { disable.push(settings::str(id)) }
       }
     }
@@ -418,7 +425,7 @@ fn pb_models(edit : ProfileEdit) -> Unit {
             let page = pages(r)
             if !(pb_model_change(page, "off", model) is ProfileChange::Put(_)) { return false }
             collections::arr_iter(page.series).all(fn(group) {
-              collections::arr_iter(group.1).all(fn(id) { id == model || settings::flag(settings::field(Some(page.rows), id), "disabled") })
+              collections::arr_iter(group.1).all(fn(id) { id == model || match page.row(id) { Some(r) => r.disabled; None => false } })
             })
           })
         }, fn(warning) { sf::page_note_node(warning, fn() { sf::t("web-pages.profiles.bulk.noModels") }, bad=fn() { true }) })
@@ -444,12 +451,19 @@ fn pb_models(edit : ProfileEdit) -> Unit {
       for r in edit.rows {
         if !pb_models_available(pb_detail(edit, r)) { continue }
         let page = pages(r)
-        if !page.complete || settings::flag(page.head, "modelsReading") || !settings::flag(page.head, "profileModelDelta") { continue }
+        let ready = match page.head {
+          Some(h) => !h.models_reading && h.profile_model_delta
+          None => false
+        }
+        if !page.complete || !ready { continue }
         for group in page.series {
           for id in group.1 {
-            let item = settings::field(Some(page.rows), id)
-            let (name, count, on) = ids.get(id).unwrap_or((settings::text(item, "name"), 0, 0))
-            ids.set(id, (name, count + 1, on + (if settings::flag(item, "disabled") { 0 } else { 1 })))
+            let (row_name, is_off) = match page.row(id) {
+              Some(m) => (m.name, m.disabled)
+              None => ("", false)
+            }
+            let (name, count, on) = ids.get(id).unwrap_or((row_name, 0, 0))
+            ids.set(id, (name, count + 1, on + (if is_off { 0 } else { 1 })))
           }
         }
       }

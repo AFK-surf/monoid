@@ -64,6 +64,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connects(_)) => other.write_string("k")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connect(_)) => other.write_string("K")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfilesOverview(_)) => other.write_string("o")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfileModels(_)) => other.write_string("pm")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfilePlaces(_)) => other.write_string("pp")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ModelCache(_)) => other.write_string("m")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Fleet(_)) => other.write_string("f")

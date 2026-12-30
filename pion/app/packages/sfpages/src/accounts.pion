@@ -3795,29 +3795,37 @@ fn profile_runtimes_node(v : view::View, core : settings::Core, address : String
 /// staying over them.
 fn profile_models_node(v : view::View, core : settings::Core, here : settings::Here, address : String, id : String, p : () -> Option[codec::Json], overview : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String], fills : Bool) -> Unit {
   let pages = signals::computed(fn(_) { profile_model_pages(core, here, address, id) }, loc="src/sfpages/accounts.pion@stillfail")
-  let model_row = fn(m : String) { settings::field(Some(pages.get().rows), m) }
+  let model_row = fn(m : String) { pages.get().row(m) }
   let named = fn() { pages.get().named }
-  let disabled = fn(m : String) { settings::flag(model_row(m), "disabled") }
+  let disabled = fn(m : String) { match model_row(m) { Some(r) => r.disabled; None => false } }
   let copy = fn() { profile_copy(p()) }
   let pool_settings = fn() { profile_pool_settings(p()) }
   let name = fn(m : String) {
-    match settings::text(model_row(m), "name") {
-      "" => m
-      n => n
+    match model_row(m) {
+      Some(r) => if r.name != "" { r.name } else { m }
+      None => m
     }
   }
   let can_filter = fn() {
-    let head = pages.get().head
-    let head = if settings::text(head, "state") == "fresh" { head } else { overview() }
-    settings::flag(head, "profileModelDelta") || settings::flag(head, "profileDisabledModels")
+    match pages.get().head {
+      Some(h) =>
+      if h.state == "fresh" { return h.profile_model_delta || h.profile_disabled_models }
+      None => ()
+    }
+    let ov = overview()
+    settings::flag(ov, "profileModelDelta") || settings::flag(ov, "profileDisabledModels")
   }
   let can_toggle = fn() { (!copy() || pool_settings()) && can_filter() }
-  let busy = fn() { settings::flag(pages.get().head, "modelsSaving") }
-  let policy_supported = fn() { settings::flag(pages.get().head, "profileModelPolicy") }
+  let busy = fn() { match pages.get().head { Some(h) => h.models_saving; None => false } }
+  let policy_supported = fn() { match pages.get().head { Some(h) => h.profile_model_policy == Some(true); None => false } }
   let expected = fn() {
     if !policy_supported() { "" }
-    else if settings::text(pages.get().head, "modelPolicy") == "allowlist" { "allowlist" }
-    else { "blocklist" }
+    else {
+      match pages.get().head {
+        Some(h) => if h.model_policy == Some("allowlist") { "allowlist" } else { "blocklist" }
+        None => "blocklist"
+      }
+    }
   }
   let policy_actions = fn() { !copy() && policy_supported() && !busy() }
   let policy_chosen = fn() {
@@ -3930,7 +3938,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       policy_inset(row)
       sf::words_node(row, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { !copy() && can_filter() && !policy_supported() && settings::text(pages.get().head, "state") == "fresh" }, fn(row) {
+    body.show(at_once=true, fn() { !copy() && can_filter() && !policy_supported() && match pages.get().head { Some(h) => h.state == "fresh"; None => false } }, fn(row) {
       policy_inset(row)
       sf::words_node(row, fn() { sf::t("web-pages.profiles.modelPolicyUpdate") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -3960,10 +3968,12 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
         // under it, and each one whole)
         bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
         sf::words_node(bar, fn() {
-          let head = pages.get().head
-          match (settings::field(head, "enabledCount"), settings::field(head, "totalCount")) {
-            (Some(codec::Json::Number(enabled, _)), Some(codec::Json::Number(total, _))) => "\{enabled.to_int()} / \{total.to_int()}"
-            _ => "\{enabled_count()} / \{total_count()}"
+          match pages.get().head {
+            Some(h) => match (h.enabled_count, h.total_count) {
+              (Some(enabled), Some(total)) => "\{enabled} / \{total}"
+              _ => "\{enabled_count()} / \{total_count()}"
+            }
+            None => "\{enabled_count()} / \{total_count()}"
           }
         }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
         bar.box(fn(actions) {
@@ -4019,20 +4029,20 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
 /// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
 /// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
 /// more than its name, or its name shows cut short).
-fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_toggle : () -> Bool, expected : () -> String) -> Unit {
+fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[core_bus::TypedProfileModel], copy : () -> Bool, can_toggle : () -> Bool, expected : () -> String) -> Unit {
   let tips = sf::panel_tips_of(row)
   let locked = fn() { !can_toggle() }
   let item = row.box(fn(r) {
     sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
-    sf::check_node(r, fn() { !settings::flag(data(), "disabled") }, fn(on) {
+    sf::check_node(r, fn() { !(match data() { Some(d) => d.disabled; None => false }) }, fn(on) {
       let label = signals::untracked(fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
       profile_models_put(core, address, id, label, [(if on { "enableModels" } else { "disableModels" }, [m])], expected=signals::untracked(expected))
     }, fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) }, disabled=locked, loc="src/sfpages/accounts.pion@stillfail")
-    let maker = signals::untracked(fn() { settings::text(data(), "maker") })
+    let maker = signals::untracked(fn() { match data() { Some(d) => d.maker; None => "" } })
     let runtime = signals::untracked(fn() { settings::text(p(), "runtime") })
     sf::maker_mark_node(r, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     sf::words_node(r, fn() { name(m) }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    r.show(at_once=true, fn() { settings::flag(data(), "added") && !copy() }, fn(x) {
+    r.show(at_once=true, fn() { (match data() { Some(d) => d.added; None => false }) && !copy() }, fn(x) {
       sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) }, fn() {
         let label = signals::untracked(fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
         profile_models_put(core, address, id, label, [("removeModels", [m])], expected=signals::untracked(expected))
