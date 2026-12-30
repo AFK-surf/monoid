@@ -69,7 +69,7 @@ pub fn subchat_sibling_step(src : sfbase::Source, r : sfbase::ChatRef, view : ()
       }
       let target = siblings[next].chat
       if replace_nav {
-        sfbase::app.nav.replace(sfbase::Page::Chat(target))
+        sfbase::replace_chat(target)
       } else {
         sfbase::open_page(sfbase::Page::Chat(target))
       }

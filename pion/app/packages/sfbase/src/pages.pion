@@ -1670,7 +1670,7 @@ pub fn open_chat(r : ChatRef) -> Unit {
 }
 
 ///|
-fn open_page_inner(p : Page, note_full : Bool) -> Unit {
+fn open_page_inner(p : Page, note_full : Bool, over~ : Bool = false, search? : Source) -> Unit {
   if p == .Place("monoid-link") {
     monoid_link_visit()
     return
@@ -1683,23 +1683,28 @@ fn open_page_inner(p : Page, note_full : Bool) -> Unit {
   if (shell.v.window)(p) {
     return
   }
-  open_page_here_inner(p, note_full)
+  open_page_here_inner(p, note_full, over=over, search?=search)
 }
 
 ///|
-fn open_page_here_inner(p : Page, note_full : Bool) -> Unit {
+fn open_page_here_inner(p : Page, note_full : Bool, over~ : Bool = false, search? : Source) -> Unit {
   // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
   match p {
-    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_inner(p, note_full) }) => return
+    .Chat(r) if in_workspace_window(chat_workspace_id(r), fn() { open_page_inner(p, note_full, over=over) }) => return
     _ => ()
   }
   guard first_window_front() else { return }
-  if note_full {
-    full_page_noted(p)
-  } else {
-    full_page.v = Option::None
+  if !over {
+    if note_full {
+      full_page_noted(p)
+    } else {
+      full_page.v = Option::None
+    }
   }
-  history_act(fn() { (shell.v.open)(p) })
+  history_act(fn() {
+    if p is .Chat(r) { activate_chat_workspace(r, src?=search, found=search is Some(_)) }
+    if over { (shell.v.open_over)(p) } else { (shell.v.open)(p) }
+  })
 }
 
 ///|
@@ -1757,23 +1762,7 @@ pub fn page_opens(p : Page, ask : (String, collections::OrderedMap[String, codec
 /// Page `p` opened from the page in view (a chat's link in a message): over it, back coming to it again, where the
 /// layout has it (Shell's `open_over`).
 pub fn open_page_over(p : Page) -> Unit {
-  if p == .Place("monoid-link") {
-    monoid_link_visit()
-    return
-  }
-  if window_front(p) {
-    return
-  }
-  if (shell.v.window)(p) {
-    return
-  }
-  // (a chat of a workspace another window shows live: opened there, that window to the front: window_workspace.pion)
-  match p {
-    .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
-    _ => ()
-  }
-  guard first_window_front() else { return }
-  history_act(fn() { (shell.v.open_over)(p) })
+  open_page_inner(p, false, over=true)
 }
 
 ///|
@@ -1992,6 +1981,7 @@ pub fn reset() -> Unit {
   links_reset()
   menu_doers.set([])
   shell.v = bare_shell()
+  select_member_workspace.v = fn(_, _) { }
   own_asked.v = ""
   beside_room_now.set(false)
   tab_full_reset()

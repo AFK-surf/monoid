@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sfbase"
 import "signals"
 
@@ -216,7 +217,7 @@ test "a chat's second card pressed in 待处理: gone through from its own stop 
 }
 
 ///|
-test "a cross-workspace row opened over 待处理 keeps workspace, stays over 待处理 for back, and supports review_next and attention_waits" {
+test "an inbox row preserves the stack and selects its workspace only after membership is known" {
   sfbase::reset()
   attention_reset()
   let prefs_calls : Array[String] = []
@@ -239,8 +240,16 @@ test "a cross-workspace row opened over 待处理 keeps workspace, stays over �
   ws_map.set("ws1", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("家里")), ("items", codec::Json::Array([w1_item]))])))
   ws_map.set("ws2", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("公司")), ("items", codec::Json::Array([w2_wait, w2_done]))])))
   let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(ws_map))]))
+  let joined = signals::signal(false)
+  guard codec::parse_json("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Home\"},{\"id\":\"ws2\",\"name\":\"Work\"}],\"loaded\":true}]") is Ok(spaces) else { panic("bad memberships") }
   let src = sfbase::made_source(
-    topic=fn(name, _) { if name == "workspaceMarks" { Some(marks) } else { Option::None } },
+    topic=fn(name, _) {
+      match name {
+        "workspaceMarks" => Some(marks)
+        "workspaces" if joined.get() => Some(spaces)
+        _ => None
+      }
+    },
     call=fn(name, params, done) {
       if name == "prefs.set" && settings_text(Some(params), "workspace") != "" {
         prefs_calls.push(settings_text(Some(params), "workspace"))
@@ -253,10 +262,10 @@ test "a cross-workspace row opened over 待处理 keeps workspace, stays over �
   let stops = attention_stops([w2_wait, w1_item, w2_done])
   attention_go(src, w, "ws2", w2_wait, fn() { }, stops=stops, over=true)
   if prefs_calls.length() != 0 {
-    panic("cross-workspace over=true must not switch workspace pref, got: " + prefs_calls.join(","))
+    panic("wrote a workspace with no known membership: " + prefs_calls.join(","))
   }
   if sfbase::app.picked.untracked() != "" {
-    panic("cross-workspace over=true must not change app.picked, got: " + sfbase::app.picked.untracked())
+    panic("picked a workspace with no known membership: " + sfbase::app.picked.untracked())
   }
   let pages = signals::untracked(fn() { sfbase::app.nav.pages() })
   if pages.length() != 3 || pages[0] != .Home || pages[1] != .Place("attention") {
@@ -278,11 +287,22 @@ test "a cross-workspace row opened over 待处理 keeps workspace, stays over �
   if signals::untracked(fn() { sfbase::app.nav.pages() }) != [.Home, .Place("attention")] {
     panic("back from cross-workspace chat did not return to 待处理")
   }
-  // On a wide shell (stacked=false), legacy attention_go(over=true) for another workspace keeps its workspace-switch path.
+  // A recent notification and a row use the same membership check and keep the same list underneath.
+  joined.set(true)
   sfbase::shell_set(sfbase::Shell::{ ..sfbase::bare_shell(), stacked: false })
   attention_go(src, w, "ws2", w2_wait, fn() { }, stops=stops, over=true)
-  if sfbase::app.picked.untracked() != "ws2" {
-    panic("wide shell stacked=false must still switch workspace, got: " + sfbase::app.picked.untracked())
+  if sfbase::app.picked.untracked() != "ws2" || prefs_calls != ["ws2"] || sfbase::app.nav.pages() != pages {
+    panic("the row did not select ws2 over the inbox")
+  }
+  attention_open_history(src, core_bus::TypedNotice::{ ..sfbase::notice_item_empty(), station: "ws1/st1", session: "u1", seq: Some(3) })
+  if prefs_calls != ["ws2", "ws1"] || sfbase::app.picked.untracked() != "ws1" || sfbase::app.nav.pages() != [.Home, .Place("attention"), .Chat(sfbase::chat_ref("ws1/st1", "u1"))] {
+    panic("the recent notification did not select ws1 over the inbox")
+  }
+  sfbase::go_place("attention", kept=true) |> ignore
+  attention_show_chat(src, attention_chat(w1_item))
+  attention_clear_read(src, w, [w1_item])
+  if prefs_calls != ["ws2", "ws1", "ws2"] || !(attention_open_chat() is Some(next) && next.station == "ws2/st9") {
+    panic("clearing the open row missed the next chat's workspace: " + prefs_calls.join(","))
   }
   sfbase::reset()
   attention_reset()

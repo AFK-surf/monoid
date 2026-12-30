@@ -783,8 +783,7 @@ fn attention_note(v : Option[codec::Json]) -> String {
 }
 
 ///|
-/// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
-/// in its workspace (switched to where it is not `w`); one waiting on them opened at what waits (its `seq`: go_to).
+/// Open an inbox row over the inbox on the phone. The popover opens a regular chat or a board card.
 fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json, close : () -> Unit, stops? : Array[sfbase::ReviewStop], over? : Bool) -> Unit {
   let stops = match stops { Some(x) => x, None => [] }
   let over = match over { Some(x) => x, None => false }
@@ -796,34 +795,19 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
     sfbase::go_to(chat, seq, ask=true)
   }
-  if ws == w.id && sfbase::notice_on_board(chat) {
-    return
-  }
-  // (of a workspace another window shows live: opened there, that window to the front: sfbase's window_workspace.pion)
-  if ws != w.id && sfbase::in_workspace_window(ws, fn() {
-    sfbase::history_push()
-    sfbase::nav_over_home([.Chat(chat)])
-    sfbase::show_chosen()
-  }) {
+  if !over && ws == w.id && sfbase::notice_on_board(chat) {
     return
   }
   // (opened and gone through in one change: its page made knowing it is gone through, sfapp's review_bar_node)
   signals::start_batch()
-  // (from 待处理's own page on a phone's stack: over it, never switching workspace, back to it as the chat is left)
-  let stay_over = over && (ws == w.id || sfbase::shell.v.stacked)
-  if stay_over {
-    sfbase::open_page(.Chat(chat))
+  if over {
+    attention_show_chat(src, chat)
   } else {
-    sfbase::history_push()
-    if ws != w.id {
-      sfbase::window_workspace_to(ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
-      desk_home()
-    }
-    sfbase::nav_over_home([.Chat(chat)])
-    sfbase::show_chosen()
+    // A row in the old popover opens a regular page, with no inbox page underneath.
+    sfbase::open_chat(chat)
   }
   // (on a phone, the inbox's others gone through after it, from where it is in them: sfbase's review.pion)
-  if (stay_over || ws == w.id) && stops.length() > 1 && !attention_read_kept(i) && signals::untracked(fn() { sfbase::app.nav.top() }) == .Chat(chat) {
+  if (over || ws == w.id) && stops.length() > 1 && !attention_read_kept(i) && signals::untracked(fn() { sfbase::app.nav.top() }) == .Chat(chat) {
     // (the row pressed's own stop: its chat, and the card it waits at where it is one, two cards of a chat two stops)
     let seq = match settings::field(v, "seq") {
       Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)
@@ -1790,7 +1774,7 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
       2 => {
         let notice = fn() { collections::opt_unwrap_or_else(row_c.get().notice, sfbase::notice_item_empty) }
         attention_item_node(wrap, src, fn() { codec::Json::Null }, mobile=true, now_at=minute, history=notice, fn() {
-          attention_open_history(src, w, signals::untracked(notice))
+          attention_open_history(src, signals::untracked(notice))
         })
       }
       1 =>

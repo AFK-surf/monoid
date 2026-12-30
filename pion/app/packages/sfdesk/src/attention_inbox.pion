@@ -251,9 +251,7 @@ fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[(Stri
 
 /// Open a recent notification history row of 最近通知记录: its chat beside the inbox, at its exact `seq`. A notice
 /// that would lead to another page (none is listed: `attention_history_opens_here`) opens nothing.
-fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : core_bus::TypedNotice) -> Unit {
-  let _ = src
-  let _ = w
+fn attention_open_history(src : sfbase::Source, notice : core_bus::TypedNotice) -> Unit {
   if !attention_history_opens_here(notice) {
     return
   }
@@ -264,18 +262,22 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     station_name: notice.station_name.unwrap_or(""),
   }
   if notice.seq is Some(n) && n > 0 { sfbase::go_to(chat, n.to_double(), ask=true) }
-  sfbase::history_push()
-  let pages = sfbase::app.nav.pages()
-  if pages.length() > 0 && pages[0] == .Place("attention") {
+  attention_show_chat(src, chat)
+}
+
+///|
+/// Keep the inbox and its list in this window, even when another window owns the chat's workspace.
+/// The workspace and the selected row make one history entry.
+fn attention_show_chat(src : sfbase::Source, chat : sfbase::ChatRef, reveal_page~ : Bool = true) -> Unit {
+  sfbase::history_act(fn() {
+    sfbase::activate_chat_workspace(chat, src=src)
     match sfbase::app.nav.top() {
       .Chat(open) if open.station == chat.station && open.session == chat.session => ()
       .Chat(_) => sfbase::app.nav.replace(.Chat(chat))
       _ => sfbase::app.nav.push(.Chat(chat))
     }
-    show_page()
-  } else {
-    sfbase::open_page(.Chat(chat))
-  }
+    if reveal_page { sfbase::show_chosen() }
+  })
 }
 
 ///|
@@ -819,36 +821,25 @@ fn attention_beside_seen(items : Array[(String, codec::Json)]) -> Unit {
 }
 
 ///|
-/// A row of 待处理 (`i`, of workspace `ws`) opened beside its list (大屏, 中屏): its chat in the pane, the list kept,
-/// at what waits in it (a card's post: go_to); a chat of another workspace opened here as it is, no switch.
-fn attention_open_beside(i : codec::Json, src? : sfbase::Source, reveal_page~ : Bool = true) -> Unit {
+/// Open an inbox row beside the list at the message that needs attention.
+fn attention_open_beside(i : codec::Json, src~ : sfbase::Source, reveal_page~ : Bool = true) -> Unit {
   if attention_is_system(i) {
     return
   }
   let v = Some(i)
   let chat = attention_chat(i)
-  let keep_src = match src {
-    Some(s) if attention_keep_on_open(s, i) => Some(s)
-    _ => None
-  }
+  let keep = attention_keep_on_open(src, i)
   wide.attention_pick.set(attention_key(i))
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
     sfbase::go_to(chat, seq, ask=true)
   }
-  sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() == 0 || pages[0] != .Place("attention") {
+    sfbase::history_push()
     sfbase::go_place("attention", kept=true) |> ignore
   }
-  match sfbase::app.nav.top() {
-    .Chat(open) if open.station == chat.station && open.session == chat.session => ()
-    .Chat(_) => sfbase::app.nav.replace(.Chat(chat))
-    _ => sfbase::app.nav.push(.Chat(chat))
-  }
-  if reveal_page {
-    show_page()
-  }
-  if keep_src is Some(s) { sfbase::after_page_opens(fn() { attention_keep(s, i, false) }) }
+  attention_show_chat(src, chat, reveal_page=reveal_page)
+  if keep { sfbase::after_page_opens(fn() { attention_keep(src, i, false) }) }
 }
 
 ///|

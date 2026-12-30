@@ -389,7 +389,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           _ => false
         }
         if !same {
-          history_act(fn() { stack_open(Page::Chat(c)) })
+          open_page_over(.Chat(c))
         }
       }
       Option::None => ()
@@ -456,16 +456,13 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         } else if t.history != "" {
           promote_notice()
         }
-        // (another workspace's chat tapped here: over this one as this workspace's are, the workspace in view kept, back
-        // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
+        // Only an external link starts over Home. In-app links keep the origin on the stack.
         _ =>
         if ws != current && outside && workspace_joined(src, ws) {
           open_item(src, ws, address, t.chat, Option::None, at, notice=notice)
         } else {
-          if !outside {
-            promote_notice()
-          }
-          (shell.v.close_overlays)()
+          // The phone puts the drawer chat under the link. Only the visible chat selects a workspace.
+          if notice_chat is None { (shell.v.close_overlays)() }
           if outside {
             (shell.v.home)()
             if app.nav.top() != Home {
@@ -529,10 +526,9 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           Option::None => ()
         }
       } else {
-        // (another workspace's too: over this chat, the workspace in view kept, as a chat's link of it is)
-        promote_notice()
-        (shell.v.close_overlays)()
-        open_page_over(Page::Chat(chat_ref(address, t.session)))
+        // Leave any drawer for the phone to put under the new chat, as for a chat link.
+        if notice_chat is None { (shell.v.close_overlays)() }
+        open_page_over(.Chat(r))
         match service {
           Some(job) => open_page(Page::Service(address, job))
           Option::None => ()
@@ -803,16 +799,49 @@ pub fn pick_workspace(src : Source, ws : String, found? : Bool) -> Unit {
   if workspace_window_front(ws) {
     return
   }
-  history_act(fn() {
-    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }, found?=found) && process_host.untracked() == current_shell() {
-      link_workspace.v = ws
-    }
-  })
+  history_act(fn() { pick_workspace_here(src, ws, found?=found) })
+}
+
+///|
+fn pick_workspace_here(src : Source, ws : String, found? : Bool) -> Unit {
+  if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }, found?=found) && process_host.untracked() == current_shell() {
+    link_workspace.v = ws
+  }
+}
+
+///|
+/// Select a chat's workspace in the current navigation action. Ordinary opens already went to the
+/// window that owns it. The inbox can show a chat here while that window keeps its workspace.
+pub fn activate_chat_workspace(r : ChatRef, src? : Source, found~ : Bool = false) -> Unit {
+  let ws = chat_workspace_id(r)
+  if ws == "" { return }
+  match src {
+    Some(s) => activate_member_workspace(s, ws, found=found)
+    None => (select_member_workspace.v)(ws, found)
+  }
+}
+
+///|
+/// An old station address without a workspace prefix does not name a workspace.
+fn chat_workspace_id(r : ChatRef) -> String {
+  let ws = settings::workspace_of(r.station)
+  if ws == r.station { "" } else { ws }
+}
+
+///|
+fn activate_member_workspace(src : Source, ws : String, found~ : Bool = false) -> Unit {
+  let current = shell_workspace_now()
+  if ws == "" || ws == current { return }
+  guard signals::untracked(fn() {
+    workspace_shown_elsewhere(ws) is None && workspace_is_member(src, ws) &&
+    !(current == "" && workspace_in_view(src).0 is Some(w) && w.id == ws)
+  }) else { return }
+  pick_workspace_here(src, ws, found=found)
 }
 
 ///|
 /// A notification's chat (`station`, `session`, optional `service`, `has_history`, at `at`) opened over the current
-/// page on a phone's stack without clearing the stack or switching `workspace_in_view`:
+/// page on a phone's stack. Only a chat that opens as a page selects its workspace.
 /// - Plain chat notifications (`service is None && !has_history`) open in a bottom sheet drawer (`open_notice_sheet`),
 ///   unless that chat is already on top of `app.nav` (in which case overlays—including any open notice drawer—close
 ///   and it only jumps to `at`).
@@ -862,7 +891,7 @@ fn notice_over_stack(src : Source, station : String, session : String, service :
   if !same_top || service is Some(_) {
     history_act(fn() {
       if !same_top {
-        (shell.v.open_over)(.Chat(r))
+        open_page_over(.Chat(r))
       }
       match service {
         Some(job) => open_page(Page::Service(station, job))
@@ -891,13 +920,15 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
     return
   }
   // (a notification tapped on a phone's stack: bottom sheet drawer for plain chat notices, or pushed over the current
-  // page for service/history notices, without switching workspace or clearing the stack)
+  // page for service/history notices. Only the pushed chat activates a workspace.)
   if notice && notice_over_stack(src, station, session, service, has_history, at) {
     return
   }
   // (one act, all its steps: an entry for where it left from, of where it lands)
   history_act(fn() {
-    pick_workspace(src, ws)
+    // A detached chat can return here after membership ends. Keep the cold-start path for a notice
+    // received before the accounts have answered.
+    if workspace_joined(src, ws) { pick_workspace(src, ws) }
     (shell.v.home)()
     if app.nav.top() != Home {
       app.nav.replace(Home)

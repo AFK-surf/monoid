@@ -112,11 +112,16 @@ fn spot_page(p : Page) -> Page {
 
 ///|
 fn same_spot(a : Spot, b : Spot) -> Bool {
-  if a.ws != b.ws || a.pages.length() != b.pages.length() {
+  a.ws == b.ws && same_stack(a.pages, b.pages)
+}
+
+///|
+fn same_stack(a : Array[Page], b : Array[Page]) -> Bool {
+  if a.length() != b.length() {
     return false
   }
-  for k, p in a.pages {
-    if spot_page(p) != spot_page(b.pages[k]) {
+  for k, p in a {
+    if spot_page(p) != spot_page(b[k]) {
       return false
     }
   }
@@ -185,14 +190,38 @@ pub fn history_settled() -> Unit {
 /// `p` is taken off, the stack `pages` then: the entry before traversed to, the one it left (where it was, `p` on
 /// those, whatever the entry now was told meanwhile) kept for forward.
 fn went_back(p : Page, _over : Bool, _risen : Bool, pages : Array[Page]) -> Unit {
-  if history_now.v is Some(now) && history_back.length() > 0 {
-    history_back.pop() |> ignore
-    history_forward.push(Spot::{ ws: now.ws, pages: ({ let out : Array[Page] = []; let src : Array[Page] = pages; for x in src { out.push(x) }; out.push(p); out }) })
-    history_changed()
-    // (the stack decides where it lands: history_note puts it in the entry now)
-  }
+  history_stack_back(p, pages)
   // (a plugin's second page closed as back is asked for, before its slide: a press in the first meanwhile opens it anew)
   (plugin_layers.left)(p)
+}
+
+///|
+fn history_stack_back(p : Page, pages : Array[Page]) -> Unit {
+  guard history_now.v is Some(now) && history_back.length() > 0 else { return }
+  let mut at = history_back.length() - 1
+  // A notice can push its chat and a detail in one action. Uncovering that chat still belongs to
+  // the same entry. Keep the origin for the next Back.
+  if history_back[at].pages.length() < pages.length() && collections::arr_last(pages) is Some(.Chat(r)) {
+    (select_member_workspace.v)(chat_workspace_id(r), false)
+    return
+  }
+  // Stack Back can skip several inbox stops. Restore the workspace of the page beneath them.
+  // Home follows the selection, including when the phone's search is still open over it.
+  if p is .Chat(_) && pages != [.Home] {
+    for let mut k = at; k >= 0; k = k - 1 {
+      let before = history_back[k]
+      if before.pages.length() < pages.length() { break }
+      if same_stack(before.pages, pages) {
+        at = k
+        (select_member_workspace.v)(before.ws, false)
+        break
+      }
+    }
+  }
+  let left = pages.copy()
+  left.push(p)
+  history_forward.push(Spot::{ ws: now.ws, pages: left })
+  history_move_back(at)
 }
 
 ///|
@@ -263,6 +292,13 @@ fn history_back_to(src : Source, at : Int) -> Unit {
     Some(now) => history_forward.push(now)
     Option::None => ()
   }
+  history_move_back(at)
+  history_go(src, spot)
+}
+
+///|
+/// Keep skipped entries in order for Forward, whether Back went by the stack or by history.
+fn history_move_back(at : Int) -> Unit {
   for let mut k = history_back.length() - 1; k > at; k = k - 1 {
     history_forward.push(history_back[k])
   }
@@ -270,7 +306,6 @@ fn history_back_to(src : Source, at : Int) -> Unit {
     history_back.pop() |> ignore
   }
   history_changed()
-  history_go(src, spot)
 }
 
 ///|
