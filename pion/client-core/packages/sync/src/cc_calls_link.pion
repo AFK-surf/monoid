@@ -199,24 +199,9 @@ fn ClientCore::link_place(
         return
       }
     }
-    let carry = match placed { Some(p) => p.carry; None => None }
-    match self.choose_create_plan(
-      at,
-      "new",
-      carry,
-      picked_override=match placed { Some(p) => p.picked; None => None },
-      has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
-    ) {
+    match self.choose_create_plan_for(at, "new", placed) {
       Ok((ask, auto_mode)) => {
-        let picked = self.choose_create_finish(
-          at,
-          "new",
-          ask,
-          auto_mode,
-          target_override=match placed { Some(p) => p.target; None => None },
-          picked_override=match placed { Some(p) => p.picked; None => None },
-          has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
-        )
+        let picked = self.choose_create_finish_for(at, "new", ask, auto_mode, placed)
         placed_at(at, picked)
       }
       Err(e) if choose_is_no_model(e, self.lang) => {

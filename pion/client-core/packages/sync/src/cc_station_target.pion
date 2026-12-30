@@ -180,9 +180,17 @@ fn ClientCore::choose_effective_target(
         present::StationTarget::AutoWhitelist => {
           match self.choose_preset_narrow_for(scope_ws, picked) {
             Some(nt) => return nt
-            None => match kept {
-              present::StationTarget::Single(_) => return kept
-              _ => return pt
+            None => {
+              // Respect an explicit caller `kept_override` (e.g. `choose_is_auto_mode(..., kept="st1")`)
+              // or a pre-upgrade active AutoWhitelist preset (stored without `"v"` marker) paired with `Single(id)`.
+              let legacy_active = match self.choose_record("ws:" + scope_ws + ":preset") {
+                Some(rec) => present::cj_get(rec, "v").is_none()
+                None => false
+              }
+              if (has_kept_raw || legacy_active) && kept is present::StationTarget::Single(_) {
+                return kept
+              }
+              return pt
             }
           }
         }
@@ -547,4 +555,103 @@ fn ClientCore::choose_assert_create_station(
     }
   }
   Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+}
+
+fn ClientCore::choose_create_plan(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  carry : Option[base_codec::Json],
+  target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
+) -> Result[(base_codec::Json, Bool), protocol::CoreError] {
+  let scope_ws = choose_scope_of(station)
+  self.new_chat_read_once(fn() -> Result[(base_codec::Json, Bool), protocol::CoreError] {
+    let ask = self.choose_ask_on(station, of_name, carry, target_override?=target_override, picked_override?=picked_override, has_picked_override=has_picked_override)?
+    let picked = if has_picked_override {
+      match picked_override {
+        Some(Some(pj)) => choose_picked_of(pj)
+        _ => None
+      }
+    } else {
+      self.choose_picked_one(scope_ws)
+    }
+    let auto_mode = match target_override {
+      Some(Some(t)) => present::station_target_is_pool(t)
+      _ => match self.choose_online(scope_ws) {
+        Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, picked)
+        Err(_) => false
+      }
+    }
+    Ok((ask, auto_mode))
+  })
+}
+
+fn ClientCore::choose_create_finish(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  ask : base_codec::Json,
+  auto_mode : Bool,
+  target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
+) -> base_codec::Json {
+  let scope_ws = choose_scope_of(station)
+  let sid = present::choose_station_id(station)
+  let picked = if has_picked_override {
+    match picked_override {
+      Some(Some(pj)) => choose_picked_of(pj)
+      _ => None
+    }
+  } else {
+    self.choose_picked_one(scope_ws)
+  }
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, picked)
+  }
+  let eff_auto = match target_override {
+    Some(Some(t)) => present::station_target_is_pool(t)
+    _ => auto_mode
+  }
+  let has_non_unrestricted_preset = match picked {
+    Some((p, _)) => !(present::preset_station_target(p) is present::StationTarget::Unrestricted)
+    None => false
+  }
+  if eff_auto {
+    self.choose_note_recent(scope_ws, sid)
+  } else if !has_non_unrestricted_preset {
+    self.choose_keep_target(scope_ws, present::StationTarget::Single(sid))
+  }
+  self.choose_changed()
+  let online = match target {
+    present::StationTarget::Labels(_) => match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] }
+    _ => []
+  }
+  apply_session_target_wire(ask, target, online, of_name, eff_auto)
+}
+
+fn ClientCore::choose_create_plan_for(self : ClientCore, station : String, of_name : String, placed : Option[ChoosePlacement]) -> Result[(base_codec::Json, Bool), protocol::CoreError] {
+  self.choose_create_plan(
+    station,
+    of_name,
+    match placed { Some(p) => p.carry; None => None },
+    target_override=match placed { Some(p) => p.target; None => None },
+    picked_override=match placed { Some(p) => p.picked; None => None },
+    has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
+  )
+}
+
+fn ClientCore::choose_create_finish_for(self : ClientCore, station : String, of_name : String, ask : base_codec::Json, auto_mode : Bool, placed : Option[ChoosePlacement]) -> base_codec::Json {
+  self.choose_create_finish(
+    station,
+    of_name,
+    ask,
+    auto_mode,
+    target_override=match placed { Some(p) => p.target; None => None },
+    picked_override=match placed { Some(p) => p.picked; None => None },
+    has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
+  )
 }

@@ -186,13 +186,12 @@ fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[bas
     }
     if !asked.contains(id) { asked.push(id) }
     let r = match held {
-      Some(h) if !peer_supports_targets || preset_is_target_legacy(r) => preserve_stripped_station_targets(h, r)
-      Some(_) => strip_target_legacy(r)
+      Some(h) => merge_preset_record(h, r, incoming_legacy=!peer_supports_targets)
       None if !peer_supports_targets => preset_mark_target_legacy(r)
       None => r
     }
     match held {
-      Some(h) if canonical_json(newer_record(h,r)) == canonical_json(h) || canonical_json(h) == canonical_json(r) => continue
+      Some(h) if canonical_json(h) == canonical_json(r) => continue
       _ => ()
     }
     let now_live = !is_gone_record(r) && (match held { None => true; Some(h) => is_gone_record(h) })

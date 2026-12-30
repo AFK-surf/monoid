@@ -124,6 +124,24 @@ fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
   }
 }
 
+fn merge_preset_record(existing : base_codec::Json, incoming : base_codec::Json, incoming_legacy~ : Bool = false) -> base_codec::Json {
+  let in_rec = if incoming_legacy { preset_mark_target_legacy(incoming) } else { incoming }
+  let win = newer_record(existing, in_rec)
+  let existing_won = canonical_json(win) == canonical_json(existing)
+  let lose = if existing_won { in_rec } else { existing }
+  let win_legacy = if existing_won { preset_is_target_legacy(existing) } else { incoming_legacy || preset_is_target_legacy(incoming) }
+  if !win_legacy {
+    return strip_target_legacy(win)
+  }
+  if preset_has_station_targets(lose) && !preset_mentions_station_targets(win) && !preset_has_any_station_target(win) {
+    return preserve_stripped_station_targets(lose, win)
+  }
+  if !preset_has_any_station_target(win) && !preset_mentions_station_targets(win) {
+    return preset_mark_target_legacy(win)
+  }
+  strip_target_legacy(win)
+}
+
 fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
   let clean = strip_target_legacy(incoming)
   if !preset_has_station_targets(existing) || preset_mentions_station_targets(clean) {

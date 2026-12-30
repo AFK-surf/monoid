@@ -1450,18 +1450,9 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
           _ => preset_picked_own(cur)
         }
       }
-      let preset_has_addr = fn(cur : Option[codec::Json]) -> Bool {
-        let at = settings::text(cur, "presetStation")
-        let cur_at = settings::text(settings::field(cur, "station"), "station")
-        let live_stations = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
-          Some(codec::Json::Array(xs)) => xs
-          _ => settings::items(cur, "stations")
-        }
-        at != "" || cur_at != "" || !live_stations.is_empty()
-      }
       acts.show(fn() {
         let cur = view()
-        settings::text(cur, "preset") != "" && preset_has_addr(cur)
+        settings::text(cur, "preset") != "" && sp_preset_action_address(src, w, cur).0 != ""
       }, fn(ep) {
         sf::button_node(ep, fn() {
           let cur = view()
@@ -1473,31 +1464,11 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         }, fn() {
           let cur = signals::untracked(view)
           let picked_id = settings::text(cur, "preset")
-          let at = settings::text(cur, "presetStation")
-          let live_stations = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
-            Some(codec::Json::Array(xs)) => xs
-            _ => settings::items(cur, "stations")
-          }
-          let cur_at = settings::text(settings::field(cur, "station"), "station")
-          let fallback_at = if cur_at != "" {
-            cur_at
-          } else {
-            let mut first = ""
-            for s in live_stations {
-              if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
-                first = settings::text(Some(s), "station")
-                break
-              }
-            }
-            if first != "" { first } else if !live_stations.is_empty() { settings::text(Some(live_stations[0]), "station") } else { "" }
-          }
-          let up = collections::arr_iter(live_stations).any(fn(s) { settings::text(Some(s), "station") == at })
-          let use_at = if up { at } else { fallback_at }
+          let (use_at, fallback_at, live_stations) = sp_preset_action_address(src, w, cur)
+          if use_at == "" { return }
           if preset_is_own(cur) {
-            if use_at != "" {
-              preset_dialog(src, w, use_at, picked_id, live_stations, browse_station=fallback_at)
-            }
-          } else if use_at != "" {
+            preset_dialog(src, w, use_at, picked_id, live_stations, browse_station=fallback_at)
+          } else {
             preset_copy_run(src, w, use_at, picked_id, live_stations, fn() { })
           }
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")

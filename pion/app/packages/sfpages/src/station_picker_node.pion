@@ -327,6 +327,31 @@ fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option
 
 /// Optional banner shown at the top of the station picker when a restricted preset governs New Chat,
 /// naming the preset and offering direct Edit / Clear escape buttons.
+fn sp_preset_action_address(
+  src : sfbase::Source,
+  w : sfbase::Workspace,
+  v : Option[codec::Json],
+) -> (String, String, Array[codec::Json]) {
+  let at = settings::text(v, "presetStation")
+  let live_stations = sp_picker_stations_of(src, w, v)
+  let cur_at = settings::text(settings::field(v, "station"), "station")
+  let fallback_at = if cur_at != "" {
+    cur_at
+  } else {
+    let mut first = ""
+    for s in live_stations {
+      if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
+        first = settings::text(Some(s), "station")
+        break
+      }
+    }
+    if first != "" { first } else if !live_stations.is_empty() { settings::text(Some(live_stations[0]), "station") } else { "" }
+  }
+  let up = collections::arr_iter(live_stations).any(fn(s) { settings::text(Some(s), "station") == at })
+  let use_at = if up { at } else { fallback_at }
+  (use_at, fallback_at, live_stations)
+}
+
 fn sp_preset_constraint_bar(
   parent : view::View,
   src : sfbase::Source,
@@ -347,36 +372,19 @@ fn sp_preset_constraint_bar(
       Some(codec::Json::False) => false
       _ => preset_picked_own(v)
     }
-    let has_addr = !sp_picker_stations_of(src, w, v).is_empty() || settings::text(v, "presetStation") != "" || settings::text(settings::field(v, "station"), "station") != ""
-    if has_addr {
+    let (use_at, _, _) = sp_preset_action_address(src, w, v)
+    if use_at != "" {
       sf::button_node(bar, fn() {
         if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(v, "presetName"))]) }
       }, fn() {
         let picked_id = settings::text(v, "preset")
-        let at = settings::text(v, "presetStation")
-        let stations = sp_picker_stations_of(src, w, v)
-        let cur_at = settings::text(settings::field(v, "station"), "station")
-        let fallback_at = if cur_at != "" {
-          cur_at
-        } else {
-          let mut first = ""
-          for s in stations {
-            if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
-              first = settings::text(Some(s), "station")
-              break
-            }
-          }
-          if first != "" { first } else if !stations.is_empty() { settings::text(Some(stations[0]), "station") } else { "" }
-        }
-        let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
-        let use_at = if up { at } else { fallback_at }
+        let (addr, fallback_at, stations) = sp_preset_action_address(src, w, v)
+        if addr == "" { return }
         if is_own {
           close()
-          if use_at != "" {
-            preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
-          }
-        } else if use_at != "" {
-          preset_copy_run(src, w, use_at, picked_id, stations, close)
+          preset_dialog(src, w, addr, picked_id, stations, browse_station=fallback_at)
+        } else {
+          preset_copy_run(src, w, addr, picked_id, stations, close)
         }
       }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }
@@ -417,7 +425,13 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     sf::fold_part_node(f, is_multi_mode, fn(bar) {
       let px = sf::panel_sides_at_node(bar)
       bar.row(.Is(true)).justify(.End).padding(.Is((px, 8.0, px, 12.0))) |> ignore
-      sf::button_node(bar, fn() { sf::t("web-main.newChat.confirmSelection") }, picked(close), tone=.Primary, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      sf::button_node(bar, fn() { sf::t("web-main.newChat.confirmSelection") }, fn() {
+        if mode_sig.untracked() == "stations" && ids_sig.untracked().length() > sp_stations_max {
+          sfbase::toast_later(sf::t("web-main.newChat.stationsLimit"))
+          return
+        }
+        picked(close)()
+      }, tone=.Primary, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
   }
   if init_stations.length() < station_table_from {

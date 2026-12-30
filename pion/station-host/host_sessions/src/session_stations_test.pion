@@ -620,6 +620,58 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   let s2_read = presets_kept(at2, "u-1", "lin@example.com")
   debug_assert(s2_read.length() == 1 && preset_is_target_legacy(s2_read[0]), "presets_kept from disk retains targetLegacy: true")
 
+  // 5b) Round 6 P1 #2: consecutive legacy rev3 -> rev4 on empty st2 keeps targetLegacy: true;
+  //     commutative merge with gpu rev2 works in both arrival orders; capable rev5 clears targetLegacy and gpu.
+  let old_rev4 = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("name", base_codec::json_str("GPU-v4-old")),
+    ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(4L)),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(4L)),
+    ("home", base_codec::json_str("st1")),
+  ])
+  match presets_carry(at2, "u-1", "lin@example.com", [old_rev4], peer_supports_targets=false) {
+    Ok((recs, _, _)) => debug_assert(recs.length() == 1 && preset_is_target_legacy(recs[0]), "st2 retains targetLegacy across rev3->rev4")
+    Err(e) => panic("st2 rev4 legacy carry failed: " + e)
+  }
+  let s2_read4 = presets_kept(at2, "u-1", "lin@example.com")
+  debug_assert(s2_read4.length() == 1 && preset_is_target_legacy(s2_read4[0]), "GET /presets/kept retains targetLegacy on rev4")
+  let gpu_rev2 = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("name", base_codec::json_str("GPU-v2")),
+    ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(2L)),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)),
+    ("home", base_codec::json_str("st1")),
+  ])
+  let ab = merge_preset_record(gpu_rev2, s2_read4[0], incoming_legacy=false)
+  let ba = merge_preset_record(s2_read4[0], gpu_rev2, incoming_legacy=false)
+  debug_assert(record_rev(ab) == 4L && !preset_is_target_legacy(ab) && preset_labels_bound(ab).length() == 1, "A->B merge keeps gpu and clears targetLegacy")
+  debug_assert(record_rev(ba) == 4L && !preset_is_target_legacy(ba) && preset_labels_bound(ba).length() == 1, "B->A merge keeps gpu and clears targetLegacy")
+  let cap_clear_rev5 = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("name", base_codec::json_str("Cleared-v5")),
+    ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(5L)),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(5L)),
+    ("home", base_codec::json_str("st1")),
+  ])
+  let cleared = merge_preset_record(ab, cap_clear_rev5, incoming_legacy=false)
+  debug_assert(record_rev(cleared) == 5L && !preset_is_target_legacy(cleared) && preset_labels_bound(cleared).length() == 0, "capable rev5 clears gpu and targetLegacy")
+
   // 6) Round 5 P1 #4: sched_chat_named with explicit_station=false preserves auto-placed remote scope
   let auto_args = sched_chat_named(base_codec::json_obj([("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=false)
   debug_assert(field(auto_args, "station") == "st2" && prop(auto_args, "explicitStation") is Bool(false), "auto-placed remote records explicitStation: false")

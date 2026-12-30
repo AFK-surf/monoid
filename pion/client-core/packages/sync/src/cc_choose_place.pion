@@ -204,7 +204,7 @@ fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station :
 
 enum ChooseCreatePlan {
   AsyncPlace(base_codec::Json, String, base_codec::Json)
-  Ready(base_codec::Json, Bool)
+  Ready(base_codec::Json, Bool, Option[ChoosePlacement])
   Fail(protocol::CoreError)
 }
 

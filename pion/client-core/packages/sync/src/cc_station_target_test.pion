@@ -285,15 +285,90 @@ test "station target round5: ws:preset narrow keeps ws:last intact and legacy Au
     _ => panic("re-picking All preset restores All (narrow cleared)")
   }
 
-  // 2) Legacy autoStation: true preset with legacy last="st1" stays Single(st1)
+  // 2) Newly picking an autoStation: true preset overrides workspace default Single("st1");
+  //    clearing it restores Single("st1").
   core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
   let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pauto\",\"presetStation\":\"" + ch_st("st1") + "\"}")
   match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
-    present::StationTarget::Single(s) => ch_must(s == "st1", "legacy AutoWhitelist preset respects ws:last Single(st1)")
-    _ => panic("expected Single(st1) for legacy AutoWhitelist + last=st1")
+    present::StationTarget::AutoWhitelist => ()
+    _ => panic("expected AutoWhitelist when newly picking autoStation preset over ws:last=st1")
+  }
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\"}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Single(s) => ch_must(s == "st1", "clearing auto preset restores ws:last Single(st1)")
+    _ => panic("expected Single(st1) after clearing auto preset")
   }
 
-  // 3) presetOwn emitted on NewChatView
-  let v = ch_new_chat(core, 7)
+  // 3) Pre-upgrade active autoStation: true preset (no "v" marker in ws:<ws>:preset) with last="st1" stays Single(st1)
+  core.choose_put("ws:" + CH_WS + ":preset", Some(base_codec::json_obj([("id", base_codec::json_str("pauto")), ("station", base_codec::json_str(ch_st("st1")))])))
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Single(s) => ch_must(s == "st1", "pre-upgrade AutoWhitelist preset respects ws:last Single(st1)")
+    _ => panic("expected Single(st1) for pre-upgrade AutoWhitelist + last=st1")
+  }
+
+  // 4) presetOwn emitted on NewChatView
+  let v = ch_new_chat(core, 8)
   ch_must(ch_s(v, "presetOwn") == "true", "presetOwn true for own preset: " + base_codec::json_stringify(v))
+}
+
+test "station target round6: delayed off reply keeps frozen pool and runtime fallback stays inside auto_pool" {
+  let rt = effect::Runtime::new()
+  let st1_addr = ch_st("st1")
+  let core = ch_core(rt, ChStation::new())
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Cedar\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_gpu_no_codex = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"updates\":[{\"id\":\"codex\",\"installed\":false}],\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"codex\"],\"models\":[\"gpt-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}"
+  let ov_no_gpu_codex = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"updates\":[{\"id\":\"codex\",\"installed\":true}],\"profiles\":[{\"id\":\"p2\",\"name\":\"P2\",\"enabled\":true,\"runtimes\":[\"codex\"],\"models\":[\"gpt-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{\"zone\":\"plain\"}}}}"
+  ch_overview(core, "st1", ov_gpu_no_codex)
+  ch_overview(core, "st2", ov_no_gpu_codex)
+  ch_overview(core, "st3", ov_no_gpu_codex)
+
+  // P1 #4: presetless labels=gpu picks st1 (even though codex is installed:false on st1 and true on unlabeled st2)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  core.choose_put("ws:" + CH_WS + ":choice", Some(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-5"))])))
+  let v1 = ch_new_chat(core, 2)
+  ch_must(ch_s(present::cj_at(v1, "station"), "id") == "st1", "presetless label pool never escapes to unlabeled st2: " + ch_s(present::cj_at(v1, "station"), "id"))
+
+  // P1 #4: label preset (no model binding, agg is None while pool has 1 station) stays on st1, never escapes to unlabeled st2
+  let recs = "{\"records\":{\"pgpu\":{\"id\":\"pgpu\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}},\"pgpu_m\":{\"id\":\"pgpu_m\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU-M\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-5\"},\"stationLabels\":{\"gpu\":\"true\"}}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pgpu\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let v2 = ch_new_chat(core, 4)
+  ch_must(ch_s(present::cj_at(v2, "station"), "id") == "st1", "label preset never escapes to unlabeled st2: " + ch_s(present::cj_at(v2, "station"), "id"))
+  // With model binding codex/gpt-5: st1 lacks installed codex so absent (never st2); adding gpu+installed st3 selects st3
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pgpu_m\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let v2m = ch_new_chat(core, 6)
+  ch_must(ch_s(present::cj_at(v2m, "station"), "id") != "st2", "bound label preset never escapes to unlabeled st2")
+  let ov_gpu_codex = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"updates\":[{\"id\":\"codex\",\"installed\":true}],\"profiles\":[{\"id\":\"p3\",\"name\":\"P3\",\"enabled\":true,\"runtimes\":[\"codex\"],\"models\":[\"gpt-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}"
+  ch_overview(core, "st3", ov_gpu_codex)
+  let v3 = ch_new_chat(core, 7)
+  ch_must(ch_s(present::cj_at(v3, "station"), "id") == "st3", "bound label preset picks labeled st3 with installed codex: " + ch_s(present::cj_at(v3, "station"), "id"))
+
+  // P1 #3: real choose_place_here / choose_create_plan / choose_create_finish flow with delayed reply keeps frozen target
+  let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\"}")
+  let _ = ch_ok(core, 9, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  let frozen_target = core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS))
+  let frozen_picked = base_codec::Json::Null
+  let placed = ChoosePlacement::{
+    station: st1_addr,
+    policy: false,
+    gen: 0,
+    carry: None,
+    has_snapshot: true,
+    target: Some(frozen_target),
+    picked: Some(frozen_picked),
+  }
+  // User switches to Single("st3") while placement reply is in flight
+  let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let (ask, auto_m) = match core.choose_create_plan(st1_addr, "new", None, target_override=placed.target, picked_override=placed.picked, has_picked_override=placed.has_snapshot) {
+    Ok(x) => x
+    Err(e) => panic("choose_create_plan failed: " + e.message)
+  }
+  ch_must(auto_m, "frozen pool keeps auto_mode=true even after switching to Single(st3)")
+  let finished = core.choose_create_finish(st1_addr, "new", ask, auto_m, target_override=placed.target, picked_override=placed.picked, has_picked_override=placed.has_snapshot)
+  ch_must(present::cj_arr(finished, "stations").length() == 2, "frozen stations:[st1,st2] preserved on wire: " + base_codec::json_stringify(finished))
+  match core.choose_kept_target(CH_WS) {
+    present::StationTarget::Single(s) => ch_must(s == "st3", "pool send finishing on st1 does not overwrite ws:last=st3")
+    _ => panic("expected ws:last to remain Single(st3)")
+  }
 }

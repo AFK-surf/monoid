@@ -76,7 +76,7 @@ fn presets_put(at : PresetsAt, id : String, input : base_codec::Json, sub : Stri
   let p = if prop(input, "presetStationTargets") is Bool(true) {
     strip_target_legacy(p_raw)
   } else {
-    preserve_stripped_station_targets(prev, p_raw)
+    merge_preset_record(prev, p_raw, incoming_legacy=true)
   }
   presets[found] = p
   match write_presets(at,presets,gone) { Ok(_) => Ok(p); Err(e) => Err((400,e)) }

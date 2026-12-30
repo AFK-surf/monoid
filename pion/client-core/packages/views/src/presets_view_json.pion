@@ -523,6 +523,55 @@ pub fn preset_mentions_station_targets(r : base_codec::Json) -> Bool {
   base_codec::json_get(r, "allStations").is_some() || base_codec::json_get(r, "stationLabels").is_some()
 }
 
+/// Whether preset record `r` carries any station target (`allStations`, `stationLabels`, `autoStation`, `station`, `stations`).
+pub fn preset_has_any_station_target(r : base_codec::Json) -> Bool {
+  if preset_has_station_targets(r) { return true }
+  match base_codec::json_get(r, "autoStation") {
+    Some(base_codec::Json::Bool(true)) => return true
+    _ => ()
+  }
+  match base_codec::json_get(r, "station") {
+    Some(base_codec::Json::Str(s)) if s.trim() != "" => return true
+    _ => ()
+  }
+  match base_codec::json_get(r, "stations") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => true
+    _ => false
+  }
+}
+
+/// Mark a legacy-written record lacking any station target fields with `targetLegacy: true`.
+pub fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
+  if preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
+  match r {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
+      base_codec::json_obj(out)
+    }
+    _ => r
+  }
+}
+
+/// Commutative, idempotent merge of two preset records matching `host_sessions/src/preset_records.pion`.
+pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_codec::Json, incoming_legacy~ : Bool = false) -> base_codec::Json {
+  let in_rec = if incoming_legacy { preset_mark_target_legacy(incoming) } else { incoming }
+  let win = newer_record_json(existing, in_rec)
+  let existing_won = preset_records_canonical(win) == preset_records_canonical(existing)
+  let lose = if existing_won { in_rec } else { existing }
+  let win_legacy = if existing_won { preset_is_target_legacy(existing) } else { incoming_legacy || preset_is_target_legacy(incoming) }
+  if !win_legacy {
+    return strip_target_legacy(win)
+  }
+  if preset_has_station_targets(lose) && !preset_mentions_station_targets(win) && !preset_has_any_station_target(win) {
+    return preserve_stripped_station_targets(lose, win)
+  }
+  if !preset_has_any_station_target(win) && !preset_mentions_station_targets(win) {
+    return preset_mark_target_legacy(win)
+  }
+  strip_target_legacy(win)
+}
+
 /// Preserve `allStations` / `stationLabels` from `existing` when merging a newer record from a legacy station
 /// that stripped those fields entirely (e.g., an old-station rename).
 pub fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {

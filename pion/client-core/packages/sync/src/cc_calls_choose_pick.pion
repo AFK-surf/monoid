@@ -1249,20 +1249,12 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let emit = fn(plan : ChooseCreatePlan) -> Unit {
         let ev = match plan {
           ChooseCreatePlan::AsyncPlace(a, k, pa) => self.choose_create_async_commit(id, station, key, a, k, pa)
-          ChooseCreatePlan::Ready(a, m) => self.choose_create_made(
+          ChooseCreatePlan::Ready(a, m, eff_placed) => self.choose_create_made(
             id,
             station,
             of_name,
             key,
-            self.choose_create_finish(
-              station,
-              of_name,
-              a,
-              m,
-              target_override=match placed { Some(p) => p.target; None => None },
-              picked_override=match placed { Some(p) => p.picked; None => None },
-              has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
-            ),
+            self.choose_create_finish_for(station, of_name, a, m, eff_placed),
             project=project,
             folder=folder,
             cwd=cwd,
@@ -1274,14 +1266,8 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
         if self.choose_assert_create_station(station, of_name, placed, target_override=match placed { Some(p) => p.target; None => None }) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
         if placed is Some(p) {
-          deliver(match self.choose_create_plan(
-            station,
-            of_name,
-            p.carry,
-            picked_override=p.picked,
-            has_picked_override=p.has_snapshot,
-          ) {
-            Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+          deliver(match self.choose_create_plan_for(station, of_name, Some(p)) {
+            Ok((a, m)) => ChooseCreatePlan::Ready(a, m, Some(p))
             Err(e) => ChooseCreatePlan::Fail(e)
           })
           return
@@ -1295,8 +1281,8 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         }
         self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
           deliver(match here {
-            Ok(at) => match self.choose_create_plan(station, of_name, match at { Some(p) => p.carry; None => None }) {
-              Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+            Ok(at) => match self.choose_create_plan_for(station, of_name, at) {
+              Ok((a, m)) => ChooseCreatePlan::Ready(a, m, at)
               Err(e) => ChooseCreatePlan::Fail(e)
             }
             Err(e) => ChooseCreatePlan::Fail(e)

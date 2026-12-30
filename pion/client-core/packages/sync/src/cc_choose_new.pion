@@ -392,15 +392,6 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   Some(self.choose_pick_best(self.choose_runtime_pool(allowlisted, addr, wanted), scope_ws, pm).unwrap_or(station))
 }
 
-/// A fixed station or a preset that names a single station rules out automatic assignment.
-fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String)]) -> Bool {
-  if kept.length() > 0 && kept != present::AUTO_STATION { return false }
-  match picked {
-    Some((p, _)) => !(present::preset_station_target(p) is present::StationTarget::Single(_))
-    None => true
-  }
-}
-
 /// `#isAutoMode`: whether the workspace assigns new chats automatically (pool mode: `all`, `auto`, `labels`, or `stations`).
 fn ClientCore::choose_is_auto_mode(
   self : ClientCore,
@@ -712,7 +703,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     }
     if pass > 0 || !auto_mode || agg.is_some() { break }
     guard r.runtime is Some(wanted) && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) else { break }
-    guard self.choose_pick_best(self.choose_runtime_pool(allowlisted, addr, wanted), scope_ws, binds_model) is Some(alt) else { break }
+    guard self.choose_pick_best(self.choose_runtime_pool(auto_pool, addr, wanted), scope_ws, binds_model) is Some(alt) else { break }
     st = alt
   }
   let block = self.choose_safe_mode_block(addr, Some(st))

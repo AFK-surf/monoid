@@ -639,17 +639,16 @@ fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given 
     match idx.get(id) {
       Some(pos) => {
         let was = existing[pos].1
-        let candidate = if legacy_peer || views::preset_is_target_legacy(adopted) { views::preserve_stripped_station_targets(was, adopted) } else { views::strip_target_legacy(adopted) }
-        let cw = views::preset_records_canonical(was)
-        let cr = views::preset_records_canonical(candidate)
-        if cw == cr || views::preset_records_canonical(views::newer_record_json(was, candidate)) == cw {
+        let candidate = views::merge_preset_record_json(was, adopted, incoming_legacy=legacy_peer)
+        if views::preset_records_canonical(was) == views::preset_records_canonical(candidate) {
           continue
         }
         existing[pos] = (id, candidate)
       }
       None => {
+        let added = if legacy_peer { views::preset_mark_target_legacy(adopted) } else { adopted }
         idx.set(id, existing.length())
-        existing.push((id, adopted))
+        existing.push((id, added))
       }
     }
     changed = true
