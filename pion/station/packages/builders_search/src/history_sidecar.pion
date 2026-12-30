@@ -1511,6 +1511,7 @@ struct HistorySidecarCore {
   mut verified_tc : Int64
   mut verified_commit_gen : Int64
   mut verified_meta_crc : String
+  mut verified_meta : Option[HistorySidecarMeta]
   mut wal_ckpt_next_bytes : Int64
   mut wal_ckpt_skip_commits : Int
   parser_tag : String
@@ -1555,6 +1556,7 @@ fn HistorySidecarCore::clear_verified(self : HistorySidecarCore) -> Unit {
   self.verified_tc = -1L
   self.verified_commit_gen = -1L
   self.verified_meta_crc = ""
+  self.verified_meta = None
 }
 
 fn HistorySidecarCore::clear_suspect(self : HistorySidecarCore) -> Unit {
@@ -1864,11 +1866,13 @@ fn HistorySidecarCore::record_verified_vals(
   tc : Int64,
   commit_gen : Int64,
   meta_crc : String,
+  meta~ : Option[HistorySidecarMeta] = None,
 ) -> Unit {
   self.verified_dv = dv
   self.verified_tc = tc
   self.verified_commit_gen = commit_gen
   self.verified_meta_crc = meta_crc
+  self.verified_meta = meta
 }
 
 fn HistorySidecarCore::check_usable(self : HistorySidecarCore) -> Result[Unit, String] {
@@ -2305,6 +2309,61 @@ fn HistorySidecarCore::run_verified_read[T](
   wall_ms~ : Int64 = 0L,
 ) -> Result[T, String] {
   let is_real = is_real_file_path(self.db_path)
+  // Fast Path A pre-attempt: when a verified snapshot and its immutable `HistorySidecarMeta`
+  // are already pinned on this handle, skip `history_commit_gate_peek`, `trusted_commit_stamp`,
+  // `meta_get_all`, `parse_history_meta`, and `compute_history_meta_crc` unless `(dv, tc)` moves.
+  // Never capture `verified_meta` before `history_check_stop`: re-read `(verified_dv, verified_tc,
+  // verified_meta)` inside the snapshot so a re-entrant callback cannot pair a newer `(dv, tc)`
+  // with an older generation's `meta`.
+  if is_real && self.file_id != "" && self.verified_dv >= 0L && self.verified_meta.is_some() {
+    self.check_usable()?;
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    let fast_res : Result[Option[T], String] = self.read_snapshot_with_budget(
+      now_ms, deadline_ms,
+      fn() -> Result[Option[T], String] {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+        let dv = match self.db.data_version() {
+          Ok(v) => v
+          Err(e) => return Err(if history_is_interrupt_err(e) { "cancelled" } else if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
+        }
+        let tc = self.db.total_changes()
+        if dv == self.verified_dv && tc == self.verified_tc {
+          match self.verified_meta {
+            Some(cur_meta) => {
+              if self.is_suspect() {
+                return Err("sidecar_corrupt")
+              }
+              if !self.file_identity_matches() {
+                return Err("sidecar_file_replaced")
+              }
+              return match f(cur_meta) {
+                Ok(v) => Ok(Some(v))
+                Err(r) => Err(r)
+              }
+            }
+            None => ()
+          }
+        }
+        Ok(None)
+      },
+    )
+    match fast_res {
+      Ok(Some(v)) => return Ok(v)
+      Ok(None) => ()
+      Err(r) => {
+        if history_is_corrupt_err(r) || history_is_sqlite_corrupt_msg(r) {
+          self.invalidate()
+        }
+        return Err(r)
+      }
+    }
+  }
   let mut snap_try = 0
   while snap_try < 3 {
     self.check_usable()?;
@@ -2347,6 +2406,13 @@ fn HistorySidecarCore::run_verified_read[T](
         tc == self.verified_tc &&
         meta.commit_gen == self.verified_commit_gen &&
         crc == self.verified_meta_crc {
+          if self.is_suspect() {
+            return Err("sidecar_corrupt")
+          }
+          if is_real && !self.file_identity_matches() {
+            return Err("sidecar_file_replaced")
+          }
+          self.verified_meta = Some(meta)
           return f(meta)
         }
         if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
@@ -2354,7 +2420,7 @@ fn HistorySidecarCore::run_verified_read[T](
           // validates `.seal` inside this held snapshot before falling back to full scan.
           if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
             self.initialized = true
-            self.record_verified_vals(dv, tc, meta.commit_gen, crc)
+            self.record_verified_vals(dv, tc, meta.commit_gen, crc, meta=Some(meta))
             if is_real && self.file_identity_matches() {
               match (pre_st, self.trusted_commit_stamp()) {
                 (Some(s1), Some(s2)) if s1 == s2 => {
@@ -2383,7 +2449,7 @@ fn HistorySidecarCore::run_verified_read[T](
         }
         if trusted_ok {
           self.initialized = true
-          self.record_verified_vals(dv, tc, meta.commit_gen, crc)
+          self.record_verified_vals(dv, tc, meta.commit_gen, crc, meta=Some(meta))
           return f(meta)
         }
         if !allow_full_verify {
@@ -2408,7 +2474,7 @@ fn HistorySidecarCore::run_verified_read[T](
             let verify_post_st = if is_real && self.file_identity_matches() { self.trusted_commit_stamp() } else { None }
             self.initialized = true
             self.clear_suspect()
-            self.record_verified_vals(vdv, vtc, vcgen, vcrc)
+            self.record_verified_vals(vdv, vtc, vcgen, vcrc, meta=Some(meta))
             match (pre_st, verify_post_st) {
               (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
                 history_record_trusted_commit(self.file_id, vcgen, vcrc, s1)
@@ -3394,6 +3460,7 @@ pub fn HistorySidecarWriter::open(
           verified_tc: -1L,
           verified_commit_gen: -1L,
           verified_meta_crc: "",
+          verified_meta: None,
           wal_ckpt_next_bytes: 0L,
           wal_ckpt_skip_commits: 0,
           parser_tag: HISTORY_PARSER_TAG,
@@ -3818,6 +3885,7 @@ pub fn HistorySidecarReader::open(
     verified_tc: -1L,
     verified_commit_gen: -1L,
     verified_meta_crc: "",
+    verified_meta: None,
     wal_ckpt_next_bytes: 0L,
     wal_ckpt_skip_commits: 0,
     parser_tag: HISTORY_PARSER_TAG,
@@ -7899,7 +7967,7 @@ fn query_history_sidecar_in_snapshot(
       unindexed_blocks: 0,
       db_conn_token: sidecar_db.conn_token(),
       db_file_id: opened_fid,
-      normalized_words: copy_words(words),
+      normalized_words: words,
       snapshot_commit_gen: meta.commit_gen,
       snapshot_meta_crc: meta_crc,
       snapshot_next_fid: meta.next_fid,
@@ -8557,7 +8625,7 @@ fn query_history_sidecar_in_snapshot(
     unindexed_blocks: live_unindexed_blocks,
     db_conn_token: sidecar_db.conn_token(),
     db_file_id: opened_fid,
-    normalized_words: copy_words(words),
+    normalized_words: words,
     snapshot_commit_gen: meta.commit_gen,
     snapshot_meta_crc: meta_crc,
     snapshot_next_fid: meta.next_fid,
@@ -8575,7 +8643,8 @@ fn HistorySidecarCore::query(
   allow_full_verify~ : Bool = true,
   wall_ms~ : Int64 = 0L,
 ) -> Result[HistorySidecarLookup, String] {
-  let (per_word, unique_grams) = sample_word_grams(words)
+  let stable_words = copy_words(words)
+  let (per_word, unique_grams) = sample_word_grams(stable_words)
   if unique_grams.length() == 0 {
     return Ok(HistorySidecarLookup::NoGrams)
   }
@@ -8583,7 +8652,7 @@ fn HistorySidecarCore::query(
   self.run_verified_read(
     now_ms, deadline_ms, is_cancelled,
     fn(meta : HistorySidecarMeta) -> Result[HistorySidecarLookup, String] {
-      query_history_sidecar_in_snapshot(self.db, meta, words, per_word, unique_grams, None, max_candidate_blocks, now_ms, deadline_ms, is_cancelled, sql_q)
+      query_history_sidecar_in_snapshot(self.db, meta, stable_words, per_word, unique_grams, None, max_candidate_blocks, now_ms, deadline_ms, is_cancelled, sql_q)
     },
     allow_full_verify=allow_full_verify,
     wall_ms=wall_ms,
@@ -8684,6 +8753,9 @@ fn make_local_collect_stepper(
   (stepper, driver)
 }
 
+let HISTORY_SQL_FILES_BY_PATH_1 : String = "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path = ?1"
+let HISTORY_SQL_FILES_BY_PATH_2 : String = "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path IN (?1,?2)"
+
 /// Loads live (`status = 0`) file rows for `paths` while tracking max `commit_gen`/`fid` across all
 /// statuses (including `status = 1` staged rebuilds) so stale `precomputed_lookup` snapshots fail safe.
 /// Deduplicates `paths` before batching so repeated paths across 128-item chunks never false-fail `corrupt_file_row`.
@@ -8716,13 +8788,19 @@ fn db_load_files_by_paths_in_snapshot(
       None => ()
     }
     let take = if total - pos < 128 { total - pos } else { 128 }
-    let marks : Array[String] = []
-    let args : Array[sql_db::SqlArg] = []
-    for j in 0..<take {
-      marks.push("?" + (j + 1).to_string())
-      args.push(sql_db::SqlArg::Str(unique_paths[pos + j]))
+    let (sql, args) = if take == 1 {
+      (HISTORY_SQL_FILES_BY_PATH_1, [sql_db::SqlArg::Str(unique_paths[pos])])
+    } else if take == 2 {
+      (HISTORY_SQL_FILES_BY_PATH_2, [sql_db::SqlArg::Str(unique_paths[pos]), sql_db::SqlArg::Str(unique_paths[pos + 1])])
+    } else {
+      let marks : Array[String] = []
+      let a : Array[sql_db::SqlArg] = []
+      for j in 0..<take {
+        marks.push("?" + (j + 1).to_string())
+        a.push(sql_db::SqlArg::Str(unique_paths[pos + j]))
+      }
+      ("SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path IN (" + join_strs(marks, ",") + ")", a)
     }
-    let sql = "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path IN (" + join_strs(marks, ",") + ")"
     sql_q[0] = sql_q[0] + 1
     match sidecar_db.each_row_args_while(sql, args, fn(cur : sql_db::RowCursor) -> Bool {
       match history_check_stop(now_ms, deadline_ms, is_cancelled) {
@@ -8953,17 +9031,20 @@ fn HistorySidecarCore::collect_session_inner(
     Ok(()) => ()
     Err(r) => return HistorySidecarCollectResult::Fallback(r)
   }
-  let (per_word, unique_grams) = sample_word_grams(words)
-  if unique_grams.length() == 0 {
-    return HistorySidecarCollectResult::Fallback("no_grams")
-  }
   let cap = history_normalize_cap(max_candidate_blocks)
   let sql_q = [0]
 
   let (hits, file_recs, known_paths) = match precomputed_lookup {
     Some(h) => {
-      if !words_equal(words, h.normalized_words) {
+      let req_words = copy_words(words)
+      if !words_equal(req_words, h.normalized_words) {
+        if sample_word_grams(req_words).1.length() == 0 {
+          return HistorySidecarCollectResult::Fallback("no_grams")
+        }
         return HistorySidecarCollectResult::Fallback("lookup_words_mismatch")
+      }
+      if h.query_grams() <= 0 {
+        return HistorySidecarCollectResult::Fallback("no_grams")
       }
       if self.db.conn_token() != h.db_conn_token || self.file_id != h.db_file_id {
         return HistorySidecarCollectResult::Fallback("lookup_db_mismatch")
@@ -8977,9 +9058,15 @@ fn HistorySidecarCore::collect_session_inner(
           if !cur_meta.ready {
             return Err("not_ready")
           }
-          if cur_meta.commit_gen == h.snapshot_commit_gen &&
-          compute_history_meta_crc(cur_meta).to_string() != h.snapshot_meta_crc {
-            return Err("corrupt_meta")
+          if cur_meta.commit_gen == h.snapshot_commit_gen {
+            let cur_crc = if cur_meta.commit_gen == self.verified_commit_gen && self.verified_meta_crc != "" {
+              self.verified_meta_crc
+            } else {
+              compute_history_meta_crc(cur_meta).to_string()
+            }
+            if cur_crc != h.snapshot_meta_crc {
+              return Err("corrupt_meta")
+            }
           }
           if cur_meta.commit_gen < h.snapshot_commit_gen || cur_meta.next_fid < h.snapshot_next_fid {
             return Err("sidecar_advanced")
@@ -8999,6 +9086,11 @@ fn HistorySidecarCore::collect_session_inner(
       }
     }
     None => {
+      let stable_words = copy_words(words)
+      let (per_word, unique_grams) = sample_word_grams(stable_words)
+      if unique_grams.length() == 0 {
+        return HistorySidecarCollectResult::Fallback("no_grams")
+      }
       let snap_res = self.run_verified_read(
         now_ms, deadline_ms, is_cancelled,
         fn(cur_meta : HistorySidecarMeta) -> Result[(HistorySidecarLookup, Map[String, HistorySidecarFileRec], Map[String, Bool]), String] {
@@ -9015,7 +9107,7 @@ fn HistorySidecarCore::collect_session_inner(
             }
           }
           let lk = query_history_sidecar_in_snapshot(
-            self.db, cur_meta, words, per_word, unique_grams, Some(req_fids), cap, now_ms, deadline_ms, is_cancelled, sql_q,
+            self.db, cur_meta, stable_words, per_word, unique_grams, Some(req_fids), cap, now_ms, deadline_ms, is_cancelled, sql_q,
           )?
           Ok((lk, recs_map, seen_any))
         },
@@ -9164,13 +9256,14 @@ fn HistorySidecarCore::collect_session_inner(
     }
   }
 
+  let stable_words = hits.normalized_words
   let mut stepper_opt : Option[(HistoriesStepper, HistDriver)] = None
   let mut prefilter_opt : Option[(Array[AsciiCiPattern], Array[Int])] = None
   let ensure_collect_ctx = fn() -> (HistoriesStepper, HistDriver, Array[AsciiCiPattern], Array[Int]) {
     let (st, dr) = match stepper_opt {
       Some(x) => x
       None => {
-        let x = make_local_collect_stepper(words, timeline_of, true, now_ms, deadline_ms)
+        let x = make_local_collect_stepper(stable_words, timeline_of, true, now_ms, deadline_ms)
         stepper_opt = Some(x)
         x
       }
@@ -9178,7 +9271,7 @@ fn HistorySidecarCore::collect_session_inner(
     let (ep, ef) = match prefilter_opt {
       Some(x) => x
       None => {
-        let (pats, flags) = compile_collect_prefilter(true, words)
+        let (pats, flags) = compile_collect_prefilter(true, stable_words)
         let x = (pats, flags)
         prefilter_opt = Some(x)
         x
@@ -9563,14 +9656,14 @@ fn HistorySidecarCore::collect_session_inner(
                             }
                             let e = out[ei]
                             match history_text(e) {
-                              Some(ht) => if has(ht, words) {
+                              Some(ht) => if has(ht, stable_words) {
                                 let at_ms = match e.at {
                                   Some(a) => date_parse(a)
                                   None => None
                                 }
                                 let raw_ex = match e.text_units {
-                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, words) } else { excerpt_units(ht, words) }
-                                  None => excerpt_units(ht, words)
+                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, stable_words) } else { excerpt_units(ht, stable_words) }
+                                  None => excerpt_units(ht, stable_words)
                                 }
                                 if want > 0 {
                                   let item = HistStep::{
