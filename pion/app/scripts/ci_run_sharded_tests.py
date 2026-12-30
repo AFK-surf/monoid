@@ -464,6 +464,72 @@ def _write_verified_reach_snap(
     os.replace(tmp_path, dst_path)
 
 
+def _truncate_text(raw: str, keep_bytes: int = 2048) -> str:
+    raw_bytes = raw.encode("utf-8", errors="replace")
+    if len(raw_bytes) <= keep_bytes * 2:
+        return raw
+    omitted = len(raw_bytes) - keep_bytes * 2
+    head = raw_bytes[:keep_bytes].decode("utf-8", errors="replace")
+    tail = raw_bytes[-keep_bytes:].decode("utf-8", errors="replace")
+    return f"{head}\n... ({omitted} bytes omitted) ...\n{tail}"
+
+
+def _summarize_failed_build_stdout(raw_stdout: str) -> str:
+    if not raw_stdout:
+        return ""
+    if len(raw_stdout.encode("utf-8", errors="replace")) <= 4096:
+        return raw_stdout
+    try:
+        data = json.loads(raw_stdout)
+    except Exception:
+        return _truncate_text(raw_stdout)
+    if not isinstance(data, dict):
+        return _truncate_text(raw_stdout)
+    summary = dict(data)
+    bins = data.get("binaries")
+    if isinstance(bins, list):
+        compact_bins: list[object] = []
+        for item in bins:
+            if isinstance(item, dict):
+                entry = dict(item)
+                for list_key, count_key in (
+                    ("tests", "tests_count"),
+                    ("files", "files_count"),
+                    ("selected", "selected_count"),
+                ):
+                    val = entry.get(list_key)
+                    if isinstance(val, list):
+                        del entry[list_key]
+                        entry[count_key] = len(val)
+                compact_bins.append(entry)
+            else:
+                compact_bins.append(item)
+        summary["binaries"] = compact_bins
+    try:
+        compact = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return _truncate_text(raw_stdout)
+    if len(compact.encode("utf-8", errors="replace")) > 16384:
+        return _truncate_text(compact, keep_bytes=4096)
+    return compact
+
+
+def _write_linked_file(path: str) -> None:
+    linked_abs = os.path.abspath(path)
+    os.makedirs(os.path.dirname(linked_abs), exist_ok=True)
+    tmp_path = f"{linked_abs}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write("ok\n")
+        os.replace(tmp_path, linked_abs)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
@@ -491,8 +557,9 @@ def build_and_find_testbin(
         env=env,
     )
     if r.returncode != 0:
+        stdout_summary = _summarize_failed_build_stdout(r.stdout)
         sys.stderr.write(
-            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{r.stdout}\n{r.stderr}\n"
+            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{stdout_summary}\n{r.stderr}\n"
         )
         sys.exit(2)
     try:
@@ -882,6 +949,11 @@ def _main_impl() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument(
+        "--linked-file",
+        default=None,
+        help="Optional marker file written atomically after synchronous testbin linking (before --build-only exit or test execution)",
+    )
     ap.add_argument("--build-only", action="store_true", help="Link every testbin the passes ask for and run no test")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
@@ -1128,6 +1200,8 @@ def _main_impl() -> int:
         )
         if not shard_tests:
             if args.allow_empty_shard:
+                if args.linked_file:
+                    _write_linked_file(args.linked_file)
                 return 0
             sys.stderr.write(f"FAIL: shard {args.shard} selected 0 tests (only {len(selected)} selected tests total)\n")
             return 2
@@ -1202,7 +1276,7 @@ def _main_impl() -> int:
             linked_variants.append((key0, d0))
 
         all_linked = linked_variants + remaining_to_build
-        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only)
+        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only or args.linked_file)
         if remaining_to_build and not overlap_links:
             bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(remaining_to_build))
             try:
@@ -1229,6 +1303,8 @@ def _main_impl() -> int:
         if args.save_testbin:
             testbin, bin_env = built[variant_key({})]
             save_testbin(testbin, args.save_testbin, args.pkg_dir, ref_names, ref_files, bin_env)
+        if args.linked_file:
+            _write_linked_file(args.linked_file)
         if args.build_only:
             print(f"Build only: ran no test of {args.pkg_dir}", flush=True)
             return 0

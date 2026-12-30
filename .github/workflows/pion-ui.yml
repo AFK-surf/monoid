@@ -2507,6 +2507,8 @@ jobs:
         id: run-sfpages
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3168,6 +3170,8 @@ jobs:
         id: run-pages-test
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3405,12 +3409,15 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       # (sfapp's smoke + craftsmanship suites link and run directly in one invocation without a save/reuse-testbin
-      # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
-      # during sfapp's link phase without starving sfapp's critical path)
+      # copy + double SHA-256 barrier; stillfail and sfstorybook wait for sfapp's --linked-file marker so they
+      # never write reach-less manifests into the shared CAS before sfapp links, then run at nice -n 5 alongside
+      # sfapp's test execution to fill idle cores without starving sfapp's critical path)
       - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
         id: run-smoke
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_smoke_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3438,29 +3445,14 @@ jobs:
             fi
           fi
           T0="$(date +%s)"
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            # (build only too: `--no-run` compiles c_sources outside the CAS, and this ends before sfapp has linked)
-            nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
-            echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
-          ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
-          PID_STILLFAIL=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook $BUILD_ONLY \
-              --shard 1/1 \
-              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
-              --chunk-size 16 --jobs 1
-            echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
-          ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
-          PID_SFSTORYBOOK=$!
+          SFAPP_LINKED="$RUNNER_TEMP/sfapp-linked.ok"
+          rm -f "$SFAPP_LINKED"
           (
             set -euo pipefail
             t="$(date +%s)"
             python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp $BUILD_ONLY \
               --shard 1/1 \
+              --linked-file "$SFAPP_LINKED" \
               --weights-file pion/app/scripts/sfapp-smoke-weights.json \
               --include-name-substr "picture coming pill" \
               --include-name-substr "whole window's film sent to a window of its own" \
@@ -3510,10 +3502,31 @@ jobs:
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
           PID_SFAPP=$!
+          while [ ! -e "$SFAPP_LINKED" ] && kill -0 "$PID_SFAPP" 2>/dev/null; do
+            sleep 0.2
+          done
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            # (build only too: `--no-run` compiles c_sources outside the CAS; runs after sfapp links to hit the warm reach-complete CAS)
+            nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
+            echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
+          ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
+          PID_STILLFAIL=$!
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook $BUILD_ONLY \
+              --shard 1/1 \
+              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
+              --chunk-size 16 --jobs 1
+            echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
+          ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
+          PID_SFSTORYBOOK=$!
           RC_STILLFAIL=0; RC_SFSTORYBOOK=0; RC_SFAPP=0
+          wait "$PID_SFAPP" || RC_SFAPP=$?
           wait "$PID_STILLFAIL" || RC_STILLFAIL=$?
           wait "$PID_SFSTORYBOOK" || RC_SFSTORYBOOK=$?
-          wait "$PID_SFAPP" || RC_SFAPP=$?
           T1="$(date +%s)"
           echo "Phase stillfail | sfstorybook | sfapp ui-craft (1/1): $((T1 - T0))s"
           echo "Lanes: $(cat "$RUNNER_TEMP/time_stillfail.txt" "$RUNNER_TEMP/time_sfstorybook.txt" "$RUNNER_TEMP/time_sfapp_smoke.txt" 2>/dev/null | paste -sd ', ' -)"
@@ -3998,6 +4011,8 @@ jobs:
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
           SHARD_TAG: ${{ matrix.shard == '1/2' && '1-2' || (matrix.shard == '2/2' && '2-2' || '') }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4275,6 +4290,8 @@ jobs:
         id: run-pages-motion
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4533,6 +4550,8 @@ jobs:
         id: run-realsize
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4609,6 +4628,8 @@ jobs:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
           # Only realsize runs on ordinary UI pull requests. Keep its previous half there.
           MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '2,3,4/4' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           if [ -n "$BUILD_ONLY" ]; then
@@ -5024,6 +5045,8 @@ jobs:
         id: run-replay-flows
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           time bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
