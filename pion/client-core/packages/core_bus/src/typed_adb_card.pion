@@ -1,0 +1,51 @@
+// A link to a station's ADB sharing status as a message shows it (`adbCard`), as the core makes it and the app reads
+// it, whole (`view_pipe.pion`). Names match `shared/shapes/devices.ts` (`AdbCard`) 1:1.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedAdbCardView {
+  pub title : String
+  pub line : String
+  pub sharing : Bool
+  pub lendable : Bool
+}
+
+pub impl json::WriteJson for TypedAdbCardView {
+  fn write_json(self : TypedAdbCardView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"line\":")
+    json::write_json_string(sb, self.line)
+    sb.write_string(",\"sharing\":")
+    sb.write_string(if self.sharing { "true" } else { "false" })
+    sb.write_string(",\"lendable\":")
+    sb.write_string(if self.lendable { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbCardView {
+  fn read_json(r : json::Reader) -> Result[TypedAdbCardView, json::DecodeError] {
+    r.begin_object()?
+    let mut title : Option[String] = None
+    let mut line : Option[String] = None
+    let mut sharing : Option[Bool] = None
+    let mut lendable : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "title" => title = Some(json::at_key(r.read_string(), k)?)
+        "line" => line = Some(json::at_key(r.read_string(), k)?)
+        "sharing" => sharing = Some(json::at_key(r.read_bool(), k)?)
+        "lendable" => lendable = Some(json::at_key(r.read_bool(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
+    let line = match line { Some(v) => v; None => return Err(r.missing_key("line")) }
+    let sharing = match sharing { Some(v) => v; None => return Err(r.missing_key("sharing")) }
+    let lendable = match lendable { Some(v) => v; None => return Err(r.missing_key("lendable")) }
+    Ok(TypedAdbCardView::{ title, line, sharing, lendable })
+  }
+}

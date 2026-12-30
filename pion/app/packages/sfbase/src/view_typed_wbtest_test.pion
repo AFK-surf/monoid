@@ -286,3 +286,29 @@ test "terminal_card_view_of is live non-lasting, decodes wire JSON, reads native
   if terminal_card_view_of(Some(tt_codec("{\"title\":\"proj\",\"line\":\"\",\"link\":\"/x\",\"gone\":false,\"cwd\":\"\"}"))) is Some(_) { panic("missing id accepted") }
   if terminal_card_view_of(Option::None) is Some(_) || terminal_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "adb_card_view_of is live non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true}"
+  guard adb_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire adbCard not decoded") }
+  if c.title != "Shared debugging" || c.line != "Not shared" || c.sharing || !c.lendable { panic("fields mismatch") }
+  let raw_extra = "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true,\"extra\":true}"
+  guard adb_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra key should be ignored") }
+  let mark = codec::Json::String("adbCard mark 1")
+  guard core_bus::view_read("adbCard", raw) is Some(view) else { panic("adbCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("adbCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { adb_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "adbCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting adbCard kept in last_said") }
+  last_said_set([])
+  if adb_card_view_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete adbCard accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true}"))) is Some(_) { panic("missing title accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"sharing\":false,\"lendable\":true}"))) is Some(_) { panic("missing line accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"lendable\":true}"))) is Some(_) { panic("missing sharing accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false}"))) is Some(_) { panic("missing lendable accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":\"false\",\"lendable\":true}"))) is Some(_) { panic("wrong sharing type accepted") }
+  if adb_card_view_of(Option::None) is Some(_) || adb_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

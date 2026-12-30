@@ -333,3 +333,8 @@ pub fn stt_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedSttSessi
 pub fn terminal_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalCardView] {
   match view_said("terminalCard", v) { Some(core_bus::TypedView::TerminalCard(x)) => Some(x); _ => Option::None }
 }
+
+/// An ADB sharing link card (`adbCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn adb_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbCardView] {
+  match view_said("adbCard", v) { Some(core_bus::TypedView::AdbCard(x)) => Some(x); _ => Option::None }
+}

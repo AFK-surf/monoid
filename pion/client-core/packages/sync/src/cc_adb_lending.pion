@@ -1,5 +1,6 @@
 // Offers the Android host's own daemon for an explicit share or a locally verified chat grant.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -365,7 +366,7 @@ fn adb_offer_fields(offer : AdbOffer) -> Array[(String, base_codec::Json)] {
   fields
 }
 
-fn ClientCore::adb_card_value(self : ClientCore, station : String) -> base_codec::Json {
+fn ClientCore::adb_card_typed(self : ClientCore, station : String) -> core_bus::TypedAdbCardView {
   if !self.adb_lends() { return adb_card_unlendable(self.lang) }
   // (the lending the app's switch made is the device's one, whichever account's core holds it: `elsewhere` of another)
   let offer = match self.adb.grant_offers.get(station) {
@@ -392,10 +393,10 @@ fn ClientCore::adb_card_value(self : ClientCore, station : String) -> base_codec
         else { i18n::tr(self.lang, "core-views.adb.card.failed") })
     }
   }
-  base_codec::json_obj([
-    ("title", base_codec::json_str(i18n::tr(self.lang, "core-views.adb.card.title"))),
-    ("line", base_codec::json_str(line)),
-    ("sharing", base_codec::json_bool(shares)),
-    ("lendable", base_codec::json_bool(true)),
-  ])
+  core_bus::TypedAdbCardView::{
+    title: i18n::tr(self.lang, "core-views.adb.card.title"),
+    line,
+    sharing: shares,
+    lendable: true,
+  }
 }
