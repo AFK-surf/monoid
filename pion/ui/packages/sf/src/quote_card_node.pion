@@ -46,7 +46,7 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
       if on_card {
         match parent.lent(panel_in_lent) {
           Some(p) if !p.small =>
-            card.radius(.By(fn() { look_corner(dialog_row_corner) }), loc="src/controls/quote_card_node.pion@ui") |> ignore
+          card.radius(.By(fn() { look_corner(dialog_row_corner) }), loc="src/controls/quote_card_node.pion@ui") |> ignore
           _ => ()
         }
       }
