@@ -50,9 +50,12 @@ pub let HUB_TELL_METHODS : ImmArray[String] = [
   "retire.tell",
 ]
 
-/// Requests that can start a sleeping peer to complete explicit collaboration.
+/// Requests that can start a sleeping peer to complete explicit collaboration. Not `session.close`, the clean-up after a
+/// chat is archived: its asker asks again every minute until it is answered (sessions_remote `closer`), a serverless
+/// station once awake stays up for `HUB_IDLE_MS` at least, and a session directory never closed there goes by itself
+/// after `IDLE_MS` (sessions_remote `sweep_k`).
 pub let WAKE_METHODS : ImmArray[String] = [
-  "session.read", "session.start", "session.configure", "session.archive", "session.close", "session.size",
+  "session.read", "session.start", "session.configure", "session.archive", "session.size",
   "task.prepare", "task.start", "task.stop", "task.clean",
   "vault.run", "vault.capture", "vault.revoke",
   "share.borrow", "share.borrowModelPolicy", "share.lend", "share.quotaReset",
