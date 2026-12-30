@@ -15,12 +15,16 @@ fn index_error(e : builders_core::StepError) -> String {
   match e { Sql(s) => s.message; App(message) => message; Fallback => "search index unavailable" }
 }
 
-fn is_text_ext(name : String) -> Bool {
-  let lower = station_common::ascii_lower(name)
+fn is_text_ext_lower(lower : String) -> Bool {
+  if !lower.contains(".") { return false }
   for ext in [".txt", ".md", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".pion", ".mbt", ".rs", ".py", ".go", ".c", ".h", ".cpp", ".hpp", ".sh", ".toml", ".yaml", ".yml", ".html", ".css", ".sql", ".log", ".csv", ".xml", ".ini", ".conf", ".cfg"] {
     if lower.ends_with(ext) { return true }
   }
   false
+}
+
+fn is_text_ext(name : String) -> Bool {
+  is_text_ext_lower(station_common::ascii_lower(name))
 }
 
 fn contains_all_words(haystack_lower : String, words : Array[String]) -> Bool {

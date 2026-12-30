@@ -672,7 +672,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
   let r2 = home + "/sub0/plan-1.txt"
   let listable = file_search_make_listable(home, [], [], [], false, true)
   let wl_calls = [0]
-  let (ranked_g, ranked_hit) = file_search_rank_group(
+  let (ranked_g, ranked_hit, _) = file_search_rank_group(
     home,
     [],
     ["plan"],
@@ -697,7 +697,7 @@ test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, f
     home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
     raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false,
-    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
   }
   let (fin_g, fin_hit, _) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
@@ -992,7 +992,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
       home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
       norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
       raw_paths: ImmArray::from_array([r1, r2]), left, cut,
-      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
       spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit, spot_timed_out: false, used_spot: false,
     }
   }
@@ -1377,7 +1377,7 @@ test "p2b r4: walk_files stopped_early caches and again=true hits without re-wal
     home: home_cut, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
     norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array([cut_word]), limit: 10,
     raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true,
-    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+    visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
   }
   let (cg, chit, _) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
