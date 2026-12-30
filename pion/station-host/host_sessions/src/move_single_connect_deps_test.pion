@@ -153,6 +153,7 @@ fn mscd_spawn_mesh(
   seen_awaiting : Mutex[Array[String]],
   peer_accounts_json : String,
   seen_stopped_for~ : Option[Mutex[Array[String]]] = None,
+  seen_threads~ : Option[Mutex[Array[String]]] = None,
   fail_begin~ : Bool = false,
   fail_take_mode~ : String = "",
   back_chats~ : Option[Mutex[Array[String]]] = None,
@@ -197,6 +198,21 @@ fn mscd_spawn_mesh(
                 })
               }
               _ => ()
+            }
+            match seen_threads {
+              Some(m) => {
+                match base_codec::json_get(req, "threads") {
+                  Some(Arr(arr)) => {
+                    m.with_lock(fn(xs) {
+                      for t in arr {
+                        xs.push(field(t, "channel") + "/" + field(t, "threadTs") + "->" + field(t, "station"))
+                      }
+                    })
+                  }
+                  _ => ()
+                }
+              }
+              None => ()
             }
             if fail_take_mode == "refused" {
               reply.tell_refused("simulated connect.take refused")
@@ -1525,4 +1541,81 @@ test "move single connect deps: post-take split rollback and Unreached keeps cau
   mscd_cleanup(dst_pt)
   mscd_cleanup(src_un)
   mscd_cleanup(dst_un)
+}
+
+test "move single connect deps: returning routed connect preserves local threads and routes them back" (w : World) {
+  station_sys::set_world(w)
+  let src = mscd_tmp_dir("routed-return-b")
+  let dst = mscd_tmp_dir("routed-return-a")
+  mscd_write_cfg(src, "[{\"id\":\"dk@st-a\",\"name\":\"Routed Slack\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst, "[]")
+  let db = mscd_init_db(src)
+  let dst_db = mscd_init_db(dst)
+  dst_db.close()
+
+  mscd_seed_session(db, src, "dk:b-live", "dk@st-a", "'ws1'")
+  mscd_check(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','100.1',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'dk:b-live','dk@st-a',1000);",
+    ).is_ok(),
+    "seed thread_sessions for dk:b-live",
+  )
+  db.close()
+
+  let pa = Some(base_codec::json_obj([("here", base_codec::json_obj([]))]))
+
+  // 1) Forward move (`returning=false`, `drain_routed_chats=None`) still refuses with needsFirst and 0 connect.take.
+  let h_fwd = MoveHandle::new_inert(src)
+  let take_fwd = AtomicInt::new(0)
+  let begin_fwd = AtomicInt::new(0)
+  let evs_fwd : Mutex[Array[String]] = Mutex::new([])
+  let aw_fwd : Mutex[Array[String]] = Mutex::new([])
+  let done_fwd : Array[base_codec::Json] = []
+  let mut res_fwd = base_codec::json_null()
+  let box_fwd_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_fwd = match box_fwd_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_fwd = host_mesh::PlaneInbox::new()
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_fwd)
+    mscd_spawn_mesh(w, s, plane_fwd, dst, evs_fwd, take_fwd, begin_fwd, aw_fwd, "{\"here\":{}}", local_station="st-b", peer_station="st-a")
+    res_fwd = h_fwd.move_single_connect(w, src, plane_fwd, box_fwd, "st-a", "ws1", "dk@st-a", done_fwd, peer_accounts=pa)
+    plane_fwd.input.close()
+    box_fwd.stop()
+  })
+  mscd_check(!(res_fwd is Null) && field(res_fwd, "error").contains("chats dk:b-live"), "forward routed move must refuse naming dk:b-live: " + base_codec::json_stringify(res_fwd))
+  mscd_check(take_fwd.load() == 0 && done_fwd.length() == 0, "forward routed move must invoke 0 connect.take and leave done empty")
+
+  // 2) Return move (`returning=true`, `drain_routed_chats=None`) succeeds, records done, leaves awaiting empty, and routes C1/100.1 -> st-b.
+  let h_ret = MoveHandle::new_inert(src)
+  let take_ret = AtomicInt::new(0)
+  let begin_ret = AtomicInt::new(0)
+  let evs_ret : Mutex[Array[String]] = Mutex::new([])
+  let aw_ret : Mutex[Array[String]] = Mutex::new([])
+  let seen_threads : Mutex[Array[String]] = Mutex::new([])
+  let done_ret : Array[base_codec::Json] = []
+  let mut res_ret = base_codec::json_null()
+  let box_ret_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_ret = match box_ret_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_ret = host_mesh::PlaneInbox::new()
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_ret)
+    mscd_spawn_mesh(w, s, plane_ret, dst, evs_ret, take_ret, begin_ret, aw_ret, "{\"here\":{}}", seen_threads=Some(seen_threads), local_station="st-b", peer_station="st-a")
+    res_ret = h_ret.move_single_connect(w, src, plane_ret, box_ret, "st-a", "ws1", "dk@st-a", done_ret, peer_accounts=pa, returning=true)
+    plane_ret.input.close()
+    box_ret.stop()
+  })
+  let done_strs : Array[String] = []
+  for x in done_ret {
+    match x { Str(v) => done_strs.push(v); _ => () }
+  }
+  let aw_strs = aw_ret.with_lock(fn(xs) { xs.copy() })
+  let thread_strs = seen_threads.with_lock(fn(xs) { xs.copy() })
+  mscd_check(res_ret is Null, "returning routed connect must succeed, got: " + base_codec::json_stringify(res_ret))
+  mscd_check(done_strs.contains("connects dk@st-a"), "returning routed connect must record done, got: " + done_strs.join(","))
+  mscd_check(take_ret.load() == 1 && aw_strs.length() == 0, "returning routed connect must send 1 connect.take with empty awaiting, got takes=" + take_ret.load().to_string() + " awaiting=" + aw_strs.join(","))
+  mscd_check(thread_strs.contains("C1/100.1->st-b"), "connect.take threads must route C1/100.1 back to st-b, got: " + thread_strs.join(","))
+
+  mscd_cleanup(src)
+  mscd_cleanup(dst)
 }
