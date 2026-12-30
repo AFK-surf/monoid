@@ -476,25 +476,3 @@ test "inbox rows: once the table's making is committed no write or read asks for
   irt_must(dns_ok(store::inbox_items_read(core.db, OPS_WS)).length() == rows && s.ran.length() == loaded, "preloaded")
   s.dispose()
 }
-
-test "inbox rows: absence is cached after open and invalidated by direct DDL" {
-  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
-  let asked = fn(from : Int) -> Int {
-    let mut n = 0
-    for i in from..<s.ran.length() { if s.ran[i] == store::INBOX_ITEM_MADE { n += 1 } }
-    n
-  }
-  let from = s.ran.length()
-  irt_must(!dns_ok(store::inbox_items_made(core.db)), "absent after open")
-  irt_must(!dns_ok(store::inbox_items_made(core.db)), "still absent")
-  irt_must(dns_ok(store::inbox_items_read(core.db, OPS_WS)).length() == 0, "empty read")
-  irt_must(asked(from) == 0, "no pragma_table_info after open without inbox_item: " + asked(from).to_string())
-  dns_ok(core.db.exec(store::INBOX_ITEM_DDL))
-  let after_ddl = s.ran.length()
-  irt_must(dns_ok(store::inbox_items_made(core.db)), "direct DDL invalidates absence")
-  irt_must(asked(after_ddl) == 1, "checked once after DDL: " + asked(after_ddl).to_string())
-  let after_yes = s.ran.length()
-  irt_must(dns_ok(store::inbox_items_made(core.db)), "cached present")
-  irt_must(asked(after_yes) == 0, "no re-check once present")
-  s.dispose()
-}

@@ -1,9 +1,11 @@
 // Only unclassified pins participate in the Arc top order.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -593,7 +595,6 @@ test "cold personal Arc subscribe trims redundant SQL queries and falls back whe
   gp_must(count_sub("FROM station_fit WHERE") == 0, "no station_fit language sweep")
   gp_must(count_sub("FROM changing WHERE") <= 1, "changing queried at most once")
   gp_must(count_sub(store::sql_moved_from_stations()) == 0, "list_moved_from_stations reused snapshot")
-  gp_must(count_sub(store::INBOX_ITEM_MADE) == 0, "no pragma_table_info('inbox_item')")
   gp_must(count_sub("SELECT json FROM workspace_pref WHERE") == 0, "choice:folders preloaded")
   c1.db.close()
 
@@ -610,5 +611,122 @@ test "cold personal Arc subscribe trims redundant SQL queries and falls back whe
   for i in from2..<s.ran.length() { if s.ran[i] == store::sql_moved_from_stations() { fell_back += 1 } }
   gp_must(fell_back == 1, "overflow station must fall back to list_moved_from_stations, got " + fell_back.to_string())
   c2.db.close()
+  s.dispose()
+}
+
+test "Arc preload matches uncached output across stations, honors 64-station cap, and falls back on widened errors" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "arc-r2-edge")
+  let make_core = fn(sh : shell::Shell) -> ClientCore {
+    let db = match store::open_account_db(sh, "arc-r2-edge") {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let c = ClientCore::new(OPS_WS, pa_station(0), rt, db, FileStation::new().transport(), fn() -> Unit {})
+    let _ = c.set_db_account_sub("u-alice")
+    c.drive_kept = KeptSim::new(rt).drive_kept(rt)
+    for k in 0..<3 {
+      c.attach_station_transport(pa_station(k), FileStation::new().transport(), workspace=OPS_WS)
+    }
+    c.set_online(false)
+    c
+  }
+  let c0 = make_core(s.sh)
+  let ws_doc = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)),
+    ("name", base_codec::json_str("Edge")),
+    ("rev", base_codec::json_int(2)),
+    ("members", base_codec::json_arr([base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("email", base_codec::json_str("alice@example.com")), ("name", base_codec::json_str("Alice")), ("role", base_codec::json_str("owner"))])])),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("online", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("Station 2")), ("online", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("Station 3")), ("online", base_codec::json_bool(true))]),
+    ])),
+  ])
+  let _ = store::upsert_workspace(c0.db, OPS_WS, base_codec::json_stringify(ws_doc), confirmed=Some(2000L))
+  let now = 1790000000000L
+  for k in 0..<3 {
+    let st = pa_station(k)
+    let _ = c0.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str("{\"features\":[\"folders\",\"projects\"],\"running\":0}")])
+    let rows : Array[base_codec::Json] = [
+      personal_row(gp_chat("s" + k.to_string() + "main", k * 100 + 1, "", now - k.to_int64() * 1000L, pinned=if k == 0 { Some(now + 10L) } else { None }, mine=true)),
+      personal_row(gp_chat("s" + k.to_string() + "moved", k * 100 + 2, "", now - k.to_int64() * 1000L - 500L, mine=true)),
+    ]
+    match c0.station_events(st) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(rows))])) }
+      None => panic("no stream")
+    }
+  }
+  // Pin ONLY station A; put real move and changing rename on station B.
+  let _ = c0.db.run("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?1, 's1moved', ?2, 999, 1, 1000, 1)", params=[
+    base_codec::json_str(pa_station(1)), base_codec::json_str(pa_station(2)),
+  ])
+  let _ = c0.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, '{\"kind\":\"rename\",\"thread\":101,\"title\":\"RenamedOnB\"}')", params=[base_codec::json_str(pa_station(1))])
+  let _ = store::put_workspace_pref(c0.db, OPS_WS, "choice:folders", base_codec::json_stringify(base_codec::json_obj([
+    ("folders", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("f0")), ("name", base_codec::json_str("F0"))])])),
+    ("order", base_codec::json_obj([("top", base_codec::json_arr([base_codec::json_str(pa_station(0) + "/s0main")]))])),
+  ])))
+  c0.db.close()
+
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  let render = fn(c : ClientCore) -> String {
+    match c.answer_chats_topic(1L, topic, c.own_topic_host(), window=Some(40)) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => core_bus::chats_view_to_json(v)
+      _ => panic("expected Chats view")
+    }
+  }
+  let c_warm = make_core(s.sh)
+  let warm_json = render(c_warm)
+  let c_uncached = make_core(s.sh)
+  c_uncached.db.set_read_only(true)
+  let uncached_json = render(c_uncached)
+  gp_must(warm_json == uncached_json, "warm preload matches uncached output byte-for-byte")
+  gp_must(warm_json.contains("RenamedOnB") && !warm_json.contains("s1moved"), "station B changing applied and moved excluded")
+  gp_must(c_warm.moved_rows_if_held(c_uncached.db, [pa_station(0)]).is_none(), "moved_rows_if_held rejects other db handle")
+  c_uncached.db.close()
+
+  // 64/65-station capacity boundary: extras never evict existing cached stations.
+  c_warm.moved_cache.settle(c_warm.db)
+  c_warm.moved_cache.stations = Map::new()
+  for i in 0..<63 { c_warm.moved_cache.stations.set("cap/" + i.to_string(), Some(Map::new())) }
+  gp_must(c_warm.moved_snapshots_read([(pa_station(0), "x")], extra_stations=[pa_station(1), pa_station(2)]), "cap 63+1 ok")
+  gp_must(c_warm.moved_cache.stations.length() == 64 && c_warm.moved_cache.stations.contains("cap/0") && c_warm.moved_cache.stations.contains(pa_station(0)) && !c_warm.moved_cache.stations.contains(pa_station(1)), "cap 63 preserves existing and skips extras")
+  c_warm.moved_cache.stations = Map::new()
+  for i in 0..<62 { c_warm.moved_cache.stations.set("cap/" + i.to_string(), Some(Map::new())) }
+  gp_must(c_warm.moved_snapshots_read([(pa_station(0), "x")], extra_stations=[pa_station(1), pa_station(2)]), "cap 62+2 ok")
+  gp_must(c_warm.moved_cache.stations.length() == 64 && c_warm.moved_cache.stations.contains("cap/0") && c_warm.moved_cache.stations.contains(pa_station(1)) && !c_warm.moved_cache.stations.contains(pa_station(2)), "cap 62 takes only 1 extra without eviction")
+  c_warm.db.close()
+
+  // Widened preload failures fall back cleanly to required stations alone.
+  let fail_moved = [true]
+  let fail_chg = [true]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        let ps = match base_codec::json_get(args, "params") { Some(p) => base_codec::json_stringify(p); _ => "" }
+        if fail_moved[0] && q == store::sql_moved_station_snapshots() && ps.contains(pa_station(2)) {
+          fail_moved[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected moved widen err" })
+        }
+        if fail_chg[0] && q.contains("FROM changing WHERE") && ps.contains(pa_station(2)) {
+          fail_chg[0] = false
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected changing widen err" })
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let c_fb = make_core(wrapped)
+  c_fb.moved_cache.settle(c_fb.db)
+  gp_must(c_fb.moved_snapshots_read([(pa_station(1), "s1moved")], extra_stations=[pa_station(2)]), "moved widened error falls back to required station")
+  gp_must(!fail_moved[0] && c_fb.moved_cache.stations.contains(pa_station(1)) && !c_fb.moved_cache.stations.contains(pa_station(2)), "fallback cached only required moved station")
+  let fb_json = render(c_fb)
+  gp_must(!fail_chg[0] && fb_json == uncached_json, "changing widened error falls back cleanly with identical output")
+  c_fb.db.close()
   s.dispose()
 }

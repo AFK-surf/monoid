@@ -95,7 +95,7 @@ pub fn sql_chat_by_client_key() -> String {
 }
 
 pub fn sql_chat_by_client_key_any() -> String {
-  "SELECT station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND +archived = 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1) UNION ALL SELECT station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1) LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM (SELECT 0 AS prio, station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND +archived = 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1) UNION ALL SELECT 1 AS prio, station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1)) ORDER BY prio LIMIT 1"
 }
 
 pub fn sql_outbox_one() -> String {

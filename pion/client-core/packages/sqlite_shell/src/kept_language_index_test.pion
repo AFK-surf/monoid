@@ -229,7 +229,9 @@ test "get_chat_by_client_key uses chat_client index in one query and prefers act
   let lines : Array[String] = []
   for r in plans { lines.push(sql::col_text(r, 3)) }
   let plan = lines.join(" | ")
-  kli_must(plan.contains("USING INDEX chat_client") && !plan.contains("SCAN chat") && !plan.contains("TEMP B-TREE"), "client_key plan: " + plan)
+  let mut idx_hits = 0
+  for line in lines { if line.contains("SEARCH chat USING INDEX chat_client") { idx_hits += 1 } }
+  kli_must(idx_hits == 2 && !plan.contains("SCAN chat"), "client_key plan (expect 2 chat_client seeks): " + plan)
   // Insert archived row BEFORE active row so archived has the smaller rowid.
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 1, 'old', 1.0, 100, 'ck-both', '{\"id\":\"old\",\"clientKey\":\"ck-both\"}')")
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'live', 2.0, 200, 'ck-both', '{\"id\":\"live\",\"clientKey\":\"ck-both\"}')")

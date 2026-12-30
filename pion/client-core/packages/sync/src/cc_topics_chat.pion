@@ -187,7 +187,7 @@ pub fn ClientCore::answer_chats_topic(
     if filter.group_by_project && !filter.unclassified {
       keys.push(FOLDER_ORDER_PREF)
       keys.push("choice:projectsInfo")
-      keys.push(if self.choose_ws_held(ws_scope) { "choice:folders" } else { ARC_TOP_PREF })
+      if filter.project.is_none() { keys.push("choice:folders") }
     }
     let _ = store::preload_workspace_prefs(self.db, ws_scope, keys)
   }

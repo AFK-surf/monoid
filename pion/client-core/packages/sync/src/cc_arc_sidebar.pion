@@ -104,7 +104,7 @@ fn ClientCore::chats_project(
     arc_pins~,
     arc_apart~,
     arc_prefetched=arc_pre,
-    moved_rows=self.moved_rows_if_held(brief_addresses(a.briefs)),
+    moved_rows=Some(fn(db : sql::Sql, sts : Array[String]) -> Option[(Int64, Array[(String, String)])] { self.moved_rows_if_held(db, sts) }),
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
     personal_collapsed~,
@@ -702,14 +702,18 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
   for h in hits { if !asked.contains(h.row.station) { asked.push(h.row.station) } }
   // (each station's changes from here read once and made overlays once; on a trusted handle include all list
   // stations so `read_list_overlays_slot` hits `CACHE_CHANGING_STATION` with 0 extra SQL)
-  let changing_ask : Array[String] = []
+  let changing_ask = asked.copy()
   if asked.length() > 0 && store::row_cache_trusted(self.db) {
-    for st in stations { if !changing_ask.contains(st) { changing_ask.push(st) } }
-    for st in asked { if !changing_ask.contains(st) { changing_ask.push(st) } }
-  } else {
-    for st in asked { changing_ask.push(st) }
+    let seen : Map[String, Bool] = Map::new()
+    for st in asked { seen.set(st, true) }
+    for st in stations { if !seen.contains(st) { seen.set(st, true); changing_ask.push(st) } }
   }
-  let changing = match store::changing_for_chat_rows(self.db, changing_ask) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+  let changing = match store::changing_for_chat_rows(self.db, changing_ask) {
+    sql::SqlResult::Ok(m) => Some(m)
+    sql::SqlResult::Err(_) => if changing_ask.length() > asked.length() {
+      match store::changing_for_chat_rows(self.db, asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+    } else { None }
+  }
   let overlays : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] = Map::new()
   let mut taken = 0
   for h in hits {

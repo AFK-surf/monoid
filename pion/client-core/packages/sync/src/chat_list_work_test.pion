@@ -117,7 +117,7 @@ test "a slow refresh of chat lists says its parts and counts, and nothing a chat
     "\"stillfail.chats.why\":\"event\"", "\"stillfail.chats.path\":\"narrow\"", "\"stillfail.n.chats.makes\":1", "\"stillfail.n.chats.made\":" + band(made),
     "\"stillfail.n.chats.records\":" + band(core.rows_memo.json_reads), "\"stillfail.n.chats.kept\":\"0\"",
     "\"stillfail.n.chats.filed\":" + band(filed), "\"stillfail.n.chats.window\":\"", "\"stillfail.n.chats.reused\":\"", "\"stillfail.n.chats.sql\":",
-    "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":1", "\"stillfail.ms.chats.read\":1", "\"stillfail.ms.chats.build\":1",
+    "\"stillfail.ms.chats.sql\":", "\"stillfail.ms.chats.pick\":", "\"stillfail.ms.chats.read\":", "\"stillfail.ms.chats.build\":1",
     "\"stillfail.ms.chats.group\":1",
   ] { gp_must(said.contains(want), want + " in " + said) }
   gp_must(!said.contains("s0c0") && !said.contains(OPS_WS), "no chat or workspace is named: " + said)

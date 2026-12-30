@@ -610,7 +610,7 @@ pub fn project_chats(
   arc_pins : Option[Array[core_bus::TypedChatItem]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
   arc_prefetched : Array[store::ArcApartRow] = [],
-  moved_rows~ : Option[(Int64, Array[(String, String)])] = None,
+  moved_rows~ : Option[(sql::Sql, Array[String]) -> Option[(Int64, Array[(String, String)])]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
   answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
