@@ -273,31 +273,55 @@ test "said_put/said_drop index $.agyText and agy_entries_in_thread skips non-per
   s.dispose()
 }
 
-test "coded_entries_in_thread: a thread's messages whose latest text a code says, oldest first, each with the edit it is of" {
+fn sdr_of(kind : String, more : String = "") -> String {
+  "{\"kind\":\"message\",\"authorKind\":\"" + kind + "\",\"at\":100,\"text\":\"was\"" + more + "}"
+}
+
+test "own_entries_in_thread: still.fail's own messages of a thread, oldest first, each with the edit it is of" {
   let s = SqliteShell::new(effect::Runtime::new())
-  s.seed_empty_account("sd-coded")
-  let db = sdr_ok(store::open_account_db(s.sh, "sd-coded")).db
-  let said = fn(more : String) -> String { "{\"kind\":\"message\",\"at\":100,\"text\":\"was\"" + more + "}" }
-  let edit = fn(target : Int, more : String) -> String { "{\"kind\":\"edit\",\"target\":" + target.to_string() + ",\"text\":\"now\"" + more + "}" }
-  let code = ",\"noticeCode\":{\"key\":\"station.notice.failed\"}"
-  sdr_put(db, 7, 1, said(code))
-  sdr_put(db, 7, 2, said(""))
-  sdr_put(db, 7, 3, said(code))
-  sdr_put(db, 7, 4, said(code))
-  // (coded by its edit alone; coded no more; coded anew, by the later of two)
-  sdr_put(db, 7, 5, edit(2, code))
-  sdr_put(db, 7, 6, edit(3, ""))
-  sdr_put(db, 7, 7, edit(4, ""))
-  sdr_put(db, 7, 8, edit(4, code))
-  // (words that only name it, another thread's)
-  sdr_put(db, 7, 9, "{\"kind\":\"message\",\"at\":100,\"text\":\"\\\"noticeCode\\\":1\"}")
-  sdr_put(db, 8, 1, said(code))
+  s.seed_empty_account("sd-own")
+  let db = sdr_ok(store::open_account_db(s.sh, "sd-own")).db
+  let edit = fn(target : Int, words : String) -> String { "{\"kind\":\"edit\",\"target\":" + target.to_string() + ",\"text\":\"" + words + "\"}" }
+  sdr_put(db, 7, 1, sdr_of("ember", more=",\"noticeCode\":{\"key\":\"station.notice.failed\"}"))
+  // (in no code, as a station from before them says it)
+  sdr_put(db, 7, 2, sdr_of("station"))
+  // (anyone else's, whatever it quotes)
+  sdr_put(db, 7, 3, sdr_of("agent", more=",\"quotes\":[{\"authorKind\":\"ember\"}]"))
+  sdr_put(db, 7, 4, sdr_of("person"))
+  sdr_put(db, 7, 5, sdr_of("stillfail"))
+  sdr_put(db, 7, 6, sdr_of("system"))
+  // (one edited twice, one of anyone else's edited)
+  sdr_put(db, 7, 7, edit(2, "once"))
+  sdr_put(db, 7, 8, edit(2, "now"))
+  sdr_put(db, 7, 9, edit(4, "now"))
+  sdr_put(db, 8, 1, sdr_of("ember"))
   let out : Array[String] = []
-  for r in sdr_ok(store::coded_entries_in_thread(db, "ws/a", 7)) {
+  for r in sdr_ok(store::own_entries_in_thread(db, "ws/a", 7)) {
     sdr_must(r.1.starts_with("{\"kind\":\"message\""), "the message's own: " + r.1)
     out.push(r.0.to_string() + " " + r.2.to_string() + " " + r.3)
   }
-  sdr_must(out.join("|") == "1 1 |2 5 " + edit(2, code) + "|4 8 " + edit(4, code), out.join("|"))
+  sdr_must(out.join("|") == "1 1 |2 8 " + edit(2, "now") + "|5 5 |6 6 ", out.join("|"))
+  db.close()
+  s.dispose()
+}
+
+test "others_last_in_thread: the last anyone but still.fail said, neither a letter nor deleted since" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-others")
+  let db = sdr_ok(store::open_account_db(s.sh, "sd-others")).db
+  let last = fn(before : Option[Int]) -> String {
+    match sdr_ok(store::others_last_in_thread(db, "ws/a", 7, before~)) { Some((n, json)) => n.to_string() + " " + json; None => "" }
+  }
+  sdr_put(db, 7, 1, sdr_of("ember"))
+  sdr_put(db, 8, 1, sdr_of("person"))
+  sdr_must(last(None) == "", "nobody else has: " + last(None))
+  let letter = sdr_of("agent", more=",\"letter\":{\"way\":\"in\"}")
+  for e in [(2, sdr_of("person")), (3, sdr_of("agent")), (4, letter), (5, sdr_of("person")), (6, sdr_of("station")), (7, "{\"kind\":\"delete\",\"target\":5}"), (8, "{\"kind\":\"edit\",\"target\":2,\"text\":\"now\"}")] {
+    sdr_put(db, 7, e.0, e.1)
+  }
+  sdr_must(last(None) == "3 " + sdr_of("agent"), last(None))
+  sdr_must(last(Some(3)) == "2 " + sdr_of("person"), "before that one: " + last(Some(3)))
+  sdr_must(last(Some(2)) == "", "none before the first: " + last(Some(2)))
   db.close()
   s.dispose()
 }

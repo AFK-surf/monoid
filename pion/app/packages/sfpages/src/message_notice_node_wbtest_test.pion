@@ -236,12 +236,18 @@ fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened~ :
 }
 
 ///|
+/// The chat every frame here is of (`nt_frame`), as what is kept by the chat names it.
+let nt_chat : String = "ws1/st1\u{1}s1"
+
+///|
 /// The notices of `g` as they change, that follow each other in the list, in their row (notice_group_said_node), read by
-/// a clock at `now`.
-fn nt_run(w : Double, g : () -> sfbase::NoticeGroupInfo, opened~ : sf::LiveMap[String, Bool] = sf::LiveMap::new(), platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0, now? : () -> Double, picture? : MessagePicture) -> ui::Tester {
+/// a clock at `now`: folded in at first, or `open`.
+fn nt_run(w : Double, g : () -> sfbase::NoticeGroupInfo, open~ : Bool = false, platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0, now? : () -> Double, picture? : MessagePicture) -> ui::Tester {
   let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  notice_runs_left.clear()
+  if open { notice_run_put(nt_chat, g(), true) }
   let t = nt_frame(w, fn(f, here) {
-    notice_group_said_node(f, nt_src(now?=now), here, fn() { "ng:" + g().first_ts }, fn() { row_side(w) }, fn() { 0.0 }, g, fn() { Option::None }, opened, copied) |> ignore
+    notice_group_said_node(f, nt_src(now?=now), here, fn() { "ng:" + g().first_ts }, fn() { row_side(w) }, fn() { 0.0 }, g, fn() { Option::None }, sf::LiveMap::new(), copied) |> ignore
   }, platform=platform, comma=comma, h=h, picture?=picture)
   t.run_for(ui::move_most_ms)
   t
@@ -867,16 +873,14 @@ test "openedChat mixed group announces only the rows opened for the reader and s
     panic("only the second row should announce a chat opened for the reader: " + nt_drawn(t))
   }
   let g18 = nt_opened_group(18)
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true)
-  let t18 = nt_run(760.0, fn() { g18 }, opened=opened, platform=0, comma=true, h=1400.0)
+  let t18 = nt_run(760.0, fn() { g18 }, open=true, platform=0, comma=true, h=1400.0)
   for i in 1..=18 {
     let expected = "子任务 " + i.to_string() + "：核对 CI 与离屏对比图"
     let hits = collections::arr_filter(t18.words(), fn(w) { w.0 == expected }).length()
     if hits != 1 { panic("expected unique row " + expected + ", got " + hits.to_string()) }
   }
   // `notice_group_sought` is strictly for scroll positioning and must NOT leave persistent accent_bg tint
-  let sk = notice_group_state_key("ws1/st1\u{1}s1", "op1", true)
+  let sk = notice_group_state_key(nt_chat, "op1", true)
   notice_group_sought.put(sk, "op2")
   let t_sought = nt_run(760.0, fn() { g }, platform=0, comma=true)
   nt_check_opened_card(760.0)
@@ -888,8 +892,7 @@ test "openedChat mixed group announces only the rows opened for the reader and s
 ///|
 test "openedChat group of 18 collapses to latest 3, expands all above, collapses back, and stays collapsed when 19th arrives" {
   let n = signals::signal(18)
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_run(760.0, fn() { nt_opened_group(n.get()) }, opened=opened, platform=0, comma=true, h=1400.0)
+  let t = nt_run(760.0, fn() { nt_opened_group(n.get()) }, platform=0, comma=true, h=1400.0)
   if !nt_says(t, "已创建 18 个对话") || !nt_says(t, "展开其余 15 个") { panic("collapsed header: " + nt_drawn(t)) }
   if nt_says(t, "子任务 1：核对 CI 与离屏对比图") { panic("older item must be hidden when collapsed") }
   if !nt_says(t, "子任务 16：核对 CI 与离屏对比图") || !nt_says(t, "子任务 18：核对 CI 与离屏对比图") { panic("latest 3 must be shown when collapsed: " + nt_drawn(t)) }
@@ -898,7 +901,7 @@ test "openedChat group of 18 collapses to latest 3, expands all above, collapses
   if !nt_says(t, "收起") || !nt_says(t, "子任务 1：核对 CI 与离屏对比图") || !nt_says(t, "子任务 18：核对 CI 与离屏对比图") {
     panic("expanded must show all 18: " + nt_drawn(t))
   }
-  if opened.get(notice_group_state_key("ws1/st1\u{1}s1", "op1", true)) != Some(true) { panic("open state must be persisted under session+kind key") }
+  if !notice_run_open(nt_chat, nt_opened_group(18)) { panic("open state must be kept by the chat") }
   // Collapsing hides earlier 15 again
   nt_press(t, "收起")
   if !nt_says(t, "展开其余 15 个") || nt_says(t, "子任务 1：核对 CI 与离屏对比图") { panic("collapsed again mismatch") }
@@ -956,10 +959,8 @@ test "openedChat centers single and grouped cards at 480 pt or the available wid
           }
           for state in [(2, false), (3, false), (18, false), (18, true)] {
             let (n, open) = state
-            let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-            if open { opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true) }
             let group = nt_opened_group(n)
-            check(nt_run(w, fn() { group }, opened~, platform~, comma~, h=1600.0), "group n=\{n} open=\{open}")
+            check(nt_run(w, fn() { group }, open~, platform~, comma~, h=1600.0), "group n=\{n} open=\{open}")
           }
         }
       }
@@ -988,14 +989,13 @@ test "up to three facts in a row are shown whole, a line each; of more the newes
   if nt_drawn(few) != "00:01 | 第 1 件事 | 00:02 | 第 2 件事 | 00:03 | 第 3 件事" { panic("three: " + nt_drawn(few)) }
   let line = fn(of : ui::Tester, i : Int) { of.rect_of("第 " + i.to_string() + " 件事").unwrap_or((0.0, 0.0, 0.0, 0.0)) }
   let apart = line(few, 2).1 - line(few, 1).1
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_run(390.0, fn() { nt_group(5) }, opened=opened, platform=2)
+  let t = nt_run(390.0, fn() { nt_group(5) }, platform=2)
   let folded = "更早的 4 条 | 00:05 | 第 5 件事"
   if nt_drawn(t) != folded { panic("five, folded: " + nt_drawn(t)) }
   let at = t.rect_of("更早的 4 条")
   nt_click(t, "更早的 4 条")
   if nt_drawn(t) != "更早的 4 条 | 00:01 | 第 1 件事 | 00:02 | 第 2 件事 | 00:03 | 第 3 件事 | 00:04 | 第 4 件事 | 00:05 | 第 5 件事" { panic("five, open: " + nt_drawn(t)) }
-  if opened.get(notice_group_state_key("ws1/st1\u{1}s1", "run1", false)) != Some(true) { panic("not kept open by its run") }
+  if !notice_run_open(nt_chat, nt_group(5)) { panic("not kept open by its chat") }
   if t.rect_of("更早的 4 条") != at { panic("what was pressed moved as it opened") }
   // (a line every so many points, the newest with them, as three whole are)
   for i in 2..<6 {
@@ -1022,8 +1022,7 @@ test "facts in a row all say their day where the first of them is not today's, f
   for n in [2, 5] {
     // (from 23:58 of the day before: the third is today's)
     let from = nt_today - 14.0 * 3600000.0 - 15.0 * 60000.0 - 20000.0
-    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-    let t = nt_run(390.0, fn() { nt_group(n, from=from) }, opened=opened, platform=2, now=fn() { nt_today })
+    let t = nt_run(390.0, fn() { nt_group(n, from=from) }, platform=2, now=fn() { nt_today })
     if n == 5 {
       if nt_drawn(t) != "更早的 4 条 | 09/21 00:03 | 第 5 件事" { panic("five, folded: " + nt_drawn(t)) }
       nt_click(t, "更早的 4 条")
@@ -1046,30 +1045,46 @@ test "facts in a row all say their year where the first of them is of a day that
 }
 
 ///|
-/// The facts `from` to `to` of a run (`nt_group`), as the page has them.
-fn nt_part(from : Int, to : Int) -> sfbase::NoticeGroupInfo {
-  let items = collections::array_slice_clamp(nt_group(to).items, from - 1, to)
+/// The facts `from` to `to` of a run (`nt_group`), or the chats of one (`nt_opened_group`), as the page has them.
+fn nt_part(from : Int, to : Int, chats~ : Bool = false) -> sfbase::NoticeGroupInfo {
+  let all = if chats { nt_opened_group(to) } else { nt_group(to) }
+  let items = collections::array_slice_clamp(all.items, from - 1, to)
   let count = items.length()
-  sfbase::NoticeGroupInfo::{ ..nt_group(to), first_ts: items[0].ts, first_seq: items[0].seq, total: count, count, items }
+  sfbase::NoticeGroupInfo::{ ..all, first_ts: items[0].ts, first_seq: items[0].seq, total: count, count, items }
 }
 
 ///|
-test "a run stays as its press left it while more of the chat is read before it, and as one more comes after it" {
-  let g = signals::signal(nt_part(3, 7))
-  let t = nt_run(390.0, fn() { g.get() }, platform=2)
-  let has = fn(part : sfbase::NoticeGroupInfo, open : Bool, what : String) {
-    g.set(part)
-    t.run_for(ui::move_most_ms)
-    let earlier = "更早的 " + (part.count - 1).to_string() + " 条"
-    if !nt_says(t, earlier) || nt_says(t, "第 4 件事") != open || nt_says(t, "第 1 件事") != (open && part.first_seq == 1.0) { panic(what + ": " + nt_drawn(t)) }
-    earlier
+test "a run is folded out or in as the last press on any of it left it, however its ends move meanwhile" {
+  for chats in [false, true] {
+    let g = signals::signal(nt_part(3, 7, chats~))
+    let t = nt_run(760.0, fn() { g.get() }, platform=2, h=1200.0)
+    // (the page has `from` to `to` of it now: folded in, the first of those is not seen)
+    let has = fn(from : Int, to : Int, open : Bool, what : String) {
+      g.set(nt_part(from, to, chats~))
+      t.run_for(ui::move_most_ms)
+      let first = if chats { "子任务 \{from}：核对 CI 与离屏对比图" } else { "第 \{from} 件事" }
+      if nt_says(t, first) != open { panic("\{what}, \{from} to \{to}, chats \{chats}: " + nt_drawn(t)) }
+    }
+    let press = fn() {
+      let n = g.untracked().count
+      if chats { nt_press(t, if nt_says(t, "收起") { "收起" } else { "展开其余 \{n - 3} 个" }) } else { nt_click(t, "更早的 \{n - 1} 条") }
+    }
+    has(3, 7, false, "as it comes")
+    press()
+    has(3, 8, true, "one more after it")
+    has(1, 8, true, "the two before it read")
+    has(3, 7, true, "those let go of")
+    has(1, 9, true, "both at once")
+    press()
+    // (as it was when it was folded out, too)
+    for part in [(1, 9), (3, 9), (3, 7), (1, 12)] { has(part.0, part.1, false, "folded in") }
+    press()
+    has(1, 5, true, "cut in two, the first")
+    has(8, 12, true, "cut in two, the second")
+    press()
+    has(1, 5, true, "the first, the second folded in")
+    has(1, 12, false, "one again, the last press on it to fold in")
   }
-  nt_click(t, has(nt_part(3, 7), false, "folded"))
-  let _ = has(nt_part(3, 8), true, "one more after it")
-  let _ = has(nt_part(1, 8), true, "the two before it read")
-  nt_click(t, has(nt_part(1, 9), true, "one more after it again"))
-  // (folded in now, and whatever of it the page has after)
-  for part in [nt_part(1, 9), nt_part(3, 9), nt_part(3, 10)] { let _ = has(part, false, "folded in, from " + part.first_ts + " to " + part.last_seq.to_int().to_string()) }
 }
 
 ///|
@@ -1094,9 +1109,7 @@ test "a run of facts is drawn with nothing wrong, folded and open, at every widt
     for open in [false, true] {
       for room in nt_rooms() {
         let (w, scale, comma) = room
-        let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-        if open { opened.put(notice_group_state_key("ws1/st1\u{1}s1", "run1", false), true) }
-        let t = nt_run(w, fn() { nt_group(n, changed=true) }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma, h=900.0)
+        let t = nt_run(w, fn() { nt_group(n, changed=true) }, open~, platform=if w < 700.0 { 2 } else { 0 }, comma=comma, h=900.0)
         if scale != 1.0 {
           t.set_font_scale(scale)
           t.run_for(ui::move_most_ms)
@@ -1228,8 +1241,6 @@ test "openedChat single live transitions and mixed groups keep compact rows in b
   let items : Array[sfbase::Message] = []
   for i in 0..<states.length() { items.push(item(i)) }
   let g = sfbase::NoticeGroupInfo::{ ..nt_opened_group(items.length()), items }
-  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true)
   for comma in [true, false] {
     for dark in [false, true] {
       for vp in [(320.0, 1.0), (320.0, 1.3), (390.0, 1.0), (390.0, 1.3), (760.0, 1.0), (760.0, 1.3)] {
@@ -1248,7 +1259,7 @@ test "openedChat single live transitions and mixed groups keep compact rows in b
           nt_opened_heading(single, "已创建对话", w)
           nt_compact_row(single, title(0), s, kind != "", finger, comma)
         }
-        let group = nt_run(w, fn() { g }, opened~, platform~, comma~, h=1000.0)
+        let group = nt_run(w, fn() { g }, open=true, platform~, comma~, h=1000.0)
         sf::set_dark(Some(dark))
         group.set_font_scale(scale)
         group.run_for(ui::move_most_ms)

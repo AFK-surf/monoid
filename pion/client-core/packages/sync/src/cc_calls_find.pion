@@ -110,14 +110,28 @@ fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
   })
 }
 
-/// Thread `th`'s coded notices as its page has them (`project_chat`, `chat` its record), oldest first: each one's seq
-/// and all it says in the reader's language (`views::notice_says`), "" for one the page has no more (a wait in a queue
-/// that is over). No person's message is read with them: one a person has answered since still says what to do about it.
+/// Up to which seq anyone but still.fail has spoken on thread `th`'s page, which has no letters: 0 where nobody has.
+fn ClientCore::others_said_to(self : ClientCore, st : String, th : Int) -> Int {
+  let keys = present::thread_members(match self.page_summary(st, th) { Some((summary, _)) => summary; None => base_codec::json_null() })
+  let mut before : Option[Int] = None
+  while true {
+    let (n, json) = match store::others_last_in_thread(self.db, st, th, before~) { sql::SqlResult::Ok(Some(m)) => m; _ => return 0 }
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(m) if present::is_letter(m, keys) => before = Some(n)
+      _ => return n
+    }
+  }
+  0
+}
+
+/// Thread `th`'s notices as its page has them (`project_chat`, `chat` its record), oldest first: each one's seq and all
+/// it says in the reader's language (`views::notice_says`), "" for one the page has no more (a wait in a queue that is
+/// over). An older station's, in no code, is one too: the page knows its words.
 fn ClientCore::notices_said(self : ClientCore, st : String, th : Int, chat : Option[base_codec::Json]) -> Array[(Int, String)] {
   let given : Array[(Int, base_codec::Json)] = []
   let edits : Array[(Int, base_codec::Json)] = []
-  let coded = match store::coded_entries_in_thread(self.db, st, th) { sql::SqlResult::Ok(rows) => rows; sql::SqlResult::Err(_) => [] }
-  for r in coded {
+  let own = match store::own_entries_in_thread(self.db, st, th) { sql::SqlResult::Ok(rows) => rows; sql::SqlResult::Err(_) => [] }
+  for r in own {
     let (seq, json, n, edit) = r
     match (base_codec::json_parse(json), if edit == "" { None } else { Some(base_codec::json_parse(edit)) }) {
       (base_codec::JsonParseResult::Ok(m), None) => given.push((seq, m))
@@ -144,7 +158,7 @@ fn ClientCore::notices_said(self : ClientCore, st : String, th : Int, chat : Opt
     chat_meta=chat,
     notices=Some(self.notice_context(st, part, self.chat_profile_reader(st, part))),
     given=Some(given),
-    apart=true,
+    apart=Some(self.others_said_to(st, th).to_int64()),
   ) {
     sql::SqlResult::Ok(v) => v.messages.items
     sql::SqlResult::Err(_) => return []
@@ -155,7 +169,7 @@ fn ClientCore::notices_said(self : ClientCore, st : String, th : Int, chat : Opt
   for g in given {
     match said.get(g.0) {
       Some(Some(text)) => out.push((g.0, text))
-      // (another's message)
+      // (not a notice: found by its text)
       Some(None) => ()
       None => out.push((g.0, ""))
     }

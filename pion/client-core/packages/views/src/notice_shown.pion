@@ -370,8 +370,8 @@ fn went_on_after(m : core_bus::TypedChatMessage, said_since : Bool, went_on_at :
 
 /// Which of the page's notices are of a wait that is over (`waits`: each by its seq), by what the chat's agents say
 /// themselves: its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None where
-/// no agent is known yet, nor for what is said after it, which waits as well; and none while an agent waits that does not
-/// say at which notice, as its station from before `about` does not: it may be any of them.
+/// no agent is known yet, nor for what is said after it, which waits as well; and while an agent waits that does not say
+/// at which notice, as its station from before `about` does not, only those another says it left: it may be any other.
 pub fn waits_over(
   messages : Array[core_bus::TypedChatMessage],
   waits : Map[Int64, Bool],
@@ -379,8 +379,8 @@ pub fn waits_over(
   left : Array[Int64],
 ) -> Map[Int64, Bool] {
   let over : Map[Int64, Bool] = Map::new()
-  if waits.length() == 0 || waits_unnamed(agents) { return over }
-  let gone_on = went_on_at(agents)
+  if waits.length() == 0 { return over }
+  let gone_on = if waits_unnamed(agents) { 0L } else { went_on_at(agents) }
   for m in messages {
     if m.system && waits.contains(m.seq) && !(m.notice is Some(n) && n.standing.is_some()) && went_on_after(m, false, gone_on, left) {
       over.set(m.seq, true)
@@ -428,15 +428,16 @@ pub fn notice_says(n : core_bus::TypedNoticeShown) -> String {
 /// What each notice says beside what happened, kept only while it still holds. One its agent stands at (`standing`) keeps
 /// all of it, and is never left with nothing to do: where it goes on by itself in no way and offers nothing, it says to
 /// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
-/// until the chat goes on: something said after it, a page that is not the last (`has_newer`), a turn begun since
-/// (`went_on_at`), its own agent standing at it no more (`left`), or a newer notice offering the same (of one profile, one
-/// runtime) or saying more itself. A quota's `note` is no advice but when its wait ends (`waits`: false): it is kept until
-/// that is over (`over`).
+/// until the chat goes on: something said after it (up to `said_to`, by who is not among `messages`), a page that is not
+/// the last (`has_newer`), a turn begun since (`went_on_at`), its own agent standing at it no more (`left`), or a newer
+/// notice offering the same (of one profile, one runtime) or saying more itself. A quota's `note` is no advice but when
+/// its wait ends (`waits`: false): it is kept until that is over (`over`).
 pub fn settle_notices(
   messages : Array[core_bus::TypedChatMessage],
   lang : String,
   origin : String,
   has_newer~ : Bool = false,
+  said_to~ : Int64 = 0L,
   went_on_at~ : Int64 = 0L,
   left~ : Array[Int64] = [],
   waits~ : Map[Int64, Bool] = Map::new(),
@@ -455,7 +456,7 @@ pub fn settle_notices(
     }
     let was = match m.notice { Some(n) => n; None => continue }
     let stands = was.standing.is_some()
-    let gone_on = went_on_after(m, said_since, went_on_at, left)
+    let gone_on = went_on_after(m, said_since || m.seq < said_to, went_on_at, left)
     let of = was.last_seq.unwrap_or(m.seq)
     let waiting = waits.get(of) == Some(false) && !over.contains(of)
     // (each thing offered by what it is of: a newer notice offering the same is the one to press)

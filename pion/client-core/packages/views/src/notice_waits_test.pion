@@ -20,6 +20,9 @@ fn nw_agents(each : Array[(String, String)]) -> String {
 
 let NW_RUNNING : String = ",\"process\":\"running\""
 
+/// A turn that waited at the notice of seq 2, and was stopped at it.
+fn nw_stopped() -> (String, String) { (nw_turn("aborted", "other: stopped while waiting", 2, 1900), "") }
+
 test "a notice of a place in a queue is there while an agent may wait for it, and gone once it has it" {
   let cap = "{\"profile\":\"Work\",\"active\":8,\"cap\":8}"
   let restarted = fn(n : Int) -> (Int, String) { nc_msg(n, "restarted", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.resumedRestart", failed=false)) }
@@ -46,6 +49,9 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
       ("another is at work while it waits", false, [], [(at_it, ""), (did_it.0, NW_RUNNING)], "1 2"),
       ("it does not say at which notice it waits", false, [nc_said(3)], [(unnamed, ",\"pending\":1")], "1 2 3"),
       ("nor does it with another at work", false, [], [(did_it.0, NW_RUNNING), (unnamed, "")], "1 2"),
+      ("its agent was stopped", false, [], [nw_stopped()], "1"),
+      // (whichever that one waits at, it is not this)
+      ("its agent was stopped, and another does not say at which it waits", false, [], [nw_stopped(), (unnamed, "")], "1"),
       ("no agent is known yet", false, [nc_said(3)], [], "1 2 3"),
       ("none is known of an earlier page", true, [], [], "1 2"),
       ("its agent waits at it, on an earlier page", true, [], [(at_it, "")], "1 2"),
@@ -90,6 +96,8 @@ test "when an account's quota comes back is said while an agent may wait for it,
       ("its agent waits at it", false, [], [at_it], true),
       ("it does not say at which notice it waits", false, [nc_said(3)], [unnamed], true),
       ("nor does it with another at work", false, [], [(did_it.0, NW_RUNNING), unnamed], true),
+      ("its agent was stopped", false, [], [nw_stopped()], false),
+      ("its agent was stopped, and another does not say at which it waits", false, [], [nw_stopped(), unnamed], false),
       ("no agent is known yet", false, [nc_said(3)], [], true),
       ("none is known of an earlier page", true, [], [], true),
       ("its agent went on", false, [nc_said(3)], [did_it], false),

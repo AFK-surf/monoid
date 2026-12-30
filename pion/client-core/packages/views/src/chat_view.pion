@@ -700,7 +700,7 @@ pub fn project_chat(
   out_thread : Option[Array[store::ThreadRead]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
-  apart~ : Bool = false,
+  apart~ : Option[Int64] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let stepper = match PublishProjectStepper::new(
     db, md_store, station, thread, viewer_email, now_ms,

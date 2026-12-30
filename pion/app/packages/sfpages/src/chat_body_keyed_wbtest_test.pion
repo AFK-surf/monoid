@@ -1388,7 +1388,7 @@ test "jumping into a 3-item openedChat group sets sought without locking open wh
   sfbase::go_to(scale_ref, 2.0)
   t.run_for(ui::move_most_ms)
   if notice_group_sought.get(gk) != Some("t2") { panic("jump into 3-item group must mark sought") }
-  if notices_open.get(gk) == Some(true) { panic("jump into 3-item group must NOT persist notices_open=true") }
+  if notice_runs_left.contains(chat_k) { panic("jump into 3-item group must NOT leave it folded out") }
   if notice_group_windows.get(gk) is Some(_) { panic("jump into 3-item group must NOT persist window bounds") }
   // Appending 4th item folds cleanly to latest 3 instead of locking open
   let n5 = keyed_notice_msg(5, "已创建对话：小任务四", opened_chat=true)
@@ -1459,7 +1459,7 @@ test "jumping to head and tail of a 120-item openedChat keyed group decodes <=20
   // Folded in by a press since (the newest three stay): a jump folds it out again.
   if t.find("长组对话 #118") is None { panic("the tail jump must leave the group folded out") }
   let group = sfbase::NoticeGroupInfo::{ first_ts: "t2", first_seq: 2.0, last_seq: 121.0, last_notice_seq: 121.0, total: 120, count: 120, failed: false, last_said: false, opened_chats: true, items: [] }
-  notice_run_turned(notices_open, scale_ref.station + "\u{1}" + scale_ref.session, fn() { group })
+  notice_run_turned(scale_ref.station + "\u{1}" + scale_ref.session, fn() { group })
   t.run_for(ui::move_most_ms)
   if t.find("长组对话 #118") is Some(_) { panic("not folded in: the group has other ends than these") }
   sfbase::go_to(scale_ref, 2.0)

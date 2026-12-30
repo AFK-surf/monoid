@@ -68,7 +68,7 @@ fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNo
   message_row_frame_node(v, key, side, top, fn(r) {
     r.pick(fn() { g().opened_chats }, fn(slot, is_opened) {
       if is_opened {
-        opened_chat_run_node(slot, src, here, g, loader, opened, flash_notice?=flash_notice)
+        opened_chat_run_node(slot, src, here, g, loader, flash_notice?=flash_notice)
       } else {
         notice_run_node(slot, src, here, g, loader, opened, copied)
       }
@@ -83,40 +83,32 @@ let opened_row_radius : Double = 10.0
 let opened_card_max_w : Double = 480.0
 
 ///|
-/// Session- and kind-scoped key for `notices_open`, `notice_group_windows`, and `notice_group_sought`.
+/// Session- and kind-scoped key for `notice_group_windows` and `notice_group_sought`.
 fn notice_group_state_key(chat : String, first_ts : String, opened_chats : Bool) -> String {
   chat + "\u{1}" + (if opened_chats { "ngo:" } else { "ng:" }) + first_ts
 }
 
 ///|
-/// Whether run `g` of `chat`, shown in `v`, is folded out: as a press or a jump last left it (`notice_run_put`). It is
-/// told by both its ends, and one that moves is told as the other: more of the chat read before it gives it another first
-/// notice, one come after it another last.
-fn notice_run_open(v : view::View, opened : sf::LiveMap[String, Bool], chat : String, g : () -> sfbase::NoticeGroupInfo) -> () -> Bool {
-  v.reacts(fn() { (g().first_ts, g().last_seq) }, fn(_) {
-    let run = signals::untracked(g)
-    if signals::untracked(fn() { notice_run_left(opened, chat, run) }) is Some(on) { notice_run_put(opened, chat, run, on) }
-  })
-  fn() { notice_run_left(opened, chat, g()).unwrap_or(false) }
-}
-
-///|
-fn notice_run_left(opened : sf::LiveMap[String, Bool], chat : String, g : sfbase::NoticeGroupInfo) -> Option[Bool] {
-  match opened.get(notice_run_last_key(chat, g)) {
-    Some(on) => Some(on)
-    None => opened.get(notice_group_state_key(chat, g.first_ts, g.opened_chats))
+/// Whether run `g` of `chat` is folded out: as the last press or jump on a run with any of its notices left that one
+/// (`notice_runs_left`). A run's ends are no name for it: both move as more of the chat is read before it, comes after
+/// it, or is let go of.
+fn notice_run_open(chat : String, g : sfbase::NoticeGroupInfo) -> Bool {
+  let left = notice_runs_left.get(chat).unwrap_or([])
+  let mut i = left.length()
+  while i > 0 {
+    i -= 1
+    let (from, to, open) = left[i]
+    if from <= g.last_seq && to >= g.first_seq { return open }
   }
+  false
 }
 
 ///|
-fn notice_run_put(opened : sf::LiveMap[String, Bool], chat : String, g : sfbase::NoticeGroupInfo, on : Bool) -> Unit {
-  opened.put(notice_group_state_key(chat, g.first_ts, g.opened_chats), on)
-  opened.put(notice_run_last_key(chat, g), on)
-}
-
-///|
-fn notice_run_last_key(chat : String, g : sfbase::NoticeGroupInfo) -> String {
-  notice_group_state_key(chat, "to " + g.last_seq.to_int().to_string(), g.opened_chats)
+fn notice_run_put(chat : String, g : sfbase::NoticeGroupInfo, open : Bool) -> Unit {
+  let before = signals::untracked(fn() { notice_runs_left.get(chat).unwrap_or([]) })
+  let left = collections::arr_filter(before, fn(run) { run.0 < g.first_seq || run.1 > g.last_seq })
+  left.push((g.first_seq, g.last_seq, open))
+  notice_runs_left.put(chat, left)
 }
 
 fn opened_card_style() -> ui::Style {
@@ -528,13 +520,12 @@ fn opened_chat_run_node(
   here : MessageNodeHere,
   g : () -> sfbase::NoticeGroupInfo,
   loader : () -> Option[NoticeGroupLoader],
-  opened : sf::LiveMap[String, Bool],
   flash_notice? : (String) -> Double,
 ) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let chat = here.station + "\u{1}" + here.session
   let run_key = fn() { notice_group_state_key(chat, g().first_ts, true) }
-  let open = notice_run_open(v, opened, chat, g)
+  let open = fn() { notice_run_open(chat, g()) }
   let count = fn() { g().count }
   let range = fn(lo : Int, hi : Int) { notice_group_range_of(g, loader, lo, hi) }
   let head_title = fn() { sf::t("common.notices.opened_many", args=[("n", count().to_string())]) }
@@ -573,7 +564,7 @@ fn opened_chat_run_node(
         let hidden = count() - notice_run_whole
         if open() { sf::t("web-main.fold") } else { sf::t("common.notices.opened_more", args=[("n", (if hidden > 0 { hidden } else { 0 }).to_string())]) }
       }
-      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) { notice_run_turned(opened, chat, g) }, fn(hdr) {
+      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) { notice_run_turned(chat, g) }, fn(hdr) {
         sf::style_node(hdr, fn() { ui::css("w=Full px=S2 py=S1_5 justify=JCenter").then(ui::style(radius=.Exact(opened_row_radius))) }, loc=loc)
         hdr.min_height(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc=loc) |> ignore
         sf::hover_ground_node(hdr)
@@ -631,15 +622,15 @@ let notice_run_whole : Int = 3
 ///|
 /// The press that folds the earlier notices of run `g` of `chat` out, or back in: which of them it showed
 /// (`notice_group_windows`) and the one gone to (`notice_group_sought`) let go of then.
-fn notice_run_turned(opened : sf::LiveMap[String, Bool], chat : String, g : () -> sfbase::NoticeGroupInfo) -> Unit {
+fn notice_run_turned(chat : String, g : () -> sfbase::NoticeGroupInfo) -> Unit {
   let run = signals::untracked(g)
-  let next = !signals::untracked(fn() { notice_run_left(opened, chat, run) }).unwrap_or(false)
+  let next = !signals::untracked(fn() { notice_run_open(chat, run) })
   if !next {
     let k = notice_group_state_key(chat, run.first_ts, run.opened_chats)
     notice_group_windows.put(k, (-1, -1))
     notice_group_sought.put(k, "")
   }
-  notice_run_put(opened, chat, run, next)
+  notice_run_put(chat, run, next)
 }
 
 ///|
@@ -709,7 +700,7 @@ fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let chat = here.station + "\u{1}" + here.session
   let run_key = fn() { notice_group_state_key(chat, g().first_ts, false) }
-  let open = notice_run_open(v, opened, chat, g)
+  let open = fn() { notice_run_open(chat, g()) }
   let count = fn() { g().count }
   let range = fn(lo : Int, hi : Int) -> Array[sfbase::Message] { notice_group_range_of(g, loader, lo, hi) }
   let dated = signals::computed(fn(_) {
@@ -730,7 +721,7 @@ fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }
     sf::style_node(b, fn() { notice_facts_folding() }, loc=loc)
     let earlier = fn() { sf::t("common.notices.earlier", args=[("n", (count() - 1).to_string())]) }
-    sf::action_box_node(b, earlier, fn(_) { notice_run_turned(opened, chat, g) }, fn(line) {
+    sf::action_box_node(b, earlier, fn(_) { notice_run_turned(chat, g) }, fn(line) {
       sf::style_node(line, fn() { notice_line() }, loc=loc)
       sf::words_node(line, earlier, fn() { notice_words_one.then(ui::text_style(color=if sf::lit_in_node(line) { .Fg } else { .Muted })) }, loc=loc) |> ignore
       notice_chevron_node(line, open)

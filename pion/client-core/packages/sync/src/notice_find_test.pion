@@ -115,3 +115,34 @@ test "find in a chat: a notice edited since is found by what it says now" {
   nfd_said(core, 5, "person", "lin@example.com", "好")
   nfd_finds(core, [("换到账号", "1x1"), ("重启过", ""), ("做完", "2x1")])
 }
+
+test "find in a chat: what a notice says to do is found until somebody speaks after it, as its row says it" {
+  let advice = "再发一条消息"
+  // (what came after it, and whether it still says what to do)
+  for c in [
+    ("", true), ("'authorKind':'person','author':'lin@example.com','text':'ok'", false), ("'authorKind':'agent','author':'k','text':'ok'", false),
+    ("'authorKind':'ember','author':'station','text':'station 重启过，正在接着做','noticeCode':{'key':'station.notice.resumedRestart'}", true),
+    // (a letter is not on the page, whether its station marks it as one or only its heading says so)
+    ("'authorKind':'agent','author':'k9','text':'ok','letter':{'way':'in','title':'Other'}", true),
+    ("'authorKind':'agent','author':'k9','text':'From [Other](https://example.com/o):\\n\\nok'", true),
+  ] {
+    let core = nfd_core(if c.0 == "" { 2 } else { 3 }, "")
+    nfd_said(core, 1, "person", "lin@example.com", "开始吧")
+    nfd_notice(core, 2, "⚠️ Login failed.", "{'key':'station.notice.auth','failed':true}")
+    if c.0 != "" { nfd_put(core, 3, "'kind':'message','ts':'t3'," + c.0) }
+    let row = b6a_json(present::cj_at(present::cj_arr(cfn_open(core, 11), "messages")[1], "notice"))
+    nfd_must(row.contains(advice) == c.1, "its row, then " + c.0 + ": " + row)
+    let listed = nfd_listed(core, advice)
+    nfd_must(listed.contains("2 ") == c.1, "the outline, then " + c.0 + ": " + listed)
+    nfd_finds(core, [(advice, if c.1 { "2x1" } else { "" }), ("登录失效", "2x1"), ("login failed", "2x2")])
+  }
+}
+
+test "find in a chat: a notice in no code, as an older station says it, is found by its row's words too" {
+  let core = nfd_core(3, "")
+  nfd_said(core, 1, "ember", "station", "⚠️ Over the context limit; compact, then retry")
+  nfd_said(core, 2, "ember", "station", "都做完了")
+  nfd_said(core, 3, "person", "lin@example.com", "超出了模型的上限")
+  // (one whose words the page does not know is found by its text)
+  nfd_finds(core, [("超出了模型的上限", "1x1 3x1"), ("compact", "1x1"), ("都做完了", "2x1")])
+}

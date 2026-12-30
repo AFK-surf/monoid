@@ -821,7 +821,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
               view::answering(fn() {
                 notice_group_windows.put(gk, (win_start, win_end))
-                notice_run_put(notices_open, chat, g, true)
+                notice_run_put(chat, g, true)
               })
             }
           }

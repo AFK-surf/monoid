@@ -5041,6 +5041,11 @@ pub let image_copy_px : Int = 4096
 // origin: message.mbt:112:1:48:48
 let notices_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
+// Of each chat (its station and session), the runs of notices a press or a jump folded out or in, the last left last:
+// from which seq to which each went, and whether it was folded out (`notice_run_open`).
+// monoid-process-global: kept by the chat, as notices_open is by the notice, and the same in every window showing it.
+let notice_runs_left : sf::LiveMap[String, Array[(Double, Double, Bool)]] = sf::LiveMap::new()
+
 let notice_group_windows : sf::LiveMap[String, (Int, Int)] = sf::LiveMap::new()
 let notice_group_sought : sf::LiveMap[String, String] = sf::LiveMap::new()
 
