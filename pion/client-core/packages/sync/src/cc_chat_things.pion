@@ -237,13 +237,15 @@ fn ClientCore::project_media(
     }
   }
   let fields = [
+    ("v", base_codec::json_int(2)),
     ("kind", present::cj_at(e, "kind")),
     ("text", base_codec::json_str("")),
     ("attachments", base_codec::json_arr(files)),
     ("quotes", base_codec::json_arr(quotes)),
-    ("placed", present::image_placed(text, files)),
+    ("placed", present::image_placed_with_card(text, present::cj_at(e, "card"), files)),
   ]
   if edit { fields.push(("target", present::cj_at(e, "target"))) } else {
+    fields.push(("hasCard", base_codec::json_bool(present::cj_is_obj(present::cj_at(e, "card")))))
     for k in ["ts", "author", "authorKind"] { fields.push((k, present::cj_at(e, k))) }
   }
   let projected = base_codec::json_obj(fields)
@@ -273,7 +275,7 @@ pub fn ClientCore::flush_entry_media(self : ClientCore) -> Unit {
   pending.clear()
   if batch.length() == 0 { return }
   let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    b.run("UPDATE entry_media SET media = j.value->>3 FROM json_each(?) AS j WHERE station = j.value->>0 AND thread = j.value->>1 AND n = j.value->>2 AND media IS NULL", params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
+    b.run("UPDATE entry_media SET media = j.value->>3 FROM json_each(?) AS j WHERE station = j.value->>0 AND thread = j.value->>1 AND n = j.value->>2 AND (media IS NULL OR json_extract(media, '$.v') IS NOT 2 OR (json_extract(media, '$.kind') IS NOT 'edit' AND json_extract(media, '$.hasCard') IS NULL))", params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))])
   })
 }
 
@@ -342,15 +344,62 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
     have.set(e.0, true)
   }
   let missing : Array[Int] = []
-  let cards : Map[Int, Int] = Map::new()
+  let restore_targets : Map[Int, Int] = Map::new()
+  if media {
+    let stale_media : Array[Int] = []
+    for i in 0..<entries.length() {
+      let (n, e) = entries[i]
+      let stale = present::cj_num(e, "v") != Some(2.0) || (present::cj_text(e, "kind") != Some("edit") && present::cj_get(e, "hasCard").is_none())
+      if !raw.contains(n) && stale {
+        stale_media.push(n)
+      }
+    }
+    if stale_media.length() > 0 {
+      let refreshed : Array[(Int, base_codec::Json)] = []
+      match store::entry_rows_at(self.db, st, th, stale_media) {
+        sql::SqlResult::Ok(rows) => {
+          pages.count_history("entry", rows.length())
+          things_parsed(rows, refreshed)
+        }
+        sql::SqlResult::Err(_) => return None
+      }
+      let ref_map : Map[Int, base_codec::Json] = Map::new()
+      for pair in refreshed { ref_map.set(pair.0, pair.1) }
+      for i in 0..<entries.length() {
+        let (n, _) = entries[i]
+        match ref_map.get(n) {
+          Some(fresh) => {
+            entries[i] = (n, fresh)
+            raw.set(n, true)
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  let has_card_row : Map[Int, Bool] = Map::new()
+  if media {
+    for i in 0..<entries.length() {
+      let (n, e) = entries[i]
+      let is_card = if raw.contains(n) {
+        present::cj_is_obj(present::cj_at(e, "card"))
+      } else {
+        present::cj_bool(e, "hasCard") == Some(true)
+      }
+      if is_card { has_card_row.set(n, true) }
+    }
+  }
   for e in entries {
     if present::cj_text(e.1, "kind") != Some("edit") { continue }
     let card = media && present::cj_is_obj(present::cj_at(e.1, "card"))
-    if images && !card && present::cj_arr(e.1, "attachments").length() == 0 { continue }
+    let has_atts = present::cj_arr(e.1, "attachments").length() > 0
+    if images && !card && !has_atts { continue }
     if present::cj_num(e.1, "target") is Some(t) {
       let n = t.to_int()
       if n < 1 || n > latest { continue }
-      if card { cards.set(n, e.0) }
+      if media && (card || (has_atts && (has_card_row.get(n).unwrap_or(false) || !have.contains(n)))) {
+        restore_targets.set(n, e.0)
+      }
       if !have.contains(n) {
         have.set(n, true)
         missing.push(n)
@@ -360,8 +409,8 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
   if media {
     for i in 0..<entries.length() {
       let (n, e) = entries[i]
-      let restore = cards.contains(n) || (cards.length() > 0 && present::cj_text(e, "kind") == Some("edit") &&
-        n < cards.get(present::cj_num(e, "target").unwrap_or(-1.0).to_int()).unwrap_or(0))
+      let restore = restore_targets.contains(n) || (restore_targets.length() > 0 && present::cj_text(e, "kind") == Some("edit") &&
+        restore_targets.contains(present::cj_num(e, "target").unwrap_or(-1.0).to_int()))
       if raw.contains(n) {
         let clean = if present::cj_get(e, "placed").is_some() { present::cj_without(e, "placed") } else { e }
         entries[i] = (n, if restore { clean } else { self.project_media(st, th, n, clean, (media_db, media_guard, media_ok)) })

@@ -176,6 +176,7 @@ pub struct TypedMessageDecision {
   pub chosen : Option[String]
   pub chosen_options : Option[Rows[String]]
   pub chosen_answers : Option[Rows[StringList]]
+  pub chosen_notes : Option[Rows[String]]
   pub text : Option[String]
 }
 
@@ -400,7 +401,13 @@ pub struct TypedSignInAsk {
 #json(rename_all = "camelCase")
 pub struct TypedDecisionQuestion {
   pub question : String
+  pub context : Option[String]
+  pub context_md : Option[TypedMd]
+  pub quote : Option[TypedQuote]
   pub multiple : Option[Bool]
+  pub optional : Option[Bool]
+  pub allow_text : Option[Bool]
+  pub placeholder : Option[String]
   pub options : Rows[TypedDecisionOption]
 }
 

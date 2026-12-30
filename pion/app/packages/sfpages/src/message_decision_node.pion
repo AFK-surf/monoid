@@ -191,6 +191,46 @@ fn decision_thread_any(here : MessageNodeHere) -> Option[Double] {
 }
 
 ///|
+/// Unified draft/busy key for decision cards, honoring migrated `thread_station` and `here.session`.
+fn decision_card_key(here : MessageNodeHere, seq : Double) -> String {
+  let vw = (here.view)()
+  let th_st = match vw.thread_station { Some(s) if s != "" => s; _ => here.station }
+  match vw.thread {
+    Some(thread) => sfbase::seq_key(th_st, thread, seq)
+    Option::None => th_st + "\u{1}" + here.session + "\u{1}" + dmath::format_double_shortest(seq)
+  }
+}
+
+///|
+/// Counts UTF-8 Unicode scalar values (matches `views::questions_utf8_len` and station validation).
+fn question_note_char_len(s : String) -> Int {
+  let bytes = s.to_bytes()
+  let n = bytes.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n {
+    let b = bytes[i].to_int() & 0xFF
+    let step = if b < 0x80 {
+      1
+    } else if (b & 0xE0) == 0xC0 {
+      2
+    } else if (b & 0xF0) == 0xE0 {
+      3
+    } else {
+      4
+    }
+    if i + step > n { break }
+    i = i + step
+    count = count + 1
+  }
+  count
+}
+
+fn question_note_normalized(s : String) -> String {
+  utf16::trim(s.replace("\r\n", "\n").replace("\r", "\n"), chars=" \n\t\r")
+}
+
+///|
 /// Why nothing can be answered in the chat `here` is for now ("" while it can): its station not reached, or the chat
 /// archived. A card open then stays where it is, not pressed, saying this under it. Going to another station it is not
 /// pressed either (decision_thread), saying nothing more: the chat's foot says it once for the whole chat.
@@ -329,6 +369,15 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// open (a vault item's approval in their place, answered with `core`; nothing there without one), 忽略 under them, how
 /// it went once settled.
 fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
+  // Share preview and long-image export render a pure read-only snapshot from published message fields only,
+  // never touching `question_picks`, `question_notes`, `option_picks`, `reply_fields`, or `decision_busy`.
+  match here.picture {
+    Some(pic) => {
+      decision_picture_node(v, src, here, pic, m)
+      return
+    }
+    Option::None => ()
+  }
   let settled = fn() { decision_settled(m()) }
   // (how it went, once settled)
   let outcome = fn() {
@@ -345,6 +394,13 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     // (its place across all of it: the pick's place is stretched across, each side laid as the rooms were)
     sf::style_node(rooms, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     ends_on_way(rooms, settled)
+    let clear_card_drafts = fn() {
+      let ck = signals::untracked(fn() { decision_card_key(here, m().seq) })
+      option_picks.remove(ck) |> ignore
+      question_picks.remove(ck) |> ignore
+      question_notes.remove(ck) |> ignore
+    }
+    rooms.reacts(settled, fn(is_s) { if is_s { clear_card_drafts() } })
     rooms.pick(settled, leave=msg_part_leave_ms, fn(side, is_settled) {
       sf::style_node(side, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
       if !is_settled {
@@ -396,13 +452,20 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
               }
             }
             b.show(fn() { answered_by() != 0 }, fn(o) {
+              sf::style_node(o, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
               match signals::untracked(answered_by) {
-                3 => decision_questions_node(o, src, here, open_m, settled)
-                1 => if decision_is_multiple(signals::untracked(open_m)) {
-                  decision_picks_node(o, src, here, open_m, settled)
-                } else {
-                  decision_options_node(o, src, here, open_m)
-                }
+                3 => o.pick(fn() { decision_card_key(here, open_m().seq) }, fn(slot, _k) {
+                  sf::style_node(slot, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                  decision_questions_node(slot, src, here, open_m, settled, focus_scope=side)
+                }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                1 => o.pick(fn() { decision_card_key(here, open_m().seq) }, fn(slot, _k) {
+                  sf::style_node(slot, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                  if decision_is_multiple(signals::untracked(open_m)) {
+                    decision_picks_node(slot, src, here, open_m, settled, focus_scope=side)
+                  } else {
+                    decision_options_node(slot, src, here, open_m)
+                  }
+                }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 _ => decision_reply_node(o, src, here, open_m)
               }
             }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -426,15 +489,17 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         // (忽略 under them, leaving with them)
         ask_dismiss_node(side, src, here, fn() { open_m().seq }, fn() { open_m().asked }, fn() { false }, fn() { true }, true)
       } else {
+        // Clear any lingering draft when mounting directly into the settled branch (e.g. settled while away).
+        clear_card_drafts()
         // (in their place: how it went, where the core says it)
         side.show(fn() { outcome() is Some(_) }, fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-          s.pick(fn() { decision_choices(m()).length() > 0 || decision_questions(m()).length() > 0 || decision_card_has_context(m()) }, fn(o, with_options) {
+          s.pick(fn() { decision_choices(m()).length() > 0 || decision_questions(m()).length() > 0 || decision_card_has_header(m()) }, fn(o, with_options) {
             let words = fn() { outcome().unwrap_or("") }
             if with_options {
               o.box(fn(r) {
                 sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(here, m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(src, here, m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
@@ -448,6 +513,208 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           }, loc="src/sfpages/message_decision_node.pion@stillfail")
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
       }
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Pure read-only static card snapshot used for share preview and long-image export (`here.picture is Some(_)`).
+/// Never reads, writes, or clears live draft maps (`question_picks`, `question_notes`, `option_picks`, `reply_fields`).
+fn decision_picture_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, pic : MessagePicture, m : () -> sfbase::Message) -> Unit {
+  let settled = fn() { decision_settled(m()) }
+  let outcome = fn() {
+    match m().decision {
+      Some(d) => match d.text { Some(words) if settled() => Some(words); _ => Option::None }
+      Option::None => Option::None
+    }
+  }
+  v.box(fn(rooms) {
+    sf::style_node(rooms, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    rooms.pick(settled, fn(side, is_settled) {
+      sf::style_node(side, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      if is_settled {
+        side.show(fn() { outcome() is Some(_) }, fn(s) {
+          sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          s.box(fn(r) {
+            sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            sf::words_node(r, fn() { outcome().unwrap_or("") }, fn() { settled_line }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        return
+      }
+      side.box(fn(b) {
+        sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        let who = fn() { collections::opt_bind(m().card, fn(c) { c.assignee_text }).unwrap_or("") }
+        b.show(fn() { who() != "" }, fn(w) {
+          sf::words_node(w, who, fn() { settled_line }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        let vault = fn() { collections::opt_map(m().card, fn(c) { c.vault }).unwrap_or("") }
+        let kind = fn() {
+          if vault() != "" {
+            0
+          } else if decision_questions(m()).length() > 0 {
+            3
+          } else if decision_choices(m()).length() > 0 {
+            1
+          } else if decision_asks(m()) is Asks::Text {
+            2
+          } else {
+            0
+          }
+        }
+        let comma = sf::comma_look_now()
+        let drop_name : Option[(String) -> Bool] = if pic.taking {
+          Some(fn(name : String) -> Bool { publish_file_removed(signals::untracked(m).seq, name) })
+        } else {
+          Option::None
+        }
+        b.show(fn() { kind() != 0 }, fn(o) {
+          sf::style_node(o, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          match signals::untracked(kind) {
+            3 =>
+            o.box(fn(r) {
+              sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+              let body = fn(k : view::View) {
+                decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name)
+                k.box(fn(groups) {
+                  groups
+                  .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+                  .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, sf::corner_inset)), loc="src/sfpages/message_decision_node.pion@stillfail")
+                  |> ignore
+                  groups.each(fn() {
+                    let list = decision_questions(m())
+                    let items : Array[(Int, core_bus::TypedDecisionQuestion)] = Array::with_capacity(list.length())
+                    for let mut i = 0; i < list.length(); i = i + 1 {
+                      items.push((i, list[i]))
+                    }
+                    items
+                  }, fn(pair) { pair.0 }, fn(grp, item) {
+                    let qi = signals::untracked(fn() { item.get().0 })
+                    let q_of = fn() { item.get().1 }
+                    let is_multi = signals::untracked(fn() { q_of().multiple.unwrap_or(false) })
+                    let rail_pad = fn() { if comma { 12.0 } else { 18.0 } }
+                    grp.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                    if qi > 0 {
+                      grp.box(fn(sep_wrap) {
+                        sep_wrap
+                        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+                        .padding(.By(fn() { let x = rail_pad(); (x, 8.0, x, 8.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                        |> ignore
+                        sep_wrap.box(fn(line) {
+                          line
+                          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+                          .height(.Is(Some(if comma { 1.0 } else { 0.5 })), loc="src/sfpages/message_decision_node.pion@stillfail")
+                          .ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                          |> ignore
+                        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                        |> ignore
+                      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                      |> ignore
+                    }
+                    decision_question_head_node(grp, qi, q_of, qi == 0, comma)
+                    decision_question_context_and_quote_node(grp, Some(here), m, qi, q_of, rail_pad, src=Some(src), drop_name=drop_name)
+                    sf::question_options_rows_node(
+                      grp,
+                      fn() { decision_option_tuples(q_of().options.items) },
+                      fn() { false },
+                      is_multi,
+                      pad_start=fn() { 18.0 },
+                      loc="src/sfpages/message_decision_node.pion@stillfail",
+                    )
+                    |> ignore
+                  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                |> ignore
+              }
+              if comma {
+                sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+              } else {
+                sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+            1 => {
+              let list = fn() { decision_choices(m()) }
+              let is_multi = decision_is_multiple(signals::untracked(m))
+              let has_hdr = fn() { decision_card_has_header(m(), drop_name=drop_name) }
+              o.pick(has_hdr, fn(slot, show_hdr) {
+                slot.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                if !show_hdr && !is_multi {
+                  sf::options_card_node(slot, fn() { decision_option_tuples(list()) }, fn() { false }, fn() { Option::None }, wide=true, loc="src/sfpages/message_decision_node.pion@stillfail")
+                  |> ignore
+                } else {
+                  slot.box(fn(r) {
+                    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                    let body = fn(k : view::View) {
+                      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name)
+                      k.box(fn(opts_box) {
+                        opts_box
+                        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+                        .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, sf::corner_inset)), loc="src/sfpages/message_decision_node.pion@stillfail")
+                        |> ignore
+                        sf::question_options_rows_node(
+                          opts_box,
+                          fn() { decision_option_tuples(list()) },
+                          fn() { false },
+                          is_multi,
+                          loc="src/sfpages/message_decision_node.pion@stillfail",
+                        )
+                        |> ignore
+                      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                      |> ignore
+                    }
+                    if comma {
+                      sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                    } else {
+                      sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                    }
+                  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                  |> ignore
+                }
+              }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            }
+            _ => {
+              let placeholder_of = fn() {
+                match m().card {
+                  Option::Some(at) => match at.placeholder {
+                    placeholder if utf16::trim(placeholder, chars=" \n\t") != "" => placeholder
+                    _ => sf::t("web-main.decisions.replyPlaceholder")
+                  }
+                  _ => sf::t("web-main.decisions.replyPlaceholder")
+                }
+              }
+              o.box(fn(r) {
+                sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                let body = fn(k : view::View) {
+                  decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src), drop_name=drop_name)
+                  k.box(fn(pb) {
+                    pb
+                    .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+                    .padding(.Is((if comma { 16.0 } else { 18.0 }, 12.0, if comma { 16.0 } else { 18.0 }, 14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+                    .words(.By(placeholder_of), loc="src/sfpages/message_decision_node.pion@stillfail")
+                    .words_look(.By(fn() {
+                      let t = sf::theme()
+                      view::WordsLook::{ ..view::words_plain, size: t.t.body, line: t.t.body * 1.4, wrap: true }
+                    }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                    .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                  |> ignore
+                }
+                if comma {
+                  sf::ask_glass_card_node(r, body, radius=sf::comma_card_corner, inset=16.0, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                } else {
+                  sf::ask_glass_card_node(r, body, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/message_decision_node.pion@stillfail")
+              |> ignore
+            }
+          }
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
@@ -473,6 +740,789 @@ fn decision_card_has_context(m : sfbase::Message) -> Bool {
 }
 
 ///|
+/// Shared flush left-accent-bar clickable quote row used by both top-level decision card headers
+/// and per-question quotes inside `type: "questions"` cards. Isolates text selection via `runs_picker`.
+fn decision_quote_row_node(
+  parent : view::View,
+  here : Option[MessageNodeHere],
+  quote_of : () -> Option[core_bus::TypedQuote],
+  on_before_jump? : Option[() -> Unit],
+) -> Unit {
+  let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
+  parent.show(fn() { quote_of() is Some(_) }, fn(q_slot) {
+    let tips = match here { Some(h) => h.tips; Option::None => sf::TipLayer::new(fn() { Option::None }) }
+    let jumps = fn() {
+      match (here, quote_of()) {
+        (Some(h), Some(q)) => h.jump is Some(_) && q.ts.unwrap_or("") != ""
+        _ => false
+      }
+    }
+    let jump = fn() {
+      match (here, quote_of()) {
+        (Some(h), Some(q)) => match h.jump {
+          Some(go) => {
+            let ts = q.ts.unwrap_or("")
+            if ts != "" {
+              match before_jump {
+                Some(cb) => cb()
+                Option::None => ()
+              }
+              go(ts, q.text)
+            }
+          }
+          Option::None => ()
+        }
+        _ => ()
+      }
+    }
+    let author_of = fn() { match quote_of() { Some(q) => q.author; Option::None => "" } }
+    let shown_of = fn() {
+      match quote_of() {
+        Some(q) => sf::quote_preview_words(sf::quote_plain_words(q.text))
+        Option::None => ""
+      }
+    }
+    let hit : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let hot = fn() {
+      jumps() && (match hit.v { Some(b) => b.alive() && sf::lit_node(b); Option::None => false })
+    }
+    q_slot
+    .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+    // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
+    q_slot.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
+    q_slot.box(fn(q_row) {
+      q_row
+      .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .fills_across(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      sf::button_while_node(q_row, jumps, fn() { sf::t("web-main.quote.jump") }, fn(_) { jump() }, fn(b, pressed) {
+        hit.v = if pressed { Some(b) } else { Option::None }
+        if pressed {
+          b.radius(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+          sf::tip_node(tips, b, fn() { sf::t("web-main.quote.jump") }) |> ignore
+        }
+      }, fills=true, over=true, plain=false, loc="src/sfpages/message_decision_node.pion@stillfail")
+      q_row.box(fn(bar) {
+        bar
+        .width(.Is(Some(2.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .min_height(.Is(Some(14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .radius(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .ground(.By(fn() {
+          if hot() { sf::theme().p.accent } else { sf::alpha(sf::theme().p.accent, 0.45) }
+        }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      q_row.box(fn(w) {
+        w
+        .shrink(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words_runs(.By(fn() {
+          let a = author_of()
+          let s = shown_of()
+          let ink = if hot() { sf::theme().p.text } else { sf::theme().p.muted }
+          if a == "" {
+            [text::span(s, color=ink)]
+          } else {
+            [
+              text::span(sf::t("web-main.quote.author", args=[("author", a)]), weight=500, color=sf::theme().p.text),
+              text::span(s, color=ink),
+            ]
+          }
+        }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .runs_look(.Is(view::RunsLook::{ ..view::runs_plain, words: true }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words_look(.By(fn() {
+          let sz = sf::theme().t.meta
+          view::WordsLook::{ ..view::words_plain, size: sz, line: sz * 1.4, wrap: true, max_lines: 2 }
+        }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .ink(.By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+}
+
+fn card_has_external_scheme(u : String) -> Bool {
+  let n = u.length()
+  if n == 0 { return false }
+  let c0 = u.code_unit_at(0)
+  let is_alpha = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+  if !is_alpha { return false }
+  let mut i = 1
+  while i < n {
+    let c = u.code_unit_at(i)
+    if c == 58 { return true }
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46
+    if !ok { return false }
+    i = i + 1
+  }
+  false
+}
+
+fn card_is_md_ascii_punct(c : Int) -> Bool {
+  (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+fn card_unescape_md_dest(s : String) -> String {
+  if !s.contains("\\") { return s }
+  let out = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) == 92 && i + 1 < n && card_is_md_ascii_punct(s.code_unit_at(i + 1)) {
+      out.write_string(s.slice(i + 1, i + 2))
+      i = i + 2
+    } else {
+      out.write_string(s.slice(i, i + 1))
+      i = i + 1
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// Basename extracted from a local Markdown image target inside card context (mirrors Core `card_image_target_name`).
+/// Unescapes ASCII punctuation escapes, rejects protocol-relative (`//host/...`) and external schemes (`http://`,
+/// `https://`, `data:`, `mailto:`, etc.), strips `?query` and `#fragment`, percent-decodes via `sf::file_name_of`,
+/// and returns the final path segment.
+fn card_image_basename(raw_url : String) -> String {
+  let mut u = utf16::trim(card_unescape_md_dest(raw_url), chars=" \n\t\r")
+  if u == "" { return "" }
+  if u.starts_with("//") {
+    return ""
+  }
+  if u.starts_with("file://") {
+    u = u.slice(7, u.length())
+  } else if card_has_external_scheme(u) {
+    return ""
+  }
+  let q = u.index_of("?")
+  if q >= 0 { u = u.slice(0, q) }
+  let h = u.index_of("#")
+  if h >= 0 { u = u.slice(0, h) }
+  sf::file_name_of(u)
+}
+
+///|
+/// CommonMark single-line image destination + optional title scanner starting at `i` (`!`).
+/// Returns `(raw_alt, raw_dest, end_index)` or `None`.
+fn card_scan_md_image_at(s : String, i : Int) -> Option[(String, String, Int)] {
+  let n = s.length()
+  if i + 1 >= n || s.code_unit_at(i) != 33 || s.code_unit_at(i + 1) != 91 {
+    return Option::None
+  }
+  let rest = s.slice(i + 2, n)
+  let close_br = rest.index_of("](")
+  if close_br < 0 { return Option::None }
+  let raw_alt = rest.slice(0, close_br)
+  if raw_alt.contains("\n") || raw_alt.contains("![") { return Option::None }
+  let mut j = i + 2 + close_br + 2
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+    j = j + 1
+  }
+  if j >= n || s.code_unit_at(j) == 10 { return Option::None }
+  let mut raw_dest = ""
+  if s.code_unit_at(j) == 60 {
+    let start_d = j + 1
+    j = start_d
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return Option::None }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+          j = j + 2
+          continue
+        }
+        return Option::None
+      }
+      if c == 60 { return Option::None }
+      if c == 62 { break }
+      j = j + 1
+    }
+    if j >= n || s.code_unit_at(j) != 62 { return Option::None }
+    raw_dest = s.slice(start_d, j)
+    j = j + 1
+  } else {
+    let start_d = j
+    let mut depth = 0
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return Option::None }
+      if c == 32 || c == 9 { break }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+          j = j + 2
+          continue
+        }
+        break
+      }
+      if c == 40 {
+        depth = depth + 1
+      } else if c == 41 {
+        if depth == 0 { break }
+        depth = depth - 1
+      }
+      j = j + 1
+    }
+    if depth != 0 { return Option::None }
+    raw_dest = s.slice(start_d, j)
+  }
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+    j = j + 1
+  }
+  if j < n {
+    let tc = s.code_unit_at(j)
+    if tc == 34 || tc == 39 || tc == 40 {
+      let closer = if tc == 40 { 41 } else { tc }
+      j = j + 1
+      while j < n {
+        let c = s.code_unit_at(j)
+        if c == 10 { return Option::None }
+        if c == 92 {
+          if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+            j = j + 2
+            continue
+          }
+          return Option::None
+        }
+        if c == closer { break }
+        j = j + 1
+      }
+      if j >= n || s.code_unit_at(j) != closer { return Option::None }
+      j = j + 1
+      while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+        j = j + 1
+      }
+    }
+  }
+  if j >= n || s.code_unit_at(j) != 41 { return Option::None }
+  Some((raw_alt, raw_dest, j + 1))
+}
+
+///|
+fn card_trim_end(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 {
+    let c = s.code_unit_at(end - 1)
+    if c == 32 || c == 9 || c == 13 {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  s.slice(0, end)
+}
+
+///|
+fn card_fence_open(line : String) -> Option[(Int, Int)] {
+  let mut i = 0
+  let n = line.length()
+  while i < 3 && i < n && line.code_unit_at(i) == 32 {
+    i = i + 1
+  }
+  if i >= n { return Option::None }
+  let c = line.code_unit_at(i)
+  if c != 96 && c != 126 { return Option::None }
+  let mut len = 0
+  while i + len < n && line.code_unit_at(i + len) == c {
+    len = len + 1
+  }
+  if len < 3 { return Option::None }
+  if c == 96 {
+    let info = line.slice(i + len, n)
+    if info.contains("`") { return Option::None }
+  }
+  Some((c, len))
+}
+
+///|
+fn card_fence_close(line : String, c : Int, open_len : Int) -> Bool {
+  let mut i = 0
+  let n = line.length()
+  while i < 3 && i < n && line.code_unit_at(i) == 32 {
+    i = i + 1
+  }
+  let mut len = 0
+  while i + len < n && line.code_unit_at(i + len) == c {
+    len = len + 1
+  }
+  if len < open_len { return false }
+  let mut j = i + len
+  while j < n {
+    let b = line.code_unit_at(j)
+    if b != 32 && b != 9 && b != 13 { return false }
+    j = j + 1
+  }
+  true
+}
+
+///|
+fn is_card_image_attachment(a : sfbase::Attachment) -> Bool {
+  file_kind(a.name) == "image"
+}
+
+///|
+/// Split Markdown card `context` into cleaned prose (with matched images stripped and unmatched images degraded
+/// to their alt text, or dropped silently for unchecked local images when `drop_unmatched` is true) plus ordered
+/// `(attachment, alt)` pairs matched against `attachments`. Respects CommonMark fenced code blocks and inline code.
+fn card_context_parts(raw : String, attachments : Array[sfbase::Attachment], drop_unmatched? : Bool, drop_name? : Option[(String) -> Bool]) -> (String, Array[(sfbase::Attachment, String)]) {
+  let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
+  if !raw.contains("![") {
+    return (raw, [])
+  }
+  let prose = StringBuilder::new()
+  let images : Array[(sfbase::Attachment, String)] = []
+  let n = raw.length()
+  let mut i = 0
+  let mut open_fence : Option[(Int, Int)] = Option::None
+  let mut line_start = true
+  while i < n {
+    if line_start {
+      let mut eol = i
+      while eol < n && raw.code_unit_at(eol) != 10 {
+        eol = eol + 1
+      }
+      let line = raw.slice(i, eol)
+      match open_fence {
+        Some((fc, flen)) => {
+          if card_fence_close(line, fc, flen) {
+            open_fence = Option::None
+          }
+          prose.write_string(line)
+          if eol < n {
+            prose.write_string("\n")
+            i = eol + 1
+          } else {
+            i = eol
+          }
+          line_start = true
+          continue
+        }
+        Option::None => match card_fence_open(line) {
+          Some(f) => {
+            open_fence = Some(f)
+            prose.write_string(line)
+            if eol < n {
+              prose.write_string("\n")
+              i = eol + 1
+            } else {
+              i = eol
+            }
+            line_start = true
+            continue
+          }
+          Option::None => ()
+        }
+      }
+      line_start = false
+    }
+    let b = raw.code_unit_at(i)
+    if b == 10 {
+      prose.write_string("\n")
+      line_start = true
+      i = i + 1
+      continue
+    }
+    if b == 96 {
+      let mut ticks = 0
+      while i + ticks < n && raw.code_unit_at(i + ticks) == 96 {
+        ticks = ticks + 1
+      }
+      let marker = raw.slice(i, i + ticks)
+      let after = raw.slice(i + ticks, n)
+      let end = after.index_of(marker)
+      if end >= 0 {
+        let span = raw.slice(i, i + ticks + end + ticks)
+        prose.write_string(span)
+        line_start = span.ends_with("\n")
+        i = i + ticks + end + ticks
+        continue
+      } else {
+        prose.write_string(marker)
+        i = i + ticks
+        continue
+      }
+    }
+    match card_scan_md_image_at(raw, i) {
+      Some((raw_alt, target, end_idx)) => {
+        let alt = utf16::trim(raw_alt, chars=" \n\t\r")
+        let name = card_image_basename(target)
+        let mut found : Option[sfbase::Attachment] = Option::None
+        if name != "" && file_kind(name) == "image" {
+          for a in attachments {
+            if a.name == name && is_card_image_attachment(a) {
+              found = Some(a)
+              break
+            }
+          }
+        }
+        match found {
+          Some(att) => images.push((att, alt))
+          Option::None => {
+            let is_local_img = name != "" && file_kind(name) == "image"
+            let drop_local = is_local_img && (match drop_name {
+              Some(check) => check(name)
+              Option::None => drop_unmatched
+            })
+            if !drop_local && alt != "" { prose.write_string(alt) }
+          }
+        }
+        i = end_idx
+        continue
+      }
+      Option::None => ()
+    }
+    prose.write_string(raw.slice(i, i + 1))
+    i = i + 1
+  }
+  let cleaned_lines : Array[String] = []
+  let mut blank_run = 0
+  let mut clean_fence : Option[(Int, Int)] = Option::None
+  for ln in prose.to_string().split("\n") {
+    match clean_fence {
+      Some((fc, flen)) => {
+        if card_fence_close(ln, fc, flen) {
+          clean_fence = Option::None
+        }
+        blank_run = 0
+        cleaned_lines.push(card_trim_end(ln))
+        continue
+      }
+      Option::None => match card_fence_open(ln) {
+        Some(f) => {
+          clean_fence = Some(f)
+          blank_run = 0
+          cleaned_lines.push(card_trim_end(ln))
+          continue
+        }
+        Option::None => ()
+      }
+    }
+    let t = card_trim_end(ln)
+    if utf16::trim(t, chars=" \t\r") == "" {
+      blank_run = blank_run + 1
+      if cleaned_lines.length() > 0 && blank_run == 1 {
+        cleaned_lines.push("")
+      }
+    } else {
+      blank_run = 0
+      cleaned_lines.push(t)
+    }
+  }
+  let final_lines = StringBuilder::new()
+  let mut out_len = cleaned_lines.length()
+  while out_len > 0 && utf16::trim(cleaned_lines[out_len - 1], chars=" \t\r") == "" {
+    out_len = out_len - 1
+  }
+  for let mut k = 0; k < out_len; k = k + 1 {
+    if k > 0 { final_lines.write_string("\n") }
+    final_lines.write_string(cleaned_lines[k])
+  }
+  (final_lines.to_string(), images)
+}
+
+///|
+fn card_ctx_has_visible(raw : String, attachments : Array[sfbase::Attachment], drop_unmatched? : Bool, drop_name? : Option[(String) -> Bool]) -> Bool {
+  if raw == "" { return false }
+  let (p, imgs) = card_context_parts(raw, attachments, drop_unmatched?=drop_unmatched, drop_name?=drop_name)
+  p != "" || imgs.length() > 0
+}
+
+///|
+fn card_image_cell_size(a : sfbase::Attachment, col_w : Double, min_h : Double, max_h : Double) -> (Double, Double) {
+  let w = if col_w > 0.0 { col_w } else { 80.0 }
+  let h = match own_size(a) {
+    Some((ow, oh)) if ow > 0.0 && oh > 0.0 => w * (oh / ow)
+    _ => w * 0.68
+  }
+  let ch = if h < min_h { min_h } else if h > max_h { max_h } else { h }
+  (w, ch)
+}
+
+///|
+/// Embedded comparison image grid inside a decision card context: 1 image spans full inner width (max 220pt tall),
+/// 2+ images sit in a 2-column side-by-side grid (8pt gap, 8pt radius, 1px hairline border, muted alt caption below).
+fn card_context_images_node(
+  parent : view::View,
+  src : sfbase::Source,
+  here : MessageNodeHere,
+  m : () -> sfbase::Message,
+  images : Array[(sfbase::Attachment, String)],
+  at_tag : String,
+  pad_x : () -> Double,
+  history : Bool,
+) -> Unit {
+  if images.length() == 0 { return }
+  let place = MessageFilesAt::{
+    station: fn() { here.station },
+    session: fn() { here.session },
+    view: here.view,
+    said: fn() { false },
+    picture: here.picture,
+    share: fn() { Option::None },
+  }
+  let avail_w = fn() -> Double {
+    let lw = here.width()
+    let px = pad_x()
+    let card_w = if history {
+      sf::dmin(sf::panel_w, sf::dmax(220.0, lw - 32.0))
+    } else if lw <= 480.0 {
+      sf::dmax(220.0, lw - 32.0)
+    } else {
+      sf::dmin(560.0, lw - 32.0)
+    }
+    if !history && sf::comma_look_now() {
+      sf::dmax(180.0, card_w - 40.0)
+    } else {
+      sf::dmax(180.0, card_w - px * 2.0 - 8.0)
+    }
+  }
+  let by_of = fn() -> Option[(String, String, String)] {
+    let now = m()
+    Some((now.by.name, if now.author_kind == "agent" { "agent" } else { "person" }, now.ts))
+  }
+  let at_id = fn() -> String { message_place(m()) + "/f" }
+  let render_item = fn(cell : view::View, att : sfbase::Attachment, alt : String, _idx : Int, single : Bool) {
+    let cell_w = fn() {
+      let aw = avail_w()
+      if single { aw } else { (aw - 8.0) / 2.0 }
+    }
+    let min_h = if single { if history { 72.0 } else { 96.0 } } else if history { 64.0 } else { 84.0 }
+    let max_h = if single { if history { 150.0 } else { 200.0 } } else if history { 132.0 } else { 152.0 }
+    let current_att = fn() -> sfbase::Attachment {
+      for a in m().attachments {
+        if a.name == att.name && is_card_image_attachment(a) {
+          return a
+        }
+      }
+      att
+    }
+    if single {
+      cell.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    } else {
+      cell
+      .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    }
+    cell.gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    let drawn = fn(slot : view::View) {
+      slot.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+      // Measure the exact width allocated inside `slot` (including any `pic.file` share wrapper padding)
+      // so the image, clip rect, border, and hit target always match 1:1 with zero right-edge cropping.
+      slot.by_room(fn(inner, room) {
+        let draw_w = fn() -> Double {
+          let rw = room.width()
+          if rw > 1.0 { rw } else { sf::dmax(80.0, cell_w()) }
+        }
+        inner.box(fn(frame) {
+          frame
+          .radius(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .ground(.By(fn() { sf::alpha(sf::theme().p.text, 0.025) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .edge(.By(fn() { (0.5, sf::alpha(sf::theme().p.text, 0.10)) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .clips(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+          message_image_node(
+            frame,
+            src,
+            place,
+            current_att,
+            by_of,
+            at_id,
+            fn(resolved) { card_image_cell_size(resolved, draw_w(), min_h, max_h) },
+            corner=8.0,
+          )
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      })
+      |> ignore
+    }
+    match place.picture {
+      Some(pic) => (pic.file)(cell, signals::untracked(fn() { m().ts }), current_att, drawn)
+      Option::None => drawn(cell)
+    }
+    if alt != "" {
+      cell.box(fn(cap) {
+        cap
+        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words(.By(fn() { alt }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words_look(.By(fn() {
+          let t = sf::theme()
+          view::WordsLook::{ ..view::words_plain, size: t.t.caption, line: t.t.caption * 1.35, wrap: true, max_lines: 2 }
+        }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    }
+  }
+  parent.box(fn(grid) {
+    grid
+    .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .gap(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .padding(.Is((0.0, 2.0, 0.0, 6.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+    if images.length() == 1 {
+      let (att, alt) = images[0]
+      grid.box(fn(single_cell) {
+        render_item(single_cell, att, alt, 0, true)
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+    } else {
+      let mut r = 0
+      while r < images.length() {
+        let idx0 = r
+        let has1 = r + 1 < images.length()
+        grid.box(fn(row_box) {
+          row_box
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .gap(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+          let (att0, alt0) = images[idx0]
+          row_box.box(fn(c0) {
+            render_item(c0, att0, alt0, idx0, false)
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+          if has1 {
+            let (att1, alt1) = images[idx0 + 1]
+            row_box.box(fn(c1) {
+              render_item(c1, att1, alt1, idx0 + 1, false)
+            }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+          } else {
+            // Equal-width empty spacer so an odd last image stays aligned to the left 50% column.
+            row_box.box(fn(sp) {
+              sp
+              .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        r = r + 2
+      }
+    }
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Shared rich context renderer for all decision cards and per-question contexts: renders Markdown prose with
+/// clickable links plus embedded single/side-by-side comparison images matched from `m().attachments`.
+fn card_context_node(
+  parent : view::View,
+  src : Option[sfbase::Source],
+  here : Option[MessageNodeHere],
+  m : () -> sfbase::Message,
+  raw_ctx : () -> String,
+  tree_of : () -> Option[codec::Json],
+  at_tag : String,
+  pad_x : () -> Double,
+  history : Bool,
+  drop_unmatched? : Bool,
+  drop_name? : Option[(String) -> Bool],
+) -> Unit {
+  let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
+  let parts = fn() { card_context_parts(raw_ctx(), m().attachments, drop_unmatched=drop_unmatched, drop_name=drop_name) }
+  let prose_of = fn() { parts().0 }
+  let images_of = fn() { parts().1 }
+  parent.show(fn() { prose_of() != "" || images_of().length() > 0 }, fn(c_box) {
+    c_box
+    .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+    c_box.show(fn() { prose_of() != "" }, fn(t_box) {
+      t_box.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+      let on_link = fn(href : String) {
+        match here {
+          Some(h) => sfbase::open_link(href, chat=sfbase::chat_ref(h.station, h.session))
+          Option::None => sfbase::open_link(href)
+        }
+      }
+      sf::markdown_node(
+        t_box,
+        prose_of,
+        tree=fn() {
+          let (p, imgs) = parts()
+          if imgs.length() == 0 && p == raw_ctx() { tree_of() } else { Option::None }
+        },
+        size=fn() { sf::theme().t.meta },
+        line=fn() { 1.45 },
+        ink=fn() { sf::theme().p.muted },
+        on_link=on_link,
+        loc="src/sfpages/message_decision_node.pion@stillfail",
+      )
+      |> ignore
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    match (src, here) {
+      (Some(s), Some(h)) =>
+      c_box.pick(fn() {
+        let imgs = images_of()
+        let sig = StringBuilder::new()
+        for pair in imgs {
+          let a = pair.0
+          sig.write_string(a.name)
+          sig.write_string("|")
+          sig.write_string(a.path)
+          sig.write_string("|")
+          sig.write_string(a.owner)
+          sig.write_string("|")
+          sig.write_string(a.width.to_string())
+          sig.write_string("|")
+          sig.write_string(a.height.to_string())
+          sig.write_string("|")
+          sig.write_string(a.size.to_string())
+          sig.write_string("|")
+          sig.write_string(a.thumbhash)
+          sig.write_string("|")
+          sig.write_string(a.upload)
+          sig.write_string("|")
+          sig.write_string(if a.held { "1" } else { "0" })
+          sig.write_string("|")
+          sig.write_string(pair.1)
+          sig.write_string("\n")
+        }
+        sig.to_string()
+      }, fn(img_slot, _sig) {
+        let imgs = signals::untracked(images_of)
+        img_slot.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+        if imgs.length() > 0 {
+          card_context_images_node(img_slot, s, h, m, imgs, at_tag, pad_x, history)
+        }
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      _ => ()
+    }
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+}
+
+///|
+/// Whether post `m`'s top-level conversational decision card header has visible `title`, `context`, or `quote`.
+/// Unlike `decision_card_has_context`, ignores per-question context/quotes and treats context containing only
+/// stripped missing image markdown (e.g. `![](missing.png)`) as empty so zero empty header or divider is emitted.
+fn decision_card_has_header(m : sfbase::Message, drop_unmatched? : Bool, drop_name? : Option[(String) -> Bool]) -> Bool {
+  match m.card {
+    Some(c) => c.title != "" || card_ctx_has_visible(c.context, m.attachments, drop_unmatched?=drop_unmatched, drop_name?=drop_name) || c.quote is Some(_)
+    Option::None => false
+  }
+}
+
+///|
 /// Optional header block rendered inside the SAME outer card (`ask_glass_card_node` / Comma solid card) when
 /// `title`, `context`, or `quote` is non-empty. Emits zero nodes, zero spacing, and zero divider when all three are empty.
 fn decision_card_header_node(
@@ -482,10 +1532,16 @@ fn decision_card_header_node(
   comma : Bool,
   history : Bool,
   divider : Bool,
+  src? : Option[sfbase::Source],
   pad_x_override? : () -> Double,
   pad_top? : Double,
   on_before_jump? : Option[() -> Unit],
+  drop_unmatched? : Bool,
+  drop_name? : Option[(String) -> Bool],
 ) -> Unit {
+  let src = match src { Some(x) => x, None => Option::None }
+  let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
   let pad_top = match pad_top { Some(v) => v, None => if history { 4.0 } else if comma { 16.0 } else { 14.0 } }
   let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
   let card_of = fn() { m().card }
@@ -493,7 +1549,7 @@ fn decision_card_header_node(
   let ctx_of = fn() { match card_of() { Some(c) => c.context; Option::None => "" } }
   let ctx_md_of = fn() { match card_of() { Some(c) => c.context_md; Option::None => Option::None } }
   let quote_of = fn() { match card_of() { Some(c) => c.quote; Option::None => Option::None } }
-  parent.show(fn() { decision_card_has_context(m()) }, fn(wrap) {
+  parent.show(fn() { decision_card_has_header(m(), drop_unmatched=drop_unmatched, drop_name=drop_name) }, fn(wrap) {
     wrap.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     let pad_x = fn() {
       match pad_x_override {
@@ -522,125 +1578,8 @@ fn decision_card_header_node(
         .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
-      head.show(fn() { ctx_of() != "" }, fn(c_box) {
-        c_box.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-        let on_link = fn(href : String) {
-          match here {
-            Some(h) => sfbase::open_link(href, chat=sfbase::chat_ref(h.station, h.session))
-            Option::None => sfbase::open_link(href)
-          }
-        }
-        sf::markdown_node(
-          c_box,
-          ctx_of,
-          tree=ctx_md_of,
-          size=fn() { sf::theme().t.meta },
-          line=fn() { 1.45 },
-          ink=fn() { sf::theme().p.muted },
-          on_link=on_link,
-          loc="src/sfpages/message_decision_node.pion@stillfail",
-        )
-        |> ignore
-      }, loc="src/sfpages/message_decision_node.pion@stillfail")
-      head.show(fn() { quote_of() is Some(_) }, fn(q_slot) {
-        let tips = match here { Some(h) => h.tips; Option::None => sf::TipLayer::new(fn() { Option::None }) }
-        let jumps = fn() {
-          match (here, quote_of()) {
-            (Some(h), Some(q)) => h.jump is Some(_) && q.ts.unwrap_or("") != ""
-            _ => false
-          }
-        }
-        let jump = fn() {
-          match (here, quote_of()) {
-            (Some(h), Some(q)) => match h.jump {
-              Some(go) => {
-                let ts = q.ts.unwrap_or("")
-                if ts != "" {
-                  match before_jump {
-                    Some(cb) => cb()
-                    Option::None => ()
-                  }
-                  go(ts, q.text)
-                }
-              }
-              Option::None => ()
-            }
-            _ => ()
-          }
-        }
-        let author_of = fn() { match quote_of() { Some(q) => q.author; Option::None => "" } }
-        let shown_of = fn() {
-          match quote_of() {
-            Some(q) => sf::quote_preview_words(sf::quote_plain_words(q.text))
-            Option::None => ""
-          }
-        }
-        let hit : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        let hot = fn() {
-          jumps() && (match hit.v { Some(b) => b.alive() && sf::lit_node(b); Option::None => false })
-        }
-        q_slot
-        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-        .padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
-        |> ignore
-        // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
-        q_slot.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
-        q_slot.box(fn(q_row) {
-          q_row
-          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-          .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
-          .fills_across(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
-          .gap(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-          |> ignore
-          sf::button_while_node(q_row, jumps, fn() { sf::t("web-main.quote.jump") }, fn(_) { jump() }, fn(b, pressed) {
-            hit.v = if pressed { Some(b) } else { Option::None }
-            if pressed {
-              b.radius(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-              sf::tip_node(tips, b, fn() { sf::t("web-main.quote.jump") }) |> ignore
-            }
-          }, fills=true, over=true, plain=false, loc="src/sfpages/message_decision_node.pion@stillfail")
-          q_row.box(fn(bar) {
-            bar
-            .width(.Is(Some(2.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .min_height(.Is(Some(14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .shrink(.Is(0.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .radius(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .ground(.By(fn() {
-              if hot() { sf::theme().p.accent } else { sf::alpha(sf::theme().p.accent, 0.45) }
-            }), loc="src/sfpages/message_decision_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/message_decision_node.pion@stillfail")
-          |> ignore
-          q_row.box(fn(w) {
-            w
-            .shrink(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .words_runs(.By(fn() {
-              let a = author_of()
-              let s = shown_of()
-              let ink = if hot() { sf::theme().p.text } else { sf::theme().p.muted }
-              if a == "" {
-                [text::span(s, color=ink)]
-              } else {
-                [
-                  text::span(sf::t("web-main.quote.author", args=[("author", a)]), weight=500, color=sf::theme().p.text),
-                  text::span(s, color=ink),
-                ]
-              }
-            }), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .runs_look(.Is(view::RunsLook::{ ..view::runs_plain, words: true }), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .words_look(.By(fn() {
-              let sz = sf::theme().t.meta
-              view::WordsLook::{ ..view::words_plain, size: sz, line: sz * 1.4, wrap: true, max_lines: 2 }
-            }), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .ink(.By(fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/message_decision_node.pion@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
-            |> ignore
-          }, loc="src/sfpages/message_decision_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/message_decision_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      card_context_node(head, src, here, m, ctx_of, ctx_md_of, if history { "hh" } else { "h" }, pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name)
+      decision_quote_row_node(head, here, quote_of, on_before_jump=before_jump)
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     if divider {
@@ -666,12 +1605,12 @@ fn decision_card_header_node(
 ///|
 /// A settled post's options or questions read again (card_history's, as nodes): the original card read-only in a panel (a sheet
 /// on a small screen) opened from `from`, the chosen option(s) checked.
-fn decision_history(here : MessageNodeHere, m : () -> sfbase::Message, from : view::View) -> Unit {
+fn decision_history(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, from : view::View) -> Unit {
   sf::panel_nodes(sf::t("web-main.history.details"), fn(p, close) {
     let has_body = decision_questions(signals::untracked(m)).length() > 0 || decision_choices(signals::untracked(m)).length() > 0
-    decision_card_header_node(p, Some(here), m, false, true, has_body, pad_x_override=fn() { sf::panel_title_at_node(p) }, on_before_jump=Some(close))
+    decision_card_header_node(p, Some(here), m, false, true, has_body, src=Some(src), pad_x_override=fn() { sf::panel_title_at_node(p) }, on_before_jump=Some(close))
     if decision_questions(signals::untracked(m)).length() > 0 {
-      decision_questions_history_node(p, m)
+      decision_questions_history_node(p, Some(here), m, src=Some(src), on_before_jump=Some(close))
     } else if decision_choices(signals::untracked(m)).length() > 0 {
       let list = fn() { decision_choices(m()) }
       sf::options_card_node(p, fn() { decision_option_tuples(list()) }, fn() { false }, fn() { Option::None }, chosen=fn() {
@@ -683,17 +1622,99 @@ fn decision_history(here : MessageNodeHere, m : () -> sfbase::Message, from : vi
 }
 
 ///|
-/// Question header line inside a multi-question card (active or history): compact number + wrapping question +
-/// subtle multi-select hint when `multiple` is true.
-fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus::TypedDecisionQuestion, first : Bool, comma : Bool, pad_x_override? : () -> Double) -> Unit {
+fn decision_question_subtitle(q : core_bus::TypedDecisionQuestion) -> String {
+  let multi = q.multiple.unwrap_or(false)
+  let opt = q.optional.unwrap_or(false)
+  if multi && opt {
+    sf::t("web-main.decisions.multiOptionalHint")
+  } else if multi {
+    sf::t("web-main.decisions.multiHint")
+  } else if opt {
+    sf::t("web-main.decisions.optionalHint")
+  } else {
+    ""
+  }
+}
+
+///|
+fn decision_question_context_md(m : sfbase::Message, qi : Int) -> Option[codec::Json] {
+  match m.card {
+    Some(c) if qi >= 0 && qi < c.question_context_mds.length() => c.question_context_mds[qi]
+    _ => Option::None
+  }
+}
+
+///|
+fn decision_question_note(m : sfbase::Message, qi : Int) -> String {
+  match m.decision {
+    Some(d) => match d.chosen_notes {
+      Some(ns) if qi >= 0 && qi < ns.items.length() => ns.items[qi].trim()
+      _ => ""
+    }
+    Option::None => ""
+  }
+}
+
+///|
+/// Per-question optional Markdown context and clickable quote row, aligned to the shared content rail.
+fn decision_question_context_and_quote_node(
+  parent : view::View,
+  here : Option[MessageNodeHere],
+  m : () -> sfbase::Message,
+  qi : Int,
+  q : () -> core_bus::TypedDecisionQuestion,
+  pad_x : () -> Double,
+  qi_of? : () -> Int,
+  src? : Option[sfbase::Source],
+  history? : Bool,
+  on_before_jump? : Option[() -> Unit],
+  drop_unmatched? : Bool,
+  drop_name? : Option[(String) -> Bool],
+) -> Unit {
+  let qi_read = match qi_of { Some(f) => f, None => fn() { qi } }
+  let src = match src { Some(x) => x, None => Option::None }
+  let history = match history { Some(v) => v, None => false }
+  let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
+  let drop_unmatched = match drop_unmatched { Some(v) => v, None => false }
+  let drop_name = match drop_name { Some(x) => x, None => Option::None }
+  let q_ctx_of = fn() { q().context.unwrap_or("") }
+  let q_quote_of = fn() { q().quote }
+  parent.show(fn() { card_ctx_has_visible(q_ctx_of(), m().attachments, drop_unmatched=drop_unmatched, drop_name=drop_name) || q_quote_of() is Some(_) }, fn(wrap) {
+    wrap
+    .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+    .padding(.Is((0.0, 0.0, 0.0, 6.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+    |> ignore
+    wrap.show(fn() { card_ctx_has_visible(q_ctx_of(), m().attachments, drop_unmatched=drop_unmatched, drop_name=drop_name) }, fn(c_inner) {
+      c_inner
+      .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .padding(.By(fn() { let x = pad_x(); (x, 0.0, x, 0.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      card_context_node(c_inner, src, here, m, q_ctx_of, fn() { decision_question_context_md(m(), qi_read()) }, (if history { "hq" } else { "q" }) + qi.to_string(), pad_x, history, drop_unmatched=drop_unmatched, drop_name=drop_name)
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    wrap.show(fn() { q_quote_of() is Some(_) }, fn(q_in) {
+      q_in
+      .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .padding(.By(fn() { let x = pad_x(); (x, 0.0, x, 0.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+      |> ignore
+      decision_quote_row_node(q_in, here, q_quote_of, on_before_jump=before_jump)
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+}
+
+///|
+/// Question header line inside a multi-question card (active or history): exact native origin/main layout,
+/// showing optional combined muted caption hint (`可多选`, `可跳过`, `可多选 · 可跳过`) only when set.
+fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus::TypedDecisionQuestion, first : Bool, comma : Bool, pad_x_override? : () -> Double, qi_of? : () -> Int) -> Unit {
+  let qi_read = match qi_of { Some(f) => f, None => fn() { qi } }
   parent.box(fn(h) {
-    let pad_t = if first { 4.0 } else { 2.0 }
+    let pad_t = fn() { if qi_of is Some(_) { if qi_read() == 0 { 4.0 } else { 2.0 } } else if first { 4.0 } else { 2.0 } }
     h.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     match pad_x_override {
-      Some(px) => h.padding(.By(fn() { let x = px(); (x, pad_t, x, 6.0) }), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+      Some(px) => h.padding(.By(fn() { let x = px(); (x, pad_t(), x, 6.0) }), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
       Option::None => {
         let pad_x = if comma { 12.0 } else { 18.0 }
-        h.padding(.Is((pad_x, pad_t, pad_x, 6.0)), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+        h.padding(.By(fn() { (pad_x, pad_t(), pad_x, 6.0) }), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
       }
     }
     h.box(fn(w) {
@@ -703,7 +1724,7 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
         let cur = q()
         let t = sf::theme()
         [
-          text::span("\{qi + 1}. ", color=t.p.muted, weight=600),
+          text::span("\{qi_read() + 1}. ", color=t.p.muted, weight=600),
           text::span(cur.question, color=t.p.text, weight=600),
         ]
       }), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -715,10 +1736,11 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
       |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
-    h.show(fn() { q().multiple.unwrap_or(false) }, fn(hint) {
+    let hint_of = fn() { decision_question_subtitle(q()) }
+    h.show(fn() { hint_of() != "" }, fn(hint) {
       hint
       .padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
-      .words(.By(fn() { sf::t("web-main.decisions.multiHint") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .words(.By(hint_of), loc="src/sfpages/message_decision_node.pion@stillfail")
       .words_look(.By(fn() {
         let t = sf::theme()
         view::WordsLook::{ ..view::words_plain, size: t.t.caption, line: t.t.caption * 1.35, weight: 400, wrap: false }
@@ -732,7 +1754,9 @@ fn decision_question_head_node(parent : view::View, qi : Int, q : () -> core_bus
 
 ///|
 /// Read-only grouped history view for a settled `type: "questions"` card inside `sf::panel_nodes`.
-fn decision_questions_history_node(p : view::View, m : () -> sfbase::Message) -> Unit {
+fn decision_questions_history_node(p : view::View, here : Option[MessageNodeHere], m : () -> sfbase::Message, src? : Option[sfbase::Source], on_before_jump? : Option[() -> Unit]) -> Unit {
+  let src = match src { Some(x) => x, None => Option::None }
+  let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
   let qs = fn() { decision_questions(m()) }
   p.box(fn(col) {
     col.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
@@ -747,6 +1771,18 @@ fn decision_questions_history_node(p : view::View, m : () -> sfbase::Message) ->
       let qi = signals::untracked(fn() { item.get().0 })
       let is_multi = signals::untracked(fn() { item.get().1.multiple.unwrap_or(false) })
       let rail = fn() { sf::panel_title_at_node(grp) }
+      let chosen_for = fn() { decision_question_chosen_indices(m(), qi, item.get().1.options.items) }
+      let note_for = fn() { decision_question_note(m(), qi) }
+      let skipped_for = fn() {
+        match m().decision {
+          Some(d) => match d.chosen_answers {
+            Some(ans) if qi >= 0 && qi < ans.items.length() =>
+            item.get().1.optional.unwrap_or(false) && ans.items[qi].items.length() == 0 && note_for() == ""
+            _ => false
+          }
+          Option::None => false
+        }
+      }
       grp.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
       if qi > 0 {
         grp.box(fn(sep_wrap) {
@@ -766,75 +1802,314 @@ fn decision_questions_history_node(p : view::View, m : () -> sfbase::Message) ->
         |> ignore
       }
       decision_question_head_node(grp, qi, fn() { item.get().1 }, qi == 0, false, pad_x_override=rail)
+      decision_question_context_and_quote_node(grp, here, m, qi, fn() { item.get().1 }, rail, src=src, history=true, on_before_jump=before_jump)
       sf::question_options_rows_node(
         grp,
         fn() { decision_option_tuples(item.get().1.options.items) },
         fn() { false },
         is_multi,
         pad_start=rail,
-        chosen=fn() { decision_question_chosen_indices(m(), qi, item.get().1.options.items) },
+        chosen=chosen_for,
         history=true,
         loc="src/sfpages/message_decision_node.pion@stillfail",
       )
       |> ignore
+      grp.show(fn() { note_for() != "" }, fn(n_wrap) {
+        n_wrap
+        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.By(fn() { let x = rail(); (x, 4.0, x, 2.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+        n_wrap.box(fn(n_row) {
+          n_row
+          .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .fills_across(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+          .gap(.Is(8.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+          n_row.box(fn(bar) {
+            bar
+            .width(.Is(Some(2.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .min_height(.Is(Some(14.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .shrink(.Is(0.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .radius(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+          n_row.box(fn(w) {
+            w
+            .shrink(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .words(.By(note_for), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .words_look(.By(fn() {
+              let sz = sf::theme().t.meta
+              view::WordsLook::{ ..view::words_plain, size: sz, line: sz * 1.45, wrap: true }
+            }), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      grp.show(skipped_for, fn(s_wrap) {
+        s_wrap
+        .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .padding(.By(fn() { let x = rail(); (x, 2.0, x, 2.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words(.By(fn() { sf::t("web-main.decisions.skipped") }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .words_look(.By(fn() {
+          let t = sf::theme()
+          view::WordsLook::{ ..view::words_plain, size: t.t.caption, line: t.t.caption * 1.35, wrap: false }
+        }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_decision_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_decision_node.pion@stillfail")
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }
 
 ///|
+fn q_sig_push(sb : StringBuilder, s : String) -> Unit {
+  sb.write_string(s.length().to_string())
+  sb.write_string(":")
+  sb.write_string(s)
+  sb.write_string(";")
+}
+
+///|
+/// Length-prefixed content signature for a decision question (collision-free across delimiters).
+fn question_draft_sig(q : core_bus::TypedDecisionQuestion) -> String {
+  let sb = StringBuilder::new()
+  q_sig_push(sb, q.question)
+  q_sig_push(sb, q.context.unwrap_or(""))
+  q_sig_push(sb, q.placeholder.unwrap_or(""))
+  match q.quote {
+    Some(qt) => {
+      q_sig_push(sb, "1")
+      q_sig_push(sb, qt.ts.unwrap_or(""))
+      q_sig_push(sb, qt.author)
+      q_sig_push(sb, qt.text)
+    }
+    Option::None => q_sig_push(sb, "0")
+  }
+  q_sig_push(sb, if q.multiple.unwrap_or(false) { "1" } else { "0" })
+  q_sig_push(sb, if q.optional.unwrap_or(false) { "1" } else { "0" })
+  q_sig_push(sb, if q.allow_text.unwrap_or(false) { "1" } else { "0" })
+  let opts = q.options.items
+  q_sig_push(sb, opts.length().to_string())
+  for o in opts {
+    q_sig_push(sb, o.label)
+    q_sig_push(sb, o.detail.unwrap_or(""))
+    q_sig_push(sb, if o.recommended.unwrap_or(false) { "1" } else { "0" })
+    q_sig_push(sb, if o.closes.unwrap_or(false) { "1" } else { "0" })
+  }
+  sb.to_string()
+}
+
+///|
+/// Length-prefixed schema signature for the whole ordered question list.
+fn card_schema_sig(list : ImmArray[core_bus::TypedDecisionQuestion]) -> String {
+  let schema_sb = StringBuilder::new()
+  q_sig_push(schema_sb, list.length().to_string())
+  for q in list {
+    q_sig_push(schema_sb, question_draft_sig(q))
+  }
+  schema_sb.to_string()
+}
+
+///|
+/// Compute per-question draft keys for `list`:
+/// - unique signature in this card -> `"u:" + sig` (survives add/delete/reorder without leaking drafts)
+/// - duplicate signature in this card -> `"d:" + schema_sig + "#" + qi` (independent while unchanged, resets cleanly on edit)
+fn question_draft_keys(list : ImmArray[core_bus::TypedDecisionQuestion]) -> Array[String] {
+  let sigs : Array[String] = Array::with_capacity(list.length())
+  let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let schema_sb = StringBuilder::new()
+  q_sig_push(schema_sb, list.length().to_string())
+  for q in list {
+    let s = question_draft_sig(q)
+    sigs.push(s)
+    q_sig_push(schema_sb, s)
+    let prev = collections::ordered_map_get_mapkey(counts, s).unwrap_or(0)
+    counts.set(s, prev + 1)
+  }
+  let schema_sig = schema_sb.to_string()
+  let keys : Array[String] = Array::with_capacity(list.length())
+  for let mut i = 0; i < sigs.length(); i = i + 1 {
+    let s = sigs[i]
+    let c = collections::ordered_map_get_mapkey(counts, s).unwrap_or(0)
+    if c == 1 {
+      keys.push("u:" + s)
+    } else {
+      keys.push("d:" + schema_sig + "#" + i.to_string())
+    }
+  }
+  keys
+}
+
+///|
+fn q_picks_get(entries : Array[(String, Array[String])], qk : String) -> Array[String] {
+  for p in entries {
+    if p.0 == qk { return p.1 }
+  }
+  []
+}
+
+///|
+/// Non-truncating upsert of one question's picks (never drops other `q_key` entries written by concurrent windows).
+fn q_picks_upsert(entries : Array[(String, Array[String])], qk : String, labels : Array[String]) -> Array[(String, Array[String])] {
+  let out : Array[(String, Array[String])] = Array::with_capacity(entries.length() + 1)
+  let mut found = false
+  for p in entries {
+    if p.0 == qk {
+      out.push((qk, labels))
+      found = true
+    } else {
+      out.push(p)
+    }
+  }
+  if !found {
+    out.push((qk, labels))
+  }
+  out
+}
+
+///|
+fn q_notes_get(entries : Array[(String, String)], qk : String) -> String {
+  for p in entries {
+    if p.0 == qk { return p.1 }
+  }
+  ""
+}
+
+///|
+/// Non-truncating upsert of one question's inline note (never drops other `q_key` entries written by concurrent windows).
+fn q_notes_upsert(entries : Array[(String, String)], qk : String, text : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = Array::with_capacity(entries.length() + 1)
+  let mut found = false
+  for p in entries {
+    if p.0 == qk {
+      out.push((qk, text))
+      found = true
+    } else {
+      out.push(p)
+    }
+  }
+  if !found {
+    out.push((qk, text))
+  }
+  out
+}
+
+///|
 /// Post `m`'s multi-question card: single-card compact vertical grouped layout inside `ask_glass_card_node`
 /// with zero nested child card borders, inset hairline dividers between question groups, and a single
 /// locked-width primary submit button in `ask_tray_node`.
-fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool) -> Unit {
+fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View) -> Unit {
   let qs = fn() { decision_questions(m()) }
-  let key = match decision_thread_any(here) {
-    Some(thread) => sfbase::seq_key(here.station, thread, signals::untracked(m).seq)
-    Option::None => here.station + "\u{1}" + dmath::format_double_shortest(signals::untracked(m).seq)
+  let q_keys_of = fn() -> Array[String] { question_draft_keys(qs()) }
+  let q_key_at = fn(qi : Int) -> String {
+    let ks = q_keys_of()
+    if qi >= 0 && qi < ks.length() { ks[qi] } else { "" }
   }
-  let init_len = signals::untracked(qs).length()
-  let make_empty = fn(n : Int) -> Array[Array[String]] {
-    let arr : Array[Array[String]] = Array::with_capacity(n)
-    for let mut i = 0; i < n; i = i + 1 {
-      arr.push([])
-    }
-    arr
-  }
+  let key = signals::untracked(fn() { decision_card_key(here, m().seq) })
   let draft = match collections::ordered_map_get_mapkey(question_picks, key) {
-    Some(s) => {
-      if s.get().length() != init_len {
-        s.set(make_empty(init_len))
-      }
-      s
-    }
+    Some(s) => s
     Option::None => {
-      let s = signals::signal(make_empty(init_len))
+      let s = signals::signal([])
       question_picks.set(key, s)
       s
     }
   }
-  let held_picks : signals::Ref[Option[Array[Array[String]]]] = signals::ref_new(Option::None)
-  let active_picks = fn() -> Array[Array[String]] {
-    match held_picks.v {
-      Some(h) if settled() => h
-      _ => {
-        let now = draft.get()
-        held_picks.v = Some(now)
-        now
+  let notes_draft = match collections::ordered_map_get_mapkey(question_notes, key) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal([])
+      question_notes.set(key, s)
+      s
+    }
+  }
+  // Duplicate-signature (`"d:"`) questions stay strictly view-local (never written to global maps),
+  // eliminating cross-window refcounting and stale-draft resurrection across edits/unmounts.
+  let dup_picks : signals::Signal[Array[(String, Array[String])]] = signals::signal([])
+  let dup_notes : signals::Signal[Array[(String, String)]] = signals::signal([])
+  let picks_sig_for = fn(qk : String) { if qk.starts_with("d:") { dup_picks } else { draft } }
+  let notes_sig_for = fn(qk : String) { if qk.starts_with("d:") { dup_notes } else { notes_draft } }
+  // Local live fields scoped strictly to this view instance and indexed by `q_key` (never by position).
+  let local_note_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+  let note_field_for = fn(qk : String) -> ui::Field {
+    match collections::ordered_map_get_mapkey(local_note_fields, qk) {
+      Some(f) => f
+      Option::None => {
+        let f = ui::Field::new()
+        let saved = signals::untracked(fn() { q_notes_get(notes_sig_for(qk).get(), qk) })
+        if saved != "" {
+          f.insert(saved)
+        }
+        local_note_fields.set(qk, f)
+        f
+      }
+    }
+  }
+  let held_picks : signals::Ref[Option[Array[(String, Array[String])]]] = signals::ref_new(Option::None)
+  let held_dup_picks : signals::Ref[Option[Array[(String, Array[String])]]] = signals::ref_new(Option::None)
+  let held_notes : signals::Ref[Option[Array[(String, String)]]] = signals::ref_new(Option::None)
+  let held_dup_notes : signals::Ref[Option[Array[(String, String)]]] = signals::ref_new(Option::None)
+  let active_picks_for = fn(qk : String) -> Array[(String, Array[String])] {
+    if qk.starts_with("d:") {
+      match held_dup_picks.v {
+        Some(h) if settled() => h
+        _ => {
+          let now = dup_picks.get()
+          held_dup_picks.v = Some(now)
+          now
+        }
+      }
+    } else {
+      match held_picks.v {
+        Some(h) if settled() => h
+        _ => {
+          let now = draft.get()
+          held_picks.v = Some(now)
+          now
+        }
+      }
+    }
+  }
+  let active_notes_for = fn(qk : String) -> Array[(String, String)] {
+    if qk.starts_with("d:") {
+      match held_dup_notes.v {
+        Some(h) if settled() => h
+        _ => {
+          let now = dup_notes.get()
+          held_dup_notes.v = Some(now)
+          now
+        }
+      }
+    } else {
+      match held_notes.v {
+        Some(h) if settled() => h
+        _ => {
+          let now = notes_draft.get()
+          held_notes.v = Some(now)
+          now
+        }
       }
     }
   }
   v.owns(fn() {
+    local_note_fields.clear()
     if signals::untracked(settled) {
       question_picks.remove(key) |> ignore
+      question_notes.remove(key) |> ignore
     }
   })
   |> ignore
-  let picked_indices_for = fn(qi : Int) -> Array[Int] {
-    let all = active_picks()
+  let picked_indices_for_key = fn(qi : Int, qk : String) -> Array[Int] {
     let list = qs()
-    guard qi >= 0 && qi < all.length() && qi < list.length() else { return [] }
-    let picked = all[qi]
+    guard qi >= 0 && qi < list.length() else { return [] }
+    let picked = q_picks_get(active_picks_for(qk), qk)
     let opts = list[qi].options.items
     let out : Array[Int] = []
     for let mut i = 0; i < opts.length(); i = i + 1 {
@@ -844,15 +2119,48 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
     }
     out
   }
+  let note_trimmed_for_key = fn(qk : String) -> String {
+    let raw = match collections::ordered_map_get_mapkey(local_note_fields, qk) {
+      Some(f) if f.composing() => f.composed_said()
+      _ => q_notes_get(active_notes_for(qk), qk)
+    }
+    question_note_normalized(raw)
+  }
+  let note_len_for_key = fn(qk : String) -> Int {
+    question_note_char_len(note_trimmed_for_key(qk))
+  }
   let answered_count = fn() -> Int {
     let list = qs()
+    let ks = q_keys_of()
     let mut n = 0
     for let mut qi = 0; qi < list.length(); qi = qi + 1 {
-      if picked_indices_for(qi).length() > 0 {
+      let qk = if qi < ks.length() { ks[qi] } else { "" }
+      let has_note = list[qi].allow_text.unwrap_or(false) && note_trimmed_for_key(qk) != ""
+      if picked_indices_for_key(qi, qk).length() > 0 || has_note {
         n = n + 1
       }
     }
     n
+  }
+  let can_submit = fn() -> Bool {
+    let list = qs()
+    let ks = q_keys_of()
+    if list.length() == 0 { return false }
+    let mut answered = 0
+    for let mut qi = 0; qi < list.length(); qi = qi + 1 {
+      let qk = if qi < ks.length() { ks[qi] } else { "" }
+      let allow_note = list[qi].allow_text.unwrap_or(false)
+      if allow_note && note_len_for_key(qk) > 1000 {
+        return false
+      }
+      let ok = picked_indices_for_key(qi, qk).length() > 0 || (allow_note && note_trimmed_for_key(qk) != "")
+      if ok {
+        answered = answered + 1
+      } else if !list[qi].optional.unwrap_or(false) {
+        return false
+      }
+    }
+    answered > 0
   }
   let doing_key = "decision.answer:" + key
   let busy = fn() -> Bool {
@@ -868,68 +2176,59 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
   let enabled = fn() { !settled() && !shut() && !busy() }
-  let on_pick_q = fn(qi : Int, oi : Int) {
+  let on_pick_q = fn(qi : Int, qk : String, oi : Int) {
     guard signals::untracked(enabled) else { return }
     let list = signals::untracked(qs)
     guard qi >= 0 && qi < list.length() else { return }
-    let opts = list[qi].options.items
+    let q = list[qi]
+    let opts = q.options.items
     guard oi >= 0 && oi < opts.length() else { return }
     let label = opts[oi].label
-    let cur = draft.get()
-    let next : Array[Array[String]] = Array::with_capacity(list.length())
-    for let mut i = 0; i < list.length(); i = i + 1 {
-      if i == qi {
-        next.push([label])
-      } else if i < cur.length() {
-        next.push(cur[i])
-      } else {
-        next.push([])
-      }
-    }
-    draft.set(next)
+    let allow_deselect = q.optional.unwrap_or(false) || q.allow_text.unwrap_or(false)
+    let ps = picks_sig_for(qk)
+    let cur = ps.get()
+    let prev = q_picks_get(cur, qk)
+    let next_lbls = if prev.contains(label) && allow_deselect { [] } else { [label] }
+    ps.set(q_picks_upsert(cur, qk, next_lbls))
   }
-  let on_toggle_q = fn(qi : Int, oi : Int) {
+  let on_toggle_q = fn(qi : Int, qk : String, oi : Int) {
     guard signals::untracked(enabled) else { return }
     let list = signals::untracked(qs)
     guard qi >= 0 && qi < list.length() else { return }
     let opts = list[qi].options.items
     guard oi >= 0 && oi < opts.length() else { return }
     let label = opts[oi].label
-    let cur = draft.get()
-    let next : Array[Array[String]] = Array::with_capacity(list.length())
-    for let mut i = 0; i < list.length(); i = i + 1 {
-      if i == qi {
-        let prev = if i < cur.length() { cur[i] } else { [] }
-        let updated : Array[String] = []
-        let mut removed = false
-        for lbl in prev {
-          if lbl == label {
-            removed = true
-          } else {
-            updated.push(lbl)
-          }
-        }
-        if !removed {
-          updated.push(label)
-        }
-        next.push(updated)
-      } else if i < cur.length() {
-        next.push(cur[i])
+    let ps = picks_sig_for(qk)
+    let cur = ps.get()
+    let prev = q_picks_get(cur, qk)
+    let updated : Array[String] = []
+    let mut removed = false
+    for lbl in prev {
+      if lbl == label {
+        removed = true
       } else {
-        next.push([])
+        updated.push(lbl)
       }
     }
-    draft.set(next)
+    if !removed {
+      updated.push(label)
+    }
+    ps.set(q_picks_upsert(cur, qk, updated))
   }
   let send = fn() {
     let list = signals::untracked(qs)
-    let cur = draft.get()
-    guard list.length() > 0 && cur.length() >= list.length() else { return }
+    let ks = question_draft_keys(list)
+    guard list.length() > 0 else { return }
     let ordered_answers : Array[codec::Json] = Array::with_capacity(list.length())
+    let ordered_notes : Array[codec::Json] = Array::with_capacity(list.length())
+    let mut has_note = false
+    let mut answered = 0
     for let mut qi = 0; qi < list.length(); qi = qi + 1 {
-      let opts = list[qi].options.items
-      let is_multi = list[qi].multiple.unwrap_or(false)
-      let picked = cur[qi]
+      let q = list[qi]
+      let qk = if qi < ks.length() { ks[qi] } else { "" }
+      let opts = q.options.items
+      let is_multi = q.multiple.unwrap_or(false)
+      let picked = q_picks_get(signals::untracked(fn() { picks_sig_for(qk).get() }), qk)
       let labels : Array[codec::Json] = []
       for o in opts {
         if picked.contains(o.label) {
@@ -937,25 +2236,68 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
           if !is_multi { break }
         }
       }
-      if labels.is_empty() { return }
+      let note = if q.allow_text.unwrap_or(false) {
+        // Only commit composing from this view's local field while an IME composition is active;
+        // otherwise read the draft snapshot without mutating or truncating other `q_key` entries.
+        let ns_sig = notes_sig_for(qk)
+        let raw_n = match collections::ordered_map_get_mapkey(local_note_fields, qk) {
+          Some(f) if f.composing() => {
+            let committed = f.commit_composing()
+            let cur_ns = signals::untracked(fn() { ns_sig.get() })
+            if q_notes_get(cur_ns, qk) != committed {
+              ns_sig.set(q_notes_upsert(cur_ns, qk, committed))
+            }
+            committed
+          }
+          _ => q_notes_get(signals::untracked(fn() { ns_sig.get() }), qk)
+        }
+        let cleaned = question_note_normalized(raw_n)
+        if question_note_char_len(cleaned) > 1000 { return }
+        cleaned
+      } else {
+        ""
+      }
+      if note != "" { has_note = true }
+      if labels.length() > 0 || note != "" {
+        answered = answered + 1
+      } else if !q.optional.unwrap_or(false) {
+        return
+      }
       ordered_answers.push(codec::Json::Array(labels))
+      ordered_notes.push(codec::Json::String(note))
     }
+    if answered == 0 { return }
     let now = signals::untracked(m)
     guard !signals::untracked(busy) && !signals::untracked(settled) && decision_thread(here) is Some(thread) else { return }
+    let expected_key = decision_card_key(here, now.seq)
+    let expected_schema = card_schema_sig(list)
+    let expected_assignee = match now.card { Some(c) => c.assignee; Option::None => "" }
     decision_for_other(now, fn() {
+      let cur_now = signals::untracked(m)
+      let cur_assignee = match cur_now.card { Some(c) => c.assignee; Option::None => "" }
+      guard !signals::untracked(settled) && !signals::untracked(busy) && !signals::untracked(shut) && decision_card_key(here, cur_now.seq) == expected_key && card_schema_sig(signals::untracked(qs)) == expected_schema && cur_assignee == expected_assignee else { return }
       guard !here_moving_refused(here) else { return }
       ui::haptic(.Confirm)
       let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
-      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      let pairs : Array[(String, codec::Json)] = [
         ("station", codec::Json::String(th_st)),
         ("thread", codec::Json::Number(thread, Option::None)),
         ("seq", codec::Json::Number(now.seq, Option::None)),
         ("answers", codec::Json::Array(ordered_answers)),
         ("serialized", codec::Json::True),
-      ])
+      ]
+      if has_note {
+        pairs.push(("notes", codec::Json::Array(ordered_notes)))
+      }
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array(pairs)
+      let act_label = if list.length() == 1 {
+        sf::t("web-main.decisions.answerQuestionOne")
+      } else {
+        sf::t("web-main.decisions.answerQuestions", args=[("n", list.length().to_string())])
+      }
       sfbase::act(
         src,
-        sf::t("web-main.decisions.answerQuestions", args=[("n", list.length().to_string())]),
+        act_label,
         doing_key,
         "decision.answer",
         codec::Json::Object(p),
@@ -963,21 +2305,59 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
   }
+  // When the card's question schema changes, reset only this view's duplicate-question drafts and
+  // local note fields (never touching shared `"u:"` drafts or sibling views).
+  v.reacts(fn() { card_schema_sig(qs()) }, at_start=false, fn(_) {
+    if signals::untracked(fn() { dup_picks.get() }).length() > 0 {
+      dup_picks.set([])
+    }
+    if signals::untracked(fn() { dup_notes.get() }).length() > 0 {
+      dup_notes.set([])
+    }
+    let drop_fields : Array[String] = []
+    for fk in local_note_fields.keys() {
+      if fk.starts_with("d:") { drop_fields.push(fk) }
+    }
+    for fk in drop_fields { local_note_fields.remove(fk) |> ignore }
+  })
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   v.box(fn(r) {
-    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let comma = sf::comma_look_now()
+    sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
     let body = fn(k : view::View) {
+      let off = fn() { busy() || shut() || settled() }
+      let live = fn() { !off() }
+      let any_note_composing = fn() -> Bool {
+        for fk in local_note_fields.keys() {
+          match collections::ordered_map_get_mapkey(local_note_fields, fk) {
+            Some(f) if f.composing() => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      let is_sole_shortcut_card = register_shortcut_card(k, settled)
       k.on_key(fn(ev) {
-        if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
-          send()
-          true
+        if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 {
+          let scoped = match focus_scope { Some(sc) => sc, Option::None => k }
+          if scoped.has_focus_within() {
+            // Focus is inside this card (including its own 忽略 button): always consume so the shortcut never leaks to another card.
+            if enabled() && can_submit() && !any_note_composing() {
+              send()
+            }
+            return true
+          }
+          if k.tree.focused_now().0 is Option::None && is_sole_shortcut_card() && enabled() && can_submit() && !any_note_composing() {
+            send()
+            return true
+          }
+          false
         } else {
           false
         }
       })
       |> ignore
-      decision_card_header_node(k, Some(here), m, comma, false, true)
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
       k.box(fn(groups) {
         groups
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -985,46 +2365,155 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
         |> ignore
         groups.each(fn() {
           let list = qs()
-          let items : Array[(Int, core_bus::TypedDecisionQuestion)] = Array::with_capacity(list.length())
+          let ks = q_keys_of()
+          let items : Array[(String, Int, core_bus::TypedDecisionQuestion)] = Array::with_capacity(list.length())
           for let mut i = 0; i < list.length(); i = i + 1 {
-            items.push((i, list[i]))
+            let qk = if i < ks.length() { ks[i] } else { "" }
+            items.push((qk, i, list[i]))
           }
           items
-        }, fn(pair) { pair.0 }, fn(grp, item) {
-          let qi = signals::untracked(fn() { item.get().0 })
-          let is_multi = signals::untracked(fn() { item.get().1.multiple.unwrap_or(false) })
+        }, fn(triple) { triple.0 }, fn(grp, item) {
+          let qk = signals::untracked(fn() { item.get().0 })
+          let qi_of = fn() { item.get().1 }
+          let qi_init = signals::untracked(qi_of)
+          let q_of = fn() { item.get().2 }
+          let is_multi = signals::untracked(fn() { q_of().multiple.unwrap_or(false) })
+          let rail_pad = fn() { if comma { 12.0 } else { 18.0 } }
           grp.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
-          if qi > 0 {
-            grp.box(fn(sep_wrap) {
-              let inset_x = if comma { 12.0 } else { 18.0 }
-              sep_wrap
+          grp.show(fn() { qi_of() > 0 }, fn(sep_wrap) {
+            let inset_x = if comma { 12.0 } else { 18.0 }
+            sep_wrap
+            .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .padding(.Is((inset_x, 8.0, inset_x, 8.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+            sep_wrap.box(fn(line) {
+              line
               .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-              .padding(.Is((inset_x, 8.0, inset_x, 8.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .height(.Is(Some(if comma { 1.0 } else { 0.5 })), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
-              sep_wrap.box(fn(line) {
-                line
-                .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-                .height(.Is(Some(if comma { 1.0 } else { 0.5 })), loc="src/sfpages/message_decision_node.pion@stillfail")
-                .ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/message_decision_node.pion@stillfail")
+            }, loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          decision_question_head_node(grp, qi_init, q_of, qi_init == 0, comma, qi_of=qi_of)
+          decision_question_context_and_quote_node(grp, Some(here), m, qi_init, q_of, rail_pad, qi_of=qi_of, src=Some(src))
+          sf::question_options_rows_node(
+            grp,
+            fn() { decision_option_tuples(q_of().options.items) },
+            enabled,
+            is_multi,
+            picked=fn() { picked_indices_for_key(qi_of(), qk) },
+            pad_start=fn() { 18.0 },
+            on_pick=fn(oi) { on_pick_q(qi_of(), qk, oi) },
+            on_toggle=fn(oi) { on_toggle_q(qi_of(), qk, oi) },
+            loc="src/sfpages/message_decision_node.pion@stillfail",
+          )
+          |> ignore
+          grp.show(fn() { q_of().allow_text.unwrap_or(false) }, fn(n_outer) {
+            let ns_sig = notes_sig_for(qk)
+            let note_field = note_field_for(qk)
+            let ph_of = fn() {
+              let raw = q_of().placeholder.unwrap_or("")
+              if utf16::trim(raw, chars=" \n\t\r") != "" { raw } else { sf::t("web-main.decisions.notePlaceholder") }
+            }
+            // Seed from shared draft before reacting so mounting never overwrites sibling edits.
+            let init_shared = signals::untracked(fn() { q_notes_get(ns_sig.get(), qk) })
+            let last_committed : signals::Ref[String] = signals::ref_new(init_shared)
+            if !note_field.composing() && note_field.text() != init_shared {
+              note_field.put(init_shared, utf16::len(init_shared))
+            }
+            let last_seen_raw : signals::Ref[String] = signals::ref_new(note_field.text())
+            // Clear uncommitted IME preedit (keeping committed prefix and re-marked original draft) and release focus when disabled/offline.
+            n_outer.reacts(off, at_start=false, fn(is_off) {
+              if is_off {
+                if note_field.composing() {
+                  let kept = if note_field.composed_said() == last_committed.v {
+                    last_committed.v
+                  } else {
+                    note_field.text()
+                  }
+                  last_committed.v = kept
+                  last_seen_raw.v = kept
+                  note_field.put(kept, utf16::len(kept))
+                }
+                if note_field.focused() {
+                  note_field.let_go()
+                }
+              }
+            })
+            // Single bidirectional coordinator:
+            // - While composing: sync only genuine newly-committed additions (never shrink shared draft during re-marking
+            //   or overwrite sibling edits when local text() did not change).
+            // - Outside composition: push confirmed local changes (including explicit delete after re-mark),
+            //   otherwise mirror sibling draft updates (including right after IME cancel).
+            n_outer.reacts(fn() {
+              (note_field.text(), note_field.composing(), q_notes_get(ns_sig.get(), qk))
+            }, fn(triple) {
+              let (committed, is_comp, shared_val) = triple
+              let raw_changed = committed != last_seen_raw.v
+              last_seen_raw.v = committed
+              if is_comp {
+                if raw_changed && committed != last_committed.v && note_field.composed_said() != last_committed.v {
+                  last_committed.v = committed
+                  if signals::untracked(live) && shared_val != committed {
+                    ns_sig.set(q_notes_upsert(signals::untracked(fn() { ns_sig.get() }), qk, committed))
+                  }
+                }
+              } else if committed != last_committed.v {
+                last_committed.v = committed
+                if signals::untracked(live) && shared_val != committed {
+                  ns_sig.set(q_notes_upsert(signals::untracked(fn() { ns_sig.get() }), qk, committed))
+                }
+              } else if shared_val != committed {
+                last_committed.v = shared_val
+                last_seen_raw.v = shared_val
+                note_field.put(shared_val, utf16::len(shared_val))
+              }
+            })
+            let px = if comma { 12.0 } else { 18.0 }
+            n_outer
+            .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .padding(.Is((px, 4.0, px, 6.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
+            .gap(.Is(4.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+            |> ignore
+            sf::textarea_node(
+              n_outer,
+              note_field,
+              rows=2,
+              most=6,
+              corner=if comma { 8.0 } else { sf::row_corner },
+              placeholder_by=ph_of,
+              disabled=off,
+              invalid=fn() { note_len_for_key(qk) > 1000 },
+              solid=true,
+              card_words=false,
+              command_sends=true,
+              submitted=fn(_) {
+                if enabled() && can_submit() && !any_note_composing() {
+                  send()
+                }
+              },
+            )
+            |> ignore
+            n_outer.show(fn() { note_len_for_key(qk) > 800 }, fn(cnt) {
+              cnt
+              .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
+              .justify(.End, loc="src/sfpages/message_decision_node.pion@stillfail")
+              |> ignore
+              cnt.box(fn(cw) {
+                cw
+                .words(.By(fn() { "\{note_len_for_key(qk)}/1000" }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                .words_look(.By(fn() {
+                  let t = sf::theme()
+                  view::WordsLook::{ ..view::words_plain, size: t.t.caption, line: t.t.caption * 1.3, wrap: false }
+                }), loc="src/sfpages/message_decision_node.pion@stillfail")
+                .ink(.By(fn() { if note_len_for_key(qk) > 1000 { sf::theme().p.red } else { sf::theme().p.muted } }), loc="src/sfpages/message_decision_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/message_decision_node.pion@stillfail")
-            |> ignore
-          }
-          decision_question_head_node(grp, qi, fn() { item.get().1 }, qi == 0, comma)
-          sf::question_options_rows_node(
-            grp,
-            fn() { decision_option_tuples(item.get().1.options.items) },
-            enabled,
-            is_multi,
-            picked=fn() { picked_indices_for(qi) },
-            pad_start=fn() { 18.0 },
-            on_pick=fn(oi) { on_pick_q(qi, oi) },
-            on_toggle=fn(oi) { on_toggle_q(qi, oi) },
-            loc="src/sfpages/message_decision_node.pion@stillfail",
-          )
-          |> ignore
+          }, loc="src/sfpages/message_decision_node.pion@stillfail")
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
@@ -1040,7 +2529,7 @@ fn decision_questions_node(v : view::View, src : sfbase::Source, here : MessageN
             } else {
               sf::t("web-main.decisions.reply")
             }
-          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || answered_count() < qs().length() }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, in_turn=fn() {
+          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || !can_submit() }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, in_turn=fn() {
             let total = qs().length().to_string()
             [sf::t("web-main.decisions.reply"), sf::t("web-main.decisions.replyProgress", args=[("n", total), ("total", total)])]
           }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1106,7 +2595,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   let enabled = fn() { !settled() && decision_shut(here) == "" && !here_moving(here) }
   // (as wide as what it says, as wide as where it is at most)
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-  v.pick(fn() { decision_card_has_context(m()) }, fn(slot, has_ctx) {
+  v.pick(fn() { decision_card_has_header(m()) }, fn(slot, has_ctx) {
     slot.width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
     if !has_ctx {
       sf::options_card_node(slot, fn() { decision_option_tuples(list()) }, enabled, busy, chosen=chosen, wide=true, on_pick=on_pick_opt, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1116,7 +2605,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       slot.box(fn(r) {
         sf::style_node(r, fn() { sf::ask_card_room_most }, loc="src/sfpages/message_decision_node.pion@stillfail")
         let body = fn(k : view::View) {
-          decision_card_header_node(k, Some(here), m, comma, false, true)
+          decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
           k.box(fn(opts_box) {
             opts_box
             .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1157,13 +2646,10 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
 /// Post `m`'s multi-select options card (two-zone Liquid Glass: checkbox rows above a hairline-separated
 /// primary submit tray). Draft picks persist per `seq_key` in `option_picks`, freeze during `pick leave`
 /// fade-out, and clear once the open side is disposed after settling.
-fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool) -> Unit {
+fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, settled : () -> Bool, focus_scope? : view::View) -> Unit {
   let list = fn() { decision_choices(m()) }
   let tuples = fn() { decision_option_tuples(list()) }
-  let key = match decision_thread_any(here) {
-    Some(thread) => sfbase::seq_key(here.station, thread, signals::untracked(m).seq)
-    Option::None => here.station + "\u{1}" + dmath::format_double_shortest(signals::untracked(m).seq)
-  }
+  let key = signals::untracked(fn() { decision_card_key(here, m().seq) })
   let draft = match collections::ordered_map_get_mapkey(option_picks, key) {
     Some(s) => s
     Option::None => {
@@ -1274,16 +2760,28 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     // (Comma's look: its QuestionCard's 16pt card, 回复 at its foot's end, its tray's 8pt concentric with it)
     let comma = sf::comma_look_now()
     let body = fn(k : view::View) {
+      let is_sole_shortcut_card = register_shortcut_card(k, settled)
       k.on_key(fn(ev) {
-        if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
-          send()
-          true
+        if ev.code == ui::key_code_enter && (ev.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 {
+          let scoped = match focus_scope { Some(sc) => sc, Option::None => k }
+          if scoped.has_focus_within() {
+            // Focus is inside this card (including its own 忽略 button): always consume so the shortcut never leaks to another card.
+            if enabled() && picked_indices().length() > 0 {
+              send()
+            }
+            return true
+          }
+          if k.tree.focused_now().0 is Option::None && is_sole_shortcut_card() && enabled() && picked_indices().length() > 0 {
+            send()
+            return true
+          }
+          false
         } else {
           false
         }
       })
       |> ignore
-      decision_card_header_node(k, Some(here), m, comma, false, true)
+      decision_card_header_node(k, Some(here), m, comma, false, true, src=Some(src))
       sf::options_card_node(k, tuples, enabled, fn() { Option::None }, multiple=true, picked=picked_indices, on_toggle=on_toggle, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
       settings::ask_tray_node(k, words_in=comma, fn(tray) {
@@ -1313,11 +2811,43 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 }
 
 ///|
+fn register_shortcut_card(k : view::View, settled : () -> Bool) -> () -> Bool {
+  let shortcut_tree = k.tree_id()
+  let shortcut_key = shortcut_tree.to_string() + "\u{1}" + k.id().at.to_string() + ":" + k.id().gen.to_string()
+  decision_shortcut_cards.set(shortcut_key, (shortcut_tree, k, settled))
+  k.owns(fn() {
+    decision_shortcut_cards.remove(shortcut_key) |> ignore
+  })
+  |> ignore
+  fn() -> Bool {
+    if !k.tree.takes_keys(k.id()) { return false }
+    let mut active_count = 0
+    let dead_keys : Array[String] = []
+    for sk in decision_shortcut_cards.keys() {
+      match collections::ordered_map_get_mapkey(decision_shortcut_cards, sk) {
+        Some((tid, card_v, settled_fn)) => {
+          if !card_v.alive() {
+            dead_keys.push(sk)
+          } else if tid == shortcut_tree && k.tree.takes_keys(card_v.id()) && !signals::untracked(settled_fn) {
+            active_count = active_count + 1
+          }
+        }
+        Option::None => ()
+      }
+    }
+    for dk in dead_keys { decision_shortcut_cards.remove(dk) |> ignore }
+    active_count == 1
+  }
+}
+
+///|
 fn decision_reply_reset() -> Unit {
   reply_fields.clear()
   reply_cards.clear()
+  decision_shortcut_cards.clear()
   option_picks.clear()
   question_picks.clear()
+  question_notes.clear()
 }
 
 ///|
@@ -1406,9 +2936,9 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
   }
   let body = fn(k : view::View) {
     if comma {
-      decision_card_header_node(k, Some(here), m, true, false, true)
+      decision_card_header_node(k, Some(here), m, true, false, true, src=Some(src))
       k.box(fn(b) {
-        let has_ctx = decision_card_has_context(m())
+        let has_ctx = decision_card_has_header(m())
         let off = fn() { busy() || shut() }
         let live = fn() { !off() }
         let line_h = 22.4
@@ -1435,7 +2965,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     } else {
-      decision_card_header_node(k, Some(here), m, false, false, false, pad_x_override=fn() { 24.0 })
+      decision_card_header_node(k, Some(here), m, false, false, false, src=Some(src), pad_x_override=fn() { 24.0 })
       // Top zone: recessed multiline field concentric with the 26pt card corner (`corner_inset = 8`, `row_corner = 18`),
       // its inner text inset `S4` (16pt) aligning its placeholder to the exact 24pt left rail of `回复` below.
       k.box(fn(b) {

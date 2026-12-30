@@ -511,169 +511,6 @@ pub fn chat_things_view(whole : Bool, things : Things, pulls : Array[SaidThing],
   }
 }
 
-// ── placed.ts ──
-
-/// The file a link or image names, by its file name (`nameOf`).
-pub fn placed_name_of(url : String) -> String {
-  let mut u = js_trim(url)
-  if u.starts_with("file://") {
-    u = u.slice(7, u.length())
-  }
-  match views::decode_uri_component(u) {
-    Some(d) => u = d
-    None => ()
-  }
-  let mut at = -1
-  for i in 0..<u.length() {
-    if u.code_unit_at(i) == 47 {
-      at = i
-    }
-  }
-  u.slice(at + 1, u.length())
-}
-
-let g_pl_link : regex::Regex = ts_re("\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+(?:\"[^\"]*\"|'[^']*'))?\\s*\\)")
-
-/// A line's fence (```` ``` ````, `~~~`, up to three spaces before it): its mark and length, else none.
-fn pl_fence(line : String) -> Option[(Int, Int)] {
-  let mut i = 0
-  while i < 3 && i < line.length() && line.code_unit_at(i) == 32 {
-    i += 1
-  }
-  if i >= line.length() {
-    return None
-  }
-  let c = line.code_unit_at(i)
-  if c != 96 && c != 126 {
-    return None
-  }
-  let mut n = 0
-  while i + n < line.length() && line.code_unit_at(i + n) == c {
-    n += 1
-  }
-  if n >= 3 { Some((c, n)) } else { None }
-}
-
-/// The text without code: its fenced blocks (to the fence that closes each, else the end) and its code spans
-/// (`placeFiles`' `prose`).
-fn pl_prose(text : String) -> String {
-  let lines = text.split("\n")
-  let kept : Array[String] = []
-  let mut open : Option[(Int, Int)] = None
-  let mut i = 0
-  while i < lines.length() {
-    let line = lines[i]
-    match open {
-      Some((c, n)) => {
-        match pl_fence(line) {
-          Some((c2, n2)) => if c2 == c && n2 >= n {
-            open = None
-            // (the closing fence's line is gone, its line end kept)
-            kept.push("")
-            i += 1
-            continue
-          }
-          None => ()
-        }
-        i += 1
-        continue
-      }
-      None => ()
-    }
-    match pl_fence(line) {
-      Some(f) => {
-        open = Some(f)
-        i += 1
-        continue
-      }
-      None => kept.push(line)
-    }
-    i += 1
-  }
-  let joined = ph_join(kept, "\n")
-  // Code spans: a run of backticks to the next run of as many.
-  let sb = StringBuilder::new()
-  let mut at = 0
-  let len = joined.length()
-  while at < len {
-    if joined.code_unit_at(at) != 96 {
-      let start = at
-      while at < len && joined.code_unit_at(at) != 96 {
-        at += 1
-      }
-      sb.write_string(joined.slice(start, at))
-      continue
-    }
-    let mut n = 0
-    while at + n < len && joined.code_unit_at(at + n) == 96 {
-      n += 1
-    }
-    let ticks = joined.slice(at, at + n)
-    let rest = joined.slice(at + n, len)
-    let close = rest.index_of(ticks)
-    if close < 0 {
-      sb.write_string(ticks)
-      at += n
-    } else {
-      at = at + n + close + n
-    }
-  }
-  sb.to_string()
-}
-
-/// Typed variant of `placed_names` operating directly on `TypedChatAttachment`.
-pub fn placed_names_typed(text : String, files : Array[core_bus::TypedChatAttachment]) -> Array[String] {
-  let out : Array[String] = []
-  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
-    return out
-  }
-  for c in g_pl_link.captures_iter(pl_prose(text)) {
-    let url = match c.get(1) {
-      Some(m) => m.as_str()
-      None => continue
-    }
-    let name = placed_name_of(url)
-    let mut has = false
-    for f in files {
-      if f.name == name {
-        has = true
-        break
-      }
-    }
-    if has && !tg_in(out, name) {
-      out.push(name)
-    }
-  }
-  out
-}
-
-/// Which of a message's files its text places, by the names its links and images give, in the order named
-/// (`placeFiles`' `placed`).
-pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {
-  let out : Array[String] = []
-  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
-    return out
-  }
-  for c in g_pl_link.captures_iter(pl_prose(text)) {
-    let url = match c.get(1) {
-      Some(m) => m.as_str()
-      None => continue
-    }
-    let name = placed_name_of(url)
-    let mut has = false
-    for f in files {
-      if cj_text(f, "name") == Some(name) {
-        has = true
-        break
-      }
-    }
-    if has && !tg_in(out, name) {
-      out.push(name)
-    }
-  }
-  out
-}
-
 /// Sent messages are indexed independently of their current outbox identity.
 /// Keep only files, their positions and the first match, never the page itself.
 pub struct ImageOrder {
@@ -796,6 +633,12 @@ pub fn image_placed(text : String, files : Array[base_codec::Json]) -> base_code
   base_codec::json_arr(names)
 }
 
+pub fn image_placed_with_card(text : String, card : base_codec::Json, files : Array[base_codec::Json]) -> base_codec::Json {
+  let names : Array[base_codec::Json] = []
+  for name in placed_names_with_card(text, card, files) { names.push(base_codec::json_str(name)) }
+  base_codec::json_arr(names)
+}
+
 /// The parts of page_shown and page_drawn consumed by ImageOrder. Owner and
 /// mention resolution depend on the current chat and never go into storage.
 pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members, is_viewer? : (String) -> Bool) -> Unit {
@@ -815,12 +658,13 @@ pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_code
         Some(names) => fields.push(("placed", names))
         None => {
           let mut text = cj_text(m, "text").unwrap_or("")
-          if text.contains("](") {
-            if cp_agent(agents, author.unwrap_or("")).is_none() {
+          let card = cj_at(m, "card")
+          if text.contains("](") || cj_is_obj(card) {
+            if text.contains("](") && cp_agent(agents, author.unwrap_or("")).is_none() {
               if sent_head(text) is Some((_, _, rest, _)) { text = rest }
             }
             if text.contains("<@") { text = mentions(text, [], members) }
-            fields.push(("placed", image_placed(text, files)))
+            fields.push(("placed", image_placed_with_card(text, card, files)))
           }
         }
       }
@@ -1118,7 +962,7 @@ pub fn image_near_chat_typed(chat : core_bus::TypedChatView, path : String, at :
       files.push(owned)
     }
     let placed : Array[String] = if is_agent {
-      let names = placed_names_typed(m.text, files)
+      let names = placed_names_with_card_typed(m.text, m.card, files)
       if names.length() > 0 {
         names
       } else {

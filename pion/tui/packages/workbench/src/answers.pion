@@ -117,6 +117,28 @@ fn Workbench::go_hit(self : Workbench, delta : Int) -> Array[Action] {
 /// Accept the result for a previously emitted call. Keep asynchronous replies
 /// tied to the overlay or chat for which they were requested.
 pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, result : Result[codec::Json, codec::Json]) -> Array[Action] {
+  if op == "decision.answer" && (field(params, "answers") is codec::Json::Array(_)) {
+    match self.card_submitting {
+      Some((sub_seq, sub_params)) if physical_equal(params, sub_params) => {
+        self.card_submitting = None
+        if let Overlay::Card(open_seq) = self.overlay {
+          if open_seq == sub_seq {
+            match result {
+              Ok(_) => {
+                self.overlay = Overlay::None
+                self.reset_card_state()
+              }
+              Err(error) => {
+                self.card_notice = first(words(error, "message"), tui_words::tr("tui.ui.answers.opFailed"))
+              }
+            }
+          }
+        }
+        return []
+      }
+      _ => return []
+    }
+  }
   match result {
     Err(error) => {
       if op == "chat.send" {
@@ -125,6 +147,7 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
         }
       } else {
         self.result = first(words(error, "message"), tui_words::tr("tui.ui.answers.opFailed"))
+        self.result_error = true
         if op == "lock.pair" { self.pair_started = false }
         if op == "session.new" { self.create.creating = false }
       }

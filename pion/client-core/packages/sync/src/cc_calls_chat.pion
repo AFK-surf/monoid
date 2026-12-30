@@ -384,9 +384,18 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(base_codec::Json::Arr(xs)) => Some(xs)
     Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
-  // (`core/calls.ts` `decision.answer`: accept exactly one of `option`, `options`, or `answers`, never empty)
+  let raw_notes = match base_codec::json_get(params, "notes") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
+  // (`core/calls.ts` `decision.answer`: accept exactly one of `option`, `options`, or `answers`; `notes` only with `answers`)
+  if raw_notes.is_some() && raw_answers.is_none() {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
   let mut options_opt : Option[Array[String]] = None
   let mut answers_opt : Option[Array[Array[String]]] = None
+  let mut notes_opt : Array[String] = []
   match (raw_option, raw_options, raw_answers) {
     (Some(o), None, None) => {
       let trimmed = o.trim()
@@ -421,7 +430,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
       let out : Array[Array[String]] = []
       for q_item in qs {
         match q_item {
-          base_codec::Json::Arr(xs) if xs.length() > 0 => {
+          base_codec::Json::Arr(xs) => {
             let q_out : Array[String] = []
             for item in xs {
               match item {
@@ -439,6 +448,28 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
           }
           _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
         }
+      }
+      match raw_notes {
+        Some(ns) => {
+          if ns.length() != out.length() {
+            return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+          }
+          let n_out : Array[String] = []
+          for item in ns {
+            match item {
+              base_codec::Json::Str(s) => {
+                let trimmed = s.replace("\r\n", "\n").replace("\r", "\n").trim()
+                if views::questions_utf8_len(trimmed) > 1000 {
+                  return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.note_too_long"))))
+                }
+                n_out.push(trimmed)
+              }
+              _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+            }
+          }
+          notes_opt = n_out
+        }
+        None => ()
       }
       answers_opt = Some(out)
     }
@@ -460,13 +491,13 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(answers) => {
       let resolved = match base_codec::json_get(asked, "card") {
         Some(c) =>
-        match views::resolve_card_questions(c, answers) {
+        match views::resolve_card_questions(c, answers, notes=notes_opt) {
           Some(r) => r
           None => return Some(protocol::CoreEvent::Err(id, no_option))
         }
         None => return Some(protocol::CoreEvent::Err(id, no_option))
       }
-      views::format_questions_answer(resolved)
+      views::format_questions_answer(resolved, lang=self.lang)
     }
     None => {
       let options = options_opt.unwrap_or([])

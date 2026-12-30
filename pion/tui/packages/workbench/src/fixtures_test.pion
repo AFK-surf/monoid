@@ -362,8 +362,10 @@ test "questions card switches tabs, picks single and multi answers, jumps to una
   need(key(ui, 50).length() == 0, "pick Q1 option 2")
   // Enter while Q2 is unanswered must jump to Q2 without submitting, setting transient card_notice (not self.result)
   need(key(ui, 13).length() == 0 && ui.card_question == 1 && ui.card_notice != "" && ui.result == "", "enter jumps to first unanswered question with transient card_notice")
-  // Toggle Q2 option 3 ('Film') and option 1 ('Lint') via Space after moving; picking clears card_notice
-  need(key(ui, 51).length() == 0 && ui.card_notice == "", "toggle Q2 option 3 clears notice")
+  // Toggle Q2 option 3 ('Film'), move focus up to option 1 ('Lint'), and toggle via Space; picking clears card_notice
+  need(key(ui, 51).length() == 0 && ui.selection == 2 && ui.card_notice == "", "toggle Q2 option 3 moves focus and clears notice")
+  let _ = key(ui, 57352)
+  let _ = key(ui, 57352)
   need(key(ui, 32).length() == 0, "space toggles Q2 option 1")
   // Shift+Tab back to Q1 and Tab forward to Q2
   need(key(ui, 9, mods=1).length() == 0 && ui.card_question == 0, "Shift+Tab switches to Q1")
