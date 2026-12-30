@@ -2,6 +2,7 @@
 // from the object whose integrity we are trying to establish.
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "station_replica"
 
 fn proof_valid(p : station_replica::S3Write) -> Bool {
@@ -76,7 +77,7 @@ fn Catalog::verified_tail(self : Catalog, path : String, size : Int64, at : Int,
     }
   }
   let body = self.proof_piece(path,p,0L,size.to_int())?
-  if crypto::sha256_hex(body) != p.sha256 { return Err(catalog_bad) }
+  if host_shim::sha256_hex(body) != p.sha256 { return Err(catalog_bad) }
   Ok(slice_bytes(body,at,n))
 }
 

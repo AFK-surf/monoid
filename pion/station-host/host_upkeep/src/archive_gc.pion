@@ -1,7 +1,7 @@
 // One authenticated mark pass per physical target, workspace and origin.
 // The fence makes removals durable before deleting any physical key.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "sql_db"
 import "station_common"
 import "station_replica"
@@ -616,7 +616,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   let visit = fn(m : station_replica::CloudManifest,text : String,old : Bool) -> Result[Unit,String] {
     self.going()?
     let id = m.archive_id
-    let sha = crypto::sha256_hex(text.to_bytes())
+    let sha = host_shim::sha256_hex(text.to_bytes())
     let receipt = receipts.get(id)
     match receipt {
       Some(r) => {
@@ -707,7 +707,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
           let body = station_replica::cloud_manifest_to_json(kept)
           let _ = cat.manifest("a:"+id,body)?
           cat.set("a:"+id,Some(body))?
-          if let Some(r) = receipt { changed.push((kept,crypto::sha256_hex(body.to_bytes()),r)) }
+          if let Some(r) = receipt { changed.push((kept,host_shim::sha256_hex(body.to_bytes()),r)) }
         }
         None => { cat.set("a:"+id,None)?; cat.set("m:"+id,None)? }
       }

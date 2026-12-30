@@ -1,6 +1,6 @@
 import "base_codec"
-import "crypto"
 import "host_mesh"
+import "host_shim"
 import "station_replica"
 
 // This station's own copy of a workspace brought to another station that keeps it (station/src/replica/places.ts
@@ -540,7 +540,7 @@ fn put_head_known(
         let (whole_body, _) = if peer_zstd { replica_zstd_compress_if_worth(raw) } else { (raw, false) }
         let (patch_body, patch_z) = if peer_zstd { replica_zstd_compress_if_worth(patch) } else { (patch, false) }
         if patch.length() <= most && patch_body.length() < whole_body.length() {
-          let more = [("base",base_codec::json_str(base_hash)),("target",base_codec::json_str(crypto::sha256_hex(raw))),("size",base_codec::json_int(raw.length()))]
+          let more = [("base",base_codec::json_str(base_hash)),("target",base_codec::json_str(host_shim::sha256_hex(raw))),("size",base_codec::json_int(raw.length()))]
           let zmore = more.copy()
           if patch_z { zmore.push(("encoding",base_codec::json_str("zstd"))) }
           let d = match put("head-patch", zmore, patch_body) {
@@ -554,7 +554,7 @@ fn put_head_known(
     }
     match done { Some(d) => d; None => send_whole("head-on", [("base",base_codec::json_str(base_hash))])? }
   }
-  if digest != crypto::sha256_hex(raw) { return Err(moved("the place holds another head than the one put")) }
+  if digest != host_shim::sha256_hex(raw) { return Err(moved("the place holds another head than the one put")) }
   k.head_digest = digest
   if raw.length() <= most { k.head = Some(raw) }
   Ok(())

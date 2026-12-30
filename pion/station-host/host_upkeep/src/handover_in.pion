@@ -1,8 +1,8 @@
 import "host_native"
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "job_runs"
 import "sql_db"
 import "station_common"
@@ -572,7 +572,7 @@ fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : O
     }
     None => {
       let bytes = raw.unwrap_or("")
-      if crypto::sha256_hex(bytes.to_bytes()) != name { return Err(CHANGED_THERE) }
+      if host_shim::sha256_hex(bytes.to_bytes()) != name { return Err(CHANGED_THERE) }
       write_private(to,bytes)?
     }
   }

@@ -3,7 +3,7 @@
 // Record formats match `AFK-surf/monoid-garden/cli/monoid.pion` 1:1.
 
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "js_json"
 import "sql_db"
 import "station_common"
@@ -148,7 +148,7 @@ pub fn gc_clean_or(s : String, fallback : String) -> String {
 }
 
 pub fn gc_sha256_str(s : String) -> String {
-  crypto::sha256_hex(s.to_bytes())
+  host_shim::sha256_hex(s.to_bytes())
 }
 
 pub fn garden_target_key(ws : String, origin : String, tenant_slug : String, handle : String) -> String {

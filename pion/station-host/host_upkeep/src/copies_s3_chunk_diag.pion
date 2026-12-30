@@ -1,7 +1,7 @@
 // Non-PII missing-chunk / step / refresh diagnostics and in-flight chunk pin/unpin helpers for S3 backup sync.
 import "base_codec"
-import "crypto"
 import "host_runtime"
+import "host_shim"
 import "station_common"
 import "station_replica"
 
@@ -25,7 +25,7 @@ fn s3_hash8(hash : String) -> String {
 }
 
 fn s3_target_tag(target_id : String) -> String {
-  crypto::sha256_hex(target_id.to_bytes()).slice(0, 8)
+  host_shim::sha256_hex(target_id.to_bytes()).slice(0, 8)
 }
 
 /// Non-PII extension category for a transcript path. Never returns any path or filename.

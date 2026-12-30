@@ -2,14 +2,14 @@
 // Keeps large `log/` uploads (e.g., 285 MB on beta rolling restarts) resuming from the last
 // uploaded batch instead of restarting at batch 0, while failing closed if GC removed a remote object.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "station_replica"
 import "station_sys"
 
 let S3_RETAINED_LOGS_FILE_MAX : Int = 1048576
 
 fn s3_retained_logs_path(real : String, ws : String, target_id : String, origin : String) -> String {
-  let id = crypto::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
+  let id = host_shim::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
   real + "/replica/retained-logs-" + id + ".json"
 }
 

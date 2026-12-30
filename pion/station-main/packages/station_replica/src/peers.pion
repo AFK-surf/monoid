@@ -1,7 +1,7 @@
 // Rendezvous-hash keeper selection and `replica.*` RPC contract.
 // 1:1 aligned with `station/src/replica/peers.ts`.
 
-import "crypto"
+import "host_shim"
 
 pub let replica_copies : Int = 2
 
@@ -19,7 +19,7 @@ pub fn ranked(ws : String, origin : String, stations : Array[String]) -> Array[S
     if s == origin {
       continue
     }
-    let score = crypto::sha256_hex((ws + "\n" + origin + "\n" + s).to_bytes())
+    let score = host_shim::sha256_hex((ws + "\n" + origin + "\n" + s).to_bytes())
     scored.push(RankedPeer::{ score: score, station: s })
   }
   // Sort descending by score (matching JS `a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0`).

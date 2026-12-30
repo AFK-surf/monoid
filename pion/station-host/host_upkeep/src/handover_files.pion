@@ -3,6 +3,7 @@ import "builders_core"
 import "builders_replica"
 import "host_native"
 import "host_runtime"
+import "host_shim"
 import "js_json"
 import "locate"
 import "station_sys"
@@ -160,7 +161,7 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     tell("put",gone,total)
     let named = match index { Obj(fs) => { let c : Array[(String,base_codec::Json)] = []; for f in fs { c.push(f) }; base_codec::json_obj_set(c,"jobs",base_codec::json_arr([])); base_codec::json_obj(c) }; o => o }
     let text = base_codec::json_stringify(named)
-    let hash = crypto::sha256_hex(text.to_bytes())
+    let hash = host_shim::sha256_hex(text.to_bytes())
     let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.put")),("name",base_codec::json_str(hash))]),Some(text))?
     Ok(hash)
   })

@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "station_common"
 import "station_sys"
 
@@ -8,7 +8,7 @@ let GIB : Int64 = 1073741824L
 // The remote task owner writes the stations this chat has used. Its filename
 // hashes JSON.stringify(session), unlike the limits file's raw session key.
 fn has_remote_workspace(data : String,session : String,ws : String,station : String) -> Bool {
-  let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_str(session)).to_bytes())
+  let hash = host_shim::sha256_hex(base_codec::json_stringify(base_codec::json_str(session)).to_bytes())
   let raw = match station_sys::read_file_strict(data + "/remote/used/" + hash + ".json") { Ok(b) => b.to_string(); Err(_) => return false }
   let record = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return false }
   if station_common::json_str_field(record,"workspace") != Some(ws) || station_common::json_bool_field(record,"closing") == Some(true) { return false }
@@ -29,7 +29,7 @@ pub fn WorkspaceWatch::limit_sys(self : WorkspaceWatch,session : String,workspac
   }
   let key = if station == "" { "local" } else { station }
   let dir = self.data + "/workspace-limits"
-  let file = dir + "/" + crypto::sha256_hex(session.to_bytes()) + ".json"
+  let file = dir + "/" + host_shim::sha256_hex(session.to_bytes()) + ".json"
   let _ = self.gate.lock()
   let result = limit_file(dir,file,key,base_codec::json_get(args,"limit_gib"))
   self.gate.unlock()

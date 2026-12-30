@@ -1,5 +1,5 @@
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "jscase"
 import "station_replica"
 
@@ -226,7 +226,7 @@ pub fn Kept::word(self : Kept) -> String {
   let pairs : Array[String] = []
   for p in self.files.keys() { match self.files.get(p) { Some(r) => pairs.push(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(p), base_codec::json_str(r.hash)]))); None => () } }
   pairs.sort()
-  crypto::sha256_hex(("[" + pairs.join(",") + "]").to_bytes())
+  host_shim::sha256_hex(("[" + pairs.join(",") + "]").to_bytes())
 }
 
 // `asideSkill`: a SKILL.md as it is kept aside under `name`, of `station`.

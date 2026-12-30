@@ -6,6 +6,7 @@
 import "base64"
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "station_common"
 
 pub let broker_presign_ttl_min_sec : Int64 = 60L
@@ -303,7 +304,7 @@ pub fn validate_fence_publish_request(req : FencePublishRequest) -> Result[Unit,
   if req.body.length() == 0 || req.body.length() > 4096 {
     return Err(fence_invalid())
   }
-  if crypto::sha256_hex(req.body) != req.body_sha256 {
+  if host_shim::sha256_hex(req.body) != req.body_sha256 {
     return Err(S3ErrorKind::ProtocolError("Fence ciphertext hash mismatch"))
   }
   if !valid_pin(req.next_pin) || req.next_pin.hash != req.body_sha256 {
@@ -975,7 +976,7 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
   }
-  let sha = crypto::sha256_hex(body)
+  let sha = host_shim::sha256_hex(body)
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
@@ -1042,7 +1043,7 @@ pub fn BrokerClient::put_conditional(self : BrokerClient, key : String, body : B
   if body.length() > s3_range_max {
     return Err(S3ErrorKind::ProtocolError("Broker conditional PUT exceeds the byte limit"))
   }
-  let sha = crypto::sha256_hex(body)
+  let sha = host_shim::sha256_hex(body)
   let route = if key.ends_with(".probe") {
     "/v1/replica/probe"
   } else if key.ends_with("/tombstones.enc") {

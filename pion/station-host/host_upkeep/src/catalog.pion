@@ -1,6 +1,7 @@
 // One copy-on-write directory per S3 fence. See station/src/replica/catalog.ts.
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "station_common"
 import "station_replica"
 
@@ -121,7 +122,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
         station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
         station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,self.path(id),catalog_max+1024)?
       }
-      if crypto::sha256_hex(read) != id { return Err(catalog_bad) }
+      if host_shim::sha256_hex(read) != id { return Err(catalog_bad) }
       if let Some(r) = round { r.keep(place,read) }
       read
     }
@@ -147,7 +148,7 @@ fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[S
   if self.snapshot { return Err(catalog_bad) }
   let wire = if magic == "P1" { data } else { catalog_pack_page(data)? }
   let body = station_replica::sfb1_seal(self.key,self.ctx("catalog/"+magic),wire,ca_nonce()?)?
-  let hash = crypto::sha256_hex(body)
+  let hash = host_shim::sha256_hex(body)
   let path = self.path(hash)
   if let Some(keys) = self.unpublished { keys.push(path) }
   self.last_stats.write_puts += 1
@@ -339,11 +340,11 @@ fn catalog_route(k : String) -> String {
   if (n == 66 && k.starts_with("f:")) || (n == 68 && k.starts_with("b:s:")) {
     let h = k.slice(n-64,n)
     if station_replica::is_hash(h) {
-      return group+crypto::sha256_hex(("c:"+h).to_bytes()).slice(0,8)+crypto::sha256_hex(k.to_bytes()).slice(8,64)
+      return group+host_shim::sha256_hex(("c:"+h).to_bytes()).slice(0,8)+host_shim::sha256_hex(k.to_bytes()).slice(8,64)
     }
   }
-  if group != "A" { return group + crypto::sha256_hex(k.to_bytes()) }
-  let hash = crypto::sha256_hex(("a:"+k.slice(2,k.length())).to_bytes())
+  if group != "A" { return group + host_shim::sha256_hex(k.to_bytes()) }
+  let hash = host_shim::sha256_hex(("a:"+k.slice(2,k.length())).to_bytes())
   "A"+hash.slice(0,8)+(if k.starts_with("a:") { "0" } else { "1" })+hash.slice(8,64)
 }
 
@@ -438,7 +439,7 @@ fn Catalog::archive_pages_hash(self : Catalog) -> String {
       rows.push(base_codec::json_arr([base_codec::json_str(p),base_codec::json_str(self.pages[p])]))
     }
   }
-  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
+  host_shim::sha256_hex(base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
 }
 
 fn Catalog::scan(self : Catalog, prefix : String, take : (String,String) -> Result[Unit,String],
@@ -477,7 +478,7 @@ fn Catalog::entries(self : Catalog, prefix : String) -> Result[Array[(String,Str
 
 fn Catalog::allocate(self : Catalog, kind : String) -> String {
   self.seq += 1
-  let path = self.base + "/objects/" + kind + "/" + crypto::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
+  let path = self.base + "/objects/" + kind + "/" + host_shim::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
   self.allocated.set(path,true)
   if let Some(keys) = self.unpublished { keys.push(path) }
   path

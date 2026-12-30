@@ -1,7 +1,7 @@
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "station_common"
 import "station_tools"
 
@@ -268,7 +268,7 @@ fn ManagedMcp::source_of(self : ManagedMcp, ws : String, name : String) -> Strin
       match dyn_map.get(k) {
         Some(e) if e.workspace == Some(ws) => {
           let base = if e.name.length() > 57 { e.name.slice(0, 57) } else { e.name }
-          if e.name == name || name == base + "_" + crypto::sha256_hex(k.to_bytes()).slice(0, 6) { out = k }
+          if e.name == name || name == base + "_" + host_shim::sha256_hex(k.to_bytes()).slice(0, 6) { out = k }
         }
         _ => ()
       }
@@ -554,7 +554,7 @@ fn ManagedMcp::effective_entries_of(self : ManagedMcp, static_cfg : Array[(Strin
     if static_names.contains(entry.name) { continue }
     let mut resolved = entry.name
     if used_names.contains(resolved) {
-      let tag = crypto::sha256_hex(source_key.to_bytes()).slice(0, 6)
+      let tag = host_shim::sha256_hex(source_key.to_bytes()).slice(0, 6)
       let base = if entry.name.length() > 57 { entry.name.slice(0, 57) } else { entry.name }
       resolved = base + "_" + tag
     }

@@ -2,8 +2,8 @@
 // Keeps v1 head discovery, attachment recovery, and `p:` reuse verification outside
 // `with_catalog_write_lock`; Phase 2 guards reused objects against concurrent edits
 // with O(1) page-ID / `cat.get` checks and zero S3 I/O inside the write lock.
-import "crypto"
 import "host_runtime"
+import "host_shim"
 import "station_replica"
 
 struct LegacyReuseEntry {
@@ -108,7 +108,7 @@ fn live_recover_attachment_unlocked(
     if tried.contains(source) { continue }
     tried.set(source, true)
     let bytes = match plan.view.read(h, "", hash)? { Some(b) => b; None => continue }
-    if bytes.length().to_int64() != size || crypto::sha256_hex(bytes) != hash {
+    if bytes.length().to_int64() != size || host_shim::sha256_hex(bytes) != hash {
       return Err("Invalid S3 attachment")
     }
     let meta = s3_step("pack", fn() { stager.send_file(carry, "", hash, bytes, false, false, None) })?
@@ -175,7 +175,7 @@ fn live_recover_native_attachment_unlocked(
       Err(e) if e == not_found || e == "Missing S3 copy reference" => continue
       Err(e) => return Err(e)
     }
-    if bytes.length().to_int64() != size || crypto::sha256_hex(bytes) != hash {
+    if bytes.length().to_int64() != size || host_shim::sha256_hex(bytes) != hash {
       return Err("Invalid S3 attachment")
     }
     let meta = s3_step("pack", fn() { stager.send_file(carry, "", hash, bytes, false, false, None) })?

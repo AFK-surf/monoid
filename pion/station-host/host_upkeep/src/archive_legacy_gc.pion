@@ -1,7 +1,7 @@
 // A v1 manifest and chat belong to one archive. Its blobs and chunks can
 // belong to any archive in this domain, including ones without a local receipt.
 import "base_codec"
-import "crypto"
+import "host_shim"
 import "sql_db"
 import "station_common"
 import "station_replica"
@@ -68,7 +68,7 @@ fn Catalog::legacy_text(self : Catalog,id : String,budget : LegacyBudget) -> Res
   budget.bytes -= plain.length()
   if budget.bytes<0 { return Err(catalog_bad) }
   let text = plain.to_string()
-  if crypto::sha256_hex(text.to_bytes())!=crypto::sha256_hex(plain) { return Err(catalog_bad) }
+  if host_shim::sha256_hex(text.to_bytes())!=host_shim::sha256_hex(plain) { return Err(catalog_bad) }
   Ok(text)
 }
 
@@ -166,7 +166,7 @@ fn CloudArchive::prove_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog,
         Err(_) => { complete=false; last=id; continue }
       }
       let m = match cat.legacy_manifest(id,text) { Ok(v) => v; Err(_) => { complete=false; last=id; continue } }
-      let sha = crypto::sha256_hex(text.to_bytes())
+      let sha = host_shim::sha256_hex(text.to_bytes())
       if let Some(expected) = queued.get(id) {
         if expected!=sha { complete=false; last=id; continue }
         let _ = queued.remove(id)
@@ -277,7 +277,7 @@ fn dcu_compact_noop_clean(
   }
   if !target_ok { return Ok(false) }
   let fence = local_fence(t, ws, origin)?
-  let domain = crypto::sha256_hex((station_replica::target_namespace(t) + "\n" + fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(t) + "\n" + fence.base).to_bytes())
   let lp = match catalog_sql(read_catalog_pin(db, domain, binding, ws, origin))? {
     Some(p) => p
     None => return Ok(false)
