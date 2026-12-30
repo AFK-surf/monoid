@@ -84,30 +84,48 @@ fn mscd_spawn_actor(
   on_pause_late_conn~ : String = "dk",
   on_pause_late_binding~ : Bool = false,
   seq_events~ : Option[Mutex[Array[String]]] = None,
+  global_resumes~ : Option[AtomicInt] = None,
+  resumed_one_ids~ : Option[Mutex[Array[String]]] = None,
+  on_pause_split_dir~ : String = "",
+  on_pause_split_key~ : String = "",
+  on_pause_flood_rounds~ : Int = 0,
+  pause_calls~ : Option[AtomicInt] = None,
 ) -> Unit {
   let _ = w
   spawn(s, fn() -> Unit {
-    let mut paused_once = false
+    let mut pause_n = 0
     while true {
       match box.recv_timeout(5000L) {
         Ok(Some(Request::ConnectsPause(_, ch))) => {
+          pause_n = pause_n + 1
+          match pause_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
           match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("pause") }); None => () }
-          if on_pause_late_dir != "" && !paused_once {
-            paused_once = true
+          if on_pause_split_dir != "" && pause_n == 1 && on_pause_split_key != "" {
+            let db = match sql_db::Db::attach(on_pause_split_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+            mscd_check(db.exec("UPDATE sessions SET conv='" + on_pause_split_key + "' WHERE key='" + on_pause_split_key + "';").is_ok(), "split conversation")
+            db.close()
+          }
+          if on_pause_late_dir != "" && (pause_n == 1 || pause_n <= on_pause_flood_rounds) {
+            let key = if on_pause_flood_rounds > 0 { on_pause_late_key + "-" + pause_n.to_string() } else { on_pause_late_key }
             let db = match sql_db::Db::attach(on_pause_late_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
             if on_pause_late_binding {
-              mscd_seed_session(db, on_pause_late_dir, on_pause_late_key, "", "'ws1'")
-              mscd_check(db.exec("INSERT INTO bindings(connect,session_key) VALUES('" + on_pause_late_conn + "','" + on_pause_late_key + "');").is_ok(), "seed late binding")
+              mscd_seed_session(db, on_pause_late_dir, key, "", "'ws1'")
+              mscd_check(db.exec("INSERT INTO bindings(connect,session_key) VALUES('" + on_pause_late_conn + "','" + key + "');").is_ok(), "seed late binding")
             } else {
-              mscd_seed_session(db, on_pause_late_dir, on_pause_late_key, on_pause_late_conn, "'ws1'")
+              mscd_seed_session(db, on_pause_late_dir, key, on_pause_late_conn, "'ws1'")
             }
             db.close()
           }
           let _ = ch.send(true)
         }
-        Ok(Some(Request::ConnectsResume)) => {
-          match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume") }); None => () }
+        Ok(Some(Request::ConnectsResumeOne(rid))) => {
+          match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume:" + rid) }); None => () }
           match resumed_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
+          match resumed_one_ids { Some(m) => m.with_lock(fn(xs) { xs.push(rid) }); None => () }
+        }
+        Ok(Some(Request::ConnectsResume)) => {
+          match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume-global") }); None => () }
+          match global_resumes { Some(a) => { let _ = a.fetch_add(1) }; None => () }
         }
         Ok(Some(Request::Hold(_, ch))) => { let _ = ch.send(true) }
         Ok(Some(Request::HoldAllOrWait(_, ch))) => { let _ = ch.send(HoldOutcome::Held) }
@@ -136,6 +154,9 @@ fn mscd_spawn_mesh(
   peer_accounts_json : String,
   seen_stopped_for~ : Option[Mutex[Array[String]]] = None,
   fail_begin~ : Bool = false,
+  fail_take~ : Bool = false,
+  back_chats~ : Option[Mutex[Array[String]]] = None,
+  back_src_dir~ : String = "",
 ) -> Unit {
   spawn(s, fn() -> Unit {
     let ins = mscd_make_ins(w, dst_dir)
@@ -172,10 +193,26 @@ fn mscd_spawn_mesh(
               }
               _ => ()
             }
+            if fail_take {
+              reply.tell(Err("simulated connect.take failure"))
+              continue
+            }
             match host_upkeep::connect_take(w, dst_dir, "st-b", "ws1", "st-a", "ws1", req) {
               Ok(ans) => reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
               Err(e) => reply.tell(Err(e))
             }
+          } else if method == "move.back" {
+            if field(req, "module") == "chats" {
+              let bid = field(req, "id")
+              match back_chats { Some(m) => m.with_lock(fn(xs) { xs.push(bid) }); None => () }
+              if back_src_dir != "" && bid != "" {
+                let bdb = match sql_db::Db::attach(back_src_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+                let _ = bdb.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(bid)])
+                let _ = bdb.run("UPDATE sessions SET ws='ws1' WHERE key=?1", [base_codec::json_str(bid)])
+                bdb.close()
+              }
+            }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
           } else if method.starts_with("handover.") {
             if method == "handover.begin" {
               let _ = begin_calls.fetch_add(1)
@@ -970,6 +1007,8 @@ test "move single connect deps: bindings parity, archived exclusion, and non-rou
   let take_c = AtomicInt::new(0)
   let begin_c = AtomicInt::new(0)
   let resumed_c = AtomicInt::new(0)
+  let global_c = AtomicInt::new(0)
+  let res_one_c : Mutex[Array[String]] = Mutex::new([])
   let evs : Mutex[Array[String]] = Mutex::new([])
   let aw : Mutex[Array[String]] = Mutex::new([])
   let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
@@ -978,14 +1017,14 @@ test "move single connect deps: bindings parity, archived exclusion, and non-rou
   let done : Array[base_codec::Json] = []
   let mut err_res = base_codec::json_null()
   scope(w, fn(s : Scope) -> Unit {
-    mscd_spawn_actor(w, s, box, on_pause_late_dir=dir, resumed_calls=Some(resumed_c), on_pause_late_key="dks:late-bind", on_pause_late_conn="dks", on_pause_late_binding=true)
+    mscd_spawn_actor(w, s, box, on_pause_late_dir=dir, resumed_calls=Some(resumed_c), on_pause_late_key="dks:late-bind", on_pause_late_conn="dks", on_pause_late_binding=true, global_resumes=Some(global_c), resumed_one_ids=Some(res_one_c))
     mscd_spawn_mesh(w, s, plane, dst, evs, take_c, begin_c, aw, "{\"here\":{}}")
-    err_res = h.move_single_connect(w, dir, plane, box, "st-b", "ws1", "dks@st-a", done, peer_accounts=Some(base_codec::json_obj([("here", base_codec::json_obj([]))])), allowed_awaiting=Some(["dks:s-main"]))
+    err_res = h.move_single_connect(w, dir, plane, box, "st-b", "ws1", "dks@st-a", done, peer_accounts=Some(base_codec::json_obj([("here", base_codec::json_obj([]))])), planned_chat_roots=Some(["dks:s-main"]))
     plane.input.close()
     box.stop()
   })
   mscd_check(!(err_res is Null) && field(err_res, "error").contains("dks:late-bind"), "non-routed pause TOCTOU must reject dks:late-bind: " + base_codec::json_stringify(err_res))
-  mscd_check(take_c.load() == 0 && resumed_c.load() >= 1 && done.length() == 0, "non-routed TOCTOU must resume with 0 connect.take")
+  mscd_check(take_c.load() == 0 && resumed_c.load() >= 1 && global_c.load() == 0 && done.length() == 0, "non-routed TOCTOU must emit ResumeOne with 0 global resume and 0 connect.take")
 
   mscd_cleanup(dir)
   mscd_cleanup(dst)
@@ -1092,6 +1131,8 @@ test "move single connect deps: asymmetric threads.home fold, handed_over home r
   let h_cu = MoveHandle::new_inert(src_cu)
   let take_cu = AtomicInt::new(0)
   let begin_cu = AtomicInt::new(0)
+  let global_cu = AtomicInt::new(0)
+  let res_one_cu : Mutex[Array[String]] = Mutex::new([])
   let evs_cu : Mutex[Array[String]] = Mutex::new([])
   let aw_cu : Mutex[Array[String]] = Mutex::new([])
   let box_cu_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
@@ -1099,7 +1140,7 @@ test "move single connect deps: asymmetric threads.home fold, handed_over home r
   let plane_cu = host_mesh::PlaneInbox::new()
   let wait_cu : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
   scope(w, fn(s : Scope) -> Unit {
-    mscd_spawn_actor(w, s, box_cu, on_pause_late_dir=src_cu, on_pause_late_key="dk:w_late", on_pause_late_conn="dk", seq_events=Some(evs_cu))
+    mscd_spawn_actor(w, s, box_cu, on_pause_late_dir=src_cu, on_pause_late_key="dk:w_late", on_pause_late_conn="dk", seq_events=Some(evs_cu), global_resumes=Some(global_cu), resumed_one_ids=Some(res_one_cu))
     mscd_spawn_mesh(w, s, plane_cu, dst_cu, evs_cu, take_cu, begin_cu, aw_cu, "{\"here\":{}}")
     h_cu.run_scheduled_go(w, src_cu, lang_cu, plane_cu, box_cu, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_cu))
     plane_cu.input.close()
@@ -1108,17 +1149,21 @@ test "move single connect deps: asymmetric threads.home fold, handed_over home r
   let last_cu = h_cu.get("last:ws1")
   let done_cu = mscd_json_strs(prop(last_cu, "done"))
   let evs_cu_list = evs_cu.with_lock(fn(xs) { xs.copy() })
+  let res_one_cu_list = res_one_cu.with_lock(fn(xs) { xs.copy() })
   mscd_check(prop(last_cu, "failed") is Null && take_cu.load() == 1 && begin_cu.load() == 1, "routed catch-up must succeed in one turn: " + base_codec::json_stringify(last_cu))
-  mscd_check(done_cu.contains("chats dk:w_late") && done_cu.contains("connects dk@st-a"), "catch-up done must include w_late and dk@st-a: " + base_codec::json_stringify(last_cu))
+  let i_done_late = mscd_index_of(done_cu, "chats dk:w_late")
+  let i_done_conn = mscd_index_of(done_cu, "connects dk@st-a")
+  mscd_check(i_done_late >= 0 && i_done_conn >= 0 && i_done_late < i_done_conn, "catch-up done must place w_late before dk@st-a: " + base_codec::json_stringify(last_cu))
+  mscd_check(global_cu.load() == 0 && res_one_cu_list.contains("dk"), "catch-up must emit ConnectsResumeOne(dk) and 0 global ConnectsResume")
   let i_p1 = mscd_index_of(evs_cu_list, "pause")
-  let i_res = mscd_index_of(evs_cu_list, "resume")
+  let i_res = mscd_index_of(evs_cu_list, "resume:dk")
   let i_hb = mscd_index_of(evs_cu_list, "handover.begin")
   let i_take = mscd_index_of(evs_cu_list, "connect.take")
   let mut i_p2 = -1
   for idx in (i_p1 + 1)..<evs_cu_list.length() {
     if evs_cu_list[idx] == "pause" { i_p2 = idx; break }
   }
-  mscd_check(i_p1 >= 0 && i_res > i_p1 && i_hb > i_p1 && i_p2 > i_res && i_p2 > i_hb && i_take > i_p2, "expected pause -> (resume, handover.begin) -> pause -> connect.take, got: " + evs_cu_list.join(","))
+  mscd_check(i_p1 >= 0 && i_res > i_p1 && i_hb > i_p1 && i_p2 > i_res && i_p2 > i_hb && i_take > i_p2, "expected pause -> (resume:dk, handover.begin) -> pause -> connect.take, got: " + evs_cu_list.join(","))
 
   mscd_cleanup(src_hm)
   mscd_cleanup(dst_hm)
@@ -1126,4 +1171,196 @@ test "move single connect deps: asymmetric threads.home fold, handed_over home r
   mscd_cleanup(dst_oh)
   mscd_cleanup(src_cu)
   mscd_cleanup(dst_cu)
+}
+
+test "move single connect deps: member split TOCTOU, overlapping home groups, catchup rollback, flood limit, and ResumeOne isolation" (w : World) {
+  station_sys::set_world(w)
+
+  // 1) P1-1: k and g start in the same conv sharing non-routed `dks`; splitting `g` during pause rejects with 0 take + ResumeOne("dks").
+  let src_sp = mscd_tmp_dir("r4-split-src")
+  let dst_sp = mscd_tmp_dir("r4-split-dst")
+  mscd_write_cfg(src_sp, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_sp, "[]")
+  let db_sp = mscd_init_db(src_sp)
+  let dst_db_sp = mscd_init_db(dst_sp)
+  dst_db_sp.close()
+  mscd_seed_session(db_sp, src_sp, "dks:k", "dks", "'ws1'")
+  mscd_seed_session(db_sp, src_sp, "dks:g", "dks", "'ws1'")
+  mscd_check(db_sp.exec("UPDATE sessions SET conv='dks:k' WHERE key IN ('dks:k','dks:g');").is_ok(), "seed shared conv")
+  db_sp.close()
+  let h_sp = MoveHandle::new_inert(src_sp)
+  let take_sp = AtomicInt::new(0)
+  let begin_sp = AtomicInt::new(0)
+  let global_sp = AtomicInt::new(0)
+  let res_one_sp : Mutex[Array[String]] = Mutex::new([])
+  let evs_sp : Mutex[Array[String]] = Mutex::new([])
+  let aw_sp : Mutex[Array[String]] = Mutex::new([])
+  let box_sp_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_sp = match box_sp_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_sp = host_mesh::PlaneInbox::new()
+  let mut err_sp = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_sp, on_pause_split_dir=src_sp, on_pause_split_key="dks:g", global_resumes=Some(global_sp), resumed_one_ids=Some(res_one_sp))
+    mscd_spawn_mesh(w, s, plane_sp, dst_sp, evs_sp, take_sp, begin_sp, aw_sp, "{\"here\":{}}")
+    err_sp = h_sp.move_single_connect(w, src_sp, plane_sp, box_sp, "st-b", "ws1", "dks@st-a", [], peer_accounts=Some(base_codec::json_obj([("here", base_codec::json_obj([]))])), planned_chat_roots=Some(["dks:k"]))
+    plane_sp.input.close()
+    box_sp.stop()
+  })
+  mscd_check(!(err_sp is Null) && field(err_sp, "error").contains("dks:g"), "split member TOCTOU must reject dks:g: " + base_codec::json_stringify(err_sp))
+  let res_one_sp_list = res_one_sp.with_lock(fn(xs) { xs.copy() })
+  mscd_check(take_sp.load() == 0 && global_sp.load() == 0 && res_one_sp_list.contains("dks"), "split TOCTOU must send ResumeOne(dks) with 0 global resume and 0 take")
+
+  // 3) P1-3: catch-up chat moved before connect.take fails triggers move.back rollback and leaves last.done clean.
+  let src_rb = mscd_tmp_dir("r4-cu-rb-src")
+  let dst_rb = mscd_tmp_dir("r4-cu-rb-dst")
+  mscd_write_cfg(src_rb, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_rb, "[]")
+  let db_rb = mscd_init_db(src_rb)
+  let dst_db_rb = mscd_init_db(dst_rb)
+  dst_db_rb.close()
+  db_rb.close()
+  let lang_rb = host_upkeep::config_lang(w, src_rb)
+  let h_rb = MoveHandle::new_inert(src_rb)
+  let take_rb = AtomicInt::new(0)
+  let begin_rb = AtomicInt::new(0)
+  let global_rb = AtomicInt::new(0)
+  let res_one_rb : Mutex[Array[String]] = Mutex::new([])
+  let back_rb : Mutex[Array[String]] = Mutex::new([])
+  let evs_rb : Mutex[Array[String]] = Mutex::new([])
+  let aw_rb : Mutex[Array[String]] = Mutex::new([])
+  let box_rb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_rb = match box_rb_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_rb = host_mesh::PlaneInbox::new()
+  let wait_rb : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_rb, on_pause_late_dir=src_rb, on_pause_late_key="dk:w_late", on_pause_late_conn="dk", global_resumes=Some(global_rb), resumed_one_ids=Some(res_one_rb))
+    mscd_spawn_mesh(w, s, plane_rb, dst_rb, evs_rb, take_rb, begin_rb, aw_rb, "{\"here\":{}}", fail_take=true, back_chats=Some(back_rb), back_src_dir=src_rb)
+    h_rb.run_scheduled_go(w, src_rb, lang_rb, plane_rb, box_rb, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_rb))
+    plane_rb.input.close()
+    box_rb.stop()
+  })
+  let last_rb = h_rb.get("last:ws1")
+  let done_rb = mscd_json_strs(prop(last_rb, "done"))
+  let back_rb_list = back_rb.with_lock(fn(xs) { xs.copy() })
+  mscd_check(!(prop(last_rb, "failed") is Null) && begin_rb.load() == 1 && take_rb.load() == 1 && global_rb.load() == 0, "catch-up take failure must fail with 0 global resume: " + base_codec::json_stringify(last_rb))
+  mscd_check(back_rb_list.contains("dk:w_late"), "catch-up failure must roll back dk:w_late via move.back, got: " + back_rb_list.join(","))
+  mscd_check(!done_rb.contains("chats dk:w_late") && !done_rb.contains("connects dk@st-a"), "rolled-back catch-up must keep last.done clean: " + base_codec::json_stringify(last_rb))
+
+  // 4) P1-4 + P1-5: 6-round flood exhausts limit with ZERO paused handover.begin, 0 take, all caught-up chats rolled back, 0 global resume.
+  let src_fl = mscd_tmp_dir("r4-flood-src")
+  let dst_fl = mscd_tmp_dir("r4-flood-dst")
+  mscd_write_cfg(src_fl, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_fl, "[]")
+  let db_fl = mscd_init_db(src_fl)
+  let dst_db_fl = mscd_init_db(dst_fl)
+  dst_db_fl.close()
+  db_fl.close()
+  let lang_fl = host_upkeep::config_lang(w, src_fl)
+  let h_fl = MoveHandle::new_inert(src_fl)
+  let take_fl = AtomicInt::new(0)
+  let begin_fl = AtomicInt::new(0)
+  let pause_fl = AtomicInt::new(0)
+  let global_fl = AtomicInt::new(0)
+  let res_one_fl : Mutex[Array[String]] = Mutex::new([])
+  let back_fl : Mutex[Array[String]] = Mutex::new([])
+  let evs_fl : Mutex[Array[String]] = Mutex::new([])
+  let aw_fl : Mutex[Array[String]] = Mutex::new([])
+  let box_fl_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let box_fl = match box_fl_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_fl = host_mesh::PlaneInbox::new()
+  let wait_fl : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_fl, on_pause_late_dir=src_fl, on_pause_late_key="dk:flood", on_pause_late_conn="dk", on_pause_flood_rounds=10, pause_calls=Some(pause_fl), seq_events=Some(evs_fl), global_resumes=Some(global_fl), resumed_one_ids=Some(res_one_fl))
+    mscd_spawn_mesh(w, s, plane_fl, dst_fl, evs_fl, take_fl, begin_fl, aw_fl, "{\"here\":{}}", back_chats=Some(back_fl), back_src_dir=src_fl)
+    h_fl.run_scheduled_go(w, src_fl, lang_fl, plane_fl, box_fl, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_fl))
+    plane_fl.input.close()
+    box_fl.stop()
+  })
+  let last_fl = h_fl.get("last:ws1")
+  let done_fl = mscd_json_strs(prop(last_fl, "done"))
+  let res_one_fl_list = res_one_fl.with_lock(fn(xs) { xs.copy() })
+  let back_fl_list = back_fl.with_lock(fn(xs) { xs.copy() })
+  let evs_fl_list = evs_fl.with_lock(fn(xs) { xs.copy() })
+  mscd_check(!(prop(last_fl, "failed") is Null) && take_fl.load() == 0, "flood limit must fail with 0 connect.take: " + base_codec::json_stringify(last_fl))
+  mscd_check(pause_fl.load() == 7 && begin_fl.load() == 6, "expected 7 pauses and 6 resumed catch-up handovers (never draining on 7th pause), got pauses=" + pause_fl.load().to_string() + " begins=" + begin_fl.load().to_string())
+  mscd_check(global_fl.load() == 0 && res_one_fl_list.length() == 7, "expected 7 ResumeOne(dk) and 0 global resume, got: " + res_one_fl_list.join(","))
+  mscd_check(back_fl_list.length() == 6 && done_fl.length() == 0, "all 6 caught-up chats must roll back leaving done empty, got backs=" + back_fl_list.join(",") + " done=" + done_fl.join(","))
+  // Verify each pause #1..#6 was followed by a resume before the next pause, and pause #7 had no handover.begin.
+  let mut p_seen = 0
+  let mut r_seen = 0
+  for ev in evs_fl_list {
+    if ev == "pause" {
+      mscd_check(r_seen == p_seen, "pause entered before previous ResumeOne completed: " + evs_fl_list.join(","))
+      p_seen = p_seen + 1
+    } else if ev == "resume:dk" {
+      r_seen = r_seen + 1
+    } else if ev == "handover.begin" {
+      mscd_check(p_seen <= 6, "handover.begin must NEVER run on final 7th pause: " + evs_fl_list.join(","))
+    }
+  }
+
+  mscd_cleanup(src_sp)
+  mscd_cleanup(dst_sp)
+  mscd_cleanup(src_rb)
+  mscd_cleanup(dst_rb)
+  mscd_cleanup(src_fl)
+  mscd_cleanup(dst_fl)
+}
+
+test "move single connect deps: overlapping home groups" (w : World) {
+  station_sys::set_world(w)
+  let src_ov = mscd_tmp_dir("r4-overlap-src")
+  let dst_ov = mscd_tmp_dir("r4-overlap-dst")
+  mscd_write_cfg(src_ov, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_ov, "[]")
+  let db_ov = mscd_init_db(src_ov)
+  let dst_db_ov = mscd_init_db(dst_ov)
+  dst_db_ov.close()
+  mscd_seed_session(db_ov, src_ov, "dk:a", "dk", "'ws1'")
+  mscd_seed_session(db_ov, src_ov, "dk:b", "dk", "'ws1'")
+  mscd_seed_session(db_ov, src_ov, "dk:g", "", "'ws1'")
+  mscd_check(
+    db_ov.exec(
+      "UPDATE sessions SET conv='dk:a' WHERE key='dk:a';" +
+      "UPDATE sessions SET conv='dk:b' WHERE key='dk:b';" +
+      "UPDATE sessions SET conv='dk:g' WHERE key='dk:g';" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.1','dk:a',1000),(2,'chat','CHAT','1.2','dk:b',1001);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'dk:g','chat',1000),(2,'dk:g','chat',1001);",
+    ).is_ok(),
+    "seed overlapping home groups",
+  )
+  db_ov.close()
+  let lang_ov = host_upkeep::config_lang(w, src_ov)
+  let h_ov = MoveHandle::new_inert(src_ov)
+  let take_ov = AtomicInt::new(0)
+  let begin_ov = AtomicInt::new(0)
+  let global_ov = AtomicInt::new(0)
+  let res_one_ov : Mutex[Array[String]] = Mutex::new([])
+  let evs_ov : Mutex[Array[String]] = Mutex::new([])
+  let aw_ov : Mutex[Array[String]] = Mutex::new([])
+  let box_ov_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_ov = match box_ov_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_ov = host_mesh::PlaneInbox::new()
+  let wait_ov : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_ov, global_resumes=Some(global_ov), resumed_one_ids=Some(res_one_ov))
+    mscd_spawn_mesh(w, s, plane_ov, dst_ov, evs_ov, take_ov, begin_ov, aw_ov, "{\"here\":{}}")
+    h_ov.run_scheduled_go(w, src_ov, lang_ov, plane_ov, box_ov, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_ov))
+    plane_ov.input.close()
+    box_ov.stop()
+  })
+  let last_ov = h_ov.get("last:ws1")
+  let done_ov = mscd_json_strs(prop(last_ov, "done"))
+  let i_ov_a = mscd_index_of(done_ov, "chats dk:a")
+  let i_ov_dk = mscd_index_of(done_ov, "connects dk@st-a")
+  mscd_check(prop(last_ov, "failed") is Null && begin_ov.load() == 1 && take_ov.load() == 1 && global_ov.load() == 0, "overlapping home groups must fold to 1 atomic handover [a,b,g] then dk: " + base_codec::json_stringify(last_ov))
+  mscd_check(i_ov_a >= 0 && i_ov_dk > i_ov_a && !done_ov.contains("chats dk:b"), "overlapping home group done must list [chats dk:a, connects dk@st-a]: " + base_codec::json_stringify(last_ov))
+  let dst_ov_db = match sql_db::Db::attach(dst_ov + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  for arrived_k in ["dk:a", "dk:b", "dk:g"] {
+    let row = match dst_ov_db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(arrived_k)]) { Ok(r) => r; Err(e) => panic(e.message) }
+    mscd_check(row is Some(_), "expected arrived session on destination: " + arrived_k)
+  }
+  dst_ov_db.close()
+  mscd_cleanup(src_ov)
+  mscd_cleanup(dst_ov)
 }
