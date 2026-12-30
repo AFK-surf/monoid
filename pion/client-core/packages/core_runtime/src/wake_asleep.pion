@@ -22,6 +22,27 @@ let WAKE_ASLEEP_MS : Int64 = 1260000L
 /// The most asks of the Hub one person's ask makes: one per Hub wait (30 s) over `WAKE_ASLEEP_MS`, and a few more.
 let WAKE_ASLEEP_ASKS : Int = 45
 
+/// How long `stationDiag` keeps reporting `"woken"` after a direct cloud wake answers `"running"` before falling back.
+let DIRECT_WOKEN_MS : Int64 = 60000L
+
+fn asleep_json_str(v : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn asleep_json_i64(v : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(v, k) {
+    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+    _ => None
+  }
+}
+
+fn clamp_i64(v : Int64, lo : Int64, hi : Int64) -> Int64 {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 /// How a waiter's `doing` row (if any) is owned on the primary's `ClientCore`.
 enum AsleepWaiterDoing {
   None
@@ -170,10 +191,152 @@ fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
   let at = wake.asleep.index_of("/")
   let ws = wake.asleep.slice(0, at)
   let station = wake.asleep.slice(at + 1, wake.asleep.length())
+  let managed = sess.core.managed_station_entry(ws, station)
+  let is_platform = match managed {
+    Some(item) => asleep_json_str(item, "pool") == Some("platform")
+    None => false
+  }
+  let has_hub_route = match sess.hub_pool {
+    Some(pool) => pool.route_url(ws).is_some()
+    None => false
+  }
+  if is_platform || (managed.is_some() && !has_hub_route) {
+    let target = match managed {
+      Some(item) => match asleep_json_str(item, "station") {
+        Some(s) if s.length() > 0 => s
+        _ => match asleep_json_str(item, "id") {
+          Some(id) if id.length() > 0 => id
+          _ => station
+        }
+      }
+      None => station
+    }
+    let sub = match sess.core.db_account_sub {
+      Some(s) if s.length() > 0 => s
+      _ => sess.core.membership.effective_sub()
+    }
+    match runtime_cloud_auth(sess, sub) {
+      Some((origin, _, auth)) =>
+      ask_asleep_cloud(sess, origin, auth, wake, ws, target, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
+      None => asleep_answered(dev, wake.asleep, call, None)
+    }
+    return
+  }
   match sess.hub_pool {
     Some(pool) => ask_asleep(sess, pool, wake, ws, station, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
     None => asleep_answered(dev, wake.asleep, call, None)
   }
+}
+
+/// Retry direct cloud wake after `delay_ms` using a named function (no self-referential closures).
+fn schedule_cloud_wake_retry(
+  sess : RuntimeSession,
+  origin : String,
+  auth : sync::CloudOpAuth,
+  wake : Wake,
+  ws : String,
+  target : String,
+  call : AsleepCall,
+  epoch : Int64,
+  until : Int64,
+  left : Int,
+  delay_ms : Int64,
+) -> Unit {
+  effect::sleep_k(clamp_i64(delay_ms, 1000L, 10000L).to_int(), fn(_ex : effect::Exit[Unit]) -> Unit {
+    ask_asleep_cloud(sess, origin, auth, wake, ws, target, call, epoch, until, left)
+  })
+}
+
+/// Direct Hub-free wake against `POST /v1/workspaces/:ws/serverless-stations/:target/wake`.
+fn ask_asleep_cloud(
+  sess : RuntimeSession,
+  origin : String,
+  auth : sync::CloudOpAuth,
+  wake : Wake,
+  ws : String,
+  target : String,
+  call : AsleepCall,
+  epoch : Int64,
+  until : Int64,
+  left : Int,
+) -> Unit {
+  let dev = slot_dev(sess)
+  if sess.stopped || sess.core.account_epoch != epoch || !asleep_is_active(dev, wake.asleep, call) || sess.core.link_up(wake.asleep) {
+    asleep_answered(dev, wake.asleep, call, None)
+    return
+  }
+  let path = "/v1/workspaces/" + sync::encode_uri_component(ws) + "/serverless-stations/" + sync::encode_uri_component(target) + "/wake"
+  sync::cloud_raw_k(
+    sess.sh,
+    origin,
+    sess_lang(sess),
+    "POST",
+    path,
+    None,
+    auth,
+    fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+      let dev = slot_dev(sess)
+      if sess.stopped || sess.core.account_epoch != epoch || !asleep_is_active(dev, wake.asleep, call) {
+        asleep_answered(dev, wake.asleep, call, None)
+        return
+      }
+      if sess.core.link_up(wake.asleep) {
+        asleep_answered(dev, wake.asleep, call, None)
+        return
+      }
+      match res {
+        Ok(reply) => {
+          let state = asleep_json_str(reply.body, "status").unwrap_or("")
+          let retry_after = asleep_json_i64(reply.body, "retry_after_ms")
+          let err_code = asleep_json_str(reply.body, "error").unwrap_or("")
+          if reply.status == 200 || reply.status == 201 || reply.status == 202 {
+            match state {
+              "running" => {
+                let active = asleep_is_active(dev, wake.asleep, call)
+                sess.core.note_direct_woken(
+                  wake.asleep,
+                  sess.core.rt.now() + DIRECT_WOKEN_MS,
+                  on_expire=Some(fn() -> Unit {
+                    if !sess.stopped && sess.core.account_epoch == epoch {
+                      refresh_later(sess, "stationDiag")
+                      let _ = drain_and_emit(sess)
+                    }
+                  }),
+                )
+                asleep_answered(dev, wake.asleep, call, None)
+                if active && !dev.stopped {
+                  runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: wake.asleep, asleep: "" }, device=false)
+                }
+              }
+              "waking" | "pending" | "retry" =>
+              if left > 1 && sess.sh.rt.now() < until {
+                schedule_cloud_wake_retry(sess, origin, auth, wake, ws, target, call, epoch, until, left - 1, retry_after.unwrap_or(3000L))
+              } else {
+                asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+              }
+              _ => asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+            }
+          } else if reply.status == 403 {
+            asleep_answered(dev, wake.asleep, call, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
+          } else if reply.status == 404 {
+            asleep_answered(dev, wake.asleep, call, None)
+          } else if reply.status == 502 || (reply.status == 503 && state == "retry" && err_code != "l4es_platform_not_configured") {
+            if left > 1 && sess.sh.rt.now() < until {
+              schedule_cloud_wake_retry(sess, origin, auth, wake, ws, target, call, epoch, until, left - 1, retry_after.unwrap_or(5000L))
+            } else {
+              asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+            }
+          } else {
+            asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+          }
+        }
+        Err(_) => asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+      }
+    },
+    may_send=fn() -> Bool {
+      !sess.stopped && sess.core.account_epoch == epoch && asleep_is_active(slot_dev(sess), wake.asleep, call) && !sess.core.link_up(wake.asleep)
+    },
+  )
 }
 
 /// One ask of the Hub to wake `station` of `ws`, `left` asks left before `until`: a wait that ended with the station

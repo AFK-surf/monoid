@@ -121,6 +121,20 @@ fn cloud_error_key(code : String) -> Option[String] {
     "invalid_role" => Some("core-misc.cloud.invalid_role")
     "agent_station_single_workspace" => Some("core-misc.cloud.agent_station_single_workspace")
     "compute_station_pool_managed" => Some("core-misc.cloud.compute_station_pool_managed")
+    "l4es_platform_not_configured" => Some("core-misc.cloud.l4es_platform_not_configured")
+    "cloud_station_system_not_allowed" => Some("core-misc.cloud.cloud_station_system_not_allowed")
+    "cloud_station_size_not_allowed" => Some("core-misc.cloud.cloud_station_size_not_allowed")
+    "too_many_cloud_stations" => Some("core-misc.cloud.too_many_cloud_stations")
+    "platform_force_delete_forbidden" => Some("core-misc.cloud.platform_force_delete_forbidden")
+    "station_failed" => Some("core-misc.cloud.station_failed")
+    "station_starting" => Some("core-misc.cloud.station_starting")
+    "managed_not_found" => Some("core-misc.cloud.managed_not_found")
+    "storage_not_available" => Some("core-misc.cloud.storage_not_available")
+    "replica_not_configured" => Some("core-misc.cloud.replica_not_configured")
+    "replica_put_limit" => Some("core-misc.cloud.replica_put_limit")
+    "replica_storage_limit" => Some("core-misc.cloud.replica_storage_limit")
+    "key_conflict" => Some("core-misc.cloud.key_conflict")
+    "fence_busy" => Some("core-misc.cloud.fence_busy")
     _ => None
   }
 }
@@ -586,8 +600,10 @@ pub fn cloud_op_rereads(
     None => ()
   }
   // A write inside a workspace still the account's that did not answer with its view (a bug report's
-  // answer is read by its own path).
-  if in_ws && p.length() > 3 && p[3] != "feedback" && view.is_none() && !reaches && owner_of(id) == sub {
+  // answer is read by its own path; direct wakes and replica token ops do not change the workspace view).
+  let is_serverless_wake = method == "POST" && p.length() == 6 && p[3] == "serverless-stations" && p[5] == "wake"
+  let is_replica = p.length() > 3 && p[3] == "replica"
+  if in_ws && p.length() > 3 && p[3] != "feedback" && !is_serverless_wake && !is_replica && view.is_none() && !reaches && owner_of(id) == sub {
     workspaces.push(id)
   }
   CloudOpRereads::{ me: reaches, workspaces: workspaces, took: took, sessions: at.starts_with("/v1/auth/") }
