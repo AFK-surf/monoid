@@ -1,0 +1,264 @@
+// Differential parity tests for `overview_shell_fits`, `overview_profile_fits`, and the
+// split `overview_fits` fast path against `overview_shown` and the full profile overlay.
+import "base_codec"
+
+fn opft_assert_profile_same(label : String, p : base_codec::Json, clock : PresentClock, expected : Bool) -> Unit {
+  let slow = conforms_shape("Profile", present_times_fit(present_profile_for_fit(p, clock.lang), clock))
+  let fast = overview_profile_fits(p, clock)
+  ofp_must(slow == expected, label + ": expected slow=" + expected.to_string() + ", got " + slow.to_string())
+  ofp_must(fast == slow, label + ": overview_profile_fits=" + fast.to_string() + " != slow=" + slow.to_string())
+}
+
+fn opft_assert_both_same(label : String, p : base_codec::Json, clock : PresentClock, expected : Bool) -> Unit {
+  opft_assert_profile_same(label, p, clock, expected)
+  let shown = cj_is_obj(overview_shown(opft_with_profile(p), clock, "ws/st"))
+  ofp_must(shown == expected, label + ": overview_shown=" + shown.to_string() + ", expected=" + expected.to_string())
+}
+
+fn opft_with_profile(p : base_codec::Json) -> base_codec::Json {
+  cj_with(ofp_base_overview(), "profiles", base_codec::json_arr([p]))
+}
+
+test "overview_profile_fits and overview_shell_fits match overview_shown across edge cases" {
+  let clock0 = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let clock1 = PresentClock::{ now: 1791280000000L, offset_min: 480, lang: "en", origin: "" }
+  let base = ofp_base_overview()
+  let ps = cj_arr(base, "profiles")
+  let p0 = ps[0]
+  let p1 = ps[1]
+
+  // Valid shell and profiles (incl. non-object rejection).
+  ofp_must(overview_shell_fits(base, clock1), "valid shell")
+  ofp_must(!overview_shell_fits(base_codec::Json::Null, clock1), "null shell")
+  ofp_must(!overview_shell_fits(cj_with(base, "counts", base_codec::json_int(7)), clock1), "bad shell")
+  ofp_must(!overview_profile_fits(base_codec::Json::Null, clock1), "null profile")
+  ofp_must(!overview_profile_fits(base_codec::json_arr([]), clock1), "array profile")
+  opft_assert_profile_same("base p0", p0, clock1, true)
+  opft_assert_profile_same("base p1 env->api-provider", p1, clock1, true)
+
+  // Runtime coercion (`""` -> Null), open word, and invalid type.
+  opft_assert_profile_same("runtime empty", cj_with(p0, "runtime", base_codec::json_str("")), clock1, true)
+  opft_assert_profile_same("runtime open future word", cj_with(p0, "runtime", base_codec::json_str("future-rt-v9")), clock1, true)
+  opft_assert_profile_same("runtime int invalid", cj_with(p0, "runtime", base_codec::json_int(9)), clock1, false)
+
+  // Missing and non-string id/name are coerced to "" by present_profile_for_fit.
+  opft_assert_profile_same("missing id/name", cj_without(cj_without(p0, "id"), "name"), clock1, true)
+  opft_assert_profile_same("non-string id/name", cj_with(cj_with(p0, "id", base_codec::json_int(1)), "name", base_codec::json_bool(false)), clock1, true)
+
+  // All 22 constant stub fields polluted with wrong types still pass.
+  let mut polluted = p0
+  for pair in [
+    ("checkText", base_codec::json_int(1)), ("checkTone", base_codec::json_int(1)),
+    ("trouble", base_codec::json_int(1)), ("group", base_codec::json_int(1)),
+    ("groupTitle", base_codec::json_int(1)), ("canAddModel", base_codec::json_str("x")),
+    ("uses", base_codec::json_int(1)), ("planText", base_codec::json_int(1)),
+    ("usesText", base_codec::json_int(1)), ("makers", base_codec::json_int(1)),
+    ("names", base_codec::json_int(1)), ("series", base_codec::json_int(1)),
+    ("modelsText", base_codec::json_int(1)), ("available", base_codec::json_int(1)),
+    ("disabledModels", base_codec::json_int(1)), ("added", base_codec::json_int(1)),
+    ("modelsReading", base_codec::json_str("x")), ("checkLine", base_codec::json_int(1)),
+    ("kindText", base_codec::json_int(1)), ("signInProvider", base_codec::json_int(1)),
+    ("signInKind", base_codec::json_int(1)), ("reauthAt", base_codec::json_str("bad")),
+  ] {
+    polluted = cj_with(polluted, pair.0, pair.1)
+  }
+  opft_assert_profile_same("all 22 stubs polluted", polluted, clock1, true)
+  ofp_assert_same("all 22 stubs polluted overview", opft_with_profile(polluted), true)
+
+  // Access env->api-provider with invalid sibling, duplicate kind, and inert env entries.
+  let env_bad_key = cj_with(p1, "access", ofp_parse("{\"kind\":\"env\",\"provider\":\"openrouter\",\"key\":7}"))
+  opft_assert_profile_same("env rewrite bad key", env_bad_key, clock1, false)
+  let env_dup_kind = base_codec::json_obj([
+    ("id", base_codec::json_str("ek")), ("name", base_codec::json_str("EK")), ("runtimes", base_codec::json_arr([])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env")), ("kind", base_codec::json_int(1)), ("provider", base_codec::json_str("openrouter")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/h")), ("homeExists", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([])), ("env", base_codec::json_arr([ofp_parse("{\"key\":\"K\",\"secret\":false,\"value\":\"v\"}")])),
+    ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("x")),
+  ])
+  opft_assert_profile_same("env dup kind with inert env array", env_dup_kind, clock1, true)
+
+  // Decision-only provider (`jev`) fallback even when decisionModels precedes access.
+  let dec_before = base_codec::json_obj([
+    ("id", base_codec::json_str("dj")), ("name", base_codec::json_str("DJ")), ("runtimes", base_codec::json_arr([])),
+    ("decisionModels", base_codec::json_int(7)),
+    ("access", ofp_parse("{\"kind\":\"api-provider\",\"provider\":\"jev\",\"key\":\"\"}")),
+    ("home", base_codec::json_str("/h")), ("homeExists", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([])), ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("x")),
+    ("check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"decision\":{\"state\":\"ready\",\"detail\":\"\",\"models\":[\"jev-1\"]}}")),
+  ])
+  opft_assert_profile_same("decision-only fallback decisionModels before access", dec_before, clock1, true)
+  ofp_assert_same("decision-only fallback overview", opft_with_profile(dec_before), true)
+
+  // Legacy codex quota fallback.
+  let codex_q = cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[],\"detail\":\"codex {\\\"primary\\\":10}\"}"))
+  opft_assert_profile_same("codex quota fallback", codex_q, clock1, true)
+  ofp_assert_same("codex quota overview", opft_with_profile(codex_q), true)
+
+  // Non-string/non-null providerName/providerMark fallback (including after valid/invalid sibling).
+  opft_assert_profile_same("bad providerName", cj_with(p0, "providerName", base_codec::json_int(5)), clock1, false)
+  opft_assert_profile_same("bad providerMark", cj_with(p0, "providerMark", base_codec::json_bool(true)), clock1, false)
+  opft_assert_profile_same("null providerName/Mark", cj_with(cj_with(p0, "providerName", base_codec::Json::Null), "providerMark", base_codec::Json::Null), clock1, true)
+
+  // Duplicate SH_Profile keys fallback (first valid vs first invalid).
+  let dup_ok = base_codec::json_obj([
+    ("id", base_codec::json_str("d1")), ("name", base_codec::json_str("D")), ("runtimes", base_codec::json_arr([])),
+    ("access", ofp_parse("{\"kind\":\"subscription\",\"key\":\"\"}")),
+    ("home", base_codec::json_str("/h")), ("homeExists", base_codec::json_bool(true)), ("homeExists", base_codec::json_str("bad")),
+    ("models", base_codec::json_arr([])), ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("x")),
+  ])
+  let dup_bad = base_codec::json_obj([
+    ("id", base_codec::json_str("d2")), ("name", base_codec::json_str("D")), ("runtimes", base_codec::json_arr([])),
+    ("access", ofp_parse("{\"kind\":\"subscription\",\"key\":\"\"}")),
+    ("home", base_codec::json_str("/h")), ("homeExists", base_codec::json_str("bad")), ("homeExists", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([])), ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("x")),
+  ])
+  opft_assert_profile_same("dup key first valid", dup_ok, clock1, true)
+  opft_assert_profile_same("dup key first invalid", dup_bad, clock1, false)
+
+  // Top-level unknown time key + malformed `time` (SH_Profile ignores `time`).
+  let with_time = cj_with(cj_with(p0, "createdAt", base_codec::json_int64(1791274980000L)), "time", base_codec::json_int(42))
+  opft_assert_profile_same("unknown top-level time and createdAt", with_time, clock1, true)
+
+  // reauthAt and reauthText/reauthShort matrix.
+  let reauth_base = cj_with(cj_with(p1, "reauthText", base_codec::json_int(1)), "reauthShort", base_codec::json_int(2))
+  opft_assert_profile_same("reauth overwrites bad text when now>0 and enabled", reauth_base, clock1, true)
+  opft_assert_profile_same("reauth does not overwrite when now==0", reauth_base, clock0, false)
+  opft_assert_profile_same("reauth does not overwrite when disabled", cj_with(reauth_base, "enabled", base_codec::json_bool(false)), clock1, false)
+  opft_assert_profile_same("reauth does not overwrite when state present", cj_with(reauth_base, "state", base_codec::json_str("x")), clock1, false)
+  let reauth_frac = cj_with(reauth_base, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"reauthAt\":0.5}"))
+  opft_assert_profile_same("reauth fractional 0.5 truncates to 0", reauth_frac, clock1, false)
+  let reauth_non_ok = cj_with(reauth_base, "check", ofp_parse("{\"state\":\"failed\",\"detail\":\"\",\"checkedAt\":1791274980000,\"reauthAt\":1791285240000}"))
+  opft_assert_profile_same("reauth ignored when check.state != ok", reauth_non_ok, clock1, false)
+
+  // quota.last malformed refillShort (usedPercent=100 overwrites, usedPercent=20 preserves bad field).
+  let q_bad_100 = ofp_parse("{\"state\":\"unavailable\",\"checkedAt\":1791274980000,\"windows\":[],\"last\":{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":1791285240000,\"refillShort\":1}]}}")
+  let q_bad_20 = ofp_parse("{\"state\":\"unavailable\",\"checkedAt\":1791274980000,\"windows\":[],\"last\":{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":20,\"resetsAt\":1791285240000,\"refillShort\":1}]}}")
+  opft_assert_profile_same("quota.last refillShort used=100", cj_with(p0, "quota", q_bad_100), clock1, true)
+  opft_assert_profile_same("quota.last refillShort used=20", cj_with(p0, "quota", q_bad_20), clock1, false)
+
+  // v2 fast-path edge matrix: ProfileCheck raw `time`, `windows`, nested `decision`.
+  opft_assert_profile_same("check raw time int overwritten", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"time\":123}")), clock1, true)
+  opft_assert_profile_same("check raw time null overwritten", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"time\":null}")), clock1, true)
+  opft_assert_profile_same("check raw time bad when checkedAt=0", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"time\":123}")), clock1, false)
+  opft_assert_profile_same("check with windows fallback", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"windows\":[]}")), clock1, true)
+  opft_assert_profile_same("check with inert decision", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"decision\":{\"state\":\"ready\",\"detail\":\"\"}}")), clock1, true)
+  opft_assert_profile_same("check with nested decision array", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"decision\":{\"state\":\"ready\",\"detail\":\"\",\"models\":[\"m1\"]}}")), clock1, true)
+  opft_assert_profile_same("check with modelEfforts", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1791274980000,\"modelEfforts\":{\"claude\":{\"m1\":[\"high\"]}}}")), clock1, true)
+
+  // v2 fast-path edge matrix: Quota & QuotaWindow (`scoped`, `refillShort`, dup keys, special fields, non-obj window).
+  opft_assert_profile_same("quota scoped only any_used valid", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[],\"scoped\":[{\"scope\":\"opus\",\"label\":\"w\",\"usedPercent\":25,\"resetsAt\":1791285240000}]}")), clock1, true)
+  opft_assert_profile_same("quota scoped refillShort bad used=20", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[],\"scoped\":[{\"scope\":\"opus\",\"label\":\"w\",\"usedPercent\":20,\"resetsAt\":1791285240000,\"refillShort\":1}]}")), clock1, false)
+  opft_assert_profile_same("quota scoped refillShort bad used=100", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[],\"scoped\":[{\"scope\":\"opus\",\"label\":\"w\",\"usedPercent\":100,\"resetsAt\":1791285240000,\"refillShort\":1}]}")), clock1, true)
+  opft_assert_profile_same("quota window refillShort bad used=100 no reset", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"refillShort\":1}]}")), clock1, false)
+  opft_assert_profile_same("quota window refillShort bad used=100 bad reset", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":\"x\",\"refillShort\":1}]}")), clock1, false)
+  opft_assert_profile_same("quota window refillShort good str used=20", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"resetsAt\":1791285240000,\"refillShort\":\"2h\"}]}")), clock1, true)
+  // Native duplicate-key pairs constructed via json_obj (bypassing parser folding) to exercise fast-path fallbacks.
+  let q_dup_used_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_str("bad")),
+        ("usedPercent", base_codec::json_int(20)),
+      ]),
+    ])),
+  ])
+  let q_dup_used_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_int(20)),
+        ("usedPercent", base_codec::json_str("bad")),
+      ]),
+    ])),
+  ])
+  let q_dup_scoped_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([])),
+    ("scoped", base_codec::json_str("bad")),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(30))])])),
+  ])
+  let q_dup_scoped_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([])),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(30))])])),
+    ("scoped", base_codec::json_str("bad")),
+  ])
+  let q_dup_windows_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_str("bad")),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(20))])])),
+  ])
+  let q_dup_windows_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(20))])])),
+    ("windows", base_codec::json_str("bad")),
+  ])
+  let c_dup_state_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_int(7)),
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int(0)),
+  ])
+  let c_dup_state_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("state", base_codec::json_int(7)),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int(0)),
+  ])
+  opft_assert_both_same("quota dup window usedPercent bad then good", cj_with(p0, "quota", q_dup_used_bad_good), clock1, false)
+  opft_assert_both_same("quota dup window usedPercent good then bad", cj_with(p0, "quota", q_dup_used_good_bad), clock1, true)
+  opft_assert_both_same("quota dup scoped bad then good", cj_with(p0, "quota", q_dup_scoped_bad_good), clock1, true)
+  opft_assert_both_same("quota dup scoped good then bad", cj_with(p0, "quota", q_dup_scoped_good_bad), clock1, true)
+  opft_assert_both_same("quota dup windows bad then good", cj_with(p0, "quota", q_dup_windows_bad_good), clock1, false)
+  opft_assert_both_same("quota dup windows good then bad", cj_with(p0, "quota", q_dup_windows_good_bad), clock1, true)
+  opft_assert_both_same("check dup state bad then good", cj_with(p0, "check", c_dup_state_bad_good), clock1, false)
+  opft_assert_both_same("check dup state good then bad", cj_with(p0, "check", c_dup_state_good_bad), clock1, true)
+  // Nested Map fields matching quota rewrite keys (windows + state + credits) must fall back and be rejected.
+  opft_assert_both_same("check modelEfforts synthetic quota rewrite rejected", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEfforts\":{\"windows\":{},\"state\":{},\"credits\":{}}}")), clock0, false)
+  opft_assert_both_same("check modelEffortDefaults synthetic quota rewrite rejected", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEffortDefaults\":{\"windows\":{},\"state\":{},\"credits\":{}}}")), clock0, false)
+  opft_assert_both_same("check modelEfforts regular accepted", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEfforts\":{\"claude\":{\"m1\":[\"high\"]}}}")), clock0, true)
+  opft_assert_profile_same("quota with credits fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"credits\":{\"hasCredits\":true,\"unlimited\":false}}")), clock1, true)
+  opft_assert_profile_same("quota with resetCount fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"resetCount\":1}")), clock1, true)
+  opft_assert_profile_same("quota with machines fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"machines\":[]}")), clock1, true)
+  opft_assert_profile_same("quota with raw time overwritten", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"time\":123,\"windows\":[{\"usedPercent\":20}]}")), clock1, true)
+  opft_assert_profile_same("quota with non-object window", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20},42]}")), clock1, false)
+  opft_assert_profile_same("quota with non-array scoped", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"scoped\":\"bad\"}")), clock1, true)
+
+  // Synthetic top-level windows + state fallback.
+  let win_state = cj_with(cj_with(p0, "windows", base_codec::json_arr([])), "state", base_codec::json_str("ok"))
+  opft_assert_profile_same("synthetic top-level windows+state", win_state, clock1, true)
+  ofp_assert_same("synthetic top-level windows+state overview", opft_with_profile(win_state), true)
+
+  // Bad profile short-circuit vs bad shell short-circuit vs duplicate profiles key in overview.
+  let bad_p = cj_with(p0, "homeExists", base_codec::json_str("bad"))
+  let bad_shell = cj_with(base, "counts", base_codec::json_int(7))
+  ofp_assert_same("bad profile with good shell", cj_with(base, "profiles", base_codec::json_arr([p0, bad_p])), false)
+  ofp_assert_same("bad shell with bad profile", cj_with(bad_shell, "profiles", base_codec::json_arr([bad_p])), false)
+  let base_no_p = cj_without(base, "profiles")
+  match base_no_p {
+    base_codec::Json::Obj(fs) => {
+      let f1 = fs.copy()
+      f1.push(("profiles", base_codec::json_arr([p0])))
+      f1.push(("profiles", base_codec::json_arr([bad_p])))
+      ofp_assert_same("dup overview profiles first good", base_codec::json_obj(f1), true)
+      let f2 = fs.copy()
+      f2.push(("profiles", base_codec::json_arr([bad_p])))
+      f2.push(("profiles", base_codec::json_arr([p0])))
+      ofp_assert_same("dup overview profiles first bad", base_codec::json_obj(f2), false)
+      let f3 = fs.copy()
+      f3.push(("profiles", base_codec::json_str("bad")))
+      f3.push(("profiles", base_codec::json_arr([p0])))
+      ofp_assert_same("dup overview profiles first non-array", base_codec::json_obj(f3), false)
+    }
+    _ => panic("base must be object")
+  }
+}

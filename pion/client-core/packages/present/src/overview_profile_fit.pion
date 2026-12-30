@@ -1,0 +1,459 @@
+// Zero-clone shape-fit check for one element of `Overview.profiles`: validates raw fields directly
+// against `SH_Profile`, skipping the 22 constant stub fields and `id`/`name` coerced by
+// `present_profile_for_fit`, and avoiding `present_times_fit` allocations on inert values as well
+// as regular `ProfileCheck` and `Quota` objects.
+import "base_codec"
+
+fn opf_is_skipped_field(k : String) -> Bool {
+  match k {
+    "id" | "name" | "checkText" | "checkTone" | "trouble" | "group" | "groupTitle" |
+    "canAddModel" | "uses" | "planText" | "usesText" | "makers" | "names" | "series" |
+    "modelsText" | "available" | "disabledModels" | "added" | "modelsReading" |
+    "checkLine" | "kindText" | "signInProvider" | "signInKind" | "reauthAt" => true
+    _ => false
+  }
+}
+
+fn opf_is_inert_arr(xs : Array[base_codec::Json], c : PresentClock) -> Bool {
+  for x in xs {
+    match x {
+      base_codec::Json::Obj(fs) => if !opf_is_inert_obj(fs, c) { return false }
+      base_codec::Json::Arr(inner) => if !opf_is_inert_arr(inner, c) { return false }
+      _ => ()
+    }
+  }
+  true
+}
+
+fn opf_is_inert_obj(fs : Array[(String, base_codec::Json)], c : PresentClock) -> Bool {
+  let mut has_windows = false
+  let mut has_state = false
+  let mut reauth_gt0 = false
+  for pair in fs {
+    let k = pair.0
+    let v = pair.1
+    let kl = k.length()
+    if kl == 7 && k == "windows" {
+      has_windows = true
+      if v is base_codec::Json::Arr(_) { return false }
+    } else if kl == 5 && k == "state" {
+      has_state = true
+    }
+    match v {
+      base_codec::Json::Obj(nested) =>
+      if (kl == 4 && k == "time") || !opf_is_inert_obj(nested, c) {
+        return false
+      }
+      base_codec::Json::Arr(xs) => if !opf_is_inert_arr(xs, c) { return false }
+      base_codec::Json::Num(num, _) =>
+      if num > 0.0 {
+        if kl == 8 && k == "reauthAt" { reauth_gt0 = true }
+        if pt_time_kind(k) != 0 { return false }
+      }
+      _ => ()
+    }
+  }
+  !(has_windows && has_state) && !(reauth_gt0 && !has_state && c.now > 0L)
+}
+
+fn opf_is_inert_val(v : base_codec::Json, c : PresentClock) -> Bool {
+  match v {
+    base_codec::Json::Obj(fs) => opf_is_inert_obj(fs, c)
+    base_codec::Json::Arr(xs) => opf_is_inert_arr(xs, c)
+    _ => true
+  }
+}
+
+fn opf_struct_fields(name : String) -> Option[(Array[SchField], Bool)] {
+  let idx = sh_find_idx(sh_name_id(name), name)
+  if idx < 0 { return None }
+  match SH_SHAPES[idx] {
+    Shape::Struct(fields, all_default) => Some((fields, all_default))
+    _ => None
+  }
+}
+
+fn opf_check_access(v : base_codec::Json, fty : SchTy, c : PresentClock) -> Int {
+  match v {
+    base_codec::Json::Obj(afs) => {
+      let rewrite = cj_string(v, "kind") == Some("env") && cj_string(v, "provider").is_some()
+      if !opf_is_inert_obj(afs, c) {
+        let vv = if rewrite { cj_with(v, "kind", base_codec::json_str("api-provider")) } else { v }
+        return sh_check(present_times_fit(vv, c), fty, false)
+      }
+      if !rewrite {
+        return sh_check(v, fty, false)
+      }
+      let (afields, all_default) = match opf_struct_fields("Access") {
+        Some(x) => x
+        None => return 2
+      }
+      let anf = afields.length()
+      let mut seen = 0L
+      let mut guess = 0
+      for pair in afs {
+        let j = sh_field_at(afields, pair.0, guess)
+        if j < 0 { continue }
+        guess = j + 1
+        let bit = 1L << j
+        if (seen & bit) != 0L { continue }
+        seen = seen | bit
+        if pair.0 == "kind" { continue }
+        if sh_check(pair.1, afields[j].ty, false) != 0 { return 2 }
+      }
+      if !all_default {
+        for j in 0..<anf {
+          if (seen & (1L << j)) == 0L && !afields[j].dflt && !(afields[j].ty is SchTy::Opt(_)) {
+            return 2
+          }
+        }
+      }
+      0
+    }
+    _ => sh_check(v, fty, false)
+  }
+}
+
+/// Zero-alloc check for regular `ProfileCheck` objects (no raw `time`, no `windows`, no dup keys).
+/// Returns `-1` when the caller should fall back to `present_times_fit`.
+fn opf_check_profile_check_fast(v : base_codec::Json, c : PresentClock) -> Int {
+  let cfs = match v {
+    base_codec::Json::Obj(xs) => xs
+    _ => return -1
+  }
+  let (fields, all_default) = match opf_struct_fields("ProfileCheck") {
+    Some(x) => x
+    None => return -1
+  }
+  let nf = fields.length()
+  if nf > 64 { return -1 }
+  let mut seen = 0L
+  let mut guess = 0
+  for pair in cfs {
+    let k = pair.0
+    let fv = pair.1
+    if k.length() == 7 && k == "windows" { return -1 }
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    let bit = 1L << j
+    if (seen & bit) != 0L { return -1 }
+    seen = seen | bit
+    if k.length() == 4 && k == "time" { return -1 }
+    if (fv is base_codec::Json::Obj(_) || fv is base_codec::Json::Arr(_)) && !opf_is_inert_val(fv, c) { return -1 }
+    if sh_check(fv, fields[j].ty, false) != 0 { return -1 }
+  }
+  if !all_default {
+    for j in 0..<nf {
+      if (seen & (1L << j)) == 0L && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        if fields[j].name != "time" { return -1 }
+      }
+    }
+  }
+  0
+}
+
+fn opf_check_quota_window_fast(w : base_codec::Json, wfields : Array[SchField], all_default : Bool) -> Int {
+  let wfs = match w {
+    base_codec::Json::Obj(xs) => xs
+    _ => return -1
+  }
+  let nf = wfields.length()
+  if nf > 64 { return -1 }
+  let mut seen = 0L
+  let mut guess = 0
+  let mut has_reset = false
+  let mut used_num = 0.0
+  let mut has_refill_short = false
+  let mut refill_short_v = base_codec::Json::Null
+  for pair in wfs {
+    let k = pair.0
+    let fv = pair.1
+    let j = sh_field_at(wfields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    let bit = 1L << j
+    if (seen & bit) != 0L { return -1 }
+    seen = seen | bit
+    match k {
+      "label" | "mark" | "left" | "level" | "refills" => continue
+      "refillShort" => {
+        has_refill_short = true
+        refill_short_v = fv
+        continue
+      }
+      "usedPercent" => {
+        match fv {
+          base_codec::Json::Num(n, _) => used_num = n
+          _ => return 2
+        }
+        continue
+      }
+      "resetsAt" => {
+        if fv is base_codec::Json::Num(_, _) { has_reset = true }
+        if sh_check(fv, wfields[j].ty, false) != 0 { return 2 }
+        continue
+      }
+      _ => if sh_check(fv, wfields[j].ty, false) != 0 { return 2 }
+    }
+  }
+  if has_refill_short {
+    let set_short = has_reset && pt_left_level(used_num).0 == 0L
+    if !set_short && !(refill_short_v is base_codec::Json::Str(_) || refill_short_v is base_codec::Json::Null) {
+      return 2
+    }
+  }
+  if !all_default {
+    for j in 0..<nf {
+      if (seen & (1L << j)) == 0L && !wfields[j].dflt && !(wfields[j].ty is SchTy::Opt(_)) {
+        match wfields[j].name {
+          "label" | "mark" | "left" | "level" => ()
+          _ => return 2
+        }
+      }
+    }
+  }
+  0
+}
+
+/// Zero-alloc check for regular `Quota` objects (array `windows`, optional array `scoped`, no
+/// `last`/`credits`/`resetCount`/`machines`/`time`, no dup keys). Returns `-1` to fall back.
+fn opf_check_quota_fast(v : base_codec::Json) -> Int {
+  let qfs = match v {
+    base_codec::Json::Obj(xs) => xs
+    _ => return -1
+  }
+  let (fields, all_default) = match opf_struct_fields("Quota") {
+    Some(x) => x
+    None => return -1
+  }
+  let (wfields, w_all_default) = match opf_struct_fields("QuotaWindow") {
+    Some(x) => x
+    None => return -1
+  }
+  let nf = fields.length()
+  if nf > 64 { return -1 }
+  let mut seen = 0L
+  let mut guess = 0
+  let mut windows_v : Option[Array[base_codec::Json]] = None
+  let mut scoped_v : Option[Array[base_codec::Json]] = None
+  for pair in qfs {
+    let k = pair.0
+    let fv = pair.1
+    if k.length() == 6 && k == "scoped" {
+      match fv {
+        base_codec::Json::Arr(xs) => if scoped_v is None { scoped_v = Some(xs) } else { return -1 }
+        _ => return -1
+      }
+      continue
+    }
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    let bit = 1L << j
+    if (seen & bit) != 0L { return -1 }
+    seen = seen | bit
+    match k {
+      "time" | "last" | "credits" | "resetCount" | "machines" => return -1
+      "windows" => match fv {
+        base_codec::Json::Arr(xs) => windows_v = Some(xs)
+        _ => return -1
+      }
+      _ => {
+        if fv is base_codec::Json::Obj(_) || fv is base_codec::Json::Arr(_) { return -1 }
+        if sh_check(fv, fields[j].ty, false) != 0 { return -1 }
+      }
+    }
+  }
+  let ws = match windows_v { Some(xs) => xs; None => return -1 }
+  let mut any_used = false
+  for w in ws {
+    if cj_get(w, "usedPercent").is_some() { any_used = true; break }
+  }
+  if !any_used {
+    if scoped_v is Some(ss) {
+      for w in ss {
+        if cj_get(w, "usedPercent").is_some() { any_used = true; break }
+      }
+    }
+  }
+  if !any_used { return -1 }
+  if !all_default {
+    for j in 0..<nf {
+      if (seen & (1L << j)) == 0L && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        if fields[j].name != "time" { return -1 }
+      }
+    }
+  }
+  for w in ws {
+    let r = opf_check_quota_window_fast(w, wfields, w_all_default)
+    if r != 0 { return r }
+  }
+  if scoped_v is Some(ss) {
+    for w in ss {
+      let r = opf_check_quota_window_fast(w, wfields, w_all_default)
+      if r != 0 { return r }
+    }
+  }
+  0
+}
+
+fn opf_slow(p : base_codec::Json, c : PresentClock) -> Bool {
+  conforms_shape("Profile", present_times_fit(present_profile_for_fit(p, c.lang), c))
+}
+
+/// Fast shape-fit check for one element of `Overview.profiles`, equivalent to
+/// `conforms_shape("Profile", present_times_fit(present_profile_for_fit(p, c.lang), c))`.
+/// Falls back to the full overlay on rare edges (duplicate `SH_Profile` keys, decision-only
+/// providers, legacy `codex {` quota strings, non-string/non-null `providerName`/`providerMark`,
+/// or top-level `windows`+`state`).
+pub fn overview_profile_fits(p : base_codec::Json, c : PresentClock) -> Bool {
+  let fs = match p {
+    base_codec::Json::Obj(xs) => xs
+    _ => return false
+  }
+  let (fields, all_default) = match opf_struct_fields("Profile") {
+    Some(x) => x
+    None => return false
+  }
+  let nf = fields.length()
+  if nf > 128 { return opf_slow(p, c) }
+  let mut seen_lo = 0L
+  let mut seen_hi = 0L
+  let mut guess = 0
+  let mut has_windows = false
+  let mut has_state = false
+  let mut failed = false
+  let mut enabled_v : Option[base_codec::Json] = None
+  let mut check_v : Option[base_codec::Json] = None
+  let mut reauth_text_v : Option[base_codec::Json] = None
+  let mut reauth_short_v : Option[base_codec::Json] = None
+  for pair in fs {
+    let k = pair.0
+    let v = pair.1
+    let kl = k.length()
+    if kl == 7 && k == "windows" {
+      has_windows = true
+      if has_state { return opf_slow(p, c) }
+      continue
+    }
+    if kl == 5 && k == "state" {
+      has_state = true
+      if has_windows { return opf_slow(p, c) }
+      continue
+    }
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    if j < 64 {
+      let bit = 1L << j
+      if (seen_lo & bit) != 0L { return opf_slow(p, c) }
+      seen_lo = seen_lo | bit
+    } else {
+      let bit = 1L << (j - 64)
+      if (seen_hi & bit) != 0L { return opf_slow(p, c) }
+      seen_hi = seen_hi | bit
+    }
+    if opf_is_skipped_field(k) { continue }
+    match k {
+      "providerName" | "providerMark" => {
+        if !(v is base_codec::Json::Str(_) || v is base_codec::Json::Null) {
+          return opf_slow(p, c)
+        }
+        continue
+      }
+      "enabled" => enabled_v = Some(v)
+      "check" => {
+        check_v = Some(v)
+        if !failed {
+          let fast = if v is base_codec::Json::Null { 0 } else { opf_check_profile_check_fast(v, c) }
+          if fast == 0 { continue }
+          let vv = if opf_is_inert_val(v, c) { v } else { present_times_fit(v, c) }
+          if sh_check(vv, fields[j].ty, false) != 0 { failed = true }
+        }
+        continue
+      }
+      "reauthText" => {
+        reauth_text_v = Some(v)
+        continue
+      }
+      "reauthShort" => {
+        reauth_short_v = Some(v)
+        continue
+      }
+      "runtime" => {
+        if !failed && !(v is base_codec::Json::Str("")) && sh_check(v, fields[j].ty, false) != 0 {
+          failed = true
+        }
+        continue
+      }
+      "access" => {
+        match cj_string(v, "provider") {
+          Some(pid) => match fm_find(pid) {
+            Some(s) if s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none() =>
+            return opf_slow(p, c)
+            _ => ()
+          }
+          None => ()
+        }
+        if !failed && opf_check_access(v, fields[j].ty, c) != 0 {
+          failed = true
+        }
+        continue
+      }
+      "quota" => {
+        if v is base_codec::Json::Obj(_) {
+          if cj_string(v, "detail") is Some(d) && d.starts_with("codex {") {
+            return opf_slow(p, c)
+          }
+        }
+        if !failed {
+          let fast = if v is base_codec::Json::Null { 0 } else { opf_check_quota_fast(v) }
+          if fast == 0 { continue }
+          if fast > 0 {
+            failed = true
+            continue
+          }
+          let vv = if opf_is_inert_val(v, c) { v } else { present_times_fit(v, c) }
+          if sh_check(vv, fields[j].ty, false) != 0 { failed = true }
+        }
+        continue
+      }
+      _ => ()
+    }
+    if !failed {
+      let vv = if opf_is_inert_val(v, c) { v } else { present_times_fit(v, c) }
+      if sh_check(vv, fields[j].ty, false) != 0 { failed = true }
+    }
+  }
+  if failed { return false }
+  let disabled = match enabled_v { Some(base_codec::Json::Bool(false)) => true; _ => false }
+  let synth_reauth_pos = match check_v {
+    Some(chk) if !disabled && cj_string(chk, "state") == Some("ok") => match cj_num(chk, "reauthAt") {
+      Some(at) if at > 0.0 && at.to_int64() > 0L => true
+      _ => false
+    }
+    _ => false
+  }
+  if !(synth_reauth_pos && !has_state && c.now > 0L) {
+    match reauth_text_v {
+      Some(v) => if !(v is base_codec::Json::Str(_) || v is base_codec::Json::Null) { return false }
+      None => ()
+    }
+    match reauth_short_v {
+      Some(v) => if !(v is base_codec::Json::Str(_) || v is base_codec::Json::Null) { return false }
+      None => ()
+    }
+  }
+  if !all_default {
+    for j in 0..<nf {
+      let was_seen = if j < 64 { (seen_lo & (1L << j)) != 0L } else { (seen_hi & (1L << (j - 64))) != 0L }
+      if !was_seen && !fields[j].dflt && !(fields[j].ty is SchTy::Opt(_)) {
+        if !opf_is_skipped_field(fields[j].name) {
+          return false
+        }
+      }
+    }
+  }
+  true
+}
