@@ -721,3 +721,45 @@ test "releases as sent is ReleasesView: zero, incremented, and max safe integer"
   sent(3L, "incremented")
   sent(9007199254740991L, "max safe integer")
 }
+
+test "sttSession as sent is SttSessionView: empty, segments with u32 boundary, and ended" {
+  let sid = "stt-0123456789abcdef01234567"
+  let sent = fn(v : core_bus::TypedSttSessionView, what : String, full : Bool, want : String) {
+    ans_is("SttSessionView", "sttSession", core_bus::TypedView::SttSession(v), what, full=full)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::SttSession(v))
+    if tname != "sttSession" || wire != want {
+      panic("sttSession wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(
+    core_bus::TypedSttSessionView::{ session_id: sid, segments: core_bus::Rows::of([]), ended: None },
+    "empty active",
+    false,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[]}",
+  )
+  sent(
+    core_bus::TypedSttSessionView::{
+      session_id: sid,
+      segments: core_bus::Rows::of([
+        core_bus::TypedSttSegment::{ segment: 0L, text: "你好。", is_final: true },
+        core_bus::TypedSttSegment::{ segment: 4294967295L, text: "世", is_final: false },
+      ]),
+      ended: None,
+    },
+    "active with u32 boundary",
+    false,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好。\",\"final\":true},{\"segment\":4294967295,\"text\":\"世\",\"final\":false}]}",
+  )
+  sent(
+    core_bus::TypedSttSessionView::{
+      session_id: sid,
+      segments: core_bus::Rows::of([
+        core_bus::TypedSttSegment::{ segment: 0L, text: "你好世界", is_final: true },
+      ]),
+      ended: Some(core_bus::TypedSttEnded::{ reason: "commit", code: "", message: "" }),
+    },
+    "ended",
+    true,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好世界\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}",
+  )
+}

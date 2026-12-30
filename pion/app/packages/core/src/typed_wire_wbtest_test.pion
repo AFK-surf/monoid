@@ -103,6 +103,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ChatWatch(_)) => "chatWatch;" + head.stringify()
     Some(core_bus::TypedView::AgentRates(_)) => "agentRates;" + head.stringify()
     Some(core_bus::TypedView::Releases(_)) => "releases;" + head.stringify()
+    Some(core_bus::TypedView::SttSession(_)) => "sttSession;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -910,6 +911,48 @@ test "releases typed view: native view_mark head round-trips through typed_of pr
     }
     _ => panic("releases not found by head")
   }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "sttSession is sensitive on the bus: native mark round-trip, dropped on replace/unsubscribe, never shown kept" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.sensitive(fn(name, _) { name == "sttSession" })
+  let s = client.subscribe("sttSession")
+  let sid = "stt-0123456789abcdef01234567"
+  let mk = fn(words : String, with_end : Bool) -> core_bus::TypedSttSessionView {
+    let ended_part = if with_end { ",\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}" } else { "" }
+    let raw = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"" + words + "\",\"final\":true}]" + ended_part + "}"
+    guard core_bus::view_read("sttSession", raw) is Some(core_bus::TypedView::SttSession(v)) else { panic("bad sttSession") }
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::SttSession(v)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+    v
+  }
+  let one = mk("PrivateTranscriptOne", false)
+  guard s.value is Some(a) else { panic("no first sttSession value") }
+  if a.stringify().contains("PrivateTranscriptOne") { panic("mark leaks transcript: " + a.stringify()) }
+  if tw_rows(s.value) != "sttSession;" + a.stringify() { panic("tw_rows sttSession") }
+  if !(typed_of(a) is Some(core_bus::TypedView::SttSession(v)) && physical_equal(v, one) && core_bus::view_is_sensitive(core_bus::TypedView::SttSession(v))) {
+    panic("first sttSession not found by mark")
+  }
+  let (tname, wire) = core_bus::view_text(core_bus::TypedView::SttSession(one))
+  if tname != "sttSession" || wire.contains("\"ended\"") || !core_bus::same_view(core_bus::view_read("sttSession", wire), Some(core_bus::TypedView::SttSession(one))) {
+    panic("sttSession wire round-trip wrong: " + wire)
+  }
+  let two = mk("PrivateTranscriptTwo", true)
+  guard s.value is Some(b) else { panic("no second sttSession value") }
+  if a == b || typed_of(a) is Some(_) || tw_sensitive_kept() != 1 { panic("sttSession not replaced") }
+  if !(typed_of(b) is Some(core_bus::TypedView::SttSession(v)) && physical_equal(v, two) && v.ended is Some(_)) {
+    panic("second sttSession not found")
+  }
+  client.unsubscribe(s)
+  if typed_of(b) is Some(_) || tw_sensitive_kept() != 0 { panic("sttSession not dropped on unsubscribe") }
+  let again = client.subscribe("sttSession")
+  if again.value is Some(_) { panic("sensitive sttSession shown kept") }
+  client.sensitive(fn(_, _) { false })
   tw_off()
   serve_end()
   client.reset()

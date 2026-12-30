@@ -153,6 +153,33 @@ test "chat_feedback_of decodes wire JSON (bus_supported==false path), reads nati
 }
 
 ///|
+test "stt_session_of is sensitive and non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let raw = "{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"你好\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}"
+  guard stt_session_of(Some(tt_codec(raw))) is Some(s) else { panic("wire sttSession not decoded") }
+  if s.segments.items.length() != 2 || s.segments.items[0].segment != 0L || !s.segments.items[0].is_final || s.segments.items[1].is_final || s.ended is None {
+    panic("decoded sttSession wrong")
+  }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("sttSession", params) || topic_policy_lasting_by("sttSession", params, policy) || topic_policy_keep_by("sttSession", params, true, policy) != 0 || topic_policy_show_kept_by("sttSession", params, true, policy) {
+      panic("sttSession policy kept")
+    }
+  }
+  let mark = codec::Json::String("sttSession mark 1")
+  guard core_bus::view_read("sttSession", raw) is Some(view) else { panic("sttSession view_read") }
+  guard dl_marked(mark, view, fn() { stt_session_of(Some(mark)) }) == Some(s) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "sttSession", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive sttSession kept in last_said") }
+  last_said_set([])
+  if stt_session_of(Some(mark)) is Some(_) { panic("sensitive sttSession leaked after release") }
+  if stt_session_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete sttSession accepted") }
+  if stt_session_of(Option::None) is Some(_) || stt_session_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
 test "profile_places_of reads native mark, last_said, and wire JSON (notReady and full page with labels and cursor)" {
   let raw = "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"allowed\":true,\"acceptAutoChats\":false,\"tasksOnly\":false,\"labels\":{\"env\":\"prod\"}}],\"total\":2,\"cursor\":\"c1\"}"
   guard profile_places_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profilePlaces not decoded") }

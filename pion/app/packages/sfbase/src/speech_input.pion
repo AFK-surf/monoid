@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "signals"
@@ -827,18 +828,25 @@ fn speech_topic(src : Source, ws : String, station : String, id : String) -> Opt
 ///|
 /// A plugin session's words (`SttSessionView`): its final segments' together, then its partial ones' (each joined
 /// as `speech_join` joins).
-pub fn speech_words_of(v : Option[codec::Json]) -> (String, String) {
+fn speech_words_typed(s : core_bus::TypedSttSessionView) -> (String, String) {
   let mut fin = ""
   let mut part = ""
-  for s in settings::items(v, "segments") {
-    let text = settings::text(Some(s), "text")
-    if settings::flag(Some(s), "final") {
-      fin = speech_join(fin, text)
+  for seg in s.segments.items {
+    if seg.is_final {
+      fin = speech_join(fin, seg.text)
     } else {
-      part = speech_join(part, text)
+      part = speech_join(part, seg.text)
     }
   }
   (fin, part)
+}
+
+///|
+/// A plugin session's words (`SttSessionView`): its final segments' together, then its partial ones' (each joined
+/// as `speech_join` joins).
+pub fn speech_words_of(v : Option[codec::Json]) -> (String, String) {
+  guard stt_session_of(v) is Some(s) else { return ("", "") }
+  speech_words_typed(s)
 }
 
 ///|
@@ -848,13 +856,13 @@ pub fn speech_settle(src : Source) -> Unit {
   let (ws, station, id) = speech_session.untracked()
   guard id != "" else { return }
   let v = signals::untracked(fn() { speech_topic(src, ws, station, id) })
-  guard settings::field(v, "ended") is Some(ended) else { return }
-  let reason = settings::text(Some(ended), "reason")
+  guard stt_session_of(v) is Some(s) && s.ended is Some(ended) else { return }
+  let reason = ended.reason
   if reason == "error" {
     speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
-    return speech_fail(settings::text(Some(ended), "code"), settings::text(Some(ended), "message"))
+    return speech_fail(ended.code, ended.message)
   }
-  let (fin, part) = speech_words_of(v)
+  let (fin, part) = speech_words_typed(s)
   let done = speech_run.done
   let committing = speech_phase.untracked() == SpeechPhase::Committing || reason == "commit"
   speech_let_go()
