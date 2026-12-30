@@ -1248,18 +1248,20 @@ fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
   // A press that starts outside still belongs to the sidebar if it docks or closes before
   // release. Match only that press so a drag or cancellation cannot take the next tap.
   let outside_press : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let same_peek = signals::ref_new(false)
+  let open = fn() { wide.peeking.get() && !sf::pointer_rests() }
   let dismiss = fn() {
     guard outside_press.v == Some(v.window_downs()) else { return false }
     outside_press.v = None
-    if wide.peeking.get() && !side_peek_held() {
+    if same_peek.v && wide.peeking.get() && !side_peek_held() {
       wide.peeking.set(false)
     }
     true
   }
   // The remote screen recognizes its own taps. Give it the same check before it sends a click.
-  v.lends(sfpages::screen_tap_lent, dismiss) |> ignore
+  sfpages::screen_sidebar(v, open, dismiss)
   v.reacts(fn() {
-    if wide.peeking.get() && !sf::pointer_rests() {
+    if open() {
       Some((v.window_downs(), v.window_taps()))
     } else {
       None
@@ -1267,13 +1269,18 @@ fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
   }, fn(event) {
     let last = previous.v
     previous.v = event
-    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else { return }
+    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else {
+      // Still consume the old press, but leave a newly opened list alone.
+      same_peek.v = false
+      return
+    }
     if downs != downs_was {
       let (x, _) = v.window_down_point()
       // Stay clear of both the visible list and the saved sidebar width (Inbox can differ).
       let right = rail_left() - bar_gap_now() + place_side_w(src, v.window_w())
       if x >= right && x >= bar_in_now() + rail_closed_w + wide.side_w.get() && !side_peek_held() {
         outside_press.v = Some(downs)
+        same_peek.v = true
       }
     }
     if taps != taps_was {

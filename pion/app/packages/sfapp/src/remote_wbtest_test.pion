@@ -71,7 +71,7 @@ fn remote_band_new_seen(t : ui::Tester) -> Bool {
 
 ///|
 /// A desktop under the floating list on an iPad mini. Record what the remote computer receives.
-fn remote_touch_preview(direct : Bool) -> (ui::Tester, Array[String]) {
+fn remote_touch_preview(direct : Bool, peek? : Bool) -> (ui::Tester, Array[String]) {
   let base = fixture_app("place-remote-folders")
   let inputs : Array[String] = []
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -82,18 +82,22 @@ fn remote_touch_preview(direct : Bool) -> (ui::Tester, Array[String]) {
     sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(prefs)) }
   }, call: fn(name, params, done) {
     if name == "screen.input" {
-      inputs.push(settings::text(settings::field(Some(params), "input"), "kind"))
+      let input = settings::field(Some(params), "input")
+      let kind = settings::text(input, "kind")
+      inputs.push(if settings::text(input, "t") == "key" { settings::text(input, "key") + " " + kind } else { kind })
     }
     (base.call)(name, params, done)
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1133.0, h=744.0, platform=1, pointing=.Finger, native=.Finger, loc="src/sfapp/remote_wbtest_test.pion:89")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1133.0, h=744.0, platform=1, pointing=.Finger, native=.Finger, loc="src/sfapp/remote_wbtest_test.pion:91")
   t.post(hostapi::system_channel, "{\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}")
   t.run_for(first_page_ms + ui::move_most_ms)
   for id in t.stream_ids() { t.stream_shows(id, 1000.0, 1280, 720) }
   t.draw()
-  press_button(t, "远程")
-  t.run_for(ui::move_most_ms)
-  if !sfdesk::wide.peeking.get() { panic("no floating list") }
+  if peek.unwrap_or(true) {
+    press_button(t, "远程")
+    t.run_for(ui::move_most_ms)
+    if !sfdesk::wide.peeking.get() { panic("no floating list") }
+  }
   (t, inputs)
 }
 
@@ -108,6 +112,31 @@ test "touch sidebar: the first tap on the remote desktop dismisses the list and 
     }
     t.tap(816.0, 372.0)
     if inputs != ["down", "up"] { panic("second tap: \{inputs.join(",")}, direct=\{direct}") }
+  }
+}
+
+///|
+test "touch sidebar: a second tap while the desktop slides into place is still a click" {
+  for direct in [false, true] {
+    for drift in [false, true] {
+      let (t, inputs) = remote_touch_preview(direct)
+      t.touch(0, 816.0, 372.0)
+      t.run_for(75.0)
+      t.touch(2, 816.0, 372.0)
+      if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("first tap clicked through") }
+      // The desktop moves more than the drag threshold between the next press and release.
+      t.run_for(70.0)
+      t.touch(0, 816.0, 372.0)
+      if drift {
+        t.run_for(40.0)
+        t.touch(1, 818.0, 371.0)
+        t.run_for(35.0)
+      } else {
+        t.run_for(75.0)
+      }
+      t.touch(2, 816.0, 372.0)
+      if inputs != ["down", "up"] { panic("second tap during collapse: \{inputs.join(",")}, direct=\{direct}, drift=\{drift}") }
+    }
   }
 }
 
@@ -151,6 +180,53 @@ test "touch sidebar: the list closes or docks during a remote press, then the ne
     t.tap(816.0, 372.0)
     if inputs != ["down", "up"] { panic("lost the next click, dock=\{dock}") }
   }
+}
+
+///|
+test "touch sidebar: opening the list releases the held left button and its modifier before dismissal" {
+  for shift in [false, true] {
+    let (t, inputs) = remote_touch_preview(false, peek=false)
+    if shift {
+      t.act(.Button, .Activate, label="键盘")
+      t.set_ime_inset(224.0)
+      t.resize(1133.0, 520.0)
+      t.run_for(ui::move_most_ms)
+      t.act(.Button, .Activate, label=sf::t("android-misc.screen.key.shift"))
+    }
+    // Hold the virtual left button with the iPad's pointer, then use a finger on the rail.
+    ui::set_pointing(Some(.Mouse))
+    let (x, y, w, h) = t.get(.Button, label="左键").rect
+    t.press_at(x + w / 2.0, y + h / 2.0)
+    t.run_for(430.0)
+    t.release(x + w / 2.0, y + h / 2.0)
+    ui::set_pointing(Some(.Finger))
+    if inputs != (if shift { ["Shift down", "down"] } else { ["down"] }) { panic("left button did not lock") }
+    inputs.clear()
+    press_button(t, "远程")
+    t.run_for(ui::move_most_ms)
+    if !sfdesk::wide.peeking.get() || inputs != (if shift { ["up", "Shift up"] } else { ["up"] }) {
+      panic("opening the list: \{inputs.join(",")}, shift=\{shift}")
+    }
+    inputs.clear()
+    t.tap(816.0, 244.0)
+    if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("dismissal sent input") }
+    t.tap(816.0, 244.0)
+    if inputs != ["down", "up"] { panic("left button or Shift stayed down") }
+  }
+}
+
+///|
+test "touch sidebar: a press on the desktop cannot close a list opened after it began" {
+  let (t, inputs) = remote_touch_preview(false)
+  t.touch(0, 816.0, 372.0)
+  t.act(.Button, .Activate, label="远程")
+  if sfdesk::wide.peeking.get() { panic("list did not dock") }
+  t.act(.Button, .Activate, label="远程")
+  if !sfdesk::wide.peeking.get() { panic("list did not reopen") }
+  t.touch(2, 816.0, 372.0)
+  if !sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("old release reached the new list or desktop") }
+  t.tap(816.0, 372.0)
+  if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("next tap should dismiss the new list") }
 }
 
 ///|
