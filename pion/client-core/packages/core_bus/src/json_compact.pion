@@ -180,7 +180,7 @@ fn jc_needs_int_norm(s : String, p : Int, end : Int) -> Bool {
   false
 }
 
-fn jc_norm_ints(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, mut changed : Bool) -> Int {
+fn jc_norm_ints(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, i54_only : Bool, mut changed : Bool) -> Int {
   if depth > 128 { return -1 }
   let mut p = jc_ws(s, i, n)
   if p >= n { return -1 }
@@ -201,7 +201,7 @@ fn jc_norm_ints(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, m
         sb.write_substring(s, p, ke); sb.write_char(':')
         p = vp + 1
       }
-      p = jc_norm_ints(s, p, n, sb, depth + 1, mut changed)
+      p = jc_norm_ints(s, p, n, sb, depth + 1, i54_only, mut changed)
       if p < 0 { return -1 }
       p = jc_ws(s, p, n)
       if p >= n { return -1 }
@@ -217,8 +217,10 @@ fn jc_norm_ints(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, m
     if end < 0 { return -1 }
     if jc_needs_int_norm(s, p, end) {
       match parse_exact_json_i64(s.slice(p, end)) {
-        Some(v) => { sb.write_string(v.to_string()); changed = true; return end }
-        None => ()
+        Some(v) if !i54_only || (v >= -9007199254740991L && v <= 9007199254740991L) => {
+          sb.write_string(v.to_string()); changed = true; return end
+        }
+        _ => ()
       }
     }
     sb.write_substring(s, p, end)
@@ -233,13 +235,20 @@ fn jc_norm_ints(s : String, i : Int, n : Int, sb : StringBuilder, depth : Int, m
 /// Rewrite exact integer JSON number literals written with decimal, exponent, or `-0` syntax
 /// (e.g. `-0.0`, `2.0`, `1e2`, `9223372036854775807.0`) to plain decimal integers so `#derive(Json)`'s
 /// strict `Int64::read_json` accepts them while still rejecting fractions and overflows.
+/// When `i54_only` is true, only integers in `-9007199254740991..=9007199254740991` are rewritten.
 /// Returns `raw` unchanged when no number needs rewriting or on malformed/deeply nested input.
-pub fn normalize_exact_json_ints(raw : String) -> String {
+pub fn normalize_exact_json_ints(raw : String, i54_only : Bool = false) -> String {
   let n = raw.length()
   let mut may_need = false
+  let mut in_str = false
+  let mut esc = false
   for i in 0..<n {
     let c = raw.code_unit_at(i)
-    if c == 46 || c == 101 || c == 69 || (c == 45 && i + 1 < n && raw.code_unit_at(i + 1) == 48) {
+    if in_str {
+      if esc { esc = false } else if c == 92 { esc = true } else if c == 34 { in_str = false }
+    } else if c == 34 {
+      in_str = true
+    } else if c == 46 || c == 101 || c == 69 || (c == 45 && i + 1 < n && raw.code_unit_at(i + 1) == 48) {
       may_need = true
       break
     }
@@ -247,6 +256,6 @@ pub fn normalize_exact_json_ints(raw : String) -> String {
   if !may_need { return raw }
   let sb = StringBuilder::new()
   let mut changed = false
-  let end = jc_norm_ints(raw, 0, n, sb, 0, mut changed)
+  let end = jc_norm_ints(raw, 0, n, sb, 0, i54_only, mut changed)
   if end < 0 || jc_ws(raw, end, n) != n || !changed { raw } else { sb.to_string() }
 }

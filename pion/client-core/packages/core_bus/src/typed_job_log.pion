@@ -68,7 +68,7 @@ pub struct TypedJobLogLine {
 
 /// A job's output as `shared/shapes/history.ts` `JobLogView` defines it (no `BusJson` head); `None` fields are omitted.
 #derive(Eq, Json)
-#json(rename_all = "camelCase")
+#json(rename_all = "camelCase", omit_default)
 pub struct TypedJobLogView {
   pub lines : Option[Rows[TypedJobLogLine]]
   pub output_at : Option[Int64]

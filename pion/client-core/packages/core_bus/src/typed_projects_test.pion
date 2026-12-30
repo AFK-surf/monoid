@@ -24,6 +24,11 @@ test "projects round-trips exact shape, handles omitted/null optionals, validate
   }
   if !is_view_topic("projects") { panic("projects must be a view topic") }
   if view_is_sensitive(TypedView::Projects(v)) { panic("projects must not be sensitive") }
+  // Direct `json::to_string` on `TypedProjectSummary` must omit `None` fields (used by 28 KiB pagination budget).
+  let s1_direct = json::to_string(s1)
+  if s1_direct.contains("\"waitingCount\":null") || s1_direct.contains("\"icon\":null") {
+    panic("TypedProjectSummary direct json::to_string emitted null optionals: " + s1_direct)
+  }
 
   // Unknown keys skipped; explicit nulls for 2:? optionals decode to None and omit on encode.
   let nulls = "{\"items\":[{\"name\":\"ops:null\",\"chatCount\":-0.0,\"runningCount\":2.0,\"waitingCount\":null,\"alertCount\":null,\"askingCount\":null,\"unreadCount\":null,\"latestActiveAt\":1e2,\"hasInfo\":false,\"icon\":null,\"extra\":1}],\"total\":1.0,\"unclassifiedCount\":-0,\"crossCount\":0e0,\"nextCursor\":null,\"staleCursor\":null,\"z\":true}"
@@ -121,6 +126,9 @@ test "project round-trips exact shape, defaults omitted refs to empty, rejects e
   }
   if view_text(TypedView::Project(nv)).1 != want_no_refs {
     panic("omitted refs wire mismatch: " + view_text(TypedView::Project(nv)).1)
+  }
+  if json::to_string(nv) != want_no_refs {
+    panic("TypedProjectDetailView direct json::to_string mismatch: " + json::to_string(nv))
   }
 
   // Invalid shapes rejected: explicit null for `refs` (1:*1), non-string element in `refs`, fractional/overflow i64, missing required.

@@ -85,7 +85,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Chats(v) => ("chats", chats_view_to_json(v))
     TypedView::Search(v) => ("search", search_view_to_json(v))
     TypedView::ChatSearch(v) => ("chatSearch", chat_search_view_to_json(v))
-    TypedView::JobLog(v) => ("jobLog", strip_null_fields(json::to_string(v)))
+    TypedView::JobLog(v) => ("jobLog", json::to_string(v))
     TypedView::History(v) => ("history", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::StationPart(v) => station_part_text(v)
     TypedView::Station(v) => ("station", strip_null_fields(json::to_string(v)))
@@ -117,12 +117,12 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Folder(v) => ("folder", strip_null_fields(json::to_string(v)))
     TypedView::ChatRow(v) => ("chatRow", chat_item_to_json(v))
     TypedView::ChatPeek(v) => ("chatPeek", chat_item_to_json(v))
-    TypedView::Terminals(v) => ("terminals", strip_null_fields(normalize_exact_json_ints(json::to_string(v))))
-    TypedView::Projects(v) => ("projects", strip_null_fields(json::to_string(v)))
-    TypedView::Project(v) => ("project", strip_null_fields(json::to_string(v)))
+    TypedView::Terminals(v) => ("terminals", strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true)))
+    TypedView::Projects(v) => ("projects", json::to_string(v))
+    TypedView::Project(v) => ("project", json::to_string(v))
     TypedView::Live(v) => ("live", if v.activity.is_none() { "{}" } else { json::to_string(v) })
     TypedView::FilesTabs(v) => ("filesTabs", json::to_string(v))
-    TypedView::DrivePlace(v) => ("drivePlace", strip_null_fields(normalize_exact_json_ints(json::to_string(v))))
+    TypedView::DrivePlace(v) => ("drivePlace", strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true)))
     TypedView::Fonts(v) => ("fonts", json::to_string(v))
     TypedView::Settings(v) => ("settings", strip_null_fields(json::to_string(v)))
     TypedView::DriveBrowse(v) => ("driveBrowse", json::to_string(v))
@@ -353,7 +353,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "lockLive" => read_bool_view(text, fn(v : Bool) -> TypedView { TypedView::LockLive(v) }, unread)
     "shareIn" => read_share_in_view(text, unread)
     "notify" => read_as_norm(text, fn(v : TypedNotifyView) -> TypedView { TypedView::Notify(v) }, unread)
-    "lockPrompts" => match read_as(text, fn(v : TypedLockPromptsView) -> TypedView { TypedView::LockPrompts(v) }, unread) {
+    "lockPrompts" => match read_as_norm(text, fn(v : TypedLockPromptsView) -> TypedView { TypedView::LockPrompts(v) }, unread) {
       Some(TypedView::LockPrompts(v)) => if typed_lock_prompts_valid(v) {
         Some(TypedView::LockPrompts(v))
       } else {
@@ -381,7 +381,18 @@ fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : 
 }
 
 fn read_as_norm[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
-  read_as(normalize_exact_json_ints(text), view, unread)
+  let got : Result[T, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(view(v))
+    Err(e) => {
+      let norm = normalize_exact_json_ints(text)
+      if physical_equal(norm, text) {
+        read_said(Err(e), view, unread)
+      } else {
+        read_as(norm, view, unread)
+      }
+    }
+  }
 }
 
 fn read_bool_view(text : String, view : (Bool) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
