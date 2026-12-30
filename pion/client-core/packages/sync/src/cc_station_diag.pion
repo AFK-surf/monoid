@@ -113,6 +113,12 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
   let any_up = self.cloud_down() && self.any_station_link_up()
   let off_net = self.cloud_down() && !any_up
   let ks = self.station_links.keys()
+  let changed : Array[String] = []
+  let changed_set : Map[String, Bool] = Map::new()
+  let recaused_set : Map[String, Bool] = Map::new()
+  for st in self.links_recaused {
+    recaused_set.set(st, true)
+  }
   for i in 0..<ks.length() {
     let st = ks[i]
     match self.station_links.get(st) {
@@ -147,30 +153,30 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
         if anew {
           self.station_links.set(st, StationLinkSeen::{ ..link_seen("connecting", None, None, 0, None, None), told: seen.told })
           self.pc_link_moved(st)
-          self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-            t.name == "stationDiag" && topic_text(t, "station") == st
-          })
-          self.refresh_link_surface_subs(st)
-          if !self.links_recaused.contains(st) {
-            self.links_recaused.push(st)
+        } else {
+          let updated = StationLinkSeen::{ ..seen, cause: next_cause, late, net_only: seen.net_only && next_cause == Some("network") }
+          self.station_links.set(st, updated)
+          if views::link_down(updated.state, updated.last, updated.cause) {
+            self.clear_host_silent(st)
           }
-          continue
         }
-        let updated = StationLinkSeen::{ ..seen, cause: next_cause, late, net_only: seen.net_only && next_cause == Some("network") }
-        self.station_links.set(st, updated)
-        if views::link_down(updated.state, updated.last, updated.cause) {
-          self.clear_host_silent(st)
+        if !changed_set.contains(st) {
+          changed_set.set(st, true)
+          changed.push(st)
         }
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-          t.name == "stationDiag" && topic_text(t, "station") == st
-        })
-        self.refresh_link_surface_subs(st)
-        if !self.links_recaused.contains(st) {
+        if !recaused_set.contains(st) {
+          recaused_set.set(st, true)
           self.links_recaused.push(st)
         }
       }
       None => ()
     }
+  }
+  if changed.length() > 0 {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      t.name == "stationDiag" && changed_set.contains(topic_text(t, "station"))
+    }, names=Some(["stationDiag"]))
+    self.refresh_link_surface_subs_many(changed)
   }
 }
 
@@ -392,7 +398,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     t.name == "stationDiag" && topic_text(t, "station") == st
-  })
+  }, names=Some(["stationDiag"]))
   if link_surface_changed {
     self.refresh_link_surface_subs(st)
     self.push_station_rates(st)
@@ -414,38 +420,71 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
 }
 
+/// Incrementally refresh active router subscriptions whose output reflects any station in `stations`.
+fn ClientCore::refresh_link_surface_subs_many(self : ClientCore, stations : Array[String]) -> Unit {
+  for told in self.link_surface_refresh_many(stations) {
+    let (tname, only) = told
+    self.refresh_topic_out(tname, include=only)
+  }
+}
+
 /// Incrementally refresh active router subscriptions whose output reflects `st`'s link state (`Delta` when keyed/diffable).
+/// Kept synchronous for single-station `note_station_link` so direct callers and single-station tests observe router updates immediately.
 fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit {
   for told in self.link_surface_refresh(st) {
     let (tname, only) = told
-    let pairs = self.router.refresh_topic_with_topics(tname, include=only)
-    for i in 0..<pairs.length() {
-      let (topic, ev) = pairs[i]
+    for sent in self.router.refresh_topic_with_topics(tname, include=only) {
+      let (topic, ev) = sent
       self.emit_sub_out(topic, ev)
     }
   }
 }
 
-/// The pages that say how station `st` is reached, each with which of its subscriptions: the station's own (its chats,
-/// rows and page) and every page of its workspace that says what its stations' links are, as each reads `link` in
-/// `views.ts`.
-pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array[(String, (protocol::Topic) -> Bool)] {
-  let st_ws = self.resolve_station_workspace(st)
+/// Merged link-surface predicates for `stations` (at most 27 entries regardless of `stations.length()`),
+/// strictly equivalent to the logical OR of `link_surface_refresh(st)` for each `st` in `stations`.
+pub fn ClientCore::link_surface_refresh_many(self : ClientCore, stations : Array[String]) -> Array[(String, (protocol::Topic) -> Bool)] {
   let out : Array[(String, (protocol::Topic) -> Bool)] = []
+  if stations.is_empty() {
+    return out
+  }
+  let st_set : Map[String, Bool] = Map::new()
+  let ws_set : Map[String, Bool] = Map::new()
+  let ws_list : Array[String] = []
+  let mut has_empty_ws = false
+  for st in stations {
+    st_set.set(st, true)
+    let st_ws = self.resolve_station_workspace(st)
+    if st_ws == "" {
+      has_empty_ws = true
+    } else if !ws_set.contains(st_ws) {
+      ws_set.set(st_ws, true)
+      ws_list.push(st_ws)
+    }
+  }
   for tname in ["chat", "chatRow", "chatWatch"] {
-    out.push((tname, fn(t : protocol::Topic) -> Bool { self.chat_topic_at(t, st) }))
+    out.push((tname, fn(t : protocol::Topic) -> Bool {
+      self.chat_topic_matches(t, fn(address : String) -> Bool { st_set.contains(address) })
+    }))
   }
   out.push(("pick", fn(t : protocol::Topic) -> Bool {
     let of_name = topic_text(t, "of")
     if !pick_follows_auto_pool(of_name) { return false }
     let tst = topic_text(t, "station")
     let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
-    if st_ws != "" && t_ws != "" && t_ws != st_ws { return false }
-    let auto_ws = if t_ws != "" { t_ws } else if st_ws != "" { st_ws } else { choose_scope_of(tst) }
-    self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)
+    if t_ws != "" {
+      (has_empty_ws || ws_set.contains(t_ws)) && self.choose_pick_watches_auto_pool(t_ws, tst, of_name)
+    } else {
+      if has_empty_ws && self.choose_pick_watches_auto_pool(choose_scope_of(tst), tst, of_name) {
+        return true
+      }
+      for w in ws_list {
+        if self.choose_pick_watches_auto_pool(w, tst, of_name) { return true }
+      }
+      false
+    }
   }))
   for tname in ["station", "stationDiag"] {
-    out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
+    out.push((tname, fn(t : protocol::Topic) -> Bool { st_set.contains(topic_text(t, "station")) }))
   }
   out.push(("usageRecap", fn(_ : protocol::Topic) -> Bool { true }))
   for tname in [
@@ -454,12 +493,19 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
   ] {
     out.push((tname, fn(t : protocol::Topic) -> Bool {
       let sc = topic_text(t, "scope")
-      sc == "" || sc == st_ws || sc == "all"
+      sc == "" || sc == "all" || ws_set.contains(sc)
     }))
   }
   // (the archive says of a link only whether its station is reached)
   out.push(("archive", self.archives_moved()))
   out
+}
+
+/// The pages that say how station `st` is reached, each with which of its subscriptions: the station's own (its chats,
+/// rows and page) and every page of its workspace that says what its stations' links are, as each reads `link` in
+/// `views.ts`.
+pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array[(String, (protocol::Topic) -> Bool)] {
+  self.link_surface_refresh_many([st])
 }
 
 /// The stations whose down cause moved since last asked (`recause_station_links`: the cloud's socket went or came),

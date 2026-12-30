@@ -270,6 +270,9 @@ test "PR-G P1: foreground same-state /v1/me 200 after background commit emits wo
   prf_must(rpc_at >= 0, "expected RPC Ok for call 702 on wire: " + wire)
   prf_must(sub_at < rpc_at, "expected workspaces update 701 BEFORE decline Ok 702, sub=" + sub_at.to_string() + " rpc=" + rpc_at.to_string() + " wire=" + wire)
   let sub_frame = wire.slice(sub_at, rpc_at)
+  let rpc_frame = wire.slice(rpc_at, wire.length())
   prf_must(!sub_frame.contains(inv_id), "workspaces update before RPC Ok must not contain declined invitation: " + sub_frame)
+  prf_must((sub_frame.contains("\"value\"") || sub_frame.contains("\"delta\"")) && !sub_frame.contains("\"waiting\"") && !sub_frame.contains("\"error\"") && sub_frame.contains(IT_WS1), "expected workspaces value/delta frame containing retained workspace, got: " + sub_frame)
+  prf_must(rpc_frame.contains("\"ok\":true"), "expected decline RPC ok:true reply, got: " + rpc_frame)
   stop_runtime_session(sess)
 }

@@ -1266,9 +1266,12 @@ fn drain_slot_frame(
   // as a link moving tells them, so none goes on blaming the station or its relays while it is this device that is
   // offline (`link.ts` `recause`, read by every view of `link`)
   let recaused = sess.core.take_links_recaused()
-  for st in recaused {
-    for told in sess.core.link_surface_refresh(st) {
+  if recaused.length() > 0 {
+    for told in sess.core.link_surface_refresh_many(recaused) {
       let (name, only) = told
+      if sess.core.router.active_subs_named(name).is_empty() && sess.runtime_subs.named(name).is_empty() {
+        continue
+      }
       refresh_later(sess, name, only=Some(only))
     }
   }
