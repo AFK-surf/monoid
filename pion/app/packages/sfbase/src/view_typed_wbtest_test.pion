@@ -879,3 +879,58 @@ test "fonts_view reads native mark, last_said, and wire JSON, and rejects invali
   }
   if fonts_view(Option::None) is Some(_) || fonts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "settings_view reads native mark, last_said, and wire JSON without losing defaults or optional fields" {
+  let raw = "{\"progressMinutes\":2147483648,\"progressStrength\":\"remind\",\"progressDuringTurn\":true,\"progressSeq\":9,\"replySuggest\":true,\"replySuggestAsk\":false,\"replySuggestSeq\":4,\"gardenSuggests\":{\"origin\":\"https://monoid.garden\",\"tenant\":\"spark-lab\",\"on\":true},\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Elm\"],\"suggestName\":\"Ana\",\"suggestEmail\":\"ana@example.com\"}}"
+  guard settings_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire settings not decoded") }
+  if sv.progress_minutes != 2147483648L || sv.progress_strength != "remind" || !sv.progress_during_turn || sv.progress_seq != 9L || sv.reply_suggest != Some(true) || sv.reply_suggest_ask || sv.reply_suggest_seq != 4L {
+    panic("settings fields mismatch")
+  }
+  guard sv.garden_suggests is Some(g) && g.on && g.tenant == "spark-lab" else { panic("gardenSuggests mismatch") }
+  guard sv.git_personal is Some(gp) && gp.git_name == "Lin" && gp.suggest_name == Some("Ana") else { panic("gitPersonal mismatch") }
+  let mark = codec::Json::String("settings mark 1")
+  guard core_bus::view_read("settings", raw) is Some(view) else { panic("settings view_read") }
+  if core_bus::view_is_sensitive(view) { panic("settings must not be sensitive") }
+  dl_marked(mark, view, fn() {
+    if settings_view(Some(mark)) != Some(sv) { panic("native mark settings_view mismatch") }
+  })
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "settings", params: empty, key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = settings_view(Some(mark))
+  last_said.v = last
+  if kept != Some(sv) { panic("last_said settings mismatch") }
+  guard settings_view(Some(tt_codec("{}"))) is Some(dflt) && dflt.progress_minutes == 0L && dflt.progress_strength == "" && !dflt.progress_during_turn && dflt.progress_seq == 0L && dflt.reply_suggest is None else {
+    panic("default settings_view mismatch")
+  }
+  if settings_view(Some(tt_codec("{\"progressMinutes\":-1}"))) is Some(_) { panic("negative progressMinutes accepted") }
+  if settings_view(Option::None) is Some(_) || settings_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+  // Explicit 0 and negative seqs remain Some(seq); omitted/null/invalid return None.
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":10,\"progressSeq\":0}"))) != Some(0L) { panic("explicit progressSeq 0 lost") }
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":10,\"progressSeq\":-1}"))) != Some(-1L) { panic("explicit progressSeq -1 lost") }
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":10,\"progressSeq\":104}"))) != Some(104L) { panic("explicit progressSeq 104 lost") }
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":10}"))) is Some(_) { panic("omitted progressSeq became Some") }
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":10,\"progressSeq\":null}"))) is Some(_) { panic("null progressSeq became Some") }
+  if settings_progress_seq(Some(tt_codec("{\"progressMinutes\":-1,\"progressSeq\":5}"))) is Some(_) { panic("invalid sibling accepted by settings_progress_seq") }
+  if settings_reply_suggest_seq(Some(tt_codec("{\"replySuggestSeq\":0}"))) != Some(0L) { panic("explicit replySuggestSeq 0 lost") }
+  if settings_reply_suggest_seq(Some(tt_codec("{\"replySuggestSeq\":-2}"))) != Some(-2L) { panic("explicit replySuggestSeq -2 lost") }
+  if settings_reply_suggest_seq(Some(tt_codec("{\"replySuggestSeq\":9}"))) != Some(9L) { panic("explicit replySuggestSeq 9 lost") }
+  if settings_reply_suggest_seq(Some(tt_codec("{}"))) is Some(_) { panic("omitted replySuggestSeq became Some") }
+  if settings_reply_suggest_seq(Some(tt_codec("{\"replySuggestSeq\":null}"))) is Some(_) { panic("null replySuggestSeq became Some") }
+  // Native view_mark with 0L / -1L preserves Some(0L) / Some(-1L).
+  let zero_raw = "{\"progressMinutes\":10,\"progressStrength\":\"require\",\"progressDuringTurn\":false,\"progressSeq\":0,\"replySuggestAsk\":false,\"replySuggestSeq\":-1}"
+  let zero_mark = codec::Json::String("settings mark zero")
+  guard core_bus::view_read("settings", zero_raw) is Some(zero_view) else { panic("zero settings view_read") }
+  dl_marked(zero_mark, zero_view, fn() {
+    if settings_progress_seq(Some(zero_mark)) != Some(0L) { panic("native view_mark progressSeq 0 lost") }
+    if settings_reply_suggest_seq(Some(zero_mark)) != Some(-1L) { panic("native view_mark replySuggestSeq -1 lost") }
+  })
+  // Non-settings view_mark must return None.
+  let other_mark = codec::Json::String("other mark")
+  guard core_bus::view_read("releases", "{\"told\":1}") is Some(other_view) else { panic("releases view_read") }
+  dl_marked(other_mark, other_view, fn() {
+    if settings_progress_seq(Some(other_mark)) is Some(_) || settings_reply_suggest_seq(Some(other_mark)) is Some(_) {
+      panic("non-settings mark returned seq")
+    }
+  })
+}

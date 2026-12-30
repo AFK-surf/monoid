@@ -93,6 +93,7 @@ pub enum TypedView {
   FilesTabs(TypedFilesTabsView)
   DrivePlace(TypedDrivePlace)
   Fonts(TypedFontsView)
+  Settings(TypedSettingsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -634,6 +635,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::FilesTabs(x), TypedView::FilesTabs(y)) => x == y
     (TypedView::DrivePlace(x), TypedView::DrivePlace(y)) => x == y
     (TypedView::Fonts(x), TypedView::Fonts(y)) => x == y
+    (TypedView::Settings(x), TypedView::Settings(y)) => x == y
     _ => false
   }
 }

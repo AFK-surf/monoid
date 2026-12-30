@@ -2016,3 +2016,53 @@ test "filesTabs and drivePlace as sent match present shapes and independent wire
     _ => panic("expected Null Value for corrupt drivePlace record")
   }
 }
+
+test "settings as sent is SettingsView: fixed JSON conforms_shape + view_read parity and real evaluator" {
+  let cases = [
+    (
+      "defaults",
+      "{\"progressMinutes\":0,\"progressStrength\":\"\",\"progressDuringTurn\":false,\"progressSeq\":0,\"replySuggestAsk\":false,\"replySuggestSeq\":0}",
+    ),
+    (
+      "full",
+      "{\"progressMinutes\":4294967295,\"progressStrength\":\"remind\",\"progressDuringTurn\":true,\"progressSeq\":9223372036854775807,\"replySuggest\":true,\"replySuggestAsk\":false,\"replySuggestSeq\":3,\"gardenSuggests\":{\"origin\":\"https://monoid.garden\",\"tenant\":\"spark-lab\",\"on\":true},\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Elm\"],\"suggestName\":\"Ana\",\"suggestEmail\":\"ana@example.com\"}}",
+    ),
+  ]
+  for c in cases {
+    let (what, raw) = c
+    if !present::conforms_shape("SettingsView", cst_parse(raw)) {
+      panic(what + " failed conforms_shape: " + raw)
+    }
+    guard core_bus::view_read("settings", raw) is Some(core_bus::TypedView::Settings(sv)) else {
+      panic(what + " failed view_read: " + raw)
+    }
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::Settings(sv))
+    if name != "settings" || wire != raw {
+      panic(what + " round-trip mismatch: " + wire)
+    }
+    ans_is("SettingsView", "settings", core_bus::TypedView::Settings(sv), what)
+  }
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  match core.evaluate_settings_topic(21L, protocol::Topic::{ name: "settings", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(21L, core_bus::TypedView::Settings(sv))) => {
+      ans_is("SettingsView", "settings", core_bus::TypedView::Settings(sv), "evaluator settings")
+      if sv.progress_minutes != 10L || sv.progress_strength != "require" || sv.progress_during_turn || sv.progress_seq != 1L ||
+      sv.reply_suggest != Some(false) || sv.reply_suggest_ask || sv.reply_suggest_seq != 1L || sv.garden_suggests is Some(_) || sv.git_personal is None {
+        panic("unexpected initial settings from evaluator: " + core_bus::view_text(core_bus::TypedView::Settings(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Settings) from evaluate_settings_topic")
+  }
+  dt_put_workspace(core)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  match core.evaluate_settings_topic(22L, protocol::Topic::{ name: "settings", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(22L, core_bus::TypedView::Settings(sv))) => {
+      if !sv.reply_suggest_ask || sv.reply_suggest != Some(false) || sv.progress_minutes != 10L {
+        panic("unexpected held settings from evaluator: " + core_bus::view_text(core_bus::TypedView::Settings(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Settings) from evaluate_settings_topic (held)")
+  }
+}
