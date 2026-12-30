@@ -571,7 +571,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -827,7 +827,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1092,7 +1092,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -1291,7 +1291,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"

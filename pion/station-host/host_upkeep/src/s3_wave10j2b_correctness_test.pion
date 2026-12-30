@@ -173,7 +173,7 @@ test "s3_wave10j2b: E6 recovers missing local attachment from same-gen native tf
   station_sys::set_world(w)
   let rig = LpuRig::new("w10j2b-e6-keep")
   let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
-  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
   let (b_hash, b_bytes, b_path) = w10j2b_make_raw_file(rig.root, "w10j2b-e6-b", 8192)
   let b_size = b_bytes.length().to_int64()
   let tf1 : Map[String, Int64] = Map::new()
@@ -209,7 +209,7 @@ test "s3_wave10j2b: E6 skips 404 native head to find healthy copy and fails clos
   let rig = LpuRig::new("w10j2b-e6-404")
   debug_assert(host_native::acquire_shell(rig.root), "acquire shell for cas_pack")
   let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
-  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
   // Use a compressible attachment above `bundle_item_max` (512 KiB) so `h_cur` stores its
   // compressed copy in a standalone `objects/cas/` object (retiring a missing bundle fails
   // closed in `mark_pack` because its directory cannot be inspected).
@@ -258,7 +258,7 @@ test "s3_wave10j2b: E6 skips 404 native head to find healthy copy and fails clos
     }
     r
   })
-  let open_obs = fn() { Ok(lpu_open(obs_level.client)) }
+  let open_obs = fn() -> Result[Catalog, String] { Ok(lpu_open(obs_level.client)) }
   let missing = live_ok(live_publish(
     obs_level, rig.root, h_next, open_obs, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     allow_inv_yield=false,
@@ -273,7 +273,7 @@ test "s3_wave10j2b: E6 skips 404 native head to find healthy copy and fails clos
   // Counterexample 2: validly-sealed SFB1 object with tampered payload bytes fails closed.
   let rig2 = LpuRig::new("w10j2b-e6-tamper")
   let level2 = lpu_level(rig2.target, rig2.bucket.send(rig2.target.bucket))
-  let open_l2 = fn() { Ok(lpu_open(level2.client)) }
+  let open_l2 = fn() -> Result[Catalog, String] { Ok(lpu_open(level2.client)) }
   let (t_hash, t_bytes, t_path) = w10j2b_make_raw_file(rig2.root, "w10j2b-e6-t", 8192)
   let t_size = t_bytes.length().to_int64()
   let tf_t : Map[String, Int64] = Map::new()
@@ -310,7 +310,7 @@ test "s3_wave10j2b: E6 skips non-holding files-only G1 and recovers raw tf[B] fr
   let rig = LpuRig::new("w10j2b-e6-g0g1")
   let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
   debug_assert(level.client.target.include_attachments, "LpuRig enables originals")
-  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
   let (b_hash, b_bytes, b_path) = w10j2b_make_raw_file(rig.root, "w10j2b-e6-g0g1-b", 8192)
   let b_size = b_bytes.length().to_int64()
   let gen0 = "11111111-7d340bd2"
@@ -335,7 +335,7 @@ test "s3_wave10j2b: E6 skips non-holding files-only G1 and recovers raw tf[B] fr
   files_b.set(b_hash, b_size)
   let no_orig_target = station_replica::NormalizedS3Target::{ ..rig.target, include_attachments: false }
   let level_no_orig = lpu_level(no_orig_target, rig.bucket.send(rig.target.bucket))
-  let open_no_orig = fn() { Ok(lpu_open(level_no_orig.client)) }
+  let open_no_orig = fn() -> Result[Catalog, String] { Ok(lpu_open(level_no_orig.client)) }
   let h1_partial = station_replica::Head::{ ..lps_head(1L, files_b, Map::new()), partial: true }
   debug_assert(live_ok(live_publish(
     level_no_orig, rig.root, h1_partial, open_no_orig, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
@@ -359,7 +359,7 @@ test "s3_wave10j2b: E6 skips non-holding files-only G1 and recovers raw tf[B] fr
     }
     r
   })
-  let open_obs = fn() { Ok(lpu_open(obs_level.client)) }
+  let open_obs = fn() -> Result[Catalog, String] { Ok(lpu_open(obs_level.client)) }
   let missing = live_ok(live_publish(
     obs_level, rig.root, lps_head(2L, files_b, Map::new()), open_obs, fn(_) { Ok(Map::new()) }, fn(_) {}, true, fn(_) {}, None, "", fn(_) {},
     allow_inv_yield=false,
@@ -378,7 +378,7 @@ test "s3_wave10j2b: E6 does not step-commit away at-risk B when partial h1 relea
   station_sys::set_world(w)
   let rig = LpuRig::new("w10j2b-e6-step-order")
   let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
-  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
   let h2_files : Map[String, Int64] = Map::new()
   let h2_srcs : Map[String, String] = Map::new()
   let path_by_hash : Map[String, String] = Map::new()

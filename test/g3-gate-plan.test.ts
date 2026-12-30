@@ -1842,10 +1842,21 @@ echo ${shellKey}
       { name: "ext-cr", reachBody: validSnap, extBody: `${extNow}\r\n`, check: (out) => { assert.match(out, /reason=ext_mismatch/); assert.match(out, /^ARGS=$/m); } },
       { name: "bad-json", reachBody: "{not-json", extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:invalid_json:/); assert.match(out, /^ARGS=$/m); } },
       { name: "bad-format", reachBody: JSON.stringify({ format: "other", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_format:/); assert.match(out, /^ARGS=$/m); } },
+      { name: "bad-format-v3", reachBody: JSON.stringify({ format: "reach-snap-v3", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_format:/); assert.match(out, /^ARGS=$/m); } },
       { name: "unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:unverified:False/); assert.match(out, /^ARGS=$/m); } },
       { name: "empty-packages", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:empty_packages/); assert.match(out, /^ARGS=$/m); } },
       { name: "upper-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_env_fp/); assert.match(out, /^ARGS=$/m); } },
       { name: "short-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), extBody: `${extNow}\n`, check: (out) => { assert.match(out, /reason=invalid_prev_reach:bad_env_fp/); assert.match(out, /^ARGS=$/m); } },
+      {
+        name: "valid-v2",
+        reachBody: JSON.stringify({ format: "reach-snap-v2", verified: true, packages: [{ package: "host_main", env_fp: validEfp, pure_inits_fp: "f".repeat(64) }] }),
+        extBody: `${extNow}\n`,
+        prevKey: "pion-station-reach-station-host-macos-darwin-arm64-v2-prev-2-1",
+        check: (out, rp) => {
+          assert.match(out, /reach mode: incremental \(station-host-macos, prev=pion-station-reach-station-host-macos-darwin-arm64-v2-prev-2-1\)/);
+          assert.ok(out.includes(`ARGS=--affected-from ${rp}`), out);
+        },
+      },
       {
         name: "valid",
         reachBody: validSnap,
@@ -1890,7 +1901,7 @@ echo ${shellKey}
       assert.ok(got, `${c.name}: missing probe output`);
       assert.equal(got.rc, 0, `${c.name}: ${res.stderr}`);
       c.check(got.out, rps.get(c.name)!);
-      if (c.name === "valid") {
+      if (c.name === "valid" || c.name === "valid-v2") {
         assert.ok(got.out.includes(`MAIN_REACH=${rps.get(c.name)!}\n`), got.out);
         assert.match(got.out, /^VRC=0$/m);
       } else {
@@ -2935,11 +2946,22 @@ test("pion-station-main Linux reach writers refresh incrementally with fail-clos
       { name: "ext-cr", reachBody: validSnap, extBody: `${extNow}\r\n`, check: (out) => assert.match(out, /reason=ext_mismatch[\s\S]*^ARGS=$/m) },
       { name: "bad-json", reachBody: "{bad", extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:invalid_json:[\s\S]*^ARGS=$/m) },
       { name: "bad-format", reachBody: JSON.stringify({ format: "x", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_format:[\s\S]*^ARGS=$/m) },
+      { name: "bad-format-v3", reachBody: JSON.stringify({ format: "reach-snap-v3", verified: true, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_format:[\s\S]*^ARGS=$/m) },
       { name: "unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m) },
       { name: "empty-packages", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:empty_packages[\s\S]*^ARGS=$/m) },
       { name: "upper-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m) },
       { name: "short-env-fp", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), extBody: `${extNow}\n`, check: (out) => assert.match(out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m) },
       { name: "noext-unverified", reachBody: JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), extBody: null, useExt: false, check: (out) => assert.match(out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m) },
+      {
+        name: "valid-ext-v2",
+        reachBody: JSON.stringify({ format: "reach-snap-v2", verified: true, packages: [{ package: "host_main", env_fp: validEfp, pure_inits_fp: "f".repeat(64) }] }),
+        extBody: `${extNow}\n`,
+        prevKey: "snap-ext-2",
+        check: (out, rp) => {
+          assert.ok(out.includes("reach mode: incremental (host_test, prev=snap-ext-2)"), out);
+          assert.ok(out.includes(`ARGS=--affected-from ${rp}`), out);
+        },
+      },
       {
         name: "valid-ext",
         reachBody: validSnap,

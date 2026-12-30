@@ -29,7 +29,7 @@ test "s3_wave10h2: step_present entries after another writer's commit, bundled a
   for pair in live_ok(c0.entries("f:")) { live_ok(c0.set(pair.0, None)) }
   live_ok(c0.commit([], 1700000002000L))
   let pin_box = W10dPinBox::from_client(plain.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let s1 = p1_hs[0]
   let s2 = p2_hs[0]
   let tf : Map[String, Int64] = Map::new()
@@ -157,7 +157,7 @@ fn w10h2_ctd_publish(name : String, beside : Bool) -> (Int, Int, Int) {
     }
     base_send(method, url, headers, body)
   })
-  let open_l = fn() { opened += 1; Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { opened += 1; Ok(w10d_open_pinned(level.client, pin_box)) }
   let head = lps_head(10L, Map::new(), tf)
   let vp = LiveVerifiedPacks::new()
   let cat = w10d_open_pinned(level.client, pin_box)
