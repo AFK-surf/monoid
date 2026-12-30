@@ -706,3 +706,18 @@ test "live agent output rates as sent are AgentRatesView: unavailable, connected
     panic("agentRates row with None chat must keep null on wire: " + full_wire)
   }
 }
+
+test "releases as sent is ReleasesView: zero, incremented, and max safe integer" {
+  let sent = fn(told : Int64, what : String) {
+    let v = core_bus::TypedReleasesView::{ told }
+    ans_is("ReleasesView", "releases", core_bus::TypedView::Releases(v), what, full=true)
+    let (_, wire) = core_bus::view_text(core_bus::TypedView::Releases(v))
+    let want = "{\"told\":" + told.to_string() + "}"
+    if wire != want {
+      panic("releases wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(0L, "zero")
+  sent(3L, "incremented")
+  sent(9007199254740991L, "max safe integer")
+}
