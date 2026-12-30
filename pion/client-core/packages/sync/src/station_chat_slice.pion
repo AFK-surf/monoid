@@ -900,7 +900,7 @@ fn settle_opened(b : sql::Burst, st : String, id : String, arch : Int, payload :
 }
 
 // Local edits change a field of the stored row. Preserve the compact marker, splitting old rows on first edit.
-fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Int] {
+fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : base_codec::Json, stmt : String, params : Array[sql::SqlParam], drop_named : Bool = true) -> sql::SqlResult[Int] {
   let (slim, array) = opened_parts(b.db, id, arch, doc, "", None, true)
   match write_opened(b, st, id, arch, array) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -909,7 +909,7 @@ fn put_chat_edit(b : sql::Burst, st : String, id : String, arch : Int, doc : bas
   let args = [sql::SqlParam::Text(base_codec::json_stringify(slim))]
   for arg in params { args.push(arg) }
   let n = match b.run_typed(stmt, params=args) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => n }
-  if n > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
+  if drop_named && n > 0 && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) {
     let sk = match j_opt_str(doc, "session") { Some(s) if s.length() > 0 => s; _ => id }
     if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Text(sk)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }

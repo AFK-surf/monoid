@@ -1442,14 +1442,15 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
           base_codec::JsonParseResult::Ok(cj) => {
             if j_opt_bool(cj, field) == Some(flag_val) { continue }
             let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
+            let drop_named = field != "hidden" && field != "muted"
             match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),
-            ]) {
+            ], drop_named=drop_named) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=drop_named && n > 0)
                 changed.push(cid)
               }
             }
