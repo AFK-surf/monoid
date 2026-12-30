@@ -9,8 +9,6 @@ import "builders_search"
 import "jscase"
 import "readops_chats"
 import "readops_core"
-import "sessions_actors"
-import "sessions_core"
 import "sql_db"
 import "sqlite_ffi"
 import "station_store"
@@ -410,7 +408,7 @@ test "search_chats_cache: ring overflow, old schema, and over-16MiB corpus degra
   db3.close()
 }
 
-test "search_chats_cache: actor deliveries refresh one chat and turns refresh none" (w : World) {
+test "search_chats_cache: what a turn takes or hands back refreshes one chat, its own writes none" (w : World) {
   station_sys::set_world(w)
   let dir = ot_dir("actor-writes")
   let db = ot_store(dir)
@@ -421,9 +419,10 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
   ] {
     if db.exec(ddl).is_err() { panic(ddl) }
   }
+  // (as a station's store has them from its start: a column added with a write names nobody)
+  if station_store::ensure_turn_seq_columns(db).is_err() { panic("the turns' columns") }
   ot_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(7,1,'s7')")
-  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
-  let gen = sessions_actors::ActorsGen::new_with_store(host, sessions_core::HubGen::new(host, 0), "/", sessions_actors::ActorRunHandlers::stub(), Some(sessions_actors::StoreDb::from_db(db)))
+  let owner = wt_test_owner(dir)
   let ids = aw_ids(AW_THREADS)
   readops_chats::clear_answers_cache()
   readops_chats::clear_search_chats_cache()
@@ -432,15 +431,19 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
   let args = scc_args([("query", base_codec::json_str("chat"))])
   let _ = scc_oracle_check(db, args, SCC_NOW, "cold")
   let fills = readops_chats::search_chats_cache_counts().1
-  let handed = base_codec::json_arr([base_codec::json_obj([("thread", base_codec::json_int(7)), ("n", base_codec::json_int(1))])])
-  for op in ["markDelivered", "markUndelivered"] {
-    match gen.local_store(op, [base_codec::json_str("s7"), handed]) {
-      Ok(Some(_)) => ()
-      Err(e) => panic(op + ": " + e.message)
-      _ => panic(op)
+  let given = PendingInput::{
+    deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(7), n: base_codec::json_int(1) }],
+    notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "7.1", deferred_marks: [],
+  }
+  for op in ["taken", "handed back"] {
+    if op == "taken" {
+      ot_check(commit_pending_input(db, owner.notices, "s7", given, AW_NOW, turn="t7").is_ok(), op)
+    } else {
+      let batch = CommittedInputBatch::{ pending: given, at: AW_NOW, notices: [], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true }
+      ot_check(requeue_committed_batches(db, owner, "s7", "t7", [batch]) is Ok((1, 0, 0, 0)), op)
     }
     let taken = db.first("SELECT 1 FROM deliveries WHERE thread=7 AND delivered_at IS NOT NULL", [])
-    ot_check((taken is Ok(Some(_))) == (op == "markDelivered"), op)
+    ot_check((taken is Ok(Some(_))) == (op == "taken"), op)
     let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
     ot_check(full == 0 && refresh == 1, op + ": single search refresh")
     ot_check(aw_filled(db, ids, AW_NOW) == "[7]" && aw_agrees(db, ids, AW_NOW, op) == 0, op + ": only chat 7 answers")
@@ -448,15 +451,18 @@ test "search_chats_cache: actor deliveries refresh one chat and turns refresh no
     // The fixture also has three chats which are never kept.
     ot_check(misses == 4 && hits == ot_listed() - 4 && lists == [4], op + ": only chat 7 beyond uncached chats")
   }
-  let turn = base_codec::json_str("t7")
-  for op in ["setWaitFor", "setAbout", "setNeed"] {
-    let value = if op == "setAbout" {
-      base_codec::json_arr([base_codec::json_int(7), base_codec::json_int(1), base_codec::json_str("7.1")])
-    } else { base_codec::json_str("next") }
-    match gen.local_store(op, [turn, value]) {
-      Ok(Some(_)) => ()
-      Err(e) => panic(op + ": " + e.message)
-      _ => panic(op)
+  let (key, turn, none) = (base_codec::json_str("s7"), base_codec::json_str("t7"), base_codec::json_null())
+  for op in ["wait_for", "endTurn", "startTurnFor"] {
+    if op == "wait_for" {
+      waits_to_retry(db, "s7", "t7", "the network")
+      ot_check(db.first("SELECT 1 FROM turns WHERE id='t7' AND wait_for='the network'", []) is Ok(Some(_)), op)
+    } else {
+      let of_turn = if op == "endTurn" {
+        [turn, base_codec::json_str("completed"), none, base_codec::json_str("waiting"), base_codec::json_int(60)]
+      } else {
+        [base_codec::json_str("t7b"), key, base_codec::json_str("input"), base_codec::json_obj([])]
+      }
+      ot_check(turn_store_write(db, op, of_turn, AW_NOW.to_double()) is Ok(Some(_)), op)
     }
     let (full, refresh, _) = scc_oracle_check(db, args, SCC_NOW, op)
     ot_check(full == 0 && refresh == 0, op + ": no search refresh")

@@ -486,7 +486,7 @@ export class OpenDirectory extends CoreDirectory {
 const testDirHosts = new WeakMap<object, { tell: (subs: Iterable<string>, ...events: any[]) => void }>();
 
 export class Directory extends ProductionDirectory {
-  #signIn?: { sub: string; proof?: string };
+  #signIn?: { sub: string; proof?: string; onlyOrg?: string };
   #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext; sid?: string }> = [];
   #credentialPolicy?: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string };
   #ssoPolicy?: {
@@ -519,7 +519,7 @@ export class Directory extends ProductionDirectory {
     };
     return {
       ...enterprise,
-      onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); },
+      onUserSignIn: (sub, email, proof, onlyOrg) => { this.#signIn = { sub, proof, onlyOrg }; enterprise.onUserSignIn(sub, email, proof, onlyOrg); },
       checkCredentialAllowed: (sub, workspace, ctx, sid) => {
         this.#credentialChecks.push({ sub, workspace, ctx, ...(sid !== undefined ? { sid } : {}) });
         if (this.#credentialPolicy) {
@@ -654,6 +654,12 @@ export class Directory extends ProductionDirectory {
     const { proof } = this.#signIn;
     this.#signIn = undefined;
     return proof;
+  }
+  signInRecord(sub: string) {
+    if (this.#signIn?.sub !== sub) throw new Error("missing sign-in");
+    const { proof, onlyOrg } = this.#signIn;
+    this.#signIn = undefined;
+    return { proof, onlyOrg };
   }
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -1186,9 +1192,10 @@ export class Directory extends ProductionDirectory {
     identity: Parameters<ProductionDirectory["upsertUser"]>[0],
     proof?: Parameters<ProductionDirectory["upsertUser"]>[1],
     expectedInstanceId?: Parameters<ProductionDirectory["upsertUser"]>[2],
+    onlyOrg?: Parameters<ProductionDirectory["upsertUser"]>[3],
   ): { created: boolean; instanceId: string } {
     if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
-    return super.upsertUser(identity, proof, expectedInstanceId);
+    return super.upsertUser(identity, proof, expectedInstanceId, onlyOrg);
   }
   watchSend(target: string) {
     this.#sentResults.delete(target);

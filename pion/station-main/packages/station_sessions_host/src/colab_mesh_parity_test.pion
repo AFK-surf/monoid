@@ -9,8 +9,7 @@ test "parity(colab-mesh-dispatch): RemoteHost canonicalizes mixed-case COLAB-G4,
       posted.push(m)
       true
     },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },

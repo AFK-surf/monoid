@@ -20,8 +20,7 @@ test "RemoteHost::handle_peer_request refuses disk-write RPCs under low disk and
       posted.push(base_codec::json_stringify(m))
       true
     },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },

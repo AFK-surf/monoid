@@ -272,12 +272,16 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.link.start = None
 }
 
-// `written`: what follows it here before the hooks hear of it.
+// Makes the write `name` (turn_store.pion) at the engine's clock and tells what it changed. `written`: what follows it
+// here before the hooks hear of it.
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
-  match self.app.actors.current.local_store(name,args) {
-    Ok(Some(_)) => {
+  let gen = self.app.gen()
+  let db = match gen.resources.db { Some(db) if !gen.counters.sealed => db; _ => return Err("sessions store unavailable") }
+  match turn_store_write(db, name, args, gen.counters.now) {
+    Ok(Some(changes)) => {
+      if changes.length() > 0 { gen.say_node([("changes", base_codec::json_arr(changes))]) }
       written()
-      self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
+      self.hooks.stored(name,args,gen.counters.now.to_int64())
       Ok(())
     }
     Ok(None) => Err("sessions store unavailable")
@@ -314,15 +318,9 @@ fn SessionEngine::end_turn(
   declared : base_codec::Json, wait_seconds : base_codec::Json,
   stop_key~ : Option[String] = None, quiet~ : Bool = false,
 ) -> Result[Unit,String] {
-  let args = [base_codec::json_str(id), base_codec::json_str(status), detail, declared, wait_seconds]
-  let telling = self.owed.told_of(id)
-  if stop_key.is_some() || quiet || telling.is_some() {
-    args.push(base_codec::json_null())
-    args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
-    args.push(base_codec::json_bool(quiet))
-  }
-  match telling { Some(owed) => args.push(owed); None => () }
-  self.store("endTurn", args)?
+  let idle = match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }
+  let telling = self.owed.told_of(id).unwrap_or(base_codec::json_null())
+  self.store("endTurn", [base_codec::json_str(id), base_codec::json_str(status), detail, declared, wait_seconds, idle, base_codec::json_bool(quiet), telling])?
   let _ = self.owed.telling.remove(id)
   match self.hooks.spans { Some(spans) => spans.turn_ended(id, status, detail); None => () }
   Ok(())

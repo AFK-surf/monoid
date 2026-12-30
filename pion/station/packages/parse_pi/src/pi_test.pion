@@ -165,9 +165,8 @@ test "parse_pi: a failed reply ends unexecuted tools before retry" {
     "[{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"old\"}}]",
     "no execution follows the failed reply",
   )
-  let again = Session::new(Turn::of_json(s.turn.json()), Live::of_state(s.live.state()))
   let _ = said(
-    again,
+    s,
     [
       "{\"type\":\"agent_end\",\"willRetry\":true}",
       "{\"type\":\"auto_retry_start\",\"attempt\":1,\"maxAttempts\":3,\"delayMs\":2000,\"errorMessage\":\"Stream ended without finish_reason\"}",
@@ -180,24 +179,24 @@ test "parse_pi: a failed reply ends unexecuted tools before retry" {
       "{\"type\":\"tool_execution_start\",\"toolCallId\":\"new\",\"toolName\":\"read\",\"args\":{\"path\":\"a\"}}",
     ],
   )
-  let late = again.line_with(
+  let late = s.line_with(
     pparse("{\"type\":\"tool_execution_end\",\"toolCallId\":\"old\",\"toolName\":\"read\",\"result\":{\"content\":[]},\"isError\":false}"),
     pi_fmt_num,
   )
   assert_eq_pi(pstr(js_json::JValue::Arr(late.events)), "[]", "ignore a late result for the old call")
   assert_eq_pi(
-    pstr(again.live.state()),
+    pstr(s.live.state()),
     "{\"open\":[[\"new\",\"tool\"]],\"calls\":[],\"message\":2,\"phase\":\"working\"}",
     "the new tool is still running",
   )
   let _ = said(
-    again,
+    s,
     [
       "{\"type\":\"tool_execution_end\",\"toolCallId\":\"new\",\"toolName\":\"read\",\"result\":{\"content\":[]},\"isError\":false}",
     ],
   )
   assert_eq_pi(
-    pstr(again.live.state()),
+    pstr(s.live.state()),
     "{\"open\":[],\"calls\":[],\"message\":2,\"phase\":\"requesting\"}",
     "waiting for the model after the retried tool finishes",
   )
@@ -277,7 +276,7 @@ test "parse_pi: the station's tools out of reach, and the context compacted" {
   assert_eq_pi(got, want, "tools lost and compacted")
 }
 
-test "parse_pi: live steps as a station hands them over, taken up again" {
+test "parse_pi: a call's input as it comes, and a turn settled over it" {
   let s = fresh()
   let _ = s.prompted()
   let _ = said(
@@ -288,15 +287,13 @@ test "parse_pi: live steps as a station hands them over, taken up again" {
       "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_start\",\"contentIndex\":0,\"id\":\"call_7\",\"toolName\":\"read\"}}",
     ],
   )
-  let state = s.live.state()
   assert_eq_pi(
-    pstr(state),
+    pstr(s.live.state()),
     "{\"open\":[[\"call_7\",\"tool\"]],\"calls\":[[\"m1#0\",\"call_7\"]],\"message\":1,\"phase\":\"responding\"}",
-    "handover state",
+    "the call is open",
   )
-  let again = Session::new(Turn::of_json(s.turn.json()), Live::of_state(state))
   let got = said(
-    again,
+    s,
     [
       "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\"{\\\"path\\\":\\\"a\\\"}\"}}",
       "{\"type\":\"agent_settled\",\"aborted\":false}",
@@ -306,25 +303,7 @@ test "parse_pi: live steps as a station hands them over, taken up again" {
   "{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"call_7\"}}\n" +
   "{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}}\n" +
   "turn {\"busy\":false,\"prompted\":false,\"aborting\":false}"
-  assert_eq_pi(got, want, "handover resumed")
-}
-
-test "parse_pi: a crash's output read again: the turn running and its steps" {
-  let r = Replay::new()
-  let lines : Array[String] = [
-    "{\"id\":\"open\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{}}",
-    "{\"type\":\"agent_start\"}",
-    "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[]}}",
-    "{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_start\",\"contentIndex\":0}}",
-  ]
-  for i in 0..<lines.length() {
-    r.line_with(pparse(lines[i]), pi_fmt_num)
-  }
-  assert_eq_pi(
-    pstr(r.session.turn.json()) + " " + pstr(r.session.live.state()),
-    "{\"busy\":true,\"prompted\":false,\"aborting\":false} {\"open\":[[\"m1#0\",\"text\"]],\"calls\":[],\"message\":1,\"phase\":null}",
-    "replay state",
-  )
+  assert_eq_pi(got, want, "its input, then its end with the turn")
 }
 
 test "parse_pi: what failed a turn, as Pi words its provider's errors" {
@@ -355,15 +334,12 @@ test "parse_pi: lone surrogate round-trip preserves distinct \\ud800 and \\ud801
     pparse("{\"type\":\"tool_execution_start\",\"toolCallId\":\"c\\ud801\",\"toolName\":\"bash\",\"args\":{}}"),
     pi_fmt_num,
   )
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, s.live.state(), pi_fmt_num)
   assert_eq_pi(
-    sb.to_string(),
+    pstr(s.live.state()),
     "{\"open\":[[\"c\\ud800\",\"tool\"],[\"c\\ud801\",\"tool\"]],\"calls\":[],\"message\":0,\"phase\":\"working\"}",
     "pi lone surrogate state",
   )
-  let again = Session::new(Turn::of_json(s.turn.json()), Live::of_state(pparse(sb.to_string())))
-  let res = again.line_with(
+  let res = s.line_with(
     pparse("{\"type\":\"tool_execution_end\",\"toolCallId\":\"c\\ud800\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"out\\udc00\"}]}}"),
     pi_fmt_num,
   )
@@ -372,11 +348,11 @@ test "parse_pi: lone surrogate round-trip preserves distinct \\ud800 and \\ud801
     "[{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"c\\ud800\",\"field\":\"output\",\"text\":\"out\\udc00\"}},{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"c\\ud800\"}}]",
     "pi close only ud800",
   )
-  if again.live.open.length() != 1 {
+  if s.live.open.length() != 1 {
     panic("expected c\\ud801 still open")
   }
 
-  // Turn.error preserves lone surrogates through Turn::json -> Turn::of_json -> agent_settled
+  // Turn.error preserves lone surrogates to agent_settled
   let s2 = fresh()
   let _ = s2.prompted()
   let _ = s2.line_with(pparse("{\"type\":\"agent_start\"}"), pi_fmt_num)
@@ -384,14 +360,12 @@ test "parse_pi: lone surrogate round-trip preserves distinct \\ud800 and \\ud801
     pparse("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"err\\ud800and\\ud801\"}}"),
     pi_fmt_num,
   )
-  let tjson = pstr(s2.turn.json())
   assert_eq_pi(
-    tjson,
+    pstr(s2.turn.json()),
     "{\"busy\":true,\"prompted\":false,\"aborting\":false,\"error\":\"err\\ud800and\\ud801\"}",
     "pi Turn.error json lone surrogate",
   )
-  let s3 = Session::new(Turn::of_json(pparse(tjson)), Live::new())
-  let settled = s3.line_with(pparse("{\"type\":\"agent_settled\",\"aborted\":false}"), pi_fmt_num)
+  let settled = s2.line_with(pparse("{\"type\":\"agent_settled\",\"aborted\":false}"), pi_fmt_num)
   assert_eq_pi(
     pstr(js_json::JValue::Arr(settled.events)),
     "[{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"model\",\"message\":\"err\\ud800and\\ud801\"}}]",

@@ -677,7 +677,7 @@ fn cloud_committed_refresh_later(sess : RuntimeSession, cause : sync::RefreshCau
   // `CloudCommit` already includes unfiltered `"search"` and `"chatSearch"`; consume the flip flag there.
   match cause {
     sync::RefreshCause::CloudCommit => { let _ = sess.core.take_ui_config_changed_ws() }
-    _ => emit_archive_ui_config_changes(sess)
+    _ => { let _ = emit_archive_ui_config_changes(sess) }
   }
   for name in sync::topics_for_refresh(cause) {
     let ws_scope = match wss {

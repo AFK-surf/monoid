@@ -111,12 +111,13 @@ fn wire_live_cloud_sync(
         cached_rig_counts=Some(cached_rigs),
         cached_revs=Some(cached_revs),
       )
+      let sliced = !cs.me_commit_user_asked
       match res {
         Ok(true) => {
           keep_account_profile(sess, me)
           reapply_device_workspace_on_me(sess)
           runtime_apply_sso_transitions(sess)
-          emit_me_changes(sess, sliced=true)
+          emit_me_changes(sess, sliced=sliced)
           notify_sibling_slots_removed_invitations(sess, me, prev_invs)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs), after_revs=Some(cached_revs))
@@ -125,7 +126,9 @@ fn wire_live_cloud_sync(
       }
       hub_grant_asked_again(sess, me.sub)
       // (heard this run whether or not it changed: a page waiting on every account's answer goes on, `mes.has`)
-      slots_changed(sess)
+      if !(res is Ok(true)) {
+        slots_changed(sess, sliced=sliced, me_changed=false)
+      }
       res
     }),
     on_me_not_beta_res=Some(fn(sub : String, seq : Int64) -> Result[Bool, String] { runtime_not_beta(sess, sub, seq) }),
@@ -188,12 +191,13 @@ fn wire_live_cloud_sync(
       }
       let prev_invs = slot_invitation_ids(sess)
       let res = sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=unsafe { pion_core_wall_now_ms() })
+      let sliced = !cs.me_commit_user_asked
       match res {
         Ok(true) => {
           keep_account_profile(sess, me)
           reapply_device_workspace_on_me(sess)
           runtime_apply_sso_transitions(sess)
-          emit_me_changes(sess, sliced=true)
+          emit_me_changes(sess, sliced=sliced)
           notify_sibling_slots_removed_invitations(sess, me, prev_invs)
           let _ = reconcile_station_autodial(sess)
           sess.ws_detail_fetched.clear()
@@ -202,7 +206,9 @@ fn wire_live_cloud_sync(
         _ => ()
       }
       hub_grant_asked_again(sess, me.sub)
-      slots_changed(sess)
+      if !(res is Ok(true)) {
+        slots_changed(sess, sliced=sliced, me_changed=false)
+      }
       res
     }),
     on_me_fetched_res=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Result[Bool, String] {
@@ -211,12 +217,13 @@ fn wire_live_cloud_sync(
       }
       let prev_invs = slot_invitation_ids(sess)
       let res = sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=unsafe { pion_core_wall_now_ms() })
+      let sliced = !cs.me_commit_user_asked
       match res {
         Ok(true) => {
           keep_account_profile(sess, me)
           reapply_device_workspace_on_me(sess)
           runtime_apply_sso_transitions(sess)
-          emit_me_changes(sess, sliced=true)
+          emit_me_changes(sess, sliced=sliced)
           notify_sibling_slots_removed_invitations(sess, me, prev_invs)
           let _ = reconcile_station_autodial(sess)
           sess.ws_detail_fetched.clear()
@@ -227,7 +234,9 @@ fn wire_live_cloud_sync(
         _ => ()
       }
       hub_grant_asked_again(sess, me.sub)
-      slots_changed(sess)
+      if !(res is Ok(true)) {
+        slots_changed(sess, sliced=sliced, me_changed=false)
+      }
       res
     }),
     on_workspace_fetched_with_epoch=Some(fn(ws : sync::CloudWorkspace, req_seq : Int64, cap_ep : Int64) -> Unit {
@@ -1096,10 +1105,9 @@ fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Result[
   let res = sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=unsafe { pion_core_wall_now_ms() }, tombstone=true, beta_refused=true)
   match res {
     Ok(true) => {
-      emit_me_changes(sess, sliced=true)
+      emit_me_changes(sess, sliced=false)
       let _ = reconcile_station_autodial(sess)
       login_sessions_me_came(sess)
-      slots_changed(sess)
     }
     _ => ()
   }

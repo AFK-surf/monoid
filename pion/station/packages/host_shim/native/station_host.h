@@ -129,6 +129,9 @@ int32_t sth_open_fd_count(void);
 int32_t sth_open_thread_count(void);
 void *sth_build_info(int64_t *out_len);
 void sth_disable_thp(void);
+/// Lower the calling thread's CPU and disk I/O scheduling priority for background work.
+/// Affects only the calling thread. Returns 0 on success, or -1 if any platform call failed (non-fatal).
+int32_t sth_set_thread_bg_io(void);
 void sth_malloc_trim(void);
 /// The C heap as glibc's `mallinfo2` (2.33 on) counts it, all arenas: bytes its arenas span (`arena`, brk and the
 /// threads' heaps), in use (`uordblks`), free in them (`fordblks`) and held in mmap'd chunks (`hblkhd`). 1 where the

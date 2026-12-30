@@ -100,6 +100,7 @@ const WS_ROUTE_KINDS = [
   "lock",
   "devices",
   "stations",
+  "replica",
 ] as const;
 
 test("static guard: every /v1/workspaces/:ws subroute kind in api.ts is covered by the test enumeration", () => {
@@ -173,6 +174,9 @@ test("unified /v1/workspaces/:ws/** SSO gate blocks unverified sid with 403 sso_
     ["GET", `/v1/workspaces/${ws}/devices`],
     ["PATCH", `/v1/workspaces/${ws}/stations/${dummyKey}`, { name: "st" }],
     ["DELETE", `/v1/workspaces/${ws}/stations/${dummyKey}`],
+    ["GET", `/v1/workspaces/${ws}/replica`],
+    ["POST", `/v1/workspaces/${ws}/replica/token`, {}],
+    ["DELETE", `/v1/workspaces/${ws}/replica/token`],
   ];
 
   for (const [method, path, body] of cases) {

@@ -267,8 +267,8 @@ fn station_transport_for(
   mesh_hold_k=Some(fn(reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     ctrl.with_hold_k(reason, body, k)
   }),
-  mesh_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-    ctrl.request_wrote_k(method_name, path, headers, body, wrote, k)
+  mesh_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+    ctrl.request_wrote_k(method_name, path, headers, body, wrote, k, may=may)
   }),
   trace_fence=fn(headers) { ctrl.trace_fence(headers) },
   on_path=Some(fn(headers, path) { sess.core.note_request_path(headers, path) }),

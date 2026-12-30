@@ -298,6 +298,10 @@ export interface AdminWorkspace {
   cloud_stations?: number;
   /** Explicit workspace override size for platform-managed cloud stations (omitted when null). */
   cloud_station_size?: "standard" | "large";
+  /** Explicit workspace override for encrypted replica storage quota in GiB (omitted when null). */
+  storage_gib?: number;
+  /** Explicit workspace override for monthly encrypted replica PUT quota (omitted when null). */
+  replica_monthly_puts?: number;
   /** Older clouds said this when the free plan had no station limit. */
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */

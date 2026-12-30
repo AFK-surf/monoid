@@ -99,6 +99,13 @@ fn ClientCore::wire_station_hooks(
   })
   events.woke.on_sql_replay = Some(fn() -> Unit {
     self.marks_let_go(station)
+    let drop_reading : Array[String] = []
+    for k in self.transcripts.detail_reading.keys() {
+      if tk_station_of(k) == station {
+        drop_reading.push(k)
+      }
+    }
+    for k in drop_reading { self.transcripts.detail_reading.remove(k) }
     sync.bump_epoch()
   })
   match (self.events.woke.recorder_on, self.events.woke.recorder_line) {

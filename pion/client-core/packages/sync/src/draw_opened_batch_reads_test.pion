@@ -148,7 +148,7 @@ fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -
         let detail = sql::col_text(row, 3)
         lines.push(detail)
         dob_must(!detail.contains("TEMP B-TREE") && !detail.contains("AUTOMATIC"), "no sort: " + detail)
-        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_opened_active_many() || stmt == store::sql_chat_opened_fallback_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row) || dob_bounded_meta_scan(rows, stmt, detail), "no table read whole: " + detail)
+        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_opened_active_many() || stmt == store::sql_chat_opened_active_columns_many() || stmt == store::sql_chat_opened_fallback_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row) || dob_bounded_meta_scan(rows, stmt, detail), "no table read whole: " + detail)
       }
     }
     sql::SqlResult::Err(e) => panic("draw opened batch reads: plan: " + e.message)
@@ -172,8 +172,10 @@ test "draw opened batch reads: every statement new or changed searches its prima
   let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
   let active = dob_plan_ok(db, store::sql_chat_opened_active_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
+  let active_cols = dob_plan_ok(db, store::sql_chat_opened_active_columns_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   let fallback = dob_plan_ok(db, store::sql_chat_opened_fallback_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   dob_must(active.contains("SEARCH c USING INDEX sqlite_autoindex_chat_1 (station=? AND archived=? AND id=?)"), "active by PK: " + active)
+  dob_must(active_cols.contains("SEARCH c USING COVERING INDEX chat_named_id"), "active cols by covering index: " + active_cols)
   dob_must(fallback.contains("SEARCH c USING COVERING INDEX chat_named_id") && fallback.contains("SEARCH c USING COVERING INDEX chat_session"), "fallback by covering indexes: " + fallback)
   let files = dob_plan_ok(db, FILE_KEPT_HAS_MANY, [base_codec::json_str("[[\"parent-0\",\"a.png\"]]"), base_codec::json_str(CO_ST)])
   dob_must(files.contains("SEARCH f USING ") || files.contains("SEARCH f EXISTS USING COVERING INDEX sqlite_autoindex_file_kept_1"), "files by key: " + files)

@@ -4591,3 +4591,44 @@ test "recap: its stage is said at each of card, playing, paused, finished and ye
   recap_reset()
   expect("reset", Option::None)
 }
+
+test "recap: 保存 3x 图片 as it is made, 复制图片 once it is copied: each pill one box through both, under the poster and in the year" {
+  for lang in ["zh", "en"] {
+    for year in [true, false] {
+      let (t, nat, prev_host) = recap_open_native_at(1280.0, 800.0, 0, 1.0, 4598)
+      sf::set_language(Some(lang))
+      if year {
+        nat.open_year()
+      } else {
+        // (a player that cannot start leaves the summary card)
+        let src = recap_test_source([])
+        recap_close(src=Some(src))
+        t.run_for(ui::move_most_ms)
+        recap_register_3d_player(recap_fake_player([], starts=false))
+        recap_open_manual(src=Some(src))
+      }
+      t.frames(4)
+      let sess = match recap_session.untracked() {
+        Some(s) => s
+        Option::None => panic("\{lang}, the year \{year}: not open")
+      }
+      let says = [("web-main.recap.savePoster3x", "web-main.recap.saving", sess.exporting)]
+      if !year { says.push(("web-main.recap.copyImage", "web-main.recap.copiedImage", sess.copied)) }
+      let faults : Array[String] = []
+      for one in says {
+        let (was, now, so) = one
+        let at = recap_find_button(t, sf::t(was))
+        so.set(true)
+        t.frames(4)
+        let then = recap_find_button(t, sf::t(now))
+        match (at, then) {
+          (Some(a), Some(b)) => if a != b { faults.push("\{sf::t(was)} \{a.2} wide at \{a.0}, then \{sf::t(now)} \{b.2} at \{b.0}") }
+          _ => faults.push("\{sf::t(was)} or \{sf::t(now)} not there")
+        }
+      }
+      recap_cleanup(prev_host)
+      if !faults.is_empty() { panic("\{lang}, the year \{year}: " + faults.join("; ")) }
+    }
+  }
+  sf::set_language(Option::None)
+}

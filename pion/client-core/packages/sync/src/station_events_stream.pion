@@ -103,6 +103,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   self.handoff.threads_gone.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
+  let pending_told : Array[(String, LeftTold)] = []
   let workload_flag : Array[Bool] = [false]
   let letter_changes : Array[LetterChange] = []
   let notifications : Array[(String, base_codec::Json, Bool)] = []
@@ -270,14 +271,23 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       let first = replaced.length()
       let changed_before = changed_chats.length()
       let updates_before = self.rd.held.updates_of(self.db.id, self.station)
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }, pending_told=Some(pending_told)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
           let mut n = count
           // (rows gone with their session or thread: nothing held of them told again)
-          if ev_name == "session-removed" {
+          if ev_name == "session-pending" {
+            match (j_opt_str(payload, "key"), j_opt_u64(payload, "pending")) {
+              (Some(k), Some(p)) if k.length() > 0 =>
+              shared_ops.push(BurstSharedOp::Pending(k, LeftTold::{ at: eid, pending: p, waits: base_codec::json_get(payload, "waits") }))
+              _ => ()
+            }
+          } else if ev_name == "session-removed" {
             match j_opt_str(payload, "key") {
-              Some(k) => if k.length() > 0 { shared_ops.push(BurstSharedOp::ForgetSession(k)) }
+              Some(k) => if k.length() > 0 {
+                shared_ops.push(BurstSharedOp::ForgetSession(k))
+                shared_ops.push(BurstSharedOp::ForgetPending(k))
+              }
               None => ()
             }
           } else if ev_name == "thread-removed" {
@@ -519,6 +529,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.moved(th)
       }
       self.retell_overview(overview_told)
+      for pair in pending_told { self.note_left_told_entry(pair.0, pair.1) }
       for op in shared_ops { self.apply_burst_shared_op(op) }
       self.note_shared_unwritten(held_unwritten_now[0])
       if retold_marks.length() > 0 {

@@ -610,7 +610,7 @@ export class LoginAttempt extends DurableObject<Env> {
       const handover = attempt.handover && attempt.approvedBy !== undefined ? { approvedBy: attempt.approvedBy, issue: attempt.issue ?? 0 } : undefined;
       const result = attempt.identityClient
         ? await this.issueIdentityResponse(attempt)
-        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover);
+        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover, attempt.orgSsoGrant?.org);
       if (result.ok) {
         if (!attempt.identityClient && attempt.orgSsoGrant) {
           const g = attempt.orgSsoGrant;
@@ -1967,7 +1967,7 @@ export class LoginAttempt extends DurableObject<Env> {
       attempt.phase = "used";
       this.ctx.storage.kv.put("attempt", attempt);
       if (attempt.identityClient) return this.issueIdentityResponse(attempt);
-      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
+      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, undefined, attempt.orgSsoGrant?.org);
       if (result.ok && attempt.orgSsoGrant) {
         const g = attempt.orgSsoGrant;
         let finalized: OrgSsoFinalizeResult;

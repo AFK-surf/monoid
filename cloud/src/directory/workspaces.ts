@@ -368,7 +368,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
     const tx = this.#db.ctx.storage.transactionSync(() => {
       const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
       if (expectedInstanceId !== undefined) {
@@ -391,7 +391,7 @@ export class DirectoryWorkspaces {
       );
       const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
       const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof, onlyOrg);
       this.#joinAdded(identity.sub, identity.email);
       this.#takePending(identity.sub, identity.email);
       return { old, nextName, nextPicture, instanceId };
@@ -720,7 +720,7 @@ export class DirectoryWorkspaces {
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
   workspaceCaps(workspace: string): WorkspaceCaps {
-    const w = this.#db.one("SELECT w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
+    const w = this.#db.one("SELECT w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.storage_gib, w.replica_monthly_puts, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
     // (an org's workspace holds what its org's pool gives, whoever made it)
     const org = this.#db.enterprise.workspaceCaps(workspace);
     const creator = !org && w && w.sub !== null ? this.accountCaps(w.sub as string, isAdmin(this.#db.env, w.email as string, w.sub as string)) : null;
@@ -948,6 +948,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
+      this.#host.replicaRemoveWorkspaceTx(id);
       for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);

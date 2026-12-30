@@ -50,49 +50,7 @@ pub fn Live::new() -> Live {
   Live::{ open: [], model: [], phase: None }
 }
 
-/// What `state` said (a station's before, or this one's after a crash).
-pub fn Live::of_state(state : js_json::JValue) -> Live {
-  let live = Live::new()
-  match state.get("open") {
-    Some(js_json::JValue::Arr(ids)) => {
-      for i in 0..<ids.length() {
-        match ids[i] {
-          js_json::JValue::Str(s) => {
-            if !live_wire::u16_contains(live.open, s) {
-              live.open.push(s)
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  match state.get("model") {
-    Some(js_json::JValue::Arr(ids)) => {
-      for id in ids {
-        match id {
-          js_json::JValue::Str(s) => {
-            if live_wire::u16_contains(live.open, s) && !live_wire::u16_contains(live.model, s) {
-              live.model.push(s)
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  match state.get("phase") {
-    Some(js_json::JValue::Str(p)) => {
-      live.phase = Some(p)
-    }
-    _ => ()
-  }
-  live
-}
-
-/// What a station taking the session up goes on from (`CodexLiveState`).
+/// What it keeps between notifications, as the TypeScript station wrote it (`CodexLiveState`).
 pub fn Live::state(self : Live) -> js_json::JValue {
   let open_arr : Array[js_json::JValue] = []
   for i in 0..<self.open.length() {

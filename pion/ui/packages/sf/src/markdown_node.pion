@@ -1774,6 +1774,16 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       copied_off.v = at.at_moment(at.logic_at() + copied_ms, fn() { copied.set(false) }, loc="src/controls/markdown_node.pion@ui")
     })
   }
+  // (a key's ground, and its width as words_in_turn_node's from the first: that of the widest of all it `says`, what it
+  // says now in the middle of it; one binding for the two, a chat holding many of these)
+  let key_box = fn(k : view::View, says : () -> Array[String], beside : Double) {
+    k
+    .lies_along(.Is(view::Lies::Middle), loc="src/controls/markdown_node.pion@ui")
+    .sets_together(fn() { (alpha(theme().p.canvas, 0.8), words_widest(k, says, fn() { ui::style_words(md_key_words()) }) + beside) }, fn(s) {
+      k.ground(.Is(s.0), loc="src/controls/markdown_node.pion@ui").min_width(.Is(Some(s.1)), loc="src/controls/markdown_node.pion@ui") |> ignore
+    })
+    |> ignore
+  }
   // (its copy key: copies the code and says so copied_ms)
   let copy_key = fn(b : view::View) {
     b.box(fn(k) {
@@ -1784,8 +1794,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .gap(.Is(4.0), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
       .radius(.Is(key_corner), loc="src/controls/markdown_node.pion@ui")
-      .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
+      key_box(k, md_copy_says, 30.0)
       // (pressed again while it says so: from then)
       pressed_node(k, fn() { copy_code(k) }, .Is(key_corner), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
@@ -1848,8 +1858,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
       .radius(.Is(key_corner), loc="src/controls/markdown_node.pion@ui")
-      .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
+      key_box(k, fn() { [md_wrap_words(false), md_wrap_words(true)] }, 14.0)
       pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(key_corner), .Button, fn() {
         md_wrap_words(wrapped.get())
       }, loc="src/controls/markdown_node.pion@ui")
@@ -1934,6 +1944,18 @@ fn md_wrap_words(wrapped : Bool) -> String {
 /// The copy key's words (common.copied).
 fn md_copy_words(copied : Bool) -> String {
   t(if copied { "common.copied" } else { "common.copy" })
+}
+
+///|
+/// All the copy key says while it stands there (words_in_turn_node): what is before it stays as it says it copied.
+fn md_copy_says() -> Array[String] {
+  [md_copy_words(false), md_copy_words(true)]
+}
+
+///|
+/// How a code block's keys' words are set (md_plain_look's of the caption).
+fn md_key_words() -> ui::TextStyle {
+  ui::text_style(size=.Caption, wrap=false)
 }
 
 ///|
@@ -2240,6 +2262,7 @@ pub fn command_tabs_node(
         icon_node(k, "copy", if mark_alone { 16.0 } else { 12.0 }, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
         // (on a phone's head line, beside the tabs, its mark alone)
         if mark_alone { return }
+        words_in_turn_node(k, md_copy_says, fn() { ui::text_style(size=.Caption, weight=.Medium, wrap=false) }, beside=36.0, loc=l) |> ignore
         k.box(fn(cl) {
           cl
           .words(.By(fn() { md_copy_words(copied.get()) }), loc=l)

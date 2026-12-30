@@ -71,7 +71,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
     )
   }
   let under_way = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT id FROM turns WHERE ended_at IS NULL),'') AS v", []) }
-  // (as this station begins or ends a turn: sessions_actors' store)
+  // (as this station begins or ends a turn: turn_store.pion)
   let marked = fn(turn : String, over : Bool) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }).is_ok(), "marked") }
   for word in story.split(" ") {
     clock += 10L

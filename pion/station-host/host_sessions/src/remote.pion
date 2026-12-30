@@ -293,8 +293,8 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let _ = remote.register()
   r.hosts = Some(Hosts::{actors:actors,jobs:jobs_host,remote:remote,live:live_host,live_watch:live_watch_hub})
   // What the programs say: the station's own changes to its pages, else the hosts'.
-  (transport.set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
-    match base_codec::json_get(frame.head,"changes") {
+  (transport.set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    match base_codec::json_get(said,"changes") {
       Some(Arr(rows)) => {
         if rows.length() > 0 { let _ = r.transport_changes_seq.fetch_add(1) }
         r.store_told(rows,admin,copies)
@@ -302,7 +302,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
       }
       _ => ()
     }
-    actors.on_transport_frame(frame)
+    actors.on_transport_frame(said)
   })
   // Initialize the remote directory layout and `#remote` root before advertising peer RPCs,
   // so early `task.prepare` calls arriving before `Request::Serving` never run with an empty root.

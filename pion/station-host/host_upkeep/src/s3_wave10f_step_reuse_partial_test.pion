@@ -746,7 +746,7 @@ test "s3_wave10f: hit:partial does not slide TTL, sweep_seq clears vp.step, comp
   in_step = 2; saw_put = false
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=1000L, retained_logs=Some(retained), has_newer_head=fn() { true },
-    verified_packs=Some(vp), now_mono_ms=fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS - 1L },
+    verified_packs=Some(vp), now_mono_ms=fn() { t0 + LIVE_STEP_REUSE_TTL_MS - 1L },
     step_stats=Some(ss2), allow_inv_yield=false) {
     Err(e) if e == LIVE_STEP_YIELDED => ()
     other => panic("step 2 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
@@ -756,7 +756,7 @@ test "s3_wave10f: hit:partial does not slide TTL, sweep_seq clears vp.step, comp
   debug_assert(vp.step.verified_at_mono_ms == t0, "hit:partial must not slide TTL")
 
   // Step 3 at exact t0 + TTL expires with miss:ttl and triggers full cold rescan.
-  let t2 = t0 + LIVE_VERIFIED_PACKS_TTL_MS
+  let t2 = t0 + LIVE_STEP_REUSE_TTL_MS
   let ss3 = S3StepStats::new()
   in_step = 3; saw_put = false
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},

@@ -470,8 +470,10 @@ fn pair_tab(flow : Adding) -> Int {
 /// What is pressed now, in node `p`: 确认添加 where a machine asks to be let in, 获取新的配对码 where the code is over (it may
 /// be by the time that is pressed), or used by a machine whose installer failed: as wide through both.
 fn pair_act_node(p : view::View, core : Core, here : Here, flow : Adding) -> Unit {
-  let asking = fn() { pair_stage(core, here) == "asking" }
-  let busy = fn() { is_doing(core, ["station.pairConfirm"], [("workspace", here.workspace)]) }
+  // (turning till the machine is in: gone before, 取消 would take its room, under the finger that pressed it)
+  let joining = fn() { pair_stage(core, here) == "joining" }
+  let asking = fn() { joining() || pair_stage(core, here) == "asking" }
+  let busy = fn() { joining() || is_doing(core, ["station.pairConfirm"], [("workspace", here.workspace)]) }
   sf::button_node(p, fn() { tr(if asking() { "android-settings.station.pairConfirm" } else { "android-settings.station.pairAgain" }) }, fn() {
     if signals::untracked(asking) {
       flow.error.set("")

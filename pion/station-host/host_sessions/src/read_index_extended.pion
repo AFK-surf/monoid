@@ -7,6 +7,7 @@ import "builders_requested"
 import "builders_stateful"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "readops_chats"
 import "readops_core"
 import "readops_usage"
@@ -504,9 +505,11 @@ fn ReadIndexBuilder::step_worker_session(
         None => HistorySidecarWorkerState::new()
       }
       if db_opt[0].is_none() && !st.needs_main_db() {
+        self.last_work_was_bg.store(1)
         self.bg_busy.store(1)
         if self.fg_writes.load() > 0 {
           self.bg_busy.store(0)
+          self.last_work_was_bg.store(0)
           return WorkerStepOutcome::Progressed
         }
         self.begin_work_key(KEY_HISTORY_SIDECAR)
@@ -603,6 +606,7 @@ fn ReadIndexBuilder::run_worker_loop(
   let sidecar_state = SearchSidecarWorkerState::new()
   let jobs_sidecar_state = JobsSidecarWorkerState::new()
   let history_sidecar_state = HistorySidecarWorkerState::new()
+  let stop_tok = host_runtime::CancelToken::any(self.stop, self.parent_stop)
   // (no step since this thread last handed its allocator caches back: an idle wait then blocks with no deadline)
   let mut trimmed_idle = true
   while !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) {
@@ -610,6 +614,14 @@ fn ReadIndexBuilder::run_worker_loop(
       WorkerStepOutcome::Progressed => {
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
+        // Never yield while a foreground reader is waiting on this builder or after a foreground-urgent index step.
+        if self.should_yield_for_fg_reads() {
+          let _ = host_upkeep::yield_for_fg_reads(
+            fn() -> Bool { host_runtime::cancelled(stop_tok) || self.has_fg_waiters() },
+            // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_tok)
+            fn(ms : Int64) -> Unit { let _ = stop_tok.wait_ms(ms) },
+          )
+        }
         continue
       }
       WorkerStepOutcome::RecoverableDrop => {

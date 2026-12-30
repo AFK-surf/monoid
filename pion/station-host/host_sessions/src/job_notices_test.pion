@@ -98,7 +98,7 @@ fn insert_turn(db : sql_db::Db, id : String, at : Int64, need~ : String = "") ->
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,need) VALUES(?,'live','input',?,?)",[base_codec::json_str(id),sql_db::int64_to_json(at),base_codec::json_str(need)]).is_ok(),"turn")
 }
 
-// Turn `turn` ends `outcome` saying `declared`: what its statement settles (actor_store `endTurn`), then ended.
+// Turn `turn` ends `outcome` saying `declared`: what its statement settles (turn_store.pion), then ended.
 fn end_turn(db : sql_db::Db, turn : String, outcome : String, detail : Option[String], declared : Option[String], at : Int64) -> Array[String] {
   let jobs = match job_runs::job_runs_turn_ended(job_runs::RunsDb::of(db),turn,outcome,detail,declared,at) { Ok(j) => j; Err(e) => panic(e.message) }
   debug_assert(db.run("UPDATE turns SET ended_at=?2, outcome=?3, declared=?4 WHERE id=?1",[base_codec::json_str(turn),sql_db::int64_to_json(at),base_codec::json_str(outcome),match declared { Some(d) => base_codec::json_str(d); None => base_codec::json_null() }]).is_ok(),"ended")
@@ -383,7 +383,17 @@ fn store_said(e : SessionEngine, at : Int64, f : String, args : Array[base_codec
   match e.store(f, args) { Ok(_) => (); Err(err) => panic(f + ": " + err) }
 }
 
-test "the turns' own statements bind, settle, hand over and fail a job's runs (actor_store: bindJobRuns, endTurn, startTurnFor, endCutOff)" (w : World) {
+// Turn `turn` is handed the notice of run `run` at `at` (pending_turns.pion `commit_pending_input`).
+fn run_taken(db : sql_db::Db, at : Int64, run : String, turn : String) -> Unit {
+  match job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),[run],turn,at) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+// Turn `turn` hands the notice of run `run` back, unread (failed_input_requeue.pion).
+fn run_handed_back(db : sql_db::Db, run : String, turn : String) -> Unit {
+  match job_runs::job_runs_unbind(job_runs::RunsDb::of(db),[run],turn) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+test "the turns' own statements bind, settle, hand over and fail a job's runs" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("job-runs-store")
   let (e, db) = clear_engine(dir)
@@ -397,7 +407,7 @@ test "the turns' own statements bind, settle, hand over and fail a job's runs (a
   let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
   let first = open(100L)
   debug_assert(e.start_turn_for(110L,"t1",k,"input",by).is_ok(),"t1")
-  store_said(e,111L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(first)]),base_codec::json_str("t1")])
+  run_taken(db,111L,first,"t1")
   debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(5,3,'100.000003','message','agent','chat:c1','合入 PR #13600。',120)",[]).is_ok(),"post")
   // (no state said: its nudge takes the run over, and its end says what came of it as of when it was first taken)
   store_said(e,130L,"endTurn",[base_codec::json_str("t1"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_null(),base_codec::json_null()])
@@ -411,13 +421,13 @@ test "the turns' own statements bind, settle, hand over and fail a job's runs (a
   // (a turn a restart cut off fails what it took)
   let second = open(200L)
   debug_assert(e.start_turn_for(210L,"t3",k,"input",by).is_ok(),"t3")
-  store_said(e,211L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(second)]),base_codec::json_str("t3")])
-  store_said(e,220L,"endCutOff",[k])
+  run_taken(db,211L,second,"t3")
+  match end_cut_off_in_db(db,"chat:c1","t3",220L,bind_notice=false) { Ok(true) => (); Ok(false) => panic("t3 not open"); Err(err) => panic(err.message) }
   debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "failed" && text_column(runs_of(db,"j9")[0],"summary") == "cut off by restart","cut off")
   // (a stopped one: failed, stopped)
   let third = open(300L)
   debug_assert(e.start_turn_for(310L,"t4",k,"input",by).is_ok(),"t4")
-  store_said(e,311L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(third)]),base_codec::json_str("t4")])
+  run_taken(db,311L,third,"t4")
   store_said(e,320L,"endTurn",[base_codec::json_str("t4"),base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])
   debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "failed" && text_column(runs_of(db,"j9")[0],"summary") == "stopped","stopped")
   e.close()
@@ -473,58 +483,43 @@ test "a run whose notice was steered into a turn that never read it is handed ba
   let run = match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j11","notify",100L,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) }
   let k = base_codec::json_str("chat:c1")
   let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
-  let runs = base_codec::json_arr([base_codec::json_str(run)])
   debug_assert(e.start_turn_for(110L,"tA",k,"input",by).is_ok(),"A")
-  store_said(e,120L,"bindJobRuns",[runs,base_codec::json_str("tA")])
+  run_taken(db,120L,run,"tA")
   // (its process ended before it read it: handed back, then A ends)
-  store_said(e,130L,"unbindJobRuns",[runs,base_codec::json_str("tA")])
+  run_handed_back(db,run,"tA")
   store_said(e,140L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("failed"),base_codec::json_str("process ended"),base_codec::json_null(),base_codec::json_null()])
   debug_assert(text_column(runs_of(db,"j11")[0],"outcome") == "running" && text_column(runs_of(db,"j11")[0],"turn_id") == "","A's end settled none of it")
   debug_assert(e.start_turn_for(150L,"tB",k,"input",by).is_ok(),"B")
-  store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
+  run_taken(db,151L,run,"tB")
   store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(runs_of(db,"j11")[0],"outcome") == "noop" && text_column(runs_of(db,"j11")[0],"turn_id") == "tB","B settles it")
   e.close()
 }
 
-test "a turn's end binds the runs whose binding was owed as of when they were handed; one handed back after its turn ended is under way again; a stop before any turn fails one handed to none" (w : World) {
+test "a run handed back after its turn ended is under way again, and the next turn's" (w : World) {
   station_sys::set_world(w)
-  let dir = scratch("job-runs-owed")
+  let dir = scratch("job-runs-back")
   let (e, db) = clear_engine(dir)
   let job = station_store::JobRecord::{
     id:"j12",session_key:"chat:c1",name:"watch",command:"true",cwd:dir,port:None,token:"tok-12",state:"running",pgid:None,
     exit_code:None,started_at:1L,ended_at:None,restarts:0L,log:dir+"/j12.log",watch:true,queued:None,screen:None,size:None,small:None,ran_at:None,
   }
   debug_assert(station_store::insert_job(db,job).is_ok(),"job kept")
-  let open = fn(at : Int64) -> String { match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j12","notify",at,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) } }
   let of = fn(id : String) -> Map[String,base_codec::Json] { match db.first("SELECT outcome,turn_id FROM job_runs WHERE id=?1",[base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => panic("no run") } }
   let k = base_codec::json_str("chat:c1")
   let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
-  let post = fn(n : Int, text : String, at : Int64) { debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(5,?1,?2,'message','agent','chat:c1',?3,?4)",[base_codec::json_int(n),base_codec::json_str("100." + n.to_string()),base_codec::json_str(text),sql_db::int64_to_json(at)]).is_ok(),"post") }
-  // (its binding refused at 1010, a post at 1020, its turn's end at 1050: bound as of 1010, so changed)
-  let owed = open(1000L)
-  debug_assert(e.start_turn_for(1005L,"t1",k,"input",by).is_ok(),"t1")
-  post(40,"合入 PR #13700。",1020L)
-  let runs = base_codec::json_obj([("bind",base_codec::json_arr([base_codec::json_obj([("id",base_codec::json_str(owed)),("at",base_codec::json_int(1010))])]))])
-  store_said(e,1050L,"endTurn",[base_codec::json_str("t1"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60),runs])
-  debug_assert(text_column(of(owed),"outcome") == "changed" && text_column(of(owed),"turn_id") == "t1","the owed one bound as of when it was handed")
-  // (handed back unread after its turn ended noop: under way again, bound to none; the next turn's then)
-  let back = open(2000L)
+  let back = match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j12","notify",2000L,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) }
   debug_assert(e.start_turn_for(2005L,"tA",k,"input",by).is_ok(),"tA")
-  store_said(e,2006L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tA"),base_codec::json_int(2006)])
+  run_taken(db,2006L,back,"tA")
   store_said(e,2050L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(of(back),"outcome") == "noop","tA's end settled it")
-  store_said(e,2060L,"unbindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tA")])
+  run_handed_back(db,back,"tA")
   debug_assert(text_column(of(back),"outcome") == "running" && text_column(of(back),"turn_id") == "","under way again")
   debug_assert(e.start_turn_for(3000L,"tB",k,"input",by).is_ok(),"tB")
-  store_said(e,3001L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(back)]),base_codec::json_str("tB")])
-  post(41,"这次说了。",3010L)
+  run_taken(db,3001L,back,"tB")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(5,41,'100.000041','message','agent','chat:c1','这次说了。',3010)",[]).is_ok(),"post")
   store_said(e,3050L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(of(back),"outcome") == "changed","the next turn's")
-  // (a stop before any turn began fails one handed to none)
-  let none = open(4000L)
-  store_said(e,4010L,"stopJobRuns",[base_codec::json_arr([base_codec::json_str(none)])])
-  debug_assert(text_column(of(none),"outcome") == "failed","stopped")
   e.close()
 }
 
@@ -540,17 +535,16 @@ test "a run its job reported is left as it said, whatever is handed back or ends
   let run = match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t,"j13","notify",100L,"tick") }) { Ok(r) => r; Err(err) => panic(err.message) }
   let k = base_codec::json_str("chat:c1")
   let by = base_codec::json_obj([("profile", base_codec::json_str("p"))])
-  let runs = base_codec::json_arr([base_codec::json_str(run)])
   debug_assert(e.start_turn_for(110L,"tA",k,"input",by).is_ok(),"tA")
-  store_said(e,111L,"bindJobRuns",[runs,base_codec::json_str("tA")])
+  run_taken(db,111L,run,"tA")
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,"j13","failed","CI failed",120L) }) { Ok(b) => debug_assert(b,"reported"); Err(err) => panic(err.message) }
   let of = fn() -> Map[String,base_codec::Json] { match db.first("SELECT outcome,summary,turn_id FROM job_runs WHERE id=?1",[base_codec::json_str(run)]) { Ok(Some(r)) => r; _ => panic("no run") } }
   debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"turn_id") == "tA","its own turn's, reported")
-  store_said(e,130L,"unbindJobRuns",[runs,base_codec::json_str("tA")])
+  run_handed_back(db,run,"tA")
   debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","not handed back")
   store_said(e,140L,"endTurn",[base_codec::json_str("tA"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(e.start_turn_for(150L,"tB",k,"input",by).is_ok(),"tB")
-  store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
+  run_taken(db,151L,run,"tB")
   store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","as it said")
   e.close()

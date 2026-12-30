@@ -894,7 +894,7 @@ fn group_read(
     let call_tool = tool(st.call)
     let parsed = read.call(st.call)
     let name = hs_step_name(parsed.pair)
-    let mut said = match told_call(parsed.name, parsed.pair.1, known, lang) {
+    let mut said = match told_call(parsed.name, parsed.pair.1, known, lang, raw=call_text) {
       Some(s) => Some(s)
       None => hs_description(parsed.raw)
     }

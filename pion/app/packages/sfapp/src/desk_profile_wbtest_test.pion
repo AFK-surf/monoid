@@ -943,6 +943,39 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
 }
 
 ///|
+test "wide & phone: the word that begins the sorting of keys and the one that ends it stand in one box, at its end, in each language" {
+  for lang in ["zh", "en", "ja", "ko"] {
+    for wide in [true, false] {
+      let env = [("STILLFAIL_LOCALE", lang)]
+      let t = if wide {
+        let t = wide_tester([], mode="settings", w=1440.0, env=env, before=fn(_) { settings::fixture_page("settings-profiles-keys") |> ignore })
+        sfbase::app.nav.replace(.Place("profiles"))
+        t
+      } else {
+        let src = fixture_app("settings-profiles-keys")
+        ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=env)
+      }
+      t.run_for(page_local_ms + ui::move_most_ms)
+      // (its box along the line and its height, and how far from the box's end its words end)
+      let stands = fn(says : String) {
+        let (x, y, w, h) = t.get(.Button, label=says).rect
+        let drawn = collections::arr_filter(t.glyphs_shown(), fn(g) { g.0 > x - 1.0 && g.2 < x + w + 1.0 && g.1 > y - 1.0 && g.3 < y + h + 1.0 })
+        if drawn.is_empty() { panic("\{lang}, wide \{wide}: \{says} not drawn in its box") }
+        ((x, w, h), collections::arr_fold(drawn, w, fn(left, g) { if x + w - g.2 < left { x + w - g.2 } else { left } }))
+      }
+      let says = sfpages::sort_keys_says()
+      let first = stands(says[0])
+      t.click(.Button, label=says[0])
+      t.run_for(ui::move_most_ms)
+      let then = stands(says[1])
+      if first.0 != then.0 || (first.1 - then.1).abs() > 1.0 {
+        panic("\{lang}, wide \{wide}: \{says[0]} \{first.0.1}x\{first.0.2} at \{first.0.0}, its words \{first.1} from its end, then \{says[1]} \{then.0.1}x\{then.0.2} at \{then.0.0}, its words \{then.1} from its end")
+      }
+    }
+  }
+}
+
+///|
 test "wide: profile sidebar shows no station name, however wide it is" {
   new_run()
   let base = sffixture::fixture("settings")

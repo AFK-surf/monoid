@@ -66,6 +66,9 @@ struct StreamHandoff {
   mut sessions_active : Option[(Int64, Int64, Int, (Int64, Int64), Array[(Bool) -> Unit])]
   // what each session has left to take, as events told it since that list was asked for (`note_left_told`)
   sessions_left : Map[String, LeftTold]
+  // latest SSE `session-pending` updates while a shared list read, marks hold, slice, or staged snapshot/delta is active;
+  // cleared with `clear_shared_events()`
+  shared_pending_left : Map[String, LeftTold]
   // active `GET /sessions/<key>` detail reads mapped to `(tok, latest SSE LeftTold)` so reconnects never lose updates
   detail_left : Map[String, Array[(Int64, Option[LeftTold])]]
   mut detail_left_seq : Int64
@@ -117,6 +120,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     sessions_req_id: 0L,
     sessions_active: None,
     sessions_left: Map::new(),
+    shared_pending_left: Map::new(),
     detail_left: Map::new(),
     detail_left_seq: 0L,
     threads_retry_gen: 0L,
@@ -172,16 +176,24 @@ fn StationEvents::detail_left_note(self : StationEvents, key : String, left : Le
   }
 }
 
-fn StationEvents::detail_left_end(self : StationEvents, key : String, tok : Int64) -> Option[LeftTold] {
-  if tok <= 0L { return None }
+enum DetailLeft {
+  Stale
+  Unchanged
+  Told(LeftTold)
+}
+
+fn StationEvents::detail_left_end(self : StationEvents, key : String, tok : Int64) -> DetailLeft {
+  if tok <= 0L { return DetailLeft::Unchanged }
   let list = match self.handoff.detail_left.get(key) {
     Some(xs) => xs
-    None => return None
+    None => return DetailLeft::Stale
   }
+  let mut matched = false
   let mut found : Option[LeftTold] = None
   let kept : Array[(Int64, Option[LeftTold])] = []
   for item in list {
     if item.0 == tok {
+      matched = true
       found = item.1
     } else {
       kept.push(item)
@@ -192,7 +204,11 @@ fn StationEvents::detail_left_end(self : StationEvents, key : String, tok : Int6
   } else {
     self.handoff.detail_left.set(key, kept)
   }
-  found
+  if !matched { return DetailLeft::Stale }
+  match found {
+    Some(l) => DetailLeft::Told(l)
+    None => DetailLeft::Unchanged
+  }
 }
 
 fn is_opening_handshake_event(name : String) -> Bool {

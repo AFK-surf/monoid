@@ -120,6 +120,27 @@ fn summary_with_left(held : base_codec::Json, pending : Int64, waits : Option[ba
   }
 }
 
+fn session_with_pending_update(held : base_codec::Json, pending : Int64, waits : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let prev_pending = j_opt_u64(held, "pending")
+  if prev_pending == Some(pending) && opt_json_equal(base_codec::json_get(held, "waits"), waits) { return None }
+  let prev_n = match prev_pending { Some(v) => v; None => 0L }
+  let next = summary_with_left(j_without_keys(held, ["startFailed"]), pending, waits)
+  Some(if pending < prev_n { j_set_field(next, "process", base_codec::json_str("running")) } else { next })
+}
+
+fn chat_row_with_pending_update(row : base_codec::Json, key : String, pending : Int64, waits : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let agents = match base_codec::json_get(row, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => return None }
+  let mut changed = false
+  let next_agents : Array[base_codec::Json] = Array::with_capacity(agents.length())
+  for a in agents {
+    match (if j_opt_str(a, "key") == Some(key) { session_with_pending_update(a, pending, waits) } else { None }) {
+      Some(next_a) => { next_agents.push(next_a); changed = true }
+      None => next_agents.push(a)
+    }
+  }
+  if changed { Some(j_set_field(row, "agents", base_codec::Json::Arr(next_agents))) } else { None }
+}
+
 /// What an event said a session has left to take, and where in the station's log it stands (none: not said).
 struct LeftTold {
   at : Option[String]
@@ -127,19 +148,47 @@ struct LeftTold {
   waits : Option[base_codec::Json]
 }
 
+fn StationEvents::note_left_told_entry(self : StationEvents, key : String, left : LeftTold) -> Unit {
+  if self.handoff.sessions_active.is_some() { self.handoff.sessions_left.set(key, left) }
+  if self.handoff.detail_left.contains(key) { self.detail_left_note(key, left) }
+}
+
 /// Keep what an event says `key` has left to take while a list of the station's sessions or its detail is asked for.
 fn StationEvents::note_left_told(self : StationEvents, key : String, said : base_codec::Json) -> Unit {
-  let track_list = self.handoff.sessions_active.is_some()
-  let track_detail = self.handoff.detail_left.contains(key)
-  if !track_list && !track_detail { return }
+  if self.handoff.sessions_active.is_none() && !self.handoff.detail_left.contains(key) { return }
   match j_opt_u64(said, "pending") {
-    Some(pending) => {
-      let left = LeftTold::{ at: self.woke.sse_event_id, pending, waits: base_codec::json_get(said, "waits") }
-      if track_list { self.handoff.sessions_left.set(key, left) }
-      if track_detail { self.detail_left_note(key, left) }
-    }
+    Some(pending) => self.note_left_told_entry(key, LeftTold::{ at: self.woke.sse_event_id, pending, waits: base_codec::json_get(said, "waits") })
     None => ()
   }
+}
+
+fn StationEvents::shared_row_as_told(self : StationEvents, row : base_codec::Json, wm : SharedWm) -> base_codec::Json {
+  let told = self.handoff.shared_pending_left
+  if told.is_empty() { return row }
+  let agents = match base_codec::json_get(row, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => return row }
+  let mut changed = false
+  let next_agents : Array[base_codec::Json] = Array::with_capacity(agents.length())
+  for a in agents {
+    let patched = match j_opt_str(a, "key") {
+      Some(akey) => match told.get(akey) {
+        Some(left) if !shared_event_covered(left.at, wm.filter) => session_with_pending_update(a, left.pending, left.waits)
+        _ => None
+      }
+      None => None
+    }
+    match patched {
+      Some(next_a) => { next_agents.push(next_a); changed = true }
+      None => next_agents.push(a)
+    }
+  }
+  if changed { j_set_field(row, "agents", base_codec::Json::Arr(next_agents)) } else { row }
+}
+
+fn StationEvents::shared_rows_as_told(self : StationEvents, rows : Array[base_codec::Json], wm : SharedWm) -> Array[base_codec::Json] {
+  if self.handoff.shared_pending_left.is_empty() { return rows }
+  let out : Array[base_codec::Json] = Array::with_capacity(rows.length())
+  for row in rows { out.push(self.shared_row_as_told(row, wm)) }
+  out
 }
 
 /// Overlay a newer SSE `pending`/`waits` (`left`) onto an in-flight `GET /sessions/<key>` detail response unless

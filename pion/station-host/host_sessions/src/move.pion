@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -314,12 +315,18 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
   // Dedicated background sizing worker (sizes.ts `#start`): wakes non-blockingly from plan reads and settle_all,
   // yields immediately when `sizes.set_quiet(true)` marks a move turn active, and exits when `sizes_wake` closes.
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_sizes", fn() -> Unit {
+    let _ = host_shim::set_thread_background_io()
     let warn = Some(fn(msg : String) -> Unit { io_eprintln(w,msg) })
+    // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_token)
+    let ysleep = Some(fn(ms : Int64) -> Unit { let _ = h.stop_token.wait_ms(ms) })
     while h.sizes_wake.wait() {
-      h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn,cancelled=h.told_stop())
+      h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn,cancelled=h.told_stop(),yield_sleep=ysleep)
     }
   }) })
-  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_sizes_asked", fn() -> Unit { h.measure_sizes_asked(w,data,box) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_sizes_asked", fn() -> Unit {
+    let _ = host_shim::set_thread_background_io()
+    h.measure_sizes_asked(w,data,box)
+  }) })
   // (a station come into a roster or its addresses known after this one fenced: told this one's connect directory on
   // the turns' thread, not only once heard from, which two that both started at once may never be)
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_rosters", fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } }) })
@@ -973,7 +980,7 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
 fn together_keys(data : String, key : String) -> Array[String] {
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
-      let keys = host_upkeep::handover_together(db,key)
+      let keys = match handover_component_strict(db,key) { Ok(ks) => ks; Err(_) => [key] }
       db.close()
       keys
     }
@@ -1026,7 +1033,13 @@ fn MoveHandle::hand_with(
   let mut connects_to_carry : Array[base_codec::Json] = []
   let keys : Array[String] = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => {
-      let ks = match keys_override { Some(ov) if ov.length() > 0 => ov; _ => host_upkeep::handover_together(db,key) }
+      let ks = match keys_override {
+        Some(ov) if ov.length() > 0 => ov
+        _ => match handover_component_strict(db,key) {
+          Ok(xs) => xs
+          Err(e) => { db.close(); return Err(e) }
+        }
+      }
       // (a platform's thread stays with its connect unless the connect is Hub-hosted or a Station-hosted routed Slack/Feishu connect)
       let chat_label = match db.first("SELECT COALESCE(NULLIF(title,''), key) AS label FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
         Ok(Some(r)) => {
@@ -1167,7 +1180,14 @@ fn MoveHandle::asked_chat_back_with(
 ) -> Result[Unit, String] {
   let ask_h = prop(request, "askHistory") is Bool(true)
   let hist = match field(request, "history").trim() { "with" => "with"; "without" => "without"; _ => "" }
-  let keys = together_keys(data, key)
+  let keys = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let r = handover_component_strict(db, key)
+      db.close()
+      r?
+    }
+    Err(e) => return Err(e.message)
+  }
   for k in keys { movable(data, home, ws, k)? }
   match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, key, history_most, ask_h, hist, lang, fresh=true, cancelled=self.told_stop()) {
     Some(msg) => Err(msg)

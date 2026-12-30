@@ -12,9 +12,10 @@ import "view"
 /// A chip in `parent` (chip's, its own corner): `label`, `icon` before it (none: ""), in `ink` (the words' ink where
 /// none), 30 high and 30 wide at least, 10 in either side where it has words, full capsule; on a tint of its ink,
 /// deeper under the hand; drawn whole in bones. Named `said` (read out a button, its tip in `tips`) where said; `press`
-/// done as it is pressed. While `disabled()`, at 35%, taking no press. The node.
+/// done as it is pressed. While `disabled()`, at 35%, taking no press. `in_turn`: all it comes to say while it stands
+/// there, as wide from the first as the widest of them (words_in_turn_node). The node.
 
-pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : String, ink? : () -> Int64, said? : () -> String, tips? : TipLayer, disabled? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : String, ink? : () -> Int64, said? : () -> String, tips? : TipLayer, disabled? : () -> Bool, in_turn? : () -> Array[String], loc~ : String = "") -> view::View {
   let icon = match icon { Some(x) => x, None => "" }
   let ink = match ink { Some(x) => x, None => fn() { theme().p.text } }
   let said = match said { Some(x) => x, None => fn() { "" } }
@@ -48,6 +49,9 @@ pub fn chip_node(parent : view::View, label : () -> String, press : () -> Unit, 
     |> ignore
     motion::press_feel(v, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
     v.radius(.Is(capsule_control_corner()), loc="src/controls/chip_node.pion@ui") |> ignore
+    if in_turn is Some(says) {
+      words_in_turn_node(v, says, fn() { toggle_chip_words }, beside=20.0 + (if icon != "" { 18.0 } else { 0.0 }), loc="src/controls/chip_node.pion@ui") |> ignore
+    }
     if icon != "" {
       icon_node(v, icon, 16.0, .By(ink), loc="src/controls/chip_node.pion@ui") |> ignore
     }
@@ -159,18 +163,21 @@ pub fn toggle_chip_node(parent : view::View, label : () -> String, active : () -
 ///|
 /// A borderless full-capsule chip in `parent` that does `press` (a button, not a toggle), drawn as toggle_chip_node's
 /// off: for an action standing among those toggles (a working agent's 停止 before 只看收发 and 详情), so it is the
-/// same height and look as they are. While `disabled()`, at chip_off, taking no press.
+/// same height and look as they are. While `disabled()`, at chip_off, taking no press. While `busy()`, a spinner in its
+/// icon's place, its words and so its width as they were, taking none either.
 
-pub fn press_chip_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : String, disabled? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn press_chip_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : String, disabled? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> view::View {
   let icon = match icon { Some(x) => x, None => "" }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
+  let still = match busy { Some(b) => fn() { b() || disabled() }, None => disabled }
 
-  headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=disabled, fn(v, _) {
-    capsule_chip_look(label, fn() { false }, disabled, icon, false)(v)
+  let made = headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=still, fn(v, _) {
+    capsule_chip_look(label, fn() { false }, still, icon, false, busy?=busy)(v)
     let off_w = motion::NodeWay::new(if signals::untracked(disabled) { chip_off } else { 1.0 })
     v.reacts(disabled, at_start=false, fn(off) { off_w.go_ms(v, if off { chip_off } else { 1.0 }, dur_ms, loc="src/controls/chip_node.pion@ui") })
     v.alpha(.By(fn() { off_w.shown(v) }), loc="src/controls/chip_node.pion@ui") |> ignore
   }, loc="src/controls/chip_node.pion@ui")
+  if busy is Some(b) { press_kept_node(made, disabled, b) } else { made }
 }
 
 /// The fill reads the tree clock before the control mounts its content.
@@ -194,7 +201,7 @@ fn chip_fill(b : view::View, comma_made : Bool, on_w : motion::NodeWay, hand : m
 }
 
 ///|
-fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () -> Bool, icon : String, chevron : Bool, ways? : (motion::NodeWay, motion::NodeWay)) -> (view::View) -> Unit {
+fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () -> Bool, icon : String, chevron : Bool, ways? : (motion::NodeWay, motion::NodeWay), busy? : () -> Bool) -> (view::View) -> Unit {
   fn(b) {
     let lit = fn() { !disabled() && lit_node(b) }
     let (on_w, hand) = match ways {
@@ -239,7 +246,7 @@ fn capsule_chip_look(label : () -> String, active : () -> Bool, disabled : () ->
     }
     motion::press_feel(b, live=fn() { !disabled() }, hovers=false, loc="src/controls/chip_node.pion@ui") |> ignore
     if icon != "" {
-      icon_node(b, icon, toggle_chip_icon, .By(ink), loc="src/controls/chip_node.pion@ui") |> ignore
+      mark_at_work_node(b, .Drawn(fn(at) { icon_node(at, icon, toggle_chip_icon, .By(ink), loc="src/controls/chip_node.pion@ui") }), toggle_chip_icon * icon_spin_share, ink, busy, None, loc="src/controls/chip_node.pion@ui") |> ignore
     }
     b.box(fn(w) {
       w

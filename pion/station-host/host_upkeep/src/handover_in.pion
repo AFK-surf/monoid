@@ -442,12 +442,13 @@ fn HandIns::admitted_platform_connects(
   (kinds, idents)
 }
 
-pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, workspace : String, request : base_codec::Json) -> Result[Unit,String] {
+fn HandIns::check_begin_repeat_meta(self : HandIns, w : World, peer : String, workspace : String, request : base_codec::Json) -> Result[Option[base_codec::Json],String] {
   let id = jstr(request,"id")
-  if !valid_handover_id(id) { return Ok(()) }
+  if !valid_handover_id(id) { return Ok(None) }
   let (platform_kinds, described_identities) = self.admitted_platform_connects(w,workspace,request)
   let stopped_for = normalize_stopped_for(request)
-  match read_meta(w,self.data,id) {
+  let existing = meta_of(w,self.data,id)?
+  match existing {
     Some(m) if jstr(m,"step") != "coming" => Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
     // (begun again only by the same station, in the same workspace, for the same chats and admission parameters: a repeat of the same)
     Some(m) if jstr(m,"origin") != peer || jstr(m,"ws") != workspace
@@ -457,8 +458,13 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
     || !str_set_eq(strs(jget(m,"describedIdentities")),described_identities)
     || base_codec::json_stringify(jget(m,"stoppedFor")) != base_codec::json_stringify(stopped_for) => Err(why_in(self.lang,"badRequest",[("detail","another hand-over of that id")]))
     Some(_) if self.committed_step(id)? is Dropped => Err(why_in(self.lang,"droppedThere",[]))
-    _ => Ok(())
+    _ => Ok(existing)
   }
+}
+
+pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, workspace : String, request : base_codec::Json) -> Result[Unit,String] {
+  let _ = self.check_begin_repeat_meta(w,peer,workspace,request)?
+  Ok(())
 }
 
 fn validate_stopped_for(lang : Words, request : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -473,7 +479,7 @@ fn validate_stopped_for(lang : Words, request : base_codec::Json) -> Result[base
 }
 
 fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
-  self.check_begin_repeat(w,req.peer,req.workspace,request)?
+  let existing_meta = self.check_begin_repeat_meta(w,req.peer,req.workspace,request)?
   let (platform_kinds, described_identities) = self.admitted_platform_connects(w,req.workspace,request)
   let stopped_for = validate_stopped_for(self.lang, request)?
   let keys = strs(jget(request,"keys"))
@@ -492,7 +498,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
         // (any other kept form of that key — handed in another workspace, retired, coming in another hand-over — is not merged into;
         // only this same hand-over begun again finds its own rows coming)
         let back = ws == "handed:" + req.workspace
-        let again = ws == "coming:" + req.workspace && read_meta(w,self.data,id).is_some()
+        let again = ws == "coming:" + req.workspace && existing_meta.is_some()
         if ws != "" && !back && !again { db2.close(); return Err(why_in(self.lang,"liveThere",[("station",self.here)])) }
       }
       Ok(None) => ()
@@ -519,9 +525,13 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   }
   let bindings = normalize_bindings(request)
   if !fs_mkdir_p(w,in_files(self.data,id)) { return Err(why_in(self.lang,"fullThere",[("station",self.here),("free","?"),("error","EACCES")])) }
+  let at = match existing_meta {
+    Some(m) => match station_common::json_strict_int64_field(m,"at") { Some(prev) if prev > 0L => prev; _ => clock_now_ms(w) }
+    None => clock_now_ms(w)
+  }
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
-    ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
+    ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("at",base_codec::json_int64(at)),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("describedIdentities",station_common::json_str_arr(described_identities)),("profiles",base_codec::json_obj(mapped)),
     ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
     ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),("bindings",bindings),

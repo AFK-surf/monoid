@@ -574,7 +574,7 @@ fn LocalOutbox::dispatch_inline_upload(
       }
       UploadOut::Unreached => failed("network_error", network_error_hint(msg.station), None)
     }
-  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, max_retries=0)
+  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, request_wrote_k=(self.upload_writer_of)(msg.station), max_retries=0)
 }
 
 /// How a file sent up to a station came out (`requests.ts` `uploadPart`): up, as the station keeps it; refused for what
@@ -709,7 +709,7 @@ fn station_upload_k(
   went : (Int) -> Unit,
   k : (UploadOut) -> Unit,
   stands~ : () -> Bool = fn() -> Bool { true },
-  request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   max_retries~ : Int = UPLOAD_PART_MAX_RETRIES,
   retry_delay_ms~ : Int = UPLOAD_PART_RETRY_DELAY_MS,
   may_retry~ : () -> Bool = fn() -> Bool { true },
@@ -741,8 +741,12 @@ fn station_upload_k(
     on_wrote : (Int) -> Unit,
     rk : (effect::Exit[HttpReply]) -> Unit,
   ) -> Unit {
+    if !stands() {
+      rk(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
+      return
+    }
     match request_wrote_k {
-      Some(f) => f(method_name, path, req_headers, body, on_wrote, rk)
+      Some(f) => f(method_name, path, req_headers, body, on_wrote, stands, rk)
       None => (transport.request_k)(method_name, path, req_headers, body, rk)
     }
   }
@@ -789,6 +793,10 @@ fn station_upload_k(
           }
         }, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
+          if !stands() {
+            finish_out(UploadOut::Failed(0, "auth_stale".to_bytes()))
+            return
+          }
           answer(ex, fn(r : HttpReply) -> Unit {
             match base_codec::json_parse(bytes_to_str(r.body)) {
               base_codec::JsonParseResult::Ok(file) => {
@@ -846,8 +854,12 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
       (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.transport.request_k)("POST", path, u.headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (u.send_req_k)("POST", path, u.headers, Bytes::new(0), fn(_n : Int) -> Unit { () }, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
+      if !(u.stands)() {
+        (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+        return
+      }
       match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status >= 200 && r.status < 300 {
           match base_codec::json_parse(bytes_to_str(r.body)) {
@@ -996,6 +1008,10 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes, retries~ : Int = 
         attempt_done[0] = true
         release_part()
         fk(effect::Exit::Succeeded(()))
+        if !(u.stands)() {
+          k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+          return
+        }
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(r) =>
           if r.status == 404 || r.status == 405 {

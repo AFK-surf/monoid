@@ -140,7 +140,7 @@ export interface DirectoryEnterprise {
   skipKeepAnOwner(workspace: string): boolean;
   memberTeams(workspace: string, org: string): Teams<Map<string, string[]>>;
   readerTeams(sub: string, orgs: string[]): Teams<string[]>;
-  onUserSignIn(sub: string, email: string, proof?: EmailProof): void;
+  onUserSignIn(sub: string, email: string, proof?: EmailProof, onlyOrg?: string): void;
   onUserGoneTx(workspace: string, sub: string): boolean;
   onAccountDeleting(sub: string): void;
   onAccountDeletedTx(sub: string, email: string | null): { orgs: string[]; unnamed: string[] };

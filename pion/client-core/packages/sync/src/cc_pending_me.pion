@@ -75,6 +75,10 @@ pub fn ClientCore::accept_account_me(
     }
     return Ok(false)
   }
+  let was_loaded = self.membership.cloud_me_loaded
+  let was_beta = self.membership.cloud_beta
+  let had_me_error = self.membership.cloud_me_error.is_some()
+  let was_pending_unpersisted = sid != "" && self.choose.pending_me_unpersisted.contains(me.sub + "|" + sid)
   let previous : Array[String] = []
   let effective_out : Array[base_codec::Json] = []
   let result = self.commit_cloud_me(
@@ -125,6 +129,16 @@ pub fn ClientCore::accept_account_me(
     self.apply_created_at_from_me(me.sub, me.raw)
     self.apply_cloud_classic_from_me(me.sub, me.raw)
     self.apply_cloud_experimental_from_me(me.sub, me.raw)
+  }
+  if self.membership.cloud_me_loaded != was_loaded ||
+  self.membership.cloud_beta != was_beta ||
+  (had_me_error && self.membership.cloud_me_error.is_none()) ||
+  tombstone ||
+  !permanent ||
+  self.choose.device_unread ||
+  was_pending_unpersisted {
+    let cur = self.cloud_me_changes
+    self.cloud_me_changes = CloudMeChanges::{ account: cur.account, workspaces: cur.workspaces, list_changed: true }
   }
   if sid == "" { return result }
   let pend_key = me.sub + "|" + sid

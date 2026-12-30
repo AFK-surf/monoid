@@ -305,7 +305,10 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
       let head : Array[Option[String]] = [None]
       let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
       let tok = match ev_opt { Some(ev) => ev.detail_left_begin(session); None => 0L }
-      let end_left = fn() -> Option[LeftTold] { match ev_opt { Some(ev) => ev.detail_left_end(session, tok); None => None } }
+      let end_left = fn() -> DetailLeft {
+        if tok == 0L { return DetailLeft::Unchanged }
+        match ev_opt { Some(ev) => ev.detail_left_end(session, tok); None => DetailLeft::Stale }
+      }
       let sent = self.station_get_k(
         st,
         history_session_path(session),
@@ -316,10 +319,14 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
             return
           }
           run.active = None
+          if left is DetailLeft::Stale {
+            self.notice_bring_finish(call, run, "stale", self.notice_stale(id))
+            return
+          }
           let said = match got {
             StationGot::Answered(status, body) => {
               let body = match (ev_opt, left) {
-                (Some(ev), Some(_)) => ev.detail_as_told(body, left, head[0])
+                (Some(ev), DetailLeft::Told(l)) => ev.detail_as_told(body, Some(l), head[0])
                 _ => body
               }
               self.session_detail_took(st, session, status, body, cut=cut)

@@ -424,5 +424,7 @@ export interface DirectoryHost {
   stationGardenFor(workspace: string): StationGarden | null;
   /** Clears a workspace's in-memory Garden mirror when the workspace is removed (directory/garden.ts). */
   gardenRemoved(workspace: string): void;
+  /** Enqueues durable R2 prefix cleanup and deletes replica rows for a removed workspace inside its delete tx. */
+  replicaRemoveWorkspaceTx(workspace: string): void;
   scheduleExpiry(at: number): Promise<void>;
 }
