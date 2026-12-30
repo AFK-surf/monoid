@@ -59,6 +59,54 @@ pub struct TypedModelCacheView {
   pub hidden : Int
 }
 
+/// A model row of `profileModels` (`ProfileModel` in `shared/shapes/profiles.ts`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfileModel {
+  pub id : String
+  pub name : String
+  pub maker : String
+  pub series : String
+  pub named : Bool
+  pub added : Bool
+  pub disabled : Bool
+  pub saving : Bool
+}
+
+/// A page of `profileModels` (`ProfileModels` in `shared/shapes/profiles.ts`).
+/// Required `1:` defaults carry `#json(default = ...)` for minimal wire JSON (e.g. `{"state":"notReady"}`);
+/// optional `2:?` fields are `Option` and stripped on the wire via `strip_null_fields`.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfileModelsView {
+  pub state : String
+  #json(default = Rows::of([]))
+  pub items : Rows[TypedProfileModel]
+  pub enabled_count : Option[Int]
+  pub total_count : Option[Int]
+  pub next_cursor : Option[String]
+  #json(default = false)
+  pub has_more : Bool
+  #json(default = false)
+  pub profile_model_delta : Bool
+  pub profile_model_policy : Option[Bool]
+  pub model_policy : Option[String]
+  #json(default = false)
+  pub profile_disabled_models : Bool
+  #json(default = false)
+  pub models_reading : Bool
+  #json(default = false)
+  pub models_saving : Bool
+}
+
+pub fn TypedProfileModelsView::bare(state : String) -> TypedProfileModelsView {
+  TypedProfileModelsView::{
+    state, items: Rows::of([]), enabled_count: None, total_count: None, next_cursor: None,
+    has_more: false, profile_model_delta: false, profile_model_policy: None, model_policy: None,
+    profile_disabled_models: false, models_reading: false, models_saving: false,
+  }
+}
+
 /// A station row of `profilePlaces` (`AccountPlace` in `shared/shapes/profiles.ts`).
 #derive(Eq, Json)
 #json(rename_all = "camelCase")

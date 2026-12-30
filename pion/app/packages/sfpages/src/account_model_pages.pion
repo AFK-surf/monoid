@@ -1,23 +1,41 @@
 // The open account panel follows the catalog's cursor chain. Closing it releases every page it read.
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
+import "sfbase"
 
-#derive(Eq)
 struct ProfileModelPages {
-  head : Option[codec::Json]
-  rows : codec::Json
+  head : Option[core_bus::TypedProfileModelsView]
+  rows : collections::OrderedMap[String, core_bus::TypedProfileModel]
   named : Array[String]
   series : Array[(String, Array[String])]
   complete : Bool
 }
 
+fn ProfileModelPages::row(self : ProfileModelPages, id : String) -> Option[core_bus::TypedProfileModel] {
+  self.rows.get(id)
+}
+
+impl Eq for ProfileModelPages {
+  fn equal(a : ProfileModelPages, b : ProfileModelPages) -> Bool {
+    if a.head != b.head || a.named != b.named || a.series != b.series || a.complete != b.complete { return false }
+    let ak = a.rows.keys()
+    let bk = b.rows.keys()
+    if ak != bk { return false }
+    for k in ak {
+      if a.rows.get(k) != b.rows.get(k) { return false }
+    }
+    true
+  }
+}
+
 fn profile_model_pages(core : settings::Core, here : settings::Here, station : String, id : String) -> ProfileModelPages {
   let ask = settings::profile_detail_asked(here, station, id)
-  let rows : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let rows : collections::OrderedMap[String, core_bus::TypedProfileModel] = collections::ordered_map_new()
   let series : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
   let named : Array[String] = []
-  let mut head : Option[codec::Json] = None
+  let mut head : Option[core_bus::TypedProfileModelsView] = None
   let mut cursor = ""
   let mut complete = false
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -25,28 +43,27 @@ fn profile_model_pages(core : settings::Core, here : settings::Here, station : S
     seen.set(cursor, true)
     let params = ask.copy()
     if cursor != "" { params.set("cursor", settings::str(cursor)) }
-    let page = (core.topic)("profileModels", params).get().value
+    let page = sfbase::profile_models_of((core.topic)("profileModels", params).get().value)
     if cursor == "" { head = page }
-    if settings::text(page, "state") != "fresh" { break }
-    for row in settings::items(page, "items") {
-      let m = settings::text(Some(row), "id")
+    guard page is Some(p) && p.state == "fresh" else { break }
+    for row in p.items.items {
+      let m = row.id
       if collections::ordered_map_contains_mapkey(rows, m) { continue }
       rows.set(m, row)
-      if settings::flag(Some(row), "named") { named.push(m) }
-      let group = settings::text(Some(row), "series")
-      let members = series.get(group).unwrap_or([])
+      if row.named { named.push(m) }
+      let members = series.get(row.series).unwrap_or([])
       members.push(m)
-      series.set(group, members)
+      series.set(row.series, members)
     }
-    if !settings::flag(page, "hasMore") {
+    if !p.has_more {
       complete = true
       break
     }
-    cursor = settings::text(page, "nextCursor")
+    cursor = p.next_cursor.unwrap_or("")
     if cursor == "" { break }
   }
   let groups = collections::arr_map(series.keys(), fn(k) { (k, series.get(k).unwrap_or([])) })
-  ProfileModelPages::{ head, rows: codec::Json::Object(rows), named, series: groups, complete }
+  ProfileModelPages::{ head, rows, named, series: groups, complete }
 }
 
 fn profile_models_put(core : settings::Core, station : String, id : String, what : String, axes : Array[(String, Array[String])], expected~ : String = "") -> Unit {

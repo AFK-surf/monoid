@@ -44,6 +44,11 @@ pub fn overview_pools_of(v : Option[codec::Json]) -> Array[core_bus::TypedOvervi
   match view_said("profilesOverview", v) { Some(core_bus::TypedView::ProfilesOverview(x)) => x.pools.items.to_array(); _ => [] }
 }
 
+/// A page of an account's model catalog (`profileModels`), none while not answered.
+pub fn profile_models_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileModelsView] {
+  match view_said("profileModels", v) { Some(core_bus::TypedView::ProfileModels(x)) => Some(x); _ => Option::None }
+}
+
 /// A page of the workspace's stations an account may be used on (`profilePlaces`), none while not answered.
 pub fn profile_places_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfilePlacesView] {
   match view_said("profilePlaces", v) { Some(core_bus::TypedView::ProfilePlaces(x)) => Some(x); _ => Option::None }

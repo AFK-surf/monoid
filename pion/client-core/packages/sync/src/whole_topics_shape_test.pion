@@ -458,3 +458,97 @@ test "a profile's places as sent are ProfilePlacesView: notReady, full page with
     panic("plain wire mismatch: " + plain_text)
   }
 }
+
+test "a profile's models as sent are ProfileModels: bare states match as_shaped, full/cursor/policy round-trip and paginate on byte boundary" {
+  let sent = fn(v : core_bus::TypedProfileModelsView, what : String, full : Bool) {
+    ans_is("ProfileModels", "profileModels", core_bus::TypedView::ProfileModels(v), what, full=full)
+  }
+  for st in ["notReady", "absent"] {
+    let bare_view = core_bus::TypedView::ProfileModels(core_bus::TypedProfileModelsView::bare(st))
+    let bare_text = core_bus::view_text(bare_view).1
+    let old_shaped = present::as_shaped("ProfileModels", cst_parse("{\"state\":\"" + st + "\"}"))
+    if !base_codec::json_eq(cst_parse(bare_text), old_shaped) {
+      panic(st + " wire mismatch: " + bare_text + " vs " + base_codec::json_stringify(old_shaped))
+    }
+    guard core_bus::view_read("profileModels", "{\"state\":\"" + st + "\"}") is Some(min_back) && core_bus::typed_view_same(min_back, bare_view) else {
+      panic(st + " minimal JSON mismatch")
+    }
+    guard core_bus::view_read("profileModels", bare_text) is Some(back) && core_bus::typed_view_same(back, bare_view) else {
+      panic(st + " round-trip mismatch")
+    }
+  }
+  let row = core_bus::TypedProfileModel::{
+    id: "claude-opus-5-5", name: "Opus 5.5", maker: "anthropic", series: "Claude",
+    named: true, added: false, disabled: false, saving: true,
+  }
+  sent(core_bus::TypedProfileModelsView::{
+    state: "fresh", items: core_bus::Rows::of([row]),
+    enabled_count: Some(1), total_count: Some(2), next_cursor: Some("1"),
+    has_more: true, profile_model_delta: true, profile_model_policy: Some(true),
+    model_policy: Some("allowlist"), profile_disabled_models: true,
+    models_reading: false, models_saving: true,
+  }, "full cursor=0", true)
+  sent(core_bus::TypedProfileModelsView::{
+    ..core_bus::TypedProfileModelsView::bare("fresh"),
+    items: core_bus::Rows::of([row]),
+    profile_model_delta: false,
+    profile_disabled_models: true,
+  }, "plain cursor>0", false)
+  // Byte-budget split boundary: verify `profile_models_page` matches old `pd_bytes` false-flags split exactly.
+  let long_id = "model-boundary-item-0123456789abcdefghijklmnopqrstuvwxyz"
+  let raw_ids : Array[String] = []
+  let model_ids : Array[base_codec::Json] = []
+  for i in 0..<120 {
+    let mid = long_id + "-" + i.to_string()
+    raw_ids.push(mid)
+    model_ids.push(base_codec::json_str(mid))
+  }
+  let mut expected_first = 0
+  let mut acc = 0
+  let mut idx = 0
+  for group in present::cj_arr_of(present::present_series(views::js_sort(raw_ids, protocol::compare_utf16), "en")) {
+    let sname = present::cj_text(group, "name").unwrap_or("")
+    for item in present::cj_arr(group, "models") {
+      let mid = present::cj_text_of(item).unwrap_or("")
+      let probe = base_codec::json_obj([
+        ("id", base_codec::json_str(mid)),
+        ("name", base_codec::json_str(present::model_name(mid, "en"))),
+        ("maker", base_codec::json_str("")),
+        ("series", base_codec::json_str(sname)),
+        ("named", base_codec::json_bool(false)),
+        ("added", base_codec::json_bool(false)),
+        ("disabled", base_codec::json_bool(false)),
+        ("saving", base_codec::json_bool(false)),
+      ])
+      let sz = pd_bytes(probe) + 1
+      if expected_first > 0 && acc + sz > PROFILE_MODEL_PAGE_BYTES {
+        continue
+      }
+      if expected_first == idx {
+        acc += sz
+        expected_first += 1
+      }
+      idx += 1
+    }
+  }
+  let prof = base_codec::json_obj([
+    ("id", base_codec::json_str("p1")),
+    ("runtime", base_codec::json_str("claude")),
+    ("available", base_codec::json_arr(model_ids)),
+    ("named", base_codec::json_arr(model_ids)),
+    ("disabledModels", base_codec::json_arr([])),
+    ("modelsSaving", base_codec::json_arr([])),
+    ("modelPolicy", base_codec::json_str("allowlist")),
+  ])
+  let p0 = profile_models_page(prof, base_codec::json_null(), true, true, 0, "en", supported=true)
+  if !p0.has_more || p0.items.items.length() != expected_first || p0.next_cursor != Some(expected_first.to_string()) {
+    panic("page 0 split mismatch: len=" + p0.items.items.length().to_string() + " expected=" + expected_first.to_string())
+  }
+  if p0.enabled_count != Some(120) || p0.total_count != Some(120) || p0.profile_model_policy != Some(true) || p0.model_policy != Some("allowlist") {
+    panic("page 0 header mismatch")
+  }
+  let p1 = profile_models_page(prof, base_codec::json_null(), true, true, expected_first, "en", supported=false)
+  if p1.has_more || p1.enabled_count.is_some() || p1.total_count.is_some() || p1.profile_model_policy.is_some() || p1.items.items.length() != 120 - expected_first {
+    panic("page 1 mismatch")
+  }
+}
