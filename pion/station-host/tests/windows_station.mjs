@@ -57,15 +57,16 @@ export function taskXml({ user, command, args, cwd }) {
 const TASK = "--in-task";
 /**
  * This program's arguments, once it runs in a scheduled task of the person signed in, as the installer's task runs the
- * station (install-windows.ts). Started otherwise, it starts itself in such a task, says what that said, and ends as it
- * did.
+ * station (install-windows.ts); and what it calls as it has passed. Started otherwise, it starts itself in such a task,
+ * says what that said, and ends as it did.
  */
 export async function inTask() {
   const [script, ...args] = process.argv.slice(1);
   const at = args.indexOf(TASK);
   if (at < 0) return startTask(script, args);
-  const [pipe, log] = args.splice(at).slice(1);
-  return pipe ? runTest([script, ...args, TASK], pipe, log) : args;
+  const [dir, pipe] = args.splice(at).slice(1);
+  if (pipe) return runTest([script, ...args, TASK, dir], dir, pipe);
+  return { args, passed: () => writeFileSync(join(dir, "passed"), "") };
 }
 
 /** Starts the task, whose process is `runTest`, and ends as the test in it did. */
@@ -80,29 +81,31 @@ async function startTask(script, args) {
   const sys32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
   // (not PowerShell: on ARM64 its ScheduledTasks module takes half a minute to load, each time)
   const schtasks = (...args) => execFileSync(join(sys32, "schtasks.exe"), args, { stdio: "inherit" });
-  let [told, over, created, ok] = ["", null, false, false];
+  let [said, socket, over, created, ok] = ["", null, null, false, false];
   try {
     const [user] = execFileSync(join(sys32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" }).match(/S-1-[\d-]+/);
-    const line = [script, ...args, TASK, pipe, log].map((a) => `"${a}"`).join(" ");
+    const line = [script, ...args, TASK, dir, pipe].map((a) => `"${a}"`).join(" ");
     writeFileSync(xml, "\ufeff" + taskXml({ user, command: process.execPath, args: line, cwd: process.cwd() }), "utf16le");
     schtasks("/Create", "/TN", name, "/XML", xml, "/F");
     created = true;
     schtasks("/Run", "/TN", name);
-    const [socket] = await within(() => connected);
+    [socket] = await within(() => connected);
     // (over however the task's process ends)
-    over = (async () => { for await (const chunk of socket) told += chunk; })();
+    over = (async () => { for await (const chunk of socket) said += chunk; })();
     // (less than the checks that run it are given, so what it said is told and the task taken away)
-    await within(() => over, 150000).catch((late) => {
-      // (the pid stays the test's for as long as the task's process has not told how it ended)
-      try { execFileSync(join(sys32, "taskkill.exe"), ["/PID", told.trim(), "/T", "/F"], { stdio: "inherit" }); } catch {}
-      throw late;
-    });
-    const [, code] = told.split(" ");
-    if (!code) throw new Error("the task's process ended before its test");
-    ok = code === "0";
+    await within(() => over, 150000);
+    const how = said.split(" ")[1];
+    if (how !== "0") throw new Error(how ? `the test ended with ${how}` : "the task's process ended before its test");
+    // (0 is no word of the test's: it may have ended early, or been ended)
+    if (!existsSync(join(dir, "passed"))) throw new Error("the test ended before it had passed");
+    ok = true;
   } finally {
+    const [pid, how] = said.split(" ");
     // (each whatever the others did, and none in place of an error above: one that fails fails the test)
     for (const undo of [
+      // (with the stations it started, which `/End` leaves; the pid is no other's while its process holds the pipe)
+      () => socket?.destroyed === false && execFileSync(join(sys32, "taskkill.exe"), ["/PID", pid, "/T", "/F"], { stdio: "inherit" }),
+      () => created && !how && schtasks("/End", "/TN", name),
       () => over && within(() => over, 5000),
       () => existsSync(log) && console.log(readFileSync(log, "utf8")),
       () => created && schtasks("/Delete", "/TN", name, "/F"),
@@ -118,20 +121,19 @@ async function startTask(script, args) {
 }
 
 /**
- * The task's own process: it runs `test` in another, which writes what it says to `log`. It tells the starter at `pipe`
- * that one's pid, then how it ended, the log closed by then, to be read whole and removed.
+ * The task's own process: it runs `test` in another, which writes what it says to the log in `dir`. It tells the starter
+ * at `pipe` its pid, then how that one ended, the log closed by then, to be read whole and removed.
  * (no `cmd.exe` doing so with `>` and `echo`: Defender takes one that echoes to a pipe in a task for an attack,
  * `SevPrivEscByPipeImpersonation`, and ends it)
  */
-async function runTest(test, pipe, log) {
+async function runTest(test, dir, pipe) {
   const starter = connect(pipe);
   await once(starter, "connect");
-  const out = openSync(log, "w");
+  starter.write(`${process.pid} `);
+  const out = openSync(join(dir, "log"), "w");
   const child = spawn(process.execPath, test, { stdio: ["ignore", out, out] });
   closeSync(out);
-  const ended = once(child, "exit");
-  starter.write(`${child.pid} `);
-  const [code, signal] = await ended;
+  const [code, signal] = await once(child, "exit");
   await new Promise((sent) => starter.end(`${code ?? signal}`, sent));
   process.exit();
 }

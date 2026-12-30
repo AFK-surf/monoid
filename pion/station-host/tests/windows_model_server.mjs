@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { end, inTask, launcher, processes, program, within } from "./windows_station.mjs";
 
-const [binary, runner] = await inTask();
+const { args: [binary, runner], passed } = await inTask();
 assert.ok(binary && runner, "usage: windows_model_server.mjs <stillfail-station-pion.exe> <stillfail-runner.exe>");
 
 // llama.cpp's server as the station asks it: whether it is up, and its models.
@@ -92,3 +92,4 @@ try {
   if (own) await within((late) => end(runner, [own.runner, own.pid], late));
   await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
 }
+passed();
