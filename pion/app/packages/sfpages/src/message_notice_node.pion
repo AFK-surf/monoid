@@ -78,6 +78,7 @@ fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNo
 /// Outer concentric corner radius for `openedChat` cards; inner row highlight uses `outer - pad` (14 - 4 = 10).
 let opened_card_radius : Double = 14.0
 let opened_row_radius : Double = 10.0
+let opened_card_max_w : Double = 480.0
 
 ///|
 /// Session- and kind-scoped key for `notices_open`, `notice_group_windows`, and `notice_group_sought`.
@@ -86,16 +87,12 @@ fn notice_group_state_key(chat : String, first_ts : String, opened_chats : Bool)
 }
 
 fn opened_card_style() -> ui::Style {
-  let base = ui::css("w=Full p=S1 border=B0_5 border_color=Line clip").then(ui::style(radius=.Exact(opened_card_radius)))
+  let base = ui::css("w=Full p=S1 border=B0_5 border_color=Line clip").then(ui::style(max_w=.Fixed(opened_card_max_w), radius=.Exact(opened_card_radius)))
   if sf::comma_look_now() {
     base.then(sf::quiet_card_ground())
   } else {
     base.then(ui::css("bg=A(Fg,O5)"))
   }
-}
-
-fn opened_row_box_style() -> ui::Style {
-  ui::css("w=Full px=S2 py=S1_5 justify=JCenter").then(ui::style(radius=.Exact(opened_row_radius)))
 }
 
 fn opened_head_text_style() -> ui::TextStyle {
@@ -104,14 +101,6 @@ fn opened_head_text_style() -> ui::TextStyle {
 
 fn opened_toggle_text_style() -> ui::TextStyle {
   ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Muted, wrap=false, tabular=true)
-}
-
-fn opened_title_text_style() -> ui::TextStyle {
-  ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Fg, wrap=true)
-}
-
-fn opened_caption_text_style() -> ui::TextStyle {
-  ui::text_style(size=.Caption, color=.Subtle, wrap=false)
 }
 
 ///|
@@ -130,15 +119,6 @@ fn opened_chat_status_of(linked : Option[core_bus::TypedLinkedChat]) -> (String,
     Some("waiting") => ("waiting", sf::t("web-main.status.waiting"))
     Some("done") => ("done", sf::t("web-main.status.done"))
     _ => ("", "")
-  }
-}
-
-fn opened_chat_status_ink(kind : String) -> Int64 {
-  match kind {
-    "alert" => sf::theme().p.red
-    "wait" => sf::theme().p.text
-    "busy" | "waiting" => sf::theme().p.muted
-    _ => sf::theme().p.subtle
   }
 }
 
@@ -301,14 +281,13 @@ fn notice_group_range_of(g : () -> sfbase::NoticeGroupInfo, loader : () -> Optio
 }
 
 ///|
-/// Single and grouped `openedChat` notices share this row. The maker, status and chevron follow the first
-/// line of the title. Only the optional caption can move below it when the row runs out of room.
+/// The compact list uses the chat's mark column and leaves the rest of the line to the title.
 fn opened_chat_row_node(
   v : view::View,
   src : sfbase::Source,
   here : MessageNodeHere,
   m : () -> sfbase::Message,
-  trailing? : Option[() -> String],
+  show_mark_col? : () -> Bool,
   sought? : () -> Bool,
   flash_at? : () -> Double,
 ) -> Unit {
@@ -317,11 +296,19 @@ fn opened_chat_row_node(
   let target = signals::computed(fn(_) { opened_chat_target(m()) }, same=fn(a, b) { a == b }, loc=loc)
   let href = fn() { target.get().0 }
   let title = fn() { target.get().1 }
-  let agents = fn() { target.get().3 }
+  let finger = !signals::untracked(sf::pointer_rests)
+  let agents = row_part(fn() {
+    collections::arr_map(target.get().3, fn(agent) {
+      let (maker, runtime) = agent
+      let key = if maker != "" { maker } else { runtime }
+      sfbase::RowAgent::{ key, maker, runtime, text: key }
+    })
+  })
   let status_info = signals::computed(fn(_) { opened_chat_status_of(target.get().2) }, same=fn(a, b) { a == b }, loc=loc)
   let status_kind = fn() { status_info.get().0 }
   let status_label = fn() { status_info.get().1 }
-  let trail = match trailing { Some(Some(label)) => label, _ => fn() { "" } }
+  let show_mark_col = show_mark_col.unwrap_or(fn() { status_kind() != "" })
+  let side = if finger { 16.0 } else { state_icon }
   let flash_fn = match flash_at { Some(f) => f, None => fn() { -1.0 } }
   let flash_way = match flash_at {
     Some(_) => Some(motion::flash_way_keyed(v, fn() { m().ts }, fn() { (m().ts, flash_fn()) }, in_ms=sfbase::flash_in_ms, held_ms=sfbase::flash_held_ms, total_ms=sfbase::flash_ms, hold=fn() { sfbase::flash_held.v }, loc=loc))
@@ -345,120 +332,82 @@ fn opened_chat_row_node(
       Option::None => 0L
     }
   }
-  let title_runs = fn() -> Array[text::Run] { [text::span(title())] }
-  let title_node = fn(parent : view::View) {
-    parent.box(fn(w) {
-      let style = opened_title_text_style()
-      // Start at five em so long titles and long captions can both give up space.
-      // A content-sized title would push the status off a narrow row.
-      w
-      .basis(.By(fn() { Some(5.0 * sf::node_sp(w, ui::style_words(style).size)) }), loc=loc)
-      .grow(.Is(1.0), loc=loc)
-      .shrink(.Is(1.0), loc=loc)
-      .min_width(.Is(Some(0.0)), loc=loc)
-      .words_runs(.By(title_runs), loc=loc)
-      .runs_marks(.By(fn() { sf::found_marks(title_runs(), row_found(), row_found_at()) }), loc=loc)
-      .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
-      .runs_look(.Is(view::runs_plain), loc=loc)
-      .ink(.By(fn() { if status_kind() == "archived" { sf::theme().p.muted } else { ui::style_ink(style) } }), loc=loc)
+  let row_content = fn(box : view::View) {
+    sf::style_node(box, fn() {
+      sf::theme().chat_list.head.then(ui::style(h=.Fixed(sf::list_row_compact_h(box)), px=.S2, radius=.Exact(opened_row_radius)))
+    }, loc=loc)
+    if here.picture is None {
+      // Keep status colors on the card ground while a search result or jump lights up the row.
+      box.box(fn(tint) {
+        tint.over(.Is(true), loc=loc).points(.Is(false))
+        .margin(.By(fn() { (if show_mark_col() { 8.0 + side } else { 0.0 }, 0.0, 0.0, 0.0) }), loc=loc)
+        .radius(.Is(opened_row_radius), loc=loc)
+        .ground(.By(fn() { row_tint(tint) }), loc=loc)
+        |> ignore
+      }, loc=loc)
       |> ignore
-    }, loc=loc)
-    |> ignore
-  }
-  let row_content = fn(inner : view::View, lit : () -> Bool, interactive : Bool) {
-    sf::style_node(inner, fn() { ui::css("row w=Full gap=S1_5 align=AFirstLine justify=JStart") }, loc=loc)
-    inner.pick(agents, fn(slot, list) {
-      slot.shrink(.Is(0.0), loc=loc) |> ignore
-      if list.length() > 0 {
-        sf::maker_mark_node(slot, list[0].0, list[0].1, 14.0, loc=loc) |> ignore
-      } else {
-        pb_invar_icon_node(slot, "message-square", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
-      }
-    }, loc=loc)
-    let status_node = fn(parent : view::View) {
-      parent.pick(status_kind, fn(slot, kind) {
-        if kind == "" {
-          slot.laid_nowhere(.Is(true), loc=loc) |> ignore
-          return
+    }
+    box.show(show_mark_col, at_once=true, fn(col) {
+      compact_mark_column(col, finger, side)
+      col.pick(at_once=true, fn() {
+        match status_kind() {
+          "wait" if sf::comma_look() => "state-wait"
+          "busy" | "waiting" | "alert" if sf::comma_look() => "live"
+          kind => kind
         }
-        sf::style_node(slot, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc=loc)
-        slot.shrink(.Is(0.0), loc=loc) |> ignore
+      }, fn(m, kind) {
         match kind {
-          "archived" =>
-          pb_invar_icon_node(slot, "archive", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+          "live" => chat_mark_node(m, status_kind, key=href, echoed=fn() { false }, touch_row=finger, task_icon=true, announce=false)
+          // The two amber marks need the theme's higher contrast ink on the card ground.
+          "state-wait" | "waiting" =>
+          pb_invar_icon_node(m, if kind == "waiting" { "wait" } else { "state-wait" }, side, .By(fn() { sf::theme().p.warn_ink })) |> ignore
+          // Classic's dots are narrower than the column. Use full-width marks under the heading.
+          "busy" => task_busy_mark_node(m, side, if finger { 14.0 } else { mark_busy_side }, box=side, loc=loc)
+          "wait" => pb_invar_icon_node(m, "bell", side, .By(fn() { ui::tree_theme().color(sf::mark_blue) })) |> ignore
+          "alert" => pb_invar_icon_node(m, "exclamation-triangle", side, .By(fn() { ui::tree_theme().color(sf::mark_red) })) |> ignore
           "done" =>
-          task_status_or_legacy(slot, "done", 14.0, fn(dk) {
-            pb_invar_icon_node(dk, "check", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+          task_status_or_legacy(m, "done", side, fn(dk) {
+            lead_icon_static_node(dk, fn() { "done" }, fn() { sf::quiet_state_ink(sf::theme().p.muted) }, side~, centred_now=fn() { true })
           })
-          "alert" | "wait" | "busy" | "waiting" =>
-          chat_mark_node(slot, fn() { kind }, key=href, comma_side=14.0)
+          "archived" => lead_mark_node(m, here.tips, fn() { "archive" }, status_label, fn() { false }, size=side, announce=false)
           _ => ()
         }
-        slot.box(fn(cap) {
-          let style = opened_caption_text_style()
-          cap
-          .shrink(.Is(0.0), loc=loc)
-          .words(.By(status_label), loc=loc)
-          .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
-          .words_optical_ink(.Is(true), loc=loc)
-          .ink(.By(fn() { opened_chat_status_ink(kind) }), loc=loc)
-          |> ignore
-        }, loc=loc)
-        |> ignore
+        if !finger && kind != "" && kind != "archived" {
+          sf::tip_node(here.tips, m, status_label, within=true) |> ignore
+        }
       }, loc=loc)
-    }
-    title_node(inner)
-    inner.pick(fn() { trail() != "" }, contents=true, fn(parts, has_trail) {
-      if !has_trail {
-        status_node(parts)
+    }, loc=loc)
+    let title_style = fn() { row_title_style(false, status_kind() == "archived") }
+    box.pick(fn() { !row_found().is_empty() }, fn(n, finding) {
+      row_title_space(n)
+      if !finding {
+        row_title_words(n, title, title_style, true) |> ignore
         return
       }
-      parts.box(fn(right) {
-        sf::style_node(right, fn() { ui::css("row gap=S2 align=AFirstLine justify=JEnd") }, in_row=true, loc=loc)
-        right.wraps(.Is(Some(2.0)), loc=loc).shrink(.Is(1.0), loc=loc) |> ignore
-        status_node(right)
-        right.box(fn(tc) {
-          let style = opened_caption_text_style()
-          tc
-          .shrink(.Is(0.0), loc=loc)
-          .words(.By(trail), loc=loc)
-          .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
-          .words_optical_ink(.Is(true), loc=loc)
-          .ink(.By(fn() { ui::style_ink(style) }), loc=loc)
-          |> ignore
-        }, loc=loc)
-        |> ignore
-      }, loc=loc)
+      let runs = fn() { [text::span(title())] }
+      n.words_runs(.By(runs), loc=loc)
+      .runs_marks(.By(fn() { sf::found_marks(runs(), row_found(), row_found_at()) }), loc=loc)
+      .words_look(.By(fn() { view::WordsLook::{ ..ui::style_words(title_style()), wrap: false, max_lines: 1 } }), loc=loc)
+      .runs_look(.Is(view::runs_plain), loc=loc)
+      .allow_ellipsis(.Is(true), loc=loc)
+      .ink(.By(fn() { ui::style_ink(title_style()) }), loc=loc)
       |> ignore
     }, loc=loc)
-    if interactive {
-      pb_invar_icon_node(inner, "chevron-right", 14.0, .By(fn() { if lit() { sf::theme().p.muted } else { sf::theme().p.subtle } })) |> ignore
-    }
+    box.show(fn() { !agents().is_empty() }, along_row=true, fn(a) {
+      a.shrink(.Is(0.0), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
+      row_agents_node(a, here.tips, agents)
+    }, loc=loc)
   }
   let outer = v.box(fn(holder) {
     sf::style_node(holder, fn() { ui::css("w=Full") }, loc=loc)
-    if here.picture is Some(_) {
-      holder.box(fn(box) {
-        sf::style_node(box, opened_row_box_style, loc=loc)
-        box.box(fn(inner) { row_content(inner, fn() { false }, false) }, loc=loc) |> ignore
-      }, loc=loc)
-      |> ignore
-      return
-    }
-    holder.pick(fn() { href() != "" }, fn(slot, linked) {
+    holder.pick(fn() { here.picture is None && href() != "" }, fn(slot, linked) {
       if !linked {
-        slot.box(fn(box) {
-          sf::style_node(box, opened_row_box_style, loc=loc)
-          box.ground(.By(fn() { row_tint(box) }), loc=loc) |> ignore
-          box.box(fn(inner) { row_content(inner, fn() { false }, false) }, loc=loc) |> ignore
-        }, loc=loc)
-        |> ignore
+        slot.box(row_content, loc=loc) |> ignore
         return
       }
-      let btn = sf::action_box_node(slot, fn() {
+      sf::action_box_node(slot, fn() {
         let st = status_label()
-        let caption = trail()
-        let base = if caption != "" { caption + " " + title() } else { title() }
+        let base = if target.get().4 { sf::t("common.notices.opened_for_you") + " " + title() } else { title() }
         if st != "" { base + " " + st } else { base }
       }, fn(_) {
         let h = signals::untracked(href)
@@ -466,11 +415,8 @@ fn opened_chat_row_node(
           sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session))
         }
       }, fn(b) {
-        sf::style_node(b, opened_row_box_style, loc=loc)
-        b.min_height(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc=loc) |> ignore
-        b.ground(.By(fn() { row_tint(b) }), loc=loc) |> ignore
+        row_content(b)
         sf::hover_ground_node(b)
-        b.box(fn(inner) { row_content(inner, fn() { sf::lit_in_node(b) }, true) }, loc=loc) |> ignore
         b.box(fn(card_host) {
           card_host.over(.Is(true), loc=loc) |> ignore
           card_host.pick(href, fn(cs, h) {
@@ -492,7 +438,7 @@ fn opened_chat_row_node(
         }, loc=loc)
         |> ignore
       }, loc=loc)
-      btn |> ignore
+      |> ignore
     }, loc=loc)
   }, loc=loc)
   match sought {
@@ -503,17 +449,40 @@ fn opened_chat_row_node(
 }
 
 ///|
-/// Standalone `openedChat` notice (N == 1): lightweight neutral full-width row matching the grouped card geometry so
-/// transitioning 1 -> 2 never jumps layout or color temperature.
-fn opened_chat_single_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+/// A single divider separates the heading from the rows, including in exported pictures.
+fn opened_card_node(v : view::View, heading : (view::View) -> Unit, rows : (view::View) -> Unit) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  // Center along the row. In a column, w=Full stretches from the left even at the width limit.
+  sf::style_node(v, fn() { ui::css("row w=Full align=ACenter justify=JCenter") }, loc=loc)
   v.box(fn(card) {
-    sf::style_node(card, opened_card_style, loc=loc)
-    opened_chat_row_node(card, src, here, m, trailing=Some(fn() {
-      sf::t(if opened_for_person_in(m().notice_words) { "common.notices.opened_for_you" } else { "common.notices.opened_one" })
-    }))
+    sf::style_node(card, opened_card_style, in_row=true, loc=loc)
+    heading(card)
+    card.box(fn(div) {
+      sf::style_node(div, fn() { ui::css("w=Full px=S2 my=S0_5") }, loc=loc)
+      div.box(fn(line) { sf::style_node(line, fn() { ui::css("w=Full h=SPx bg=Line") }, loc=loc) }, loc=loc) |> ignore
+    }, loc=loc)
+    |> ignore
+    rows(card)
   }, loc=loc)
   |> ignore
+}
+
+///|
+fn opened_heading_node(v : view::View, title : () -> String) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  v.box(fn(hdr) {
+    sf::style_node(hdr, fn() { ui::css("row w=Full px=S2 py=S1_5 align=ACenter justify=JStart") }, loc=loc)
+    sf::words_node(hdr, title, opened_head_text_style, loc=loc) |> ignore
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+fn opened_chat_single_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+  let title = fn() {
+    sf::t(if opened_for_person_in(m().notice_words) { "common.notices.opened_for_you" } else { "common.notices.opened_one" })
+  }
+  opened_card_node(v, fn(card) { opened_heading_node(card, title) }, fn(card) { opened_chat_row_node(card, src, here, m) })
 }
 
 ///|
@@ -536,43 +505,51 @@ fn opened_chat_run_node(
   let window = fn() { notice_group_window_of(run_key, fn() { g().count }) }
   let range = fn(lo : Int, hi : Int) { notice_group_range_of(g, loader, lo, hi) }
   let head_title = fn() { sf::t("common.notices.opened_many", args=[("n", g().count.to_string())]) }
-  let is_sought = fn(one : sfbase::Message) -> Bool {
-    let s = notice_group_sought.get(run_key()).unwrap_or("")
-    s != "" && s == one.ts
+  let folds = fn() { here.picture is None && g().count > notice_run_whole }
+  let tail_start = fn() { if folds() { g().count - notice_run_whole } else { 0 } }
+  let older_bounds = fn() -> (Int, Int, Int, Int) {
+    let cap = tail_start()
+    let (lo, hi, at_end) = window()
+    let o_lo = if lo < cap { lo } else { cap }
+    let o_hi = if hi < cap { hi } else { cap }
+    let (c_lo, c_hi) = if cap > 0 && o_lo >= o_hi {
+      let start = if cap > notice_group_page { cap - notice_group_page } else { 0 }
+      (start, cap)
+    } else {
+      (o_lo, o_hi)
+    }
+    let newer_n = if at_end || c_hi >= cap { 0 } else { cap - c_hi }
+    (c_lo, c_hi, c_lo, newer_n)
   }
-  let row_flash_at = match flash_notice {
-    Some(f) => fn(one : () -> sfbase::Message) -> Option[() -> Double] { Some(fn() { f(one().ts) }) }
-    Option::None => fn(_one : () -> sfbase::Message) -> Option[() -> Double] { Option::None }
+  // Share the visible pages with the list. Looking for a mark must never load another page.
+  let latest = row_part(fn() { range(tail_start(), g().count) })
+  let earlier = row_part(fn() {
+    let (lo, hi, _, _) = older_bounds()
+    range(lo, hi)
+  })
+  let marked = fn(m : sfbase::Message) {
+    !m.chats.is_empty() && opened_chat_status_of(opened_chat_target(m).2).0 != ""
   }
-  let row_for_you = fn(one : () -> sfbase::Message) -> () -> String {
-    fn() { if opened_for_person_in(one().notice_words) { sf::t("common.notices.opened_for_you") } else { "" } }
-  }
-  v.box(fn(card) {
-    sf::style_node(card, opened_card_style, loc=loc)
+  let show_mark_col = row_part(fn() {
+    collections::arr_any(latest(), marked) || (folds() && open() && collections::arr_any(earlier(), marked))
+  })
+  let row = fn(slot : view::View, one : signals::Signal[sfbase::Message]) {
+    let item = fn() { one.get() }
     if here.picture is Some(_) {
-      card.box(fn(hdr) {
-        sf::style_node(hdr, fn() { ui::css("row w=Full px=S2 py=S1_5 align=ACenter justify=JStart") }, loc=loc)
-        sf::words_node(hdr, head_title, opened_head_text_style, loc=loc) |> ignore
-      }, loc=loc)
-      |> ignore
-      card.box(fn(div) { sf::style_node(div, fn() { ui::css("w=Full px=S2 my=S0_5") }, loc=loc); div.box(fn(l) { sf::style_node(l, fn() { ui::css("w=Full h=SPx bg=Line") }, loc=loc) }, loc=loc) |> ignore }, loc=loc) |> ignore
-      card.box(fn(list) {
-        sf::style_node(list, fn() { ui::css("w=Full gap=S0_5") }, loc=loc)
-        list.each(fn() { range(0, g().count) }, fn(one) { one.ts }, fn(slot, one) {
-          opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })))
-        }, loc=loc)
-      }, loc=loc)
-      |> ignore
+      opened_chat_row_node(slot, src, here, item, show_mark_col~)
       return
     }
-    let folds = fn() { g().count > notice_run_whole }
+    let sought = fn() {
+      let s = notice_group_sought.get(run_key()).unwrap_or("")
+      s != "" && s == item().ts
+    }
+    let flash_at = collections::opt_map(flash_notice, fn(f) { fn() { f(item().ts) } })
+    opened_chat_row_node(slot, src, here, item, show_mark_col~, sought~, flash_at?=flash_at)
+  }
+  opened_card_node(v, fn(card) {
     card.pick(folds, fn(hdr_slot, can_fold) {
       if !can_fold {
-        hdr_slot.box(fn(hdr) {
-          sf::style_node(hdr, fn() { ui::css("row w=Full px=S2 py=S1_5 align=ACenter justify=JStart") }, loc=loc)
-          sf::words_node(hdr, head_title, opened_head_text_style, loc=loc) |> ignore
-        }, loc=loc)
-        |> ignore
+        opened_heading_node(hdr_slot, head_title)
         return
       }
       let more_label = fn() {
@@ -608,48 +585,23 @@ fn opened_chat_run_node(
       }, expanded=open, loc=loc)
       |> ignore
     }, loc=loc)
-    card.box(fn(div) {
-      sf::style_node(div, fn() { ui::css("w=Full px=S2 my=S0_5") }, loc=loc)
-      div.box(fn(l) { sf::style_node(l, fn() { ui::css("w=Full h=SPx bg=Line") }, loc=loc) }, loc=loc) |> ignore
-    }, loc=loc)
-    |> ignore
+  }, fn(card) {
     card.box(fn(rows) {
       sf::style_node(rows, fn() { ui::css("w=Full") }, loc=loc)
       rows.pick(folds, fn(body, has_fold) {
         if !has_fold {
           body.box(fn(list) {
             sf::style_node(list, fn() { ui::css("w=Full gap=S0_5") }, loc=loc)
-            list.each(fn() { range(0, g().count) }, fn(one) { one.ts }, fn(slot, one) {
-              opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-            }, loc=loc)
+            list.each(latest, fn(one) { one.ts }, row, loc=loc)
           }, loc=loc)
           |> ignore
           return
-        }
-        let tail_start = fn() {
-          let n = g().count
-          if n > notice_run_whole { n - notice_run_whole } else { 0 }
         }
         // Earlier N-3 rows fold smoothly above the pinned latest 3 rows.
         body.box(fn(older_wrap) {
           older_wrap.fills_across(.Is(true), loc=loc) |> ignore
           sf::fold_part_node(older_wrap, open, fn(f) {
             sf::style_node(f, fn() { ui::css("w=Full gap=S0_5 pb=S0_5") }, loc=loc)
-            let older_bounds = fn() -> (Int, Int, Int, Int) {
-              let cap = tail_start()
-              let (lo, hi, at_end) = window()
-              let o_lo = if lo < cap { lo } else { cap }
-              let o_hi = if hi < cap { hi } else { cap }
-              let (c_lo, c_hi) = if cap > 0 && o_lo >= o_hi {
-                let start = if cap > notice_group_page { cap - notice_group_page } else { 0 }
-                (start, cap)
-              } else {
-                (o_lo, o_hi)
-              }
-              let older_n = c_lo
-              let newer_n = if at_end || c_hi >= cap { 0 } else { cap - c_hi }
-              (c_lo, c_hi, older_n, newer_n)
-            }
             f.show(fn() { older_bounds().2 > 0 }, fn(more) {
               more.box(fn(mwrap) {
                 sf::style_node(mwrap, fn() { ui::css("w=Full px=S2 py=S1 align=AStart") }, loc=loc)
@@ -663,12 +615,7 @@ fn opened_chat_run_node(
               }, loc=loc)
               |> ignore
             }, loc=loc)
-            f.each(fn() {
-              let (o_lo, o_hi, _, _) = older_bounds()
-              range(o_lo, o_hi)
-            }, fn(one) { one.ts }, fn(slot, one) {
-              opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-            }, loc=loc)
+            f.each(earlier, fn(one) { one.ts }, row, loc=loc)
             f.show(fn() { older_bounds().3 > 0 }, fn(more) {
               more.box(fn(mwrap) {
                 sf::style_node(mwrap, fn() { ui::css("w=Full px=S2 py=S1 align=AStart") }, loc=loc)
@@ -686,16 +633,13 @@ fn opened_chat_run_node(
         |> ignore
         body.box(fn(tail) {
           sf::style_node(tail, fn() { ui::css("w=Full gap=S0_5") }, loc=loc)
-          tail.each(fn() { range(tail_start(), g().count) }, fn(one) { one.ts }, fn(slot, one) {
-            opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-          }, loc=loc)
+          tail.each(latest, fn(one) { one.ts }, row, loc=loc)
         }, loc=loc)
         |> ignore
       }, loc=loc)
     }, loc=loc)
     |> ignore
-  }, loc=loc)
-  |> ignore
+  })
 }
 
 ///|
