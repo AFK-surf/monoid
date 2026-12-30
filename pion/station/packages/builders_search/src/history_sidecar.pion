@@ -123,8 +123,6 @@ pub let HISTORY_SIDECAR_MAX_BID : Int64 = 2147483647L
 
 let HISTORY_SIDECAR_MAX_CHUNK : Int64 = HISTORY_SIDECAR_MAX_BID >> HISTORY_CHUNK_SHIFT
 
-let HISTORY_SIDECAR_MAX_GRAM : Int64 = 0xFFFFFFL
-
 let HISTORY_STREAM_READ_BYTES : Int = 262144
 
 let HISTORY_MAX_PARSE_LINE_BYTES : Int64 = 33554432L
@@ -909,140 +907,19 @@ fn history_sealed_limit_for_next_bid(next_bid : Int64) -> Int64 {
   }
 }
 
-/// Encode strictly sorted unique local IDs (each in `0..511`) as `0x01` (<= 48) or `0x02` (65B),
-/// appending the 4-byte LE salted CRC32 trailer covering `(gram, chunk, tag, payload)`.
-/// Returns `(encoded_blob, crc32)`.
+// ── Chunked posting wrappers (shared codec lives in `sidecar_codec.pion`) ──
+
 fn history_posting_encode(gram : Int, chunk : Int64, sorted_unique : Array[Int]) -> (Bytes, Int64) {
-  let n = sorted_unique.length()
-  if n > HISTORY_LIST_MAX {
-    let buf = Bytes::new(HISTORY_BITMAP_BYTES)
-    buf[0] = SIDECAR_BITMAP_TAG as Byte
-    for i in 0..<n {
-      let loc = sorted_unique[i]
-      if loc >= 0 && loc <= 511 {
-        let byte_idx = 1 + (loc >> 3)
-        let bit = 1 << (loc & 7)
-        buf[byte_idx] = ((buf[byte_idx].to_int() & 0xFF) | bit) as Byte
-      }
-    }
-    let crc = posting_salted_crc32(gram, chunk, buf, HISTORY_BITMAP_PAYLOAD_BYTES)
-    write_u32_le(buf, HISTORY_BITMAP_PAYLOAD_BYTES, crc)
-    return (buf, crc)
-  }
-  let raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
-  let mut prev = 0
-  for i in 0..<n {
-    let v = sorted_unique[i]
-    let delta = if i == 0 { v } else { v - prev }
-    push_varint(raw, delta)
-    prev = v
-  }
-  let payload_len = raw.length()
-  let out = Bytes::new(payload_len + SIDECAR_CRC_BYTES)
-  for i in 0..<payload_len {
-    out[i] = raw[i]
-  }
-  let crc = posting_salted_crc32(gram, chunk, out, payload_len)
-  write_u32_le(out, payload_len, crc)
-  (out, crc)
+  spec_posting_encode(HISTORY_POSTING_SPEC, gram, chunk, sorted_unique)
 }
 
-/// Verify tag, length, and salted CRC32 trailer of an encoded history posting BLOB.
-/// Returns `Ok((payload_len, crc32))` or `Err("corrupt_posting")`.
-fn history_posting_verify_crc(gram : Int, chunk : Int64, data : Bytes) -> Result[(Int, Int64), String] {
-  let len = data.length()
-  if len < 1 + 1 + SIDECAR_CRC_BYTES {
-    return Err("corrupt_posting")
-  }
-  let tag = data[0].to_int() & 0xFF
-  if tag == SIDECAR_BITMAP_TAG {
-    if len != HISTORY_BITMAP_BYTES {
-      return Err("corrupt_posting")
-    }
-  } else if tag != SIDECAR_LIST_TAG {
-    return Err("corrupt_posting")
-  }
-  let payload_len = len - SIDECAR_CRC_BYTES
-  let stored = read_u32_le(data, payload_len)
-  let calc = posting_salted_crc32(gram, chunk, data, payload_len)
-  if stored != calc {
-    return Err("corrupt_posting")
-  }
-  Ok((payload_len, stored))
-}
-
-/// Single-pass strict validator/decoder for sealed history postings (CRC32 + canonical minimal
-/// varints + bounded list `1..=HISTORY_LIST_MAX` + local ids in `0..511` + non-empty bitmap +
-/// no global `bid == 0`). When `collect` is `false`, validates without allocating an output list.
 fn history_posting_parse(
   gram : Int,
   chunk : Int64,
   data : Bytes,
   collect : Bool,
 ) -> Result[(Int64, Option[Array[Int]]), String] {
-  let (payload_len, crc) = history_posting_verify_crc(gram, chunk, data)?
-  let tag = data[0].to_int() & 0xFF
-  if tag == SIDECAR_LIST_TAG {
-    if payload_len < 2 {
-      return Err("corrupt_posting")
-    }
-    let out : Array[Int] = []
-    let mut pos = 1
-    let mut prev = 0
-    let mut count = 0
-    let mut first = true
-    while pos < payload_len {
-      let mut v = 0
-      let mut shift = 0
-      let mut vlen = 0
-      let mut done = false
-      while pos < payload_len {
-        let b = data[pos].to_int() & 0xFF
-        pos = pos + 1
-        vlen = vlen + 1
-        if vlen > 2 || (vlen == 2 && b == 0) {
-          return Err("corrupt_posting")
-        }
-        v = v | ((b & 0x7F) << shift)
-        if (b & 0x80) == 0 {
-          done = true
-          break
-        }
-        shift = shift + 7
-      }
-      if !done || (!first && v <= 0) {
-        return Err("corrupt_posting")
-      }
-      let cur = if first { v } else { prev + v }
-      if cur < 0 || cur > 511 || (first && chunk == 0L && cur == 0) {
-        return Err("corrupt_posting")
-      }
-      count = count + 1
-      if count > HISTORY_LIST_MAX {
-        return Err("corrupt_posting")
-      }
-      if collect {
-        out.push(cur)
-      }
-      prev = cur
-      first = false
-    }
-    if count == 0 {
-      return Err("corrupt_posting")
-    }
-    return Ok((crc, if collect { Some(out) } else { None }))
-  }
-  if chunk == 0L && ((data[1].to_int() & 0xFF) & 1) != 0 {
-    return Err("corrupt_posting")
-  }
-  let mut any = 0
-  for i in 1..<HISTORY_BITMAP_PAYLOAD_BYTES {
-    any = any | (data[i].to_int() & 0xFF)
-  }
-  if any == 0 {
-    return Err("corrupt_posting")
-  }
-  Ok((crc, None))
+  spec_posting_parse(HISTORY_POSTING_SPEC, gram, chunk, data, collect)
 }
 
 fn history_posting_verify_full(gram : Int, chunk : Int64, data : Bytes) -> Result[Int64, String] {
@@ -1051,115 +928,21 @@ fn history_posting_verify_full(gram : Int, chunk : Int64, data : Bytes) -> Resul
 }
 
 fn history_posting_decode(gram : Int, chunk : Int64, data : Bytes) -> Result[ChunkPosting, String] {
-  match history_posting_parse(gram, chunk, data, true)? {
-    (_, Some(xs)) => Ok(ChunkPosting::List(xs))
-    (_, None) => Ok(ChunkPosting::Bitmap(data))
-  }
-}
-
-fn history_intersect_bitmap_bitmap(a : Bytes, b : Bytes) -> Option[Bytes] {
-  let out = Bytes::new(HISTORY_BITMAP_PAYLOAD_BYTES)
-  out[0] = SIDECAR_BITMAP_TAG as Byte
-  let mut any = 0
-  for i in 1..<HISTORY_BITMAP_PAYLOAD_BYTES {
-    let v = (a[i].to_int() & 0xFF) & (b[i].to_int() & 0xFF)
-    out[i] = v as Byte
-    any = any | v
-  }
-  if any == 0 {
-    None
-  } else {
-    Some(out)
-  }
+  spec_posting_decode(HISTORY_POSTING_SPEC, gram, chunk, data)
 }
 
 fn history_posting_intersect(a : ChunkPosting, b : ChunkPosting) -> Option[ChunkPosting] {
-  match (a, b) {
-    (ChunkPosting::List(la), ChunkPosting::List(lb)) => {
-      let xs = intersect_list_list(la, lb)
-      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
-    }
-    (ChunkPosting::List(la), ChunkPosting::Bitmap(bb)) => {
-      let xs = intersect_list_bitmap(la, bb)
-      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
-    }
-    (ChunkPosting::Bitmap(ba), ChunkPosting::List(lb)) => {
-      let xs = intersect_list_bitmap(lb, ba)
-      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
-    }
-    (ChunkPosting::Bitmap(ba), ChunkPosting::Bitmap(bb)) => {
-      match history_intersect_bitmap_bitmap(ba, bb) {
-        Some(bm) => Some(ChunkPosting::Bitmap(bm))
-        None => None
-      }
-    }
-  }
+  spec_posting_intersect(HISTORY_POSTING_SPEC, a, b)
 }
 
 fn history_posting_append_bids(chunk : Int64, p : ChunkPosting, out : Array[Int64]) -> Bool {
-  let base = chunk << HISTORY_CHUNK_SHIFT
-  match p {
-    ChunkPosting::List(xs) => {
-      for i in 0..<xs.length() {
-        let loc = xs[i]
-        if loc < 0 || loc > 511 {
-          return false
-        }
-        let bid = base | loc.to_int64()
-        if bid < 1L || bid > HISTORY_SIDECAR_MAX_BID {
-          return false
-        }
-        out.push(bid)
-      }
-    }
-    ChunkPosting::Bitmap(bmp) => {
-      if bmp.length() < HISTORY_BITMAP_PAYLOAD_BYTES {
-        return false
-      }
-      for byte_off in 0..<(HISTORY_BITMAP_PAYLOAD_BYTES - 1) {
-        let mut word = bmp[1 + byte_off].to_int() & 0xFF
-        if word != 0 {
-          let bit_base = base | (byte_off << 3).to_int64()
-          for bit in 0..<8 {
-            if (word & 1) != 0 {
-              let bid = bit_base | bit.to_int64()
-              if bid < 1L || bid > HISTORY_SIDECAR_MAX_BID {
-                return false
-              }
-              out.push(bid)
-            }
-            word = word >> 1
-          }
-        }
-      }
-    }
-  }
-  true
-}
-
-fn history_str_hash64(seed : Int64, s : String) -> Int64 {
-  let b = s.to_bytes()
-  let mut h = mix64(seed ^ b.length().to_int64())
-  let mut i = 0
-  let n = b.length()
-  while i + 8 <= n {
-    h = mix64(h ^ b.read_u64_le(i).to_int64())
-    i = i + 8
-  }
-  let mut tail = 0L
-  let mut sh = 0
-  while i < n {
-    tail = tail | ((b[i].to_int() & 0xFF).to_int64() << sh)
-    sh = sh + 8
-    i = i + 1
-  }
-  mix64(h ^ tail ^ 0x9E3779B97F4A7C15L)
+  spec_posting_append_bids(HISTORY_POSTING_SPEC, chunk, p, out)
 }
 
 fn history_file_hash64(r : HistorySidecarFileRec) -> Int64 {
   let mut h = mix64(r.fid ^ 0x6A09E667F3BCC908L)
-  h = mix64(h ^ history_str_hash64(0xBB67AE8584CAA73BL, r.path))
-  h = mix64(h ^ history_str_hash64(0x3C6EF372FE94F82BL, r.runtime))
+  h = mix64(h ^ str_hash64(0xBB67AE8584CAA73BL, r.path))
+  h = mix64(h ^ str_hash64(0x3C6EF372FE94F82BL, r.runtime))
   h = mix64(h ^ (if r.is_zst { 1L } else { 0L }) ^ 0xA54FF53A5F1D36F1L)
   h = mix64(h ^ r.dev ^ 0x4F1BBCDCBFA53E0AL)
   h = mix64(h ^ r.ino ^ 0x510E527FADE682D1L)
@@ -1171,7 +954,7 @@ fn history_file_hash64(r : HistorySidecarFileRec) -> Int64 {
   h = mix64(h ^ r.tail_crc ^ 0x5BE0CD19137E2179L)
   h = mix64(h ^ r.prefix_crc ^ 0x3A39CE37198964C3L)
   h = mix64(h ^ r.total_entries ^ 0x243F6A8885A308D3L)
-  h = mix64(h ^ history_str_hash64(0x13198A2E03707344L, r.end_read_state))
+  h = mix64(h ^ str_hash64(0x13198A2E03707344L, r.end_read_state))
   h = mix64(h ^ r.trust_level.to_int64() ^ 0x85EBCA6B27D4EB4FL)
   h = mix64(h ^ r.status.to_int64() ^ 0xA4093822299F31D0L)
   h = mix64(h ^ r.commit_gen ^ 0xD1B54A32D192ED03L)
@@ -1185,7 +968,7 @@ fn history_block_hash64(b : HistoryBlockSpan) -> Int64 {
   h = mix64(h ^ b.byte_len ^ 0x1F83D9ABFB41BD6BL)
   h = mix64(h ^ b.start_entry ^ 0x9B05688C2B3E6C1FL)
   h = mix64(h ^ b.entry_count ^ 0x5BE0CD19137E2179L)
-  h = mix64(h ^ history_str_hash64(0x428A2F98D728AE22L, b.read_state))
+  h = mix64(h ^ str_hash64(0x428A2F98D728AE22L, b.read_state))
   mix64(h ^ (if b.unindexed { 1L } else { 0L }) ^ 0x7137449123EF65CDL)
 }
 
@@ -1310,34 +1093,7 @@ fn write_history_meta_all(tx : sql_db::Db, meta : HistorySidecarMeta) -> Result[
   meta_put(tx, "meta_crc", crc)
 }
 
-// ── Fast IEEE CRC32 over byte ranges (reusing `CRC_WORDS` slicing-by-8 table) ──
-
-fn crc32_update_bytes_range(start_crc : Int64, buf : Bytes, off : Int, len : Int) -> Int64 {
-  let t = CRC_WORDS
-  let mut c = start_crc.to_uint64()
-  let mut i = off
-  let end = off + len
-  while i + 8 <= end {
-    let x = buf.read_u64_le(i) ^ c
-    c = (t[1792 + (x & 255UL).to_int()] ^ t[1536 + ((x >> 8) & 255UL).to_int()] ^
-      t[1280 + ((x >> 16) & 255UL).to_int()] ^ t[1024 + ((x >> 24) & 255UL).to_int()] ^
-      t[768 + ((x >> 32) & 255UL).to_int()] ^ t[512 + ((x >> 40) & 255UL).to_int()] ^
-      t[256 + ((x >> 48) & 255UL).to_int()] ^ t[(x >> 56).to_int()]).to_uint64()
-    i = i + 8
-  }
-  let mut c64 = c.to_int64()
-  while i < end {
-    c64 = crc32_update_byte(c64, (buf[i].to_int() & 0xFF).to_int64())
-    i = i + 1
-  }
-  c64
-}
-
-fn crc32_bytes_range(buf : Bytes, off : Int, len : Int) -> Int64 {
-  (crc32_update_bytes_range(0xFFFFFFFFL, buf, off, len) ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
-}
-
-// ── Canonical `ReadState` codec ──
+// ── Canonical `ReadState` codec (fast slicing-by-8 CRC32 lives in `sidecar_codec.pion`) ──
 
 fn encode_pairs_bounded(pairs : Array[(String, Int)]) -> Result[String, String] {
   if pairs.length() == 0 {
@@ -2127,7 +1883,7 @@ fn history_verify_integrity_inner(
         return false
       }
       if p_bad { return false }
-      let g = match read_history_gram(cur, 0) { Some(v) => v; None => { p_bad = true; return false } }
+      let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { p_bad = true; return false } }
       let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return false } }
       if ch < 0L || ch > meta.sealed_max_chunk {
         p_bad = true
@@ -2166,7 +1922,7 @@ fn history_verify_integrity_inner(
         return false
       }
       if ap_bad { return false }
-      let g = match read_history_gram(cur, 0) { Some(v) => v; None => { ap_bad = true; return false } }
+      let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { ap_bad = true; return false } }
       let bid = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return false } }
       let ch = bid >> HISTORY_CHUNK_SHIFT
       if bid < 1L || bid >= meta.next_bid || ch <= meta.sealed_max_chunk || ch > HISTORY_SIDECAR_MAX_CHUNK {
@@ -4014,13 +3770,6 @@ pub fn HistorySidecarReader::refresh_cache_mem(self : HistorySidecarReader) -> U
 
 // ── Row decoding helpers ──
 
-fn read_history_gram(cur : sql_db::RowCursor, col : Int) -> Option[Int] {
-  match cur.strict_i64(col) {
-    Some(v) if v >= 0L && v <= HISTORY_SIDECAR_MAX_GRAM => Some(v.to_int())
-    _ => None
-  }
-}
-
 fn read_file_rec_cursor(cur : sql_db::RowCursor) -> Option[HistorySidecarFileRec] {
   let fid = cur.strict_i64(0)?
   let path = cur.str(1)
@@ -4681,7 +4430,7 @@ fn seal_history_chunks_tx(
     [sql_db::SqlArg::I64(max_seal_bid)],
     fn(cur : sql_db::RowCursor) -> Unit {
       if seal_err.is_some() { return }
-      let g = match read_history_gram(cur, 0) {
+      let g = match read_strict_trigram_col(cur, 0) {
         Some(v) => v
         None => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
       }
