@@ -62,7 +62,7 @@ fn InboxNotices::save_had(self : InboxNotices, db : sql_db::Db) -> Result[Unit, 
       let (child, owed, noted) = r
       if noted { continue }
       let (id, written) = (job_runs::opener_owed_id_of(owed), prop(owed, "written"))
-      let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(db), key, child, id, field(written, "turn"), field(written, "name"), json_int64_field(written, "at"))?
+      let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(db), key, child, id, field(written, "turn"), field(written, "name"), json_int64_field(written, "at"), again=self.owed_told_again(id))?
     }
   }
   Ok(())
@@ -82,11 +82,15 @@ fn InboxNotices::owed_unread_of(self : InboxNotices, db : sql_db::Db, parent : S
   Ok(out)
 }
 
+// Whether `id` is told as one that may have been read before, which the store may lack (`owed_once_more`): noted with the turn
+// that has it.
+fn InboxNotices::owed_told_again(self : InboxNotices, id : String) -> Bool { self.unread.get(id) == Some(false) }
+
 // Leader `key` has not read `id` of chat `child`, or (`again`) may have: it is told that once more, one that it may have
 // read before as such ever after (answered). `noted`: the store says that a turn has it, and must take that back first.
 // Else it waits there all along, whatever the store takes now.
 fn InboxNotices::owed_once_more(self : InboxNotices, db : sql_db::Db, key : String, child : String, id : String, again : Bool, noted~ : Bool) -> Result[Bool, sql_db::SqlError] {
-  let again = again || self.unread.get(id) == Some(false)
+  let again = again || self.owed_told_again(id)
   if again { self.mark_again(key, id) }
   match job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again) { Err(e) if noted => return Err(e); _ => () }
   self.owed_settled(key, id)
@@ -102,7 +106,7 @@ fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String
   self.save_kept()
   if owes.length() == 0 { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for o in owes { let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(t), o.parent, o.child, o.id(), turn, name, at)? }
+    for o in owes { let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(t), o.parent, o.child, o.id(), turn, name, at, again=self.owed_told_again(o.id()))? }
     Ok(())
   })
 }
@@ -136,7 +140,7 @@ fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn :
       if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
       let id = job_runs::opener_owed_id_of(r.1)
       if owed_among(with_it, id) { continue }
-      let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at)?
+      let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at, again=notices.owed_told_again(id))?
     }
     Ok(())
   }

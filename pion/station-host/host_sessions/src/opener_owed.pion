@@ -32,10 +32,10 @@ struct OwedToOpener {
 
 fn OwedToOpener::id(self : OwedToOpener) -> String { job_runs::opener_owed_id_of(self.owed) }
 
-// Handed to `turn` of its leader, under `name`; to none: read.
-fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
+// Handed to `turn` of its leader, under `name`, as one that may have been read before (`again`); to none: read.
+fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name : String, at : Int64, again~ : Bool) -> Result[Unit,sql_db::SqlError] {
   let on = job_runs::RunsDb::of(t)
-  let _ = if turn == "" { job_runs::opener_owed_read(on,self.parent,self.child,self.id())? } else { job_runs::opener_owed_given(on,self.parent,self.child,self.id(),turn,name,at)? }
+  let _ = if turn == "" { job_runs::opener_owed_read(on,self.parent,self.child,self.id())? } else { job_runs::opener_owed_given(on,self.parent,self.child,self.id(),turn,name,at,again~)? }
   Ok(())
 }
 

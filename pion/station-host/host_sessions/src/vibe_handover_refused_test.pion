@@ -13,10 +13,9 @@ fn VhTurn::rounds(self : VhTurn) -> Unit {
   self.settles()
 }
 
-// What waits begins a turn of `p`, which reads it and is over: what it is given ("": none begins). `turns`: those before it.
-fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
+// What waits begins a turn of `p`, which reads it: what it is given ("": none begins). `turns`: those before it.
+fn VhTurn::next_reads(self : VhTurn, turns : Array[String]) -> String {
   let (db, o) = (self.a.db, self.a.owner)
-  self.rounds()
   let started : Array[String] = []
   sched_must(pt_deliver(self.w, db, o, "p", turns, started, self.now()).is_ok(), "given")
   if started.length() == 0 { return "" }
@@ -24,8 +23,15 @@ fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
   r2_seed_turn(db, "p", turn, "cc", "input", self.now())
   jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)])
   sched_must(handle_turn_written(db, o, "p", turn, self.now()).is_ok() && handle_turn_read(db, o, "p", turn, at_ms=self.now()).is_ok(), "read")
-  let _ = actor_handle_ended_with(None, None, self.a.engine, db, o, "p", turn, None, self.a.data, self.now(), 10000L)
   started[0]
+}
+
+// The same after a round, and that turn is over.
+fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
+  self.rounds()
+  let given = self.next_reads(turns)
+  if given != "" { let _ = actor_handle_ended_with(None, None, self.a.engine, self.a.db, self.a.owner, "p", turns[turns.length() - 1], None, self.a.data, self.now(), 10000L) }
+  given
 }
 
 // The turn over, what `p` is told again of all that "one" held, each by its first word ("job"; "job?": as one that it may
@@ -156,8 +162,7 @@ test "vibe handover: what cannot be read of what Vibe has as the next process st
     let _ = nkl_seed_given(t.a.db, "p", "p1", "u1", "the tests ended", 1200L, written=true)
     for c in [("p", "the build ended"), ("q", "the deploy ended")] { sched_must(t.a.owner.notices.push(t.a.db, c.0, c.1, t.now()) is Ok(true), "told") }
     let from = if goes == "handed" { Some(t.hands()) } else { None }
-    let words = "CASE WHEN " + dark + " THEN json('none') ELSE text END AS text"
-    jno_must_run(t.a.db, "CREATE TEMP VIEW station_notices AS SELECT id,session,at,run," + words + ",turn,name,given_at,written,tries,again,pending_call FROM main.station_notices", [])
+    nkl_dims(t.a.db, dark)
     match from { Some(f) => t.next(f); None => t.does("killed") }
     let (db, o) = (t.a.db, t.a.owner)
     sched_must(t.a.heard("q") == ["the deploy ended"], at + ": the other chat's waits for it: " + t.a.heard("q").join("|"))
@@ -185,6 +190,9 @@ test "vibe handover: one told again into a turn under way is told no more once i
     ("refuse, one, one taken, one read, handed, again, again taken, over, take", true, "words?"),
     ("refuse, one, one taken, one read, handed, again, again taken, handed, over, take", true, "words?"),
     ("refuse, one, one taken, one read, handed, handed, again, again taken, over, take", true, "words?"),
+    // (the process after a kill knows that from the store alone, which took it with what became of the last giving)
+    ("refuse, one, one taken, one read, handed, take, again, killed, again refused, over", true, "words?"),
+    ("refuse, one, one taken, one read, handed, again, handed, take, killed, again refused, over", true, "words?"),
   ] {
     let (steps, may, want) = c
     let t = vh_turn(w, "again-" + steps.replace(", ", "-").replace(" ", "-"), 1)
@@ -200,6 +208,32 @@ test "vibe handover: one told again into a turn under way is told no more once i
     let told = t.tells()
     sched_must(told == want, steps + ": told once more: [" + told + "], not [" + want + "]")
   }
+}
+
+test "vibe handover: one that it may have read begins its next turn as such in the store too, all that the process after a kill has of it" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let t = vh_turn(w, "again-begins", 1)
+  t.full = "owed"
+  t.does("refuse, one, one taken, one read, handed, over, take")
+  let given = t.next_reads([])
+  sched_must(count_occurrences(given, "words of one") == 1 && given.contains("You may have read this already"), "with it: " + given)
+  let has = ot_said(t.a.db, "SELECT written||' '||again AS said FROM opener_owed WHERE child='c' AND stage='owed' AND turn<>''")
+  sched_must(has == "0 1", "in the store: " + has)
+  t.a.close()
+}
+
+test "vibe handover: one told again, and read before the store took note that it was written, is kept as one that it may have read" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let t = vh_turn(w, "again-read", 1)
+  t.full = "owed"
+  t.does("refuse, one, one taken, one read, handed")
+  t.gives("again")
+  t.does("again taken, handed, again read, take")
+  let has = ot_said(t.a.db, "SELECT written||' '||again AS said FROM opener_owed WHERE child='c' AND stage='owed' AND turn<>''")
+  sched_must(has == "0 1", "in the store: " + has)
+  t.a.close()
 }
 
 test "vibe handover: a message that it read is not said to be unread while the store takes no note of what came with that" (w : World) {

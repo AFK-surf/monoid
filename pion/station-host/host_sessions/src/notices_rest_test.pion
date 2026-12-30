@@ -674,8 +674,10 @@ test "notices rest: written to an agent that went, its chat stopped before what 
 
 test "notices rest: with the words of what a failed turn had not read as its chat is stopped, that begins nothing once they are" (w : World) {
   nr_run(w, "no words", fn(s : Scope, chat : NrChat) -> Unit {
-    // (written into the turn by the process before, so its words are read only as it is told again; a message by this one)
+    // (written into the turn by the process before, its words not to be read as this one started: they are only as it is told
+    // again; a message by this one)
     chat.has(s, "adopted", false, "the build", fn() -> Unit { chat.told("the build", "") })
+    for n in chat.owner.notices.given.get("chat").unwrap_or([]) { if n.kept is Some(k) { n.text = ""; k.text_loaded = false } }
     chat.says(20L, "from lin")
     sched_must(pt_deliver(w, chat.db, chat.owner, "chat", [], [], chat.clock.now_wall()).is_ok(), "steered")
     jno_must_run(chat.db, "CREATE TEMP VIEW station_notices AS SELECT id,json('') AS text FROM main.station_notices", [])

@@ -38,8 +38,7 @@ fn plugin_chat_gone_if_moved(db : sql_db::Db, owner : TurnOwner, key : String) -
 /// Chat `key` was archived (or, `gone`, is no longer here): nothing of a plugin runs in it or wakes it.
 fn plugin_chat_left(db : sql_db::Db, owner : TurnOwner, key : String, gone~ : Bool = false) -> Unit {
   let tools = match plugin_tools_of(owner) { Some(t) => t; None => return }
-  let wakes = tools.bound.wakes(key)
-  let _ = unwake(owner, key, fn(text) { wakes.contains(text) })
+  let _ = unwake(owner, key, fn(text) { tools.bound.is_wake(key, text) })
   tools.bound.set_wake_turn(key, "")
   tools.chat_left(key, gone=gone)
   let _ = db.run("DELETE FROM plugin_chats WHERE session=?1", [base_codec::json_str(key)])
@@ -141,8 +140,7 @@ fn plugin_chats_route(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Membe
     Err(e) => return Some(Some(said(500, e.message)))
     Ok(_) => ()
   }
-  let wakes = tools.bound.wakes(session, plugin=plugin)
-  let _ = unwake(owner, session, fn(text) { wakes.contains(text) })
+  let _ = unwake(owner, session, fn(text) { tools.bound.is_wake(session, text, plugin=plugin) })
   let _ = tools.chat_release(session, plugin)
   plugin_chat_changed(owner, session)
   Some(Some(reply(200, "{\"ok\":true}")))
@@ -220,9 +218,7 @@ fn plugin_chat_bound(db : sql_db::Db, tools : host_plugins::PluginTools, b : hos
 fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Unit {
   match word {
     Wake(session, plugin, text) => match plugin_tools_of(owner) {
-      Some(t) if t.bound.may_wake(session, plugin, text) && rung_again(owner, session, text, now_ms).is_none() => {
-        let _ = rung_anew(owner, session, text, fn(_kept : Bool) -> Bool { owner.notices.keep(session, text, now_ms); true })
-      }
+      Some(t) if t.bound.may_wake(session, plugin, text) => wake_stopping(owner, session, text, now_ms)
       _ => ()
     }
     _ => { let _ = plugin_chat_said(db, owner, word, now_ms) }
@@ -233,8 +229,13 @@ fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginCh
 fn wake_with(db : sql_db::Db, owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Bool {
   match rung_again(owner, session, text, now_ms) {
     Some(anew) => anew
-    None => rung_anew(owner, session, text, fn(kept : Bool) -> Bool { owner.notices.push(db, session, text, now_ms, kept~) is Ok(true) })
+    None => match owner.notices.push(db, session, text, now_ms, kept=false, over=rung_over(owner, session, text)) { Ok(pushed) => pushed; Err(_) => false }
   }
+}
+
+/// `wake_with` as the station stops: `text` is handed on with the other notices.
+fn wake_stopping(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Unit {
+  if rung_again(owner, session, text, now_ms).is_none() { owner.notices.keep(session, text, now_ms, over=rung_over(owner, session, text)) }
 }
 
 // One that waits already is that one: whether it is told anew by this (notices_rest.pion), None where none waits. One a running
@@ -246,15 +247,11 @@ fn rung_again(owner : TurnOwner, session : String, text : String, now_ms : Int64
   None
 }
 
-// `text` is told by `tell`. One of the same words that a turn from the process before was written is let go of then, read or not:
-// this comes after it, and is told once whatever becomes of that. (true: kept in the store, as that one is)
-fn rung_anew(owner : TurnOwner, session : String, text : String, tell : (Bool) -> Bool) -> Bool {
+// Those of the same words that a turn from the process before was written, read or not: `text` comes after them, and told in
+// their place it is told once whatever becomes of that turn.
+fn rung_over(owner : TurnOwner, session : String, text : String) -> Array[InboxNotice] {
   let turn = match owner.active.get(session) { Some(run) if ledger_adopted(owner, session, run.turn) => run.turn; _ => "" }
-  let had = owner.notices.unread_here(session, waits=turn != "", turn~)
-  let mut kept = false
-  // (one whose words are not loaded yet may be of these)
-  for n in had { if n.kept is Some(k) && (n.text == text || !k.text_loaded) { kept = true } }
-  if !tell(kept) { return false }
-  let _ = owner.notices.let_go(session, had, fn(t : String) -> Bool { t == text })
-  true
+  let over : Array[InboxNotice] = []
+  for n in owner.notices.unread_here(session, waits=turn != "", turn~) { if n.text == text { over.push(n) } }
+  over
 }

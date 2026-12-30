@@ -69,18 +69,11 @@ struct KeptNotice {
   mut given_at : Int64
   // False when loaded lazily from `station_notices` with `turn` set (`text` left unloaded until needed).
   mut text_loaded : Bool
-  // What its chat let go of before its words were loaded (`unwake`): one of these naming it, it is told no more.
-  let_go : Array[(String) -> Bool]
 }
 
 fn InboxNotices::kept_new(self : InboxNotices, call~ : Bool = false) -> KeptNotice {
   self.kepts += 1L
-  KeptNotice::{ id: self.kepts, row: 0L, call, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: true, let_go: [] }
-}
-
-fn KeptNotice::was_let_go(self : KeptNotice, text : String) -> Bool {
-  for named in self.let_go { if named(text) { return true } }
-  false
+  KeptNotice::{ id: self.kepts, row: 0L, call, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: true }
 }
 
 fn kept_ids(rows : Array[Int64]) -> String {
@@ -140,6 +133,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
   let tmp_given : Map[String, Array[InboxNotice]] = Map::new()
   let need_text : Array[(String, KeptNotice, InboxNotice)] = []
+  let unread : Array[InboxNotice] = []
   let mut tmp_serial = self.serial
   let mut tmp_kepts = self.kepts
   let gone_expr = "(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session))"
@@ -173,7 +167,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
     tmp_kepts += 1L
     let kept = KeptNotice::{
       id: tmp_kepts, row: m.row, call: false, tries: m.tries, again: m.again || (is_pending && !m.unheard),
-      turn: m.turn, written: !is_pending && m.written, name: m.name, given_at: m.given_at, text_loaded: false, let_go: [],
+      turn: m.turn, written: !is_pending && m.written, name: m.name, given_at: m.given_at, text_loaded: false,
     }
     tmp_serial += 1L
     let note = InboxNotice::{
@@ -189,6 +183,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
       need_text.push((m.key, kept, note))
     } else {
       notes_of(tmp_given, m.key).push(note)
+      if m.written { unread.push(note) }
     }
   }
   // Step 2: batch-fetch `text` only for non-gone pending rows before committing any staged state.
@@ -237,6 +232,8 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   self.kepts = tmp_kepts
   self.store = Some(db)
   self.taken_up = self.serial
+  // (the words of those that a turn was written say whether its chat lets go of them, `unread_here`: not read now, they are then)
+  let _ = self.load_kept_texts(db, unread, now=false)
   // Read-only schema check: never call `try_now_db` / `PRAGMA busy_timeout` inside `keep_in`,
   // because startup still holds `db.stop_on(...)` until `actor.pion` calls `db.stop_off()`.
   self.meta_index_ready = db.has_schema("index", STATION_NOTICES_META_INDEX) is Ok(true)
@@ -473,10 +470,11 @@ fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : Str
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), runs, turn, at)
 }
 
-// Lazily loads `text` from `station_notices` in batched `IN (...)` queries for those of `key`'s `notes` with
-// `text_loaded == false`. Returns those that have theirs, and whether any went: the store lacks it, or its chat let go of it
-// before (`let_go`). Rows whose DB query failed remain unloaded, and are looked at again.
-fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : String, notes : Array[InboxNotice]) -> (Array[InboxNotice], Bool) {
+// Lazily loads `text` from `station_notices` in batched `IN (...)` queries for notices with `text_loaded == false`.
+// Returns `(ready, missing, had_err)`: unloaded rows whose DB query failed remain unloaded and are omitted from both lists.
+// `now` false: as `keep_in` reads, which holds the station's stop on `db` (no `PRAGMA busy_timeout`).
+fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, notes : Array[InboxNotice], now~ : Bool = true) -> (Array[InboxNotice], Array[InboxNotice], Bool) {
+  let _ = self
   let ready : Array[InboxNotice] = []
   let missing : Array[InboxNotice] = []
   let need : Array[(InboxNotice, KeptNotice)] = []
@@ -488,6 +486,8 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : Str
       _ => ready.push(n)
     }
   }
+  if need.length() == 0 { return (ready, missing, false) }
+  let mut had_err = false
   let mut offset = 0
   while offset < need.length() {
     let end = if offset + LOAD_TEXT_CHUNK < need.length() { offset + LOAD_TEXT_CHUNK } else { need.length() }
@@ -498,13 +498,14 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : Str
       if !seen.contains(row) { seen.set(row, true); ids.push(row) }
     }
     let sql = "SELECT id, text FROM station_notices WHERE id IN " + kept_ids(ids)
-    let loaded = station_store::try_now_db(db, fn() -> Result[Map[Int64, String], sql_db::SqlError] {
+    let read = fn() -> Result[Map[Int64, String], sql_db::SqlError] {
       let found : Map[Int64, String] = Map::new()
       db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
         found.set(r.i64(0, 0L), r.opt_str(1).unwrap_or(""))
       })?
       Ok(found)
-    }, wait_ms=0)
+    }
+    let loaded = if now { station_store::try_now_db(db, read, wait_ms=0) } else { read() }
     match loaded {
       Ok(found) => {
         for i in offset..<end {
@@ -513,14 +514,14 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : Str
             Some(text) => {
               n.text = text
               k.text_loaded = true
-              if k.was_let_go(text) { self.drop_notes([n]); missing.push(n) } else { ready.push(n) }
+              ready.push(n)
             }
             None => missing.push(n)
           }
         }
       }
       Err(e) => {
-        self.look = true
+        had_err = true
         match host_shim::world() {
           Some(w) => io_eprintln(w, "station notices: could not load text for " + ids.length().to_string() + " row(s), tried again later: " + e.message)
           None => ()
@@ -529,23 +530,11 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : Str
     }
     offset = end
   }
-  self.drop_missing_kept(key, missing)
-  (ready, missing.length() > 0)
+  (ready, missing, had_err)
 }
 
-/// Those that their chats let go of before their words could be read, looked for once more: as the station stops, for the next
-/// process knows only what the store has.
-fn InboxNotices::let_go_last(self : InboxNotices, db : sql_db::Db) -> Unit {
-  for key in self.given.keys() {
-    let notes : Array[InboxNotice] = []
-    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && !k.text_loaded && k.let_go.length() > 0 { notes.push(n) } }
-    let _ = self.load_kept_texts(db, key, notes)
-  }
-}
-
-fn InboxNotices::drop_missing_kept(self : InboxNotices, key : String, missing : Array[InboxNotice]) -> Unit {
+fn InboxNotices::drop_missing_kept(self : InboxNotices, missing : Array[InboxNotice]) -> Unit {
   if missing.length() == 0 { return }
-  notes_less(self.given, key, missing)
   let ids : Map[Int64, Bool] = Map::new()
   for n in missing {
     if n.kept is Some(k) {
@@ -559,7 +548,7 @@ fn InboxNotices::drop_missing_kept(self : InboxNotices, key : String, missing : 
   }
   self.unsaved = left
   match host_shim::world() {
-    Some(w) => io_eprintln(w, "station notices: dropped " + missing.length().to_string() + " row(s) let go of or missing from store before requeue")
+    Some(w) => io_eprintln(w, "station notices: dropped " + missing.length().to_string() + " row(s) missing from store before requeue")
     None => ()
   }
 }
@@ -614,12 +603,16 @@ fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db, active~ : Map[S
   let mut waits = false
   for key in self.given.keys() {
     self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) })
-    let (back, unread) : (Array[InboxNotice], Array[InboxNotice]) = ([], [])
-    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) { if k.turn == "" { back.push(n) } else if k.written { unread.push(n) } } }
-    // (what its agent was written and has yet to read goes by its words where its chat lets go of it: `unwake`)
-    let _ = self.load_kept_texts(db, key, unread)
-    let (ready, went) = self.load_kept_texts(db, key, back)
-    if went && self.waits_for(key) { waits = true }
+    let back : Array[InboxNotice] = []
+    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.turn == "" { back.push(n) } }
+    if back.length() == 0 { continue }
+    let (ready, missing, had_err) = self.load_kept_texts(db, back)
+    if missing.length() > 0 {
+      self.drop_missing_kept(missing)
+      notes_less(self.given, key, missing)
+      if self.waits_for(key) { waits = true }
+    }
+    if had_err { self.look = true }
     if ready.length() > 0 {
       notes_less(self.given, key, ready)
       let upto = match active.get(key) { Some(run) => running_notices_upto(run); None => 0L }
@@ -715,7 +708,8 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
 fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotice, turn : String, at : Int64) -> InboxNotice {
   // (where none is kept here, the next process finds its row by the name it came with)
   let run = if x.run.starts_with(KEPT_RUN) && self.store.is_some() { "" } else { x.run }
-  let note = InboxNotice::{ id: 0L, at: x.at, text: x.text, run, owes: None, kept: None }
+  self.serial += 1L
+  let note = InboxNotice::{ id: self.serial, at: x.at, text: x.text, run, owes: None, kept: None }
   if self.store.is_none() { return note }
   let k = match self.kept_named(key, x.run) {
     Some((n, k, given)) => { notes_less(if given { self.given } else { self.pending }, key, [n]); k }
@@ -734,21 +728,20 @@ fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotic
 }
 
 /// What `key`'s agent has yet to read: what waits here (`waits`), and of before the station was killed what it was written, or is
-/// told again as that is looked at next (`kept_look`). `turn`: with what it read in that one.
+/// told again as that is looked at next (`kept_look`). `turn`: with what it read in that one. Not one whose words cannot be read.
 fn InboxNotices::unread_here(self : InboxNotices, key : String, waits~ : Bool = true, turn~ : String = "") -> Array[InboxNotice] {
   let notes = if waits { self.snapshot_through(key, self.serial) } else { [] }
   for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && (k.written || k.turn == "" || k.turn == turn) { notes.push(n) } }
-  notes
+  match self.store { Some(db) => self.load_kept_texts(db, notes).0; None => notes }
 }
 
-/// Those of `notes` that `is_it` names are let go of, one whose words are not loaded yet as they are. Answers the others' words.
-fn InboxNotices::let_go(self : InboxNotices, key : String, notes : Array[InboxNotice], is_it : (String) -> Bool) -> Array[String] {
-  let (gone, texts) : (Array[InboxNotice], Array[String]) = ([], [])
-  for n in notes { if n.kept is Some(k) && !k.text_loaded { k.let_go.push(is_it) } else if is_it(n.text) { gone.push(n); texts.push(n.text) } }
-  if gone.length() == 0 { return texts }
-  for of in [self.pending, self.given] { notes_less(of, key, gone) }
-  self.drop_notes(gone)
-  texts
+/// `notes` of `key` are told no more. True: the store has yet to let go of some (`save_kept`).
+fn InboxNotices::let_go(self : InboxNotices, key : String, notes : Array[InboxNotice]) -> Bool {
+  if notes.length() == 0 { return false }
+  for of in [self.pending, self.given] { notes_less(of, key, notes) }
+  let mut kept = false
+  for n in notes { if n.kept is Some(k) { kept = true; self.drop_kept(k) } }
+  kept
 }
 
 /// The rows that the store has yet to let go of, for the next process to do it (`keep_in`).

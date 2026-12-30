@@ -32,8 +32,8 @@ struct VhTurn {
   kept : Map[String, Bool]
   read : Map[String, Bool]
   lost : Map[String, Bool]
-  // What the store takes no write of from "refuse" to "take": the "notices" it keeps, their "marks" alone (what became of
-  // one it has), what is "owed" to `p`, or "all".
+  // What the store takes no write of from "refuse" to "take": the "notices" it keeps, their "marks" or "drops" alone (what
+  // became of one it has, or that it is told no more), what is "owed" to `p`, or "all".
   mut full : String
   mut refuses : Bool
   // Who writes to its store, which takes nothing from any other meanwhile.
@@ -142,8 +142,8 @@ fn VhTurn::hears(self : VhTurn) -> Unit {
 fn VhTurn::store_takes(self : VhTurn, on : Bool) -> Unit {
   self.refuses = !on
   // (what is said to `p` comes in all the same)
-  for c in [("notices", "station_notices", ["INSERT", "UPDATE", "DELETE"]), ("marks", "station_notices", ["UPDATE"]), ("owed", "opener_owed", ["INSERT", "UPDATE", "DELETE"]), ("all", "deliveries", ["UPDATE"]), ("all", "letter_deliveries", ["UPDATE"])] {
-    if self.full != c.0 && (self.full != "all" || c.0 == "marks") { continue }
+  for c in [("notices", "station_notices", ["INSERT", "UPDATE", "DELETE"]), ("marks", "station_notices", ["UPDATE"]), ("drops", "station_notices", ["DELETE"]), ("owed", "opener_owed", ["INSERT", "UPDATE", "DELETE"]), ("all", "deliveries", ["UPDATE"]), ("all", "letter_deliveries", ["UPDATE"])] {
+    if self.full != c.0 && (self.full != "all" || c.0 == "marks" || c.0 == "drops") { continue }
     for act in c.2 {
       let named = "full_" + c.1 + "_" + act
       jno_must_run(self.a.db, if on { "DROP TRIGGER " + named } else { "CREATE TEMP TRIGGER " + named + " BEFORE " + act + " ON " + c.1 + " BEGIN SELECT RAISE(ABORT,'disk full'); END" }, [])
@@ -160,14 +160,10 @@ fn VhTurn::settles(self : VhTurn) -> Unit {
   sched_must(self.refuses || self.locked.is_some() || notices.save_delay(self.at) < 0L, "it owes the store more")
 }
 
-// `p` leaves the room that rang: every ring it has yet to read is given back, but one whose words its station cannot read,
-// and told no more.
+// `p` leaves the room that rang: every ring it has yet to read is given back, and told no more.
 fn VhTurn::leaves(self : VhTurn, at : String) -> Unit {
-  let (rang, dark) : (Array[String], Array[String]) = ([], [])
-  for n in self.a.owner.notices.given.get("p").unwrap_or([]) {
-    if n.kept is Some(k) && !k.text_loaded { dark.push(text_column(ma_row(self.a.db, "SELECT text FROM main.station_notices WHERE id=" + k.row.to_string()), "text")) }
-  }
-  for x in self.names.keys() { if !self.read.contains(x) && !self.lost.contains(x) && !dark.contains("room " + x) { rang.push("room " + x) }; self.lost.set(x, true) }
+  let rang : Array[String] = []
+  for x in self.names.keys() { if !self.read.contains(x) && !self.lost.contains(x) { rang.push("room " + x) }; self.lost.set(x, true) }
   let back = unwake(self.a.owner, "p", fn(text) { text.starts_with("room ") })
   rang.sort()
   back.sort()
@@ -202,15 +198,13 @@ fn VhTurn::hands(self : VhTurn) -> ClaimedHandover {
 
 // The station's next process has the turn: as `from` hands it on (adopt_turn.pion), or, with nothing handed over, as the
 // process that holds Vibe says of what was written. `blind`: what was told cannot be read as it starts, and it keeps none.
-// `dim`: it knows what there is, and cannot read the words from then on.
-fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, dim~ : Bool = false) -> Unit {
+fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false) -> Unit {
   self.a.engine.close()
   let b = oo_open(self.w, self.a.name, self.a.data, self.a.db)
   let (db, o, at) = (b.db, b.owner, self.now())
   if blind { cl_away(db, "station_notices") }
   sched_must(o.notices.keep_in(db, let_go=from.notices_gone).is_ok() != blind, "what was told")
   if blind { cl_read(db, "station_notices") } else if from.turns.contains("p") { for x in self.names.keys() { self.kept.set(x, true) } }
-  if dim { cl_away(db, "station_notices") }
   reconcile_claimed_handover(db, from)
   let agent = match from.agents.get("p") { Some(said) => sched_j(said); None => base_codec::json_null() }
   let (pending, direct_ack, unread, unread_marks) = restore_vibe_handover_refs(agent, "p2")
@@ -245,11 +239,11 @@ fn VhTurn::in_store(self : VhTurn, text : String) -> Bool {
 
 // Each of `steps`, with ", " between: what is written ("one", or the station's own "reminder"), what Vibe says of it ("one
 // taken", "one refused", "one read"; "late": its station goes before it heard so), "waits": it is written nothing yet,
-// "handed": the next process has the turn ("handed blind": and keeps no notice), "killed": so, with nothing handed over
-// ("handed dim", "killed dim": and cannot read their words till "readable").
+// "handed": the next process has the turn ("handed blind": and keeps no notice), "killed": so, with nothing handed over.
 // "refuse", "take": the store takes no write, and does again, what it is owed first ("handed and takes": as the next process
-// starts). "unreadable", "readable": what it keeps of the notices ("unreadable owed": of what `p` is owed) cannot be read,
-// and can again. "locked", "unlocked": another writes to its store ("shut": and none else can read it), and is done.
+// starts). "unreadable", "readable": what it keeps of the notices ("unreadable owed": of what `p` is owed; "dim": the words
+// alone of those that its turn has) cannot be read, and can again. "locked", "unlocked": another writes to its store ("shut":
+// and none else can read it), and is done.
 // "looked at": the station looks at them again, where it was asked to. "leave": the room is left.
 // "over", "stop", "fail", "limit", "gone": the turn is over, by itself, as a person stops it, or failed, by a limit with nothing
 // done, or as Vibe went ("stop and leave": and the room is left before the station looks at what that turn gives back); "idle": the
@@ -260,10 +254,9 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
     match step {
       "handed" => self.next(self.hands())
       "handed blind" => self.next(self.hands(), blind=true)
-      "handed dim" => self.next(self.hands(), dim=true)
-      "killed" | "killed dim" => {
+      "killed" => {
         for x in self.names.keys() { if !self.kept.contains(x) { self.lost.set(x, true) } }
-        self.next(ClaimedHandover::none(self.a.data + "/run"), dim=step == "killed dim")
+        self.next(ClaimedHandover::none(self.a.data + "/run"))
       }
       "refuse" => self.store_takes(false)
       "take" => { self.store_takes(true); self.settles() }
@@ -272,6 +265,7 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
         self.store_takes(true)
         self.next(from)
       }
+      "dim" => nkl_dims(self.a.db, "turn='p2'")
       "unreadable" | "unreadable owed" => cl_away(self.a.db, if step == "unreadable" { "station_notices" } else { "opener_owed" })
       "readable" | "readable owed" => { cl_read(self.a.db, if step == "readable" { "station_notices" } else { "opener_owed" }); self.settles() }
       "locked" | "shut" => {
@@ -707,7 +701,7 @@ test "vibe handover: a wake let go of is told no more, though Vibe was written i
   }
 }
 
-test "vibe handover: a wake is let go of though what was told cannot be read as its room is left, or could not as it came back" (w : World) {
+test "vibe handover: a wake is let go of though the store cannot be read as its room is left, or its words could not as the station started" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let all : Array[String] = []
@@ -719,21 +713,14 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
     "stop and leave",
     "unreadable, stop, readable, leave",
   ] { all.push(before + ", " + then) } }
-  for before in ["handed dim", "handed, handed dim", "killed dim", "handed, killed dim"] { for then in [
+  for before in ["dim, killed", "handed, dim, killed"] { for then in [
     "readable, leave",
-    "leave, readable",
-    "leave, readable, one read",
-    // (the station goes before it looks again)
-    "leave, readable, handed",
-    "leave, readable, handed, one read",
-    "leave, readable, looked at, handed",
-    "leave, readable, looked at, killed",
+    "readable, leave, one read",
+    "readable, leave, handed",
+    "readable, leave, killed",
+    "readable, looked at, leave",
     "one refused, readable, leave",
-    "one refused, leave, readable",
     "stop, readable, leave",
-    "stop, leave, readable",
-    "stop and leave, readable",
-    "readable, looked at, unreadable, leave, readable",
   ] { all.push(before + ", " + then) } }
   for steps in all {
     let t = vh_turn(w, "unread-" + steps.replace(", ", "-").replace(" ", "-"), 1)

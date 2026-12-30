@@ -141,7 +141,7 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     }
     Release(k) => owner.rooms.end(k)
     // (said once in the room's life: handed on with the notices, never lost to a stop)
-    LinkSaid(k, Wake(text)) => if owner.link.inside(k) { owner.notices.keep(k, text, host_shim::wall_ms()) }
+    LinkSaid(k, Wake(text)) => if owner.link.inside(k) { wake_stopping(owner, k, text, host_shim::wall_ms()) }
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)

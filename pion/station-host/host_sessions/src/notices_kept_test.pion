@@ -141,6 +141,18 @@ test "notices_kept: a job's end and its words are one write: both or neither" {
   db.close()
 }
 
+test "notices_kept: what wakes an agent as the station stops is handed on once, and kept only in the place of one that was" {
+  for was in [false, true] {
+    let db = notices_store()
+    let n = nk_open(db)
+    if was { nk_push(db, n, "the room rang") }
+    n.keep("live", "the room rang", 2000L, over=n.unread_here("live"))
+    n.save_kept()
+    debug_assert(nk_waiting(n) == "the room rang" && nk_rows(db) == (if was { 1 } else { 0 }), was.to_string() + ": " + nk_rows(db).to_string() + " kept: " + nk_waiting(n))
+    db.close()
+  }
+}
+
 test "notices_kept: a call in the background is said not to have answered only where the station was cut off before it did" {
   let db = notices_store()
   let n = nk_open(db)
@@ -249,7 +261,8 @@ test "notices_kept: one written into a turn that goes on past its station is tha
     let next = nk_open(db)
     let _ = next.kept_look(db)
     debug_assert(nk_waiting(next) == "" && nk_row(db, "turn='t1' AND written=1"), "not told beside it: " + nk_waiting(next))
-    debug_assert(next.kept_unread("live", "kept:1", "the job ended", 1000L) && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
+    debug_assert(next.kept_unread("live", "kept:1", "the job ended", 9000L) && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
+    debug_assert(nk_row(db, "turn='t1' AND written=1 AND at=1000"), "as it was told")
     debug_assert(owed_unread_names(db, next, "live", "t1") is Ok(names) && names == ["u1"], "waited for by its name")
     nk_over(db, next, "t1", end.0)
     debug_assert(nk_waiting(next) == end.1, i.to_string() + ": " + nk_waiting(next))

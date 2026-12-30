@@ -264,9 +264,13 @@ test "plugin chats: a sentence that a turn from the process before was given is 
     }
     dh_check(s.waits(key) == [PC_WAKE], at + ": waits: " + s.waits(key).join(", "))
     dh_check(notices.given[key].length() == 1 && notices.given[key][0].text == "a job ended", at + ": what came with the first is its turn's still")
-    // (as it runs, one killed since leaves it to the next: the first was kept too. As it stops, the next is told)
-    let left = ot_said(s.db, "SELECT text||CASE WHEN turn IS NULL THEN ', waits' ELSE '' END AS said FROM station_notices ORDER BY id")
-    dh_check(left == "a job ended" + (if stops { "" } else { "," + PC_WAKE + ", waits" }), at + ": in the store: " + left)
+    // (it is kept, for the first was: the store lets go of that as it takes this, in the last write of one that stops)
+    let left = fn() -> String { ot_said(s.db, "SELECT text||CASE WHEN turn IS NULL THEN ', waits' ELSE '' END AS said FROM station_notices ORDER BY id") }
+    if stops {
+      dh_check(left() == PC_WAKE + ",a job ended", at + ": killed before that, the next has the first: " + left())
+      notices.save_kept()
+    }
+    dh_check(left() == "a job ended," + PC_WAKE + ", waits", at + ": in the store: " + left())
     run.input.release(w)
     s.over(w)
   } }
@@ -342,7 +346,7 @@ test "plugin chats: a sentence the station before handed on goes from the store 
   s.over(w)
 }
 
-test "plugin chats: a sentence whose words cannot be read as its plugin is let go of goes once they can, and what is beside it stays" (w : World) {
+test "plugin chats: a sentence written into the turn of a station since killed goes with its plugin, though the store cannot be read then, and what is beside it stays" (w : World) {
   for archived in [false, true] {
     let (s, tools) = pc_station(w, "plugin-dark-" + archived.to_string())
     let (key, notices) = (s.chat(w), s.owner.notices)
@@ -352,17 +356,14 @@ test "plugin chats: a sentence whose words cannot be read as its plugin is let g
     for text in [PC_WAKE, "a job ended"] { let _ = nkl_seed_given(s.db, key, "t1", "w", text, LK_NOW, written=true) }
     dh_check(notices.keep_in(s.db).is_ok(), "what it was told is known")
     cl_away(s.db, "station_notices")
-    dh_check(!notices.kept_look(s.db), "nor can it be looked at")
     if archived { plugin_chat_left(s.db, s.owner, key) } else { dh_check(s.plugin_ask("/plugins/chats/unbind", pc_body(key)) is Some((200, _)), "unbound") }
     // (nothing knows its sentence any more by then)
     tools.chat_ended(bound.b, bound.run, "")
-    dh_check(tools.bound.wakes(key).length() == 0, "its run is over")
+    dh_check(!tools.bound.wakes(key), "its run is over")
     cl_read(s.db, "station_notices")
-    let left = fn() -> String { ot_said(s.db, "SELECT text AS said FROM station_notices ORDER BY id") }
-    dh_check(notices.look && left() == PC_WAKE + ",a job ended", "it is looked at again: " + left())
-    dh_check(!notices.kept_look(s.db), "its turn goes on")
     notices.save_kept(due=true)
-    dh_check(left() == "a job ended", "it alone is let go of: " + left())
+    let left = ot_said(s.db, "SELECT text AS said FROM station_notices ORDER BY id")
+    dh_check(left == "a job ended", "it alone is let go of: " + left)
     s.over(w)
   }
 }

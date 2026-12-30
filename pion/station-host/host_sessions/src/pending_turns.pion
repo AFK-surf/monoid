@@ -657,7 +657,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     if read { ask_read_over(t, key, turn, read_at)? }
-    for o in owes { o.taken(t, turn, name, at)? }
+    for o in owes { o.taken(t, turn, name, at, again=notices.owed_told_again(o.id()))? }
     if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?

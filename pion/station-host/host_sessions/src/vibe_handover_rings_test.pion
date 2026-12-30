@@ -12,11 +12,13 @@ fn VhTurn::gives(self : VhTurn, name : String) -> Unit {
   self.goes(name, wm_taken(self.run))
 }
 
-// `steps` as `VhTurn::does` has them, "ring": the room of "one" rings, "ring too": it does while one waits, and "left": it is left.
+// `steps` as `VhTurn::does` has them, "ring": the room of "one" rings ("ring late": as the station stops), "ring too": it does while
+// one waits, and "left": it is left.
 fn VhTurn::rung(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
     match step {
       "ring" | "ring too" => sched_must(wake_with(self.a.db, self.a.owner, "p", "room one", self.now()) == (step == "ring"), steps + ": " + step)
+      "ring late" => wake_stopping(self.a.owner, "p", "room one", self.now())
       "left" => { let _ = unwake(self.a.owner, "p", fn(text) { text.starts_with("room ") }) }
       _ => self.does(step)
     }
@@ -67,26 +69,28 @@ test "vibe handover: a room that rings again while Vibe has its last ring from t
     ("killed, ring, one read", [("", "room")]),
     ("handed, killed, ring", [("", "note letter job? wake? words? room")]),
     ("handed, killed, ring, one read", [("", "room")]),
-    ("handed dim, ring, readable", [("", "note letter job wake words room")]),
-    ("handed dim, ring, one read, readable", [("", "room")]),
-    ("handed dim, ring, readable, one read", [("", "room")]),
-    ("handed dim, ring, readable, killed, one read", [("", "room?")]),
-    ("handed, killed dim, ring, readable", [("", "note letter job? wake? words? room")]),
-    ("handed, killed dim, ring, readable, one read", [("", "room")]),
-    // (whose words the station could not read as it rang: the last ring is kept all the same, for the one before is let go of)
-    ("handed, killed dim, ring, readable, looked at, killed", [("", "note letter job? wake? words? room?")]),
-    ("handed, killed dim, ring, readable, looked at, killed, one read", [("", "room?")]),
-    ("refuse, handed, ring, take", [("notices, all", "note letter job wake words room")]),
-    ("handed, refuse, ring, take", [("notices, all", "note letter job wake words room")]),
-    ("handed, refuse, ring, one read, over, take", [("notices", "room"), ("all", "note letter words? room")]),
+    ("handed, ring late, handed", [("", "note letter job wake words room")]),
+    ("handed, ring late, handed, one read", [("", "room")]),
+    ("killed, ring late, handed", [("", "note letter job? wake? words? room")]),
+    // (the store lets go of the one before as it takes the last, never without it)
+    ("handed, ring late, killed", [("", "note letter job? wake? words? room?")]),
+    ("handed, refuse, ring, killed, take", [("drops, notices, all", "note letter job? wake? words? room?")]),
+    ("handed, dim, killed, readable, ring", [("", "note letter job? wake? words? room")]),
+    ("handed, dim, killed, readable, ring, one read", [("", "room")]),
+    ("handed, killed, unreadable, looked at, readable, ring, killed", [("", "note letter job? wake? words? room?")]),
+    ("refuse, handed, ring, take", [("drops, notices, all", "note letter job wake words room")]),
+    ("handed, refuse, ring, take", [("drops, notices, all", "note letter job wake words room")]),
+    ("handed, refuse, ring, one read, over, take", [("drops, notices", "room"), ("all", "note letter words? room")]),
     ("handed, refuse, one read, ring, over, take", [("notices", "room"), ("all", "note letter words? room")]),
     ("handed, refuse, ring, one read, handed, take", [("notices", "room"), ("all", "note letter words? room")]),
     ("handed, killed, refuse, one read, ring, handed, take", [("notices", "job? wake? room"), ("all", "note letter job? wake? words? room")]),
+    // (what came with it is still that turn's, which says what becomes of it)
+    ("handed, refuse, one read, handed, ring, take, gone", [("marks, notices", "job? wake? words? room"), ("all", "note letter job? wake? words? room")]),
     // (what the store has yet to let go of, the next process is told: it is none of what waits)
     ("handed, refuse, left, handed, take", [("notices, all", "note letter job wake words")]),
     ("handed, refuse, left, handed, handed, take", [("notices, all", "note letter job wake words")]),
     ("handed, refuse, left, ring, handed, take", [("notices, all", "note letter job wake words room")]),
-    ("handed, refuse, ring, handed, take", [("notices, all", "note letter job wake words room")]),
+    ("handed, refuse, ring, handed, take", [("drops, notices, all", "note letter job wake words room")]),
     ("handed, refuse, ring, handed, one read, take", [("notices, all", "room")]),
   ])
 }
@@ -99,7 +103,10 @@ test "vibe handover: so is one whose last ring was all that Vibe was written" (w
     ("handed, killed, ring", [("", "room")]),
     ("handed, killed, ring, one read", [("", "room")]),
     ("killed, ring", [("", "room")]),
-    ("handed dim, ring, readable", [("", "room")]),
+    ("handed, ring late, handed", [("", "room")]),
+    ("handed, ring late, killed", [("", "room?")]),
+    ("handed, refuse, ring, killed, take", [("drops, notices, all", "room?")]),
+    ("handed, dim, killed, readable, ring", [("", "room")]),
     ("handed, refuse, ring, over, take", [("notices, all", "room")]),
     ("handed, refuse, one read, ring, over, take", [("notices, all", "room")]),
     ("handed", [("", "room")]),

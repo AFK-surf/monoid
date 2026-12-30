@@ -49,6 +49,19 @@ fn nkl_seed_pending(db : sql_db::Db, key : String, text : String, at : Int64) ->
   int_column(rows[0], "id")
 }
 
+// The words of those that `dark` (SQL) says cannot be read, till `cl_read`.
+fn nkl_dims(db : sql_db::Db, dark : String) -> Unit {
+  let words = "CASE WHEN " + dark + " THEN json('none') ELSE text END AS text"
+  jno_must_run(db, "CREATE TEMP VIEW station_notices AS SELECT id,session,at,run," + words + ",turn,name,given_at,written,tries,again,pending_call FROM main.station_notices", [])
+}
+
+// `n` knows what `db` has, but for the words of what a turn was only written: they could not be read as it started.
+fn nkl_keep_dim(n : InboxNotices, db : sql_db::Db) -> Unit {
+  nkl_dims(db, "written=1")
+  debug_assert(n.keep_in(db).is_ok(), "lazy keep_in")
+  cl_read(db, "station_notices")
+}
+
 test "notices_kept_lazy: large given text is not loaded on keep_in and deletes cleanly on kept_turn_over" {
   let db = notices_store()
   let big = nkl_make_text("BIG64K:", 65536)
@@ -127,7 +140,8 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   let big = nkl_make_text("KEEP32K:", 32768)
   insert_turn(db, "t1", 1100L)
   let row_id = nkl_seed_given(db, "live", "t1", "u1", big, 1200L, written=true)
-  let n = nk_open(db)
+  let n = InboxNotices::new()
+  nkl_keep_dim(n, db)
   debug_assert(n.given["live"][0].text == "", "unloaded")
   debug_assert(n.kept_read_named(db, "live", "t1", "u1", 1300L).is_ok(), "kept_read_named")
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after kept_read_named")
@@ -145,7 +159,7 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   n.save_kept(due=true)
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after owe_save+save_kept")
   debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn IS NULL AND written=0 AND tries=1 AND again=1 AND given_at IS NULL", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "metadata persisted after from()")
-  let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false, let_go: [] }
+  let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
   let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k) }
   debug_assert(kept_put(db, "live", bad_n, bad_k).is_err(), "kept_put refuses unloaded insert")
   db.close()
@@ -296,7 +310,7 @@ test "notices_kept_lazy: P1-1 owed_look preserves failed hold across busy reload
   r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
   let msg = nkl_make_text("FAIL32K:", 32768)
   let row_id = nkl_seed_given(a.db, "p", "p1", "u1", msg, 1200L, written=true)
-  debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+  nkl_keep_dim(a.owner.notices, a.db)
   debug_assert(a.owner.notices.given["p"].length() == 1 && a.owner.notices.given["p"][0].text == "", "precondition: unloaded given")
   debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "real unread_over(UnreadFailed)")
   debug_assert(a.owner.notices.failed.get("p") == Some(1L) && a.owner.notices.look, "precondition: failed=1 and look set")
@@ -338,7 +352,7 @@ test "notices_kept_lazy: P1-1 owed_look preserves failed hold across busy reload
   r2_seed_turn(b.db, "p", "p1", "cc", "input", WID_AT)
   let msg_b = nkl_make_text("POSTERR:", 16384)
   let row_b = nkl_seed_given(b.db, "p", "p1", "u1", msg_b, 1200L, written=true)
-  debug_assert(b.owner.notices.keep_in(b.db).is_ok(), "lazy keep_in")
+  nkl_keep_dim(b.owner.notices, b.db)
   debug_assert(b.owner.notices.unread_over(b.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
   debug_assert(b.owner.notices.failed.get("p") == Some(1L), "precondition: failed=1")
   nkl_sessions_bad_view(b.db)
@@ -372,7 +386,7 @@ test "notices_kept_lazy: P1-1 partial 501-row batch holds first 500 old notices 
     let _ = nkl_seed_given(a.db, "p", "p1", "u1", "part-" + i.to_string(), 1200L + i.to_int64(), written=true)
   }
   debug_assert(a.db.exec("COMMIT").is_ok(), "commit")
-  debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+  nkl_keep_dim(a.owner.notices, a.db)
   debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
   debug_assert(a.owner.notices.failed.get("p") == Some(501L), "precondition: failed=501")
   debug_assert(a.db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=501 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call FROM main.station_notices").is_ok(), "temp view fails row 501")
@@ -406,7 +420,7 @@ test "notices_kept_lazy: P1-1 new notice B and human message wake blocked failed
     r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
     let msg_a = nkl_make_text("OLDA:", 8192)
     let row_a = nkl_seed_given(a.db, "p", "p1", "u1", msg_a, 1200L, written=true)
-    debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+    nkl_keep_dim(a.owner.notices, a.db)
     debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
     debug_assert(a.owner.notices.failed.get("p") == Some(1L), "precondition: failed=1")
 

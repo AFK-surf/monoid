@@ -174,19 +174,19 @@ pub fn opener_owed_raised(on : RunsDb, parent : String, child : String, owed : b
 }
 
 /// `id` is written into `turn` of its leader, under way, under `name` ("" none), whose agent has yet to say that it read
-/// it: not handed to that turn before it does.
-pub fn opener_owed_written(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
+/// it: not handed to that turn before it does. `again`: it was told as one that may have been read before.
+pub fn opener_owed_written(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64, again~ : Bool = false) -> Result[Int, sql_db::SqlError] {
   let args = named(parent, child, id)
   args.push(base_codec::json_str(turn)); args.push(base_codec::json_str(name)); args.push(sql_db::int64_to_json(at))
-  done(on, "UPDATE opener_owed SET turn=?4,name=?5,given_at=?6,written=1" + ITS_OWED + " AND (turn='' OR written=1)", args)
+  done(on, "UPDATE opener_owed SET " + (if again { "again=1," } else { "" }) + "turn=?4,name=?5,given_at=?6,written=1" + ITS_OWED + " AND (turn='' OR written=1)", args)
 }
 
 /// `id` was handed to `turn` of its leader under `name` ("" none): owed until that turn is over. Said of a turn twice (as
-/// it begins with it, and as that has read it), it was handed to it once.
-pub fn opener_owed_given(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
+/// it begins with it, and as that has read it), it was handed to it once. `again`: as `opener_owed_written`'s.
+pub fn opener_owed_given(on : RunsDb, parent : String, child : String, id : String, turn : String, name : String, at : Int64, again~ : Bool = false) -> Result[Int, sql_db::SqlError] {
   let args = named(parent, child, id)
   args.push(base_codec::json_str(turn)); args.push(base_codec::json_str(name)); args.push(sql_db::int64_to_json(at))
-  done(on, "UPDATE opener_owed SET tries=tries+(written=1 OR turn<>?4),turn=?4,name=?5,given_at=?6,written=0" + ITS_OWED, args)
+  done(on, "UPDATE opener_owed SET " + (if again { "again=1," } else { "" }) + "tries=tries+(written=1 OR turn<>?4),turn=?4,name=?5,given_at=?6,written=0" + ITS_OWED, args)
 }
 
 /// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more.

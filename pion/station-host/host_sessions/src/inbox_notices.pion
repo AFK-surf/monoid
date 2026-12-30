@@ -80,12 +80,14 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 }
 
 // `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
-// at `at`. `again`: it may have been read.
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false, again~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
+// at `at`. `again`: it may have been read. `over`: those it is told in the place of.
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false, again~ : Bool = false, over~ : Array[InboxNotice] = []) -> Result[Bool,sql_db::SqlError] {
   let live = notices_live(db,key)?
   let had = self.ahead
   self.ahead = None
   if !live || self.waits_already(key,owes) { if had is Some((_,_,k)) { self.drop_kept(k); self.save_kept() }; return Ok(live) }
+  // (kept where one of those is: the store lets go of that and takes this in one write)
+  let kept = self.let_go(key,over) || kept
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
   let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
@@ -105,12 +107,15 @@ fn InboxNotices::waits_already(self : InboxNotices, key : String, owes : Option[
   false
 }
 
-/// Kept for the process after this one, its session looked at there.
-fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
+/// Kept for the process after this one, its session looked at there. `over`: those it is told in the place of.
+fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64, over~ : Array[InboxNotice] = []) -> Unit {
+  let row = if self.let_go(key, over) { self.keeps(key, text, None) } else { None }
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
-  batch.push(InboxNotice::{ id: self.serial, at: self.told_since(key, at), text, run: "", owes: None, kept: None })
+  let note = InboxNotice::{ id: self.serial, at: self.told_since(key, at), text, run: "", owes: None, kept: row }
+  batch.push(note)
   self.pending.set(key, batch)
+  self.owe_save(key, note)
 }
 
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
@@ -177,7 +182,15 @@ fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[
   for note in notes { if note.kept is Some(k) && !k.text_loaded { need_load = true; break } }
   let ready_notes = if need_load {
     match self.store {
-      Some(db) => self.load_kept_texts(db, key, notes).0
+      Some(db) => {
+        let (ready, missing, had_err) = self.load_kept_texts(db, notes)
+        if missing.length() > 0 {
+          self.drop_missing_kept(missing)
+          notes_less(self.given, key, missing)
+        }
+        if had_err { self.look = true }
+        ready
+      }
       None => {
         let ready : Array[InboxNotice] = []
         for note in notes { if !(note.kept is Some(k) && !k.text_loaded) { ready.push(note) } }

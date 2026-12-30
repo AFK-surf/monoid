@@ -548,26 +548,31 @@ pub fn ChatHub::may_wake(self : ChatHub, session : String, plugin : String, text
   })
 }
 
-/// Whether `text` is a sentence a plugin bound to `session` wakes it with.
-pub fn ChatHub::is_wake(self : ChatHub, session : String, text : String) -> Bool {
-  self.wakes(session).contains(text)
-}
-
-/// The sentences the plugins bound to `session` wake it with; `plugin`, that one's.
-pub fn ChatHub::wakes(self : ChatHub, session : String, plugin~ : String = "") -> Array[String] {
+/// Whether `text` is a sentence a plugin bound to `session` wakes it with; `plugin`, that one's.
+pub fn ChatHub::is_wake(self : ChatHub, session : String, text : String, plugin~ : String = "") -> Bool {
   self.held.with_lock(fn(held) {
-    let said : Array[String] = []
+    let mut any = false
     for k in held.keys() {
       match held.get(k) {
-        Some(x) if x.b.session == session && (plugin == "" || x.b.plugin == plugin) => {
-          for text in x.wakes {
-            said.push(text)
-          }
-        }
+        Some(x) if x.b.session == session && (plugin == "" || x.b.plugin == plugin) && x.wakes.contains(text) => any = true
         _ => ()
       }
     }
-    said
+    any
+  })
+}
+
+/// Whether a plugin that wakes its agent is bound to `session`.
+pub fn ChatHub::wakes(self : ChatHub, session : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && x.wakes.length() > 0 => any = true
+        _ => ()
+      }
+    }
+    any
   })
 }
 
