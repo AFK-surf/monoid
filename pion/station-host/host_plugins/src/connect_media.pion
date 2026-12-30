@@ -1,0 +1,681 @@
+// Zero-copy media staging hooks (`ConnectMediaHooks`, `disk_media_hooks`) and `Effect::ConnectHttp` execution
+// for `contributes.connect` `v1alpha2`: reuses `egress.pion`'s DNS pinning, SSRF checks, proxy `via`, CA, `identity`
+// encoding and secret-active checks while adding `url_path` secret injection (with all redirects forbidden and error
+// redaction), per-request `timeoutMs`, outbound `bodyFile` (`file` / `multipart`) and inbound streaming `stage_media`.
+
+import "crypto"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+/// Hard byte cap for staged inbound and uploaded outbound connect media (50 MiB).
+pub let MAX_CONNECT_MEDIA_BYTES : Int = 52428800
+
+/// Streaming writer returned by `ConnectMediaHooks::begin_stage`.
+pub struct MediaStageWriter {
+  pub write : (Bytes) -> Result[Unit, proto::PolicyError]
+  /// Commits the staged file and returns `(media_handle, size, sha256_hex)`.
+  pub finish : () -> Result[(String, Int64, String), proto::PolicyError]
+  /// Discards any temporary state/file; idempotent and safe after errors.
+  pub abort : () -> Unit
+}
+
+/// Host-side zero-copy media storage hooks so file bytes never enter Wasm linear memory.
+pub struct ConnectMediaHooks {
+  /// Reads `file_id` and returns `(bytes, filename, content_type)`, bounded by `MAX_CONNECT_MEDIA_BYTES`.
+  pub read_file : (String) -> Result[(Bytes, String, String), proto::PolicyError]
+  /// Begins streaming a new staged file with the given `content_type`.
+  pub begin_stage : (String) -> Result[MediaStageWriter, proto::PolicyError]
+}
+
+fn safe_media_id(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 128 || s == "." || s.contains("..") || s.contains("/") || s.contains("\\") {
+    return false
+  }
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 {
+      return false
+    }
+  }
+  true
+}
+
+fn bad_disp_text(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 || b == 34 || b == 92 || b == 47 {
+      return true
+    }
+  }
+  false
+}
+
+fn bad_ct_text(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 {
+      return true
+    }
+  }
+  false
+}
+
+struct DiskStageState {
+  fh : Int64
+  tmp_path : String
+  final_path : String
+  handle : String
+  hasher : crypto::Sha256
+  mut size : Int64
+  mut done : Bool
+}
+
+/// Disk-backed `ConnectMediaHooks` storing files under `dir` using exclusive temp files (`0600`),
+/// incremental `crypto::Sha256`, atomic rename on `finish()`, and unlink on `abort()`.
+pub fn disk_media_hooks(dir : String) -> ConnectMediaHooks {
+  ConnectMediaHooks::{
+    read_file: fn(file_id) {
+      if !safe_media_id(file_id) {
+        return Err(proto::policy_err("http_body", "invalid media fileId"))
+      }
+      let path = dir + "/" + file_id
+      match station_sys::read_file_strict_capped(path, MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+        Ok(b) => Ok((b, file_id, "application/octet-stream"))
+        Err(station_sys::StrictReadErr::NotFound) => Err(proto::policy_err("media_not_found", "media file not found"))
+        Err(station_sys::StrictReadErr::TooLarge) =>
+        Err(proto::policy_err("http_body", "media file exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+        Err(_) => Err(proto::policy_err("media_unavailable", "media file cannot be read"))
+      }
+    },
+    begin_stage: fn(_content_type) {
+      if !station_sys::mkdir_p(dir) {
+        return Err(proto::policy_err("media_unavailable", "media directory cannot be created"))
+      }
+      let handle = match station_sys::random_hex(16) {
+        Ok(h) => h
+        Err(_) => return Err(proto::policy_err("media_unavailable", "no randomness for media handle"))
+      }
+      let tmp_path = dir + "/.tmp-" + handle
+      let final_path = dir + "/" + handle
+      let fh = match station_sys::file_create_excl(tmp_path, mode=384) {
+        Ok(h) => h
+        Err(_) => return Err(proto::policy_err("media_unavailable", "staged media file cannot be created"))
+      }
+      let st = DiskStageState::{ fh, tmp_path, final_path, handle, hasher: crypto::Sha256::new(), size: 0L, done: false }
+      let abort_fn = fn() -> Unit {
+        if !st.done {
+          st.done = true
+          let _ = station_sys::file_rw_close(st.fh)
+          let _ = station_sys::unlink(st.tmp_path)
+        }
+      }
+      Ok(MediaStageWriter::{
+        write: fn(chunk) {
+          if st.done {
+            return Err(proto::policy_err("media_io", "media stage writer is closed"))
+          }
+          let next_size = st.size + chunk.length().to_int64()
+          if next_size > MAX_CONNECT_MEDIA_BYTES.to_int64() {
+            return Err(proto::policy_err("http_body", "staged media exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+          }
+          match station_sys::file_pwrite(st.fh, st.size, chunk) {
+            Ok(_) => {
+              st.hasher.update(chunk)
+              st.size = next_size
+              Ok(())
+            }
+            Err(_) => Err(proto::policy_err("media_io", "failed writing staged media chunk"))
+          }
+        },
+        finish: fn() {
+          if st.done {
+            return Err(proto::policy_err("media_io", "media stage writer is already closed"))
+          }
+          st.done = true
+          let closed = station_sys::file_rw_close(st.fh)
+          if !closed {
+            let _ = station_sys::unlink(st.tmp_path)
+            return Err(proto::policy_err("media_io", "failed closing staged media file"))
+          }
+          if !station_sys::replace_file(st.tmp_path, st.final_path) {
+            let _ = station_sys::unlink(st.tmp_path)
+            return Err(proto::policy_err("media_io", "failed committing staged media file"))
+          }
+          Ok((st.handle, st.size, st.hasher.finalize_hex()))
+        },
+        abort: abort_fn,
+      })
+    },
+  }
+}
+
+fn concat_bytes(parts : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for p in parts {
+    total = total + p.length()
+  }
+  let out = Bytes::new(total)
+  let mut at = 0
+  for p in parts {
+    p.blit_to(out, 0, at, p.length())
+    at = at + p.length()
+  }
+  out
+}
+
+fn has_header_ci(hs : Array[proto::Header], name_lower : String) -> Bool {
+  for h in hs {
+    if proto::ascii_lower(h.name) == name_lower {
+      return true
+    }
+  }
+  false
+}
+
+fn without_header_ci(hs : Array[proto::Header], name_lower : String) -> Array[proto::Header] {
+  let out : Array[proto::Header] = []
+  for h in hs {
+    if proto::ascii_lower(h.name) != name_lower {
+      out.push(h)
+    }
+  }
+  out
+}
+
+fn build_multipart_body(bf : proto::HttpBodyFile, file_bytes : Bytes, fallback_name : String, fallback_ct : String) -> Result[(Bytes, String), proto::PolicyError] {
+  if bf.field_name.length() == 0 || bf.field_name.length() > 64 || bad_disp_text(bf.field_name) {
+    return Err(proto::policy_err("http_body", "invalid multipart fieldName"))
+  }
+  let raw_name = if bf.filename != "" { bf.filename } else { fallback_name }
+  if raw_name.length() == 0 || raw_name.length() > 256 || bad_disp_text(raw_name) {
+    return Err(proto::policy_err("http_body", "invalid multipart filename"))
+  }
+  let ct = if bf.content_type != "" { bf.content_type } else if fallback_ct != "" { fallback_ct } else { "application/octet-stream" }
+  if ct.length() > 128 || bad_ct_text(ct) {
+    return Err(proto::policy_err("http_body", "invalid multipart contentType"))
+  }
+  let boundary = match station_sys::random_hex(16) {
+    Ok(hex) => "----monoid-" + hex
+    Err(_) => return Err(proto::policy_err("rng_failed", "no randomness for multipart boundary"))
+  }
+  let parts : Array[Bytes] = []
+  for f in bf.fields {
+    if f.0.length() == 0 || f.0.length() > 128 || bad_disp_text(f.0) {
+      return Err(proto::policy_err("http_body", "invalid multipart field name"))
+    }
+    parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.0 + "\"\r\n\r\n" + f.1 + "\r\n").to_bytes())
+  }
+  parts.push(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + bf.field_name + "\"; filename=\"" + raw_name + "\"\r\nContent-Type: " + ct + "\r\n\r\n").to_bytes())
+  parts.push(file_bytes)
+  parts.push(("\r\n--" + boundary + "--\r\n").to_bytes())
+  Ok((concat_bytes(parts), "multipart/form-data; boundary=" + boundary))
+}
+
+fn redact_pe(given : Array[String], pe : proto::PolicyError) -> proto::PolicyError {
+  proto::policy_err(pe.code, proto::redact_secrets(given, pe.message))
+}
+
+fn prepare_body_file(
+  bf : proto::HttpBodyFile,
+  headers : Array[proto::Header],
+  media : Option[ConnectMediaHooks],
+) -> Result[(Array[proto::Header], Option[Bytes]), proto::PolicyError] {
+  let hooks = match media {
+    Some(h) => h
+    None => return Err(proto::policy_err("media_unavailable", "connect media hooks are unavailable"))
+  }
+  let (file_bytes, fname, fct) = (hooks.read_file)(bf.file_id)?
+  if file_bytes.length() > MAX_CONNECT_MEDIA_BYTES {
+    return Err(proto::policy_err("http_body", "media file exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+  }
+  if bf.kind == "file" {
+    let hs = headers.copy()
+    if !has_header_ci(hs, "content-type") {
+      let ct = if bf.content_type != "" { bf.content_type } else if fct != "" { fct } else { "application/octet-stream" }
+      if ct.length() > 128 || bad_ct_text(ct) {
+        return Err(proto::policy_err("http_body", "invalid bodyFile contentType"))
+      }
+      hs.push(proto::Header::{ name: "content-type", value: ct })
+    }
+    Ok((hs, Some(file_bytes)))
+  } else if bf.kind == "multipart" {
+    let (body_bytes, multipart_ct) = build_multipart_body(bf, file_bytes, fname, fct)?
+    let hs = without_header_ci(headers, "content-type")
+    hs.push(proto::Header::{ name: "content-type", value: multipart_ct })
+    Ok((hs, Some(body_bytes)))
+  } else {
+    Err(proto::policy_err("http_body", "bodyFile kind must be `file` or `multipart`"))
+  }
+}
+
+fn stage_media_answer(
+  id : Int64,
+  h : HttpHead,
+  a : HttpAnswer,
+  hooks : ConnectMediaHooks,
+  given : Array[String],
+  deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+) -> Result[proto::AsyncResult, proto::PolicyError] {
+  let mut said = -1L
+  let mut resp_ct = ""
+  for x in h.headers {
+    let name = proto::ascii_lower(x.name)
+    if name == "content-encoding" && proto::ascii_lower(x.value.trim()) != "identity" {
+      (a.close)()
+      return Err(proto::policy_err("http_encoding", "answers come as `identity` alone"))
+    }
+    if name == "content-length" {
+      said = x.value.trim().to_int64().unwrap_or(-1L)
+    }
+    if name == "content-type" {
+      resp_ct = x.value.trim()
+    }
+  }
+  if resp_ct == "" {
+    resp_ct = "application/octet-stream"
+  }
+  if said > MAX_CONNECT_MEDIA_BYTES.to_int64() {
+    (a.close)()
+    return Err(proto::policy_err("http_body", "media answer exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+  }
+  let writer = match (hooks.begin_stage)(resp_ct) {
+    Ok(w) => w
+    Err(pe) => {
+      (a.close)()
+      return Err(redact_pe(given, pe))
+    }
+  }
+  let mut got = 0L
+  while true {
+    let ms = match left(deadline, stop, clock) {
+      Ok(ms) => ms
+      Err(pe) => {
+        (writer.abort)()
+        (a.close)()
+        return Err(redact_pe(given, pe))
+      }
+    }
+    match (a.read)(ms) {
+      Ok(Some(chunk)) => {
+        got = got + chunk.length().to_int64()
+        if got > MAX_CONNECT_MEDIA_BYTES.to_int64() {
+          (writer.abort)()
+          (a.close)()
+          return Err(proto::policy_err("http_body", "media answer exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+        }
+        match (writer.write)(chunk) {
+          Ok(_) => ()
+          Err(pe) => {
+            (writer.abort)()
+            (a.close)()
+            return Err(redact_pe(given, pe))
+          }
+        }
+      }
+      Ok(None) => break
+      Err(e) => {
+        (writer.abort)()
+        (a.close)()
+        return Err(match left(deadline, stop, clock) {
+          Err(pe) => redact_pe(given, pe)
+          Ok(_) => proto::policy_err("network", proto::redact_secrets(given, e))
+        })
+      }
+    }
+  }
+  (a.close)()
+  match (writer.finish)() {
+    Ok((handle, size, sha256)) => Ok(proto::AsyncResult::MediaStaged(id, h.status, h.headers, handle, size, sha256, resp_ct))
+    Err(pe) => Err(redact_pe(given, pe))
+  }
+}
+
+/// Prepares a `ConnectHttpReq` synchronously on the driver thread (SSRF, DNS, secret injection,
+/// `url_path` substitution, `bodyFile` loading/multipart assembly) into a `Send`-safe `AsyncHttpAsk`.
+pub fn prepare_connect_http_ask(
+  m : proto::Manifest,
+  slot : Int,
+  id : Int64,
+  req : proto::ConnectHttpReq,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  media : Option[ConnectMediaHooks],
+) -> Result[AsyncHttpAsk, proto::PolicyError] {
+  for h in req.headers {
+    if proto::ascii_lower(h.name) == "accept-encoding" {
+      return Err(proto::policy_err("http_header", "answers come as `identity` alone"))
+    }
+  }
+  let stage_media = req.response_mode == "stage_media"
+  if stage_media {
+    if !proto::connect_has_capability(m, "attachments_in") {
+      return Err(proto::policy_err("capability_missing", "responseMode `stage_media` requires connect capability `attachments_in`"))
+    }
+    if media.is_none() {
+      return Err(proto::policy_err("media_unavailable", "connect media hooks are unavailable"))
+    }
+  }
+  let u = proto::check_outbound(m, proto::NetKind::Http, req.url)?
+  let (base_headers, ask_body) = match req.body_file {
+    Some(bf) => prepare_body_file(bf, req.headers, media)?
+    None => {
+      let decoded = if req.body_encoding == proto::BODY_BASE64 {
+        match proto::b64_decode(req.body) {
+          Some(b) => b
+          None => return Err(proto::policy_err("http_body", "a `base64` body must be standard base64"))
+        }
+      } else {
+        req.body
+      }
+      if decoded.length() > proto::MAX_HTTP_BODY {
+        return Err(proto::policy_err("http_body", "request bodies are at most " + proto::MAX_HTTP_BODY.to_string() + " bytes"))
+      }
+      let b = if decoded != "" || req.method == "POST" || req.method == "PUT" || req.method == "PATCH" { Some(decoded.to_bytes()) } else { None }
+      (req.headers.copy(), b)
+    }
+  }
+  let proxy = (net.via)(url_of(u))
+  let ips = match u.ip {
+    Some(_) => [u.host]
+    None if proxy != "" => []
+    None => {
+      let ms = left(deadline, stop, clock)?
+      match (net.resolve)(u.host, if ms < DNS_MS { ms } else { DNS_MS }) {
+        Ok(ips) => ips
+        Err(e) => return Err(proto::policy_err("dns", proto::redact_secrets(given, e)))
+      }
+    }
+  }
+  if ips.length() == 0 && proxy == "" {
+    return Err(proto::policy_err("dns", "no address for " + u.host))
+  }
+  for ip in ips {
+    proto::check_resolved(m, proto::NetKind::Http, ip)?
+  }
+  let headers : Array[(String, String)] = [("user-agent", "monoid-plugin"), ("accept-encoding", "identity")]
+  for h in base_headers {
+    headers.push((h.name, h.value))
+  }
+  let mut final_url = url_of(u)
+  let mut is_url_path_secret = false
+  if req.secret_ref != "" {
+    let plan = proto::plan_secret_any(m, req.secret_ref, u)?
+    let s = secret(plan.secret_key, u.host)?
+    proto::check_secret_value(s.value)?
+    record_given(given, None, s.value)
+    if !s.active() {
+      return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
+    }
+    if plan.location == "url_path" {
+      is_url_path_secret = true
+      final_url = proto::apply_url_path_secret(url_of(u), s.value)?
+    } else {
+      headers.push((plan.header, plan.prefix + s.value))
+    }
+  }
+  let budget = if req.timeout_ms > 0L {
+    if req.timeout_ms > proto::MAX_CONNECT_HTTP_TIMEOUT_MS { proto::MAX_CONNECT_HTTP_TIMEOUT_MS } else { req.timeout_ms }
+  } else {
+    HTTP_DEADLINE_MS
+  }
+  let body_imm = match ask_body {
+    Some(b) => Some(b.to_imm())
+    None => None
+  }
+  Ok(AsyncHttpAsk::{
+    slot,
+    id,
+    method: req.method,
+    url: final_url,
+    ips: ips.to_imm(),
+    proxy,
+    headers: headers.to_imm(),
+    body: body_imm,
+    timeout_ms: budget,
+    stage_media,
+    is_url_path_secret,
+  })
+}
+
+/// Executes a `v1alpha2` `Effect::ConnectHttp(id, req)` through the plugin egress pipeline.
+/// When `added_given` is supplied, newly fetched secrets are appended there so background poll threads
+/// can report them back to the driver thread for echo blocking.
+pub fn connect_http_fetch(
+  m : proto::Manifest,
+  id : Int64,
+  req : proto::ConnectHttpReq,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  media : Option[ConnectMediaHooks],
+  added_given~ : Option[Array[String]] = None,
+) -> proto::AsyncResult {
+  match connect_http_inner(m, id, req, secret, net, given, call_deadline, stop, clock, media, added_given) {
+    Ok(res) => res
+    Err(pe) => proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(given, pe.message))
+  }
+}
+
+fn record_given(given : Array[String], added_given : Option[Array[String]], value : String) -> Unit {
+  if !given.contains(value) {
+    given.push(value)
+  }
+  match added_given {
+    Some(xs) => if !xs.contains(value) { xs.push(value) }
+    None => ()
+  }
+}
+
+fn connect_http_inner(
+  m : proto::Manifest,
+  id : Int64,
+  req : proto::ConnectHttpReq,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  media : Option[ConnectMediaHooks],
+  added_given : Option[Array[String]],
+) -> Result[proto::AsyncResult, proto::PolicyError] {
+  for h in req.headers {
+    if proto::ascii_lower(h.name) == "accept-encoding" {
+      return Err(proto::policy_err("http_header", "answers come as `identity` alone"))
+    }
+  }
+  let stage_mode = req.response_mode == "stage_media"
+  if stage_mode {
+    // C1's `CONNECT_CAPABILITIES` names inbound media capability `attachments_in`.
+    if !proto::connect_has_capability(m, "attachments_in") {
+      return Err(proto::policy_err("capability_missing", "responseMode `stage_media` requires connect capability `attachments_in`"))
+    }
+    if media.is_none() {
+      return Err(proto::policy_err("media_unavailable", "connect media hooks are unavailable"))
+    }
+  }
+  let budget = if req.timeout_ms > 0L {
+    if req.timeout_ms > proto::MAX_CONNECT_HTTP_TIMEOUT_MS { proto::MAX_CONNECT_HTTP_TIMEOUT_MS } else { req.timeout_ms }
+  } else {
+    HTTP_DEADLINE_MS
+  }
+  let deadline = if req.timeout_ms > 0L {
+    clock() + budget
+  } else {
+    let own = clock() + budget
+    if own < call_deadline { own } else { call_deadline }
+  }
+  let mut method = req.method
+  let mut u = proto::check_outbound(m, proto::NetKind::Http, req.url)?
+  let (base_headers, ask_body_init) = match req.body_file {
+    Some(bf) => prepare_body_file(bf, req.headers, media)?
+    None => {
+      let decoded = if req.body_encoding == proto::BODY_BASE64 {
+        match proto::b64_decode(req.body) {
+          Some(b) => b
+          None => return Err(proto::policy_err("http_body", "a `base64` body must be standard base64"))
+        }
+      } else {
+        req.body
+      }
+      if decoded.length() > proto::MAX_HTTP_BODY {
+        return Err(proto::policy_err("http_body", "request bodies are at most " + proto::MAX_HTTP_BODY.to_string() + " bytes"))
+      }
+      let b = if decoded != "" || method == "POST" || method == "PUT" || method == "PATCH" { Some(decoded.to_bytes()) } else { None }
+      (req.headers.copy(), b)
+    }
+  }
+  let mut ask_body = ask_body_init
+  let mut held : Option[Secret] = None
+  let mut held_plan : Option[proto::InjectPlan] = None
+  let mut is_url_path_secret = false
+  let mut again = only_reads(method) && req.body_file.is_none()
+  let mut hops = 0
+  while true {
+    let proxy = (net.via)(url_of(u))
+    let ips = match u.ip {
+      Some(_) => [u.host]
+      None if proxy != "" => []
+      None => {
+        let ms = left(deadline, stop, clock)?
+        match (net.resolve)(u.host, if ms < DNS_MS { ms } else { DNS_MS }) {
+          Ok(ips) => ips
+          Err(e) => return Err(proto::policy_err("dns", proto::redact_secrets(given, e)))
+        }
+      }
+    }
+    if ips.length() == 0 && proxy == "" {
+      return Err(proto::policy_err("dns", "no address for " + u.host))
+    }
+    for ip in ips {
+      proto::check_resolved(m, proto::NetKind::Http, ip)?
+    }
+    let headers = [proto::Header::{ name: "user-agent", value: "monoid-plugin" }, proto::Header::{ name: "accept-encoding", value: "identity" }]
+    for h in base_headers {
+      headers.push(h)
+    }
+    let mut ready : () -> Bool = fn() { true }
+    let mut final_url = url_of(u)
+    if req.secret_ref != "" {
+      let plan = match held_plan {
+        Some(p) => p
+        None => {
+          let p = proto::plan_secret_any(m, req.secret_ref, u)?
+          held_plan = Some(p)
+          p
+        }
+      }
+      let s = match held {
+        Some(s) => s
+        None => {
+          let s = secret(plan.secret_key, u.host)?
+          proto::check_secret_value(s.value)?
+          // Record before placeholder substitution or send so error redaction holds even on failure.
+          record_given(given, added_given, s.value)
+          held = Some(s)
+          s
+        }
+      }
+      ready = s.active
+      if plan.location == "url_path" {
+        is_url_path_secret = true
+        final_url = proto::apply_url_path_secret(url_of(u), s.value)?
+      } else {
+        headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
+      }
+    }
+    let ask = HttpAsk::{ method, url: final_url, ips, proxy, headers, body: ask_body }
+    let mut answer_opt : Option[HttpAnswer] = None
+    while true {
+      let ms = left(deadline, stop, clock)?
+      if !ready() {
+        return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
+      }
+      match (net.send)(ask, ms) {
+        Ok(a) => {
+          answer_opt = Some(a)
+          break
+        }
+        Err(e) => {
+          let _ = left(deadline, stop, clock)?
+          if !again || !lost_under_way(e) {
+            return Err(proto::policy_err("network", proto::redact_secrets(given, e)))
+          }
+          again = false
+        }
+      }
+    }
+    let a = match answer_opt {
+      Some(a) => a
+      None => return Err(net_err("nothing was sent"))
+    }
+    let head_ms = match left(deadline, stop, clock) {
+      Ok(ms) => ms
+      Err(pe) => {
+        (a.close)()
+        return Err(redact_pe(given, pe))
+      }
+    }
+    let h = match (a.head)(head_ms) {
+      Ok(h) => h
+      Err(e) => {
+        (a.close)()
+        let _ = left(deadline, stop, clock)?
+        if again && lost_under_way(e) {
+          again = false
+          continue
+        }
+        return Err(proto::policy_err("network", proto::redact_secrets(given, e)))
+      }
+    }
+    if Fetch::is_redirect(h.status) {
+      (a.close)()
+      if is_url_path_secret {
+        return Err(proto::policy_err("redirect_forbidden", "redirects are forbidden for `url_path` secret requests"))
+      }
+      hops = hops + 1
+      if hops > MAX_REDIRECTS {
+        return Err(proto::policy_err("redirects", "more than " + MAX_REDIRECTS.to_string() + " redirects"))
+      }
+      let mut loc = ""
+      for rh in h.headers {
+        if proto::ascii_lower(rh.name) == "location" {
+          loc = rh.value
+        }
+      }
+      u = proto::check_redirect(m, proto::NetKind::Http, u, loc, req.secret_ref)?
+      if h.status == 303 {
+        method = "GET"
+        ask_body = None
+      }
+      continue
+    }
+    if stage_mode && h.status >= 200 && h.status < 300 {
+      let hooks = match media {
+        Some(hooks) => hooks
+        None => {
+          (a.close)()
+          return Err(proto::policy_err("media_unavailable", "connect media hooks are unavailable"))
+        }
+      }
+      return stage_media_answer(id, h, a, hooks, given, deadline, stop, clock)
+    }
+    let body = read_answer(h, a, method == "HEAD", deadline, stop, clock)
+    (a.close)()
+    return match body {
+      Ok(rb) => Ok(proto::AsyncResult::HttpResponse(id, h.status, h.headers, rb))
+      Err(pe) => Err(redact_pe(given, pe))
+    }
+  }
+  Err(proto::policy_err("unreachable", ""))
+}

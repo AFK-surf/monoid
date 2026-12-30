@@ -265,7 +265,7 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
   if n.m.contributes.chat.is_some() {
     return self.bound.call(ws, id, chat, n.tool.name, proto::json_text(a), env)
   }
-  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat }
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat, config: proto::obj([]), kv_store_id: "", media: None }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
     Ran::Answered(r) =>
@@ -404,6 +404,12 @@ struct Run {
   fx : Option[ConnectFx]
   // (the chat the call is asked in, whose store is its own: chat_kv.pion; None for any run no chat asked)
   chat : Option[ChatSeat]
+  // (instance config passed as `config` to op and continuation requests; default `{}`)
+  config : proto::Json
+  // (KV isolation key; empty string defaults to `m.id`)
+  kv_store_id : String
+  // (host-side zero-copy media hooks for `Effect::ConnectHttp`)
+  media : Option[ConnectMediaHooks]
 }
 
 /// What a connect's run does with its sockets, timers and messages, and the sockets it holds now (`wsConns`).
@@ -433,7 +439,7 @@ fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
 
 fn is_connect_effect(e : proto::Effect) -> Bool {
   match e {
-    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) | proto::Effect::ChatShow(_, _) => true
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitConnectEvent(_, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) | proto::Effect::ChatShow(_, _) => true
     _ => false
   }
 }
@@ -492,7 +498,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     proto::Json::Obj(fs) => {
       let all = fs.copy()
       all.push(("nowMs", proto::ji(self.env.now_ms)))
-      all.push(("config", proto::obj([])))
+      all.push(("config", self.config))
       // (the op that begins a surface's work is told what it runs under here: fields a plugin built before ignores)
       match proto::op_wire(self.op) {
         Some(w) if w.request.contains("hostApi") => {
@@ -530,7 +536,7 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
     steps = steps + 1L
     let next = match proto::async_request_json(state, results, self.env.now_ms) {
       proto::Json::Obj(fs) => {
-        fs.push(("config", proto::obj([])))
+        fs.push(("config", self.config))
         proto::Json::Obj(fs)
       }
       j => j
@@ -641,6 +647,8 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
     let checked = match (checked, e) {
       (Ok(_), proto::Effect::HttpRequest(_, _, _, _, _, secret_ref, _)) if self.cls == proto::OpClass::Hook && secret_ref != "" =>
       Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
+      (Ok(_), proto::Effect::ConnectHttp(_, creq)) if self.cls == proto::OpClass::Hook && creq.secret_ref != "" =>
+      Err(proto::policy_err("secret_forbidden", "a hook is given no secret"))
       _ => checked
     }
     let refused = match checked {
@@ -671,7 +679,9 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
         }
         continue
       }
-      (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e)
+      (None, proto::Effect::ConnectHttp(_, creq)) =>
+      connect_http_fetch(m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media)
+      (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e, store_id=self.kv_store_id)
       (None, proto::Effect::ChatKvGet(_, _)) | (None, proto::Effect::ChatKvPut(_, _, _)) | (None, proto::Effect::ChatKvDel(_, _)) => self.tools.chat_kv_effect(self.ws, m, self.chat, e)
       (None, proto::Effect::EmitSchedSignal(_, target, key, value, ttl)) => {
         self.signalled = self.signalled + 1

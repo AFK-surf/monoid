@@ -1,0 +1,214 @@
+// Registry lookups, wake latch, and event-loop dispatch for workspace connect plugins.
+
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
+  self.take_with_bg(it, None)
+}
+
+fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option[Scope]) -> Unit {
+  match it {
+    InboxItem::Frame(conn, text, binary) => {
+      let _ = self.frame_with_bg(conn, text, binary, bg)
+    }
+    InboxItem::Tool(c) => {
+      let _ = c.reply.send(ChatSaid::Done(self.chat_tool(c)))
+    }
+    InboxItem::Ask(q) => self.chat_answer(q)
+    InboxItem::Dropped(conn, code, reason) => self.dropped_with_bg(conn, code, reason, bg)
+    InboxItem::Post(channel, text, card, reply) => {
+      let _ = reply.send(self.post_with_bg(channel, text, card, bg))
+    }
+    InboxItem::PostV2(req, reply) => {
+      let _ = reply.send(self.post_v2(req, bg=bg))
+    }
+    InboxItem::Edit(channel, message_id, text, reply) => {
+      let _ = reply.send(self.edit(channel, message_id, text, bg=bg))
+    }
+    InboxItem::Delete(channel, message_id, reply) => {
+      let _ = reply.send(self.delete(channel, message_id, bg=bg))
+    }
+    InboxItem::Typing(channel, reply) => {
+      let _ = reply.send(self.typing(channel, bg=bg))
+    }
+    InboxItem::CardV2(req, reply) => {
+      let _ = reply.send(self.card_v2(req, bg=bg))
+    }
+    InboxItem::MediaDownload(file_json, max_bytes, reply) => {
+      let _ = reply.send(self.media_download(file_json, max_bytes, bg=bg))
+    }
+    InboxItem::AsyncDone(gen, state, results_json, added_given) => self.handle_async_done(gen, state, results_json, added_given, bg)
+    InboxItem::Card(channel, card, choice) => {
+      let _ = self.card_with_bg(channel, card, choice, bg)
+    }
+  }
+}
+
+/// Runs the connect on this thread until `stop`: started, then each thing the inbox brings and each deadline as it
+/// falls due; drained as it stops (no frame taken after the stop) and the inbox closed. `drained` is told once done.
+pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, drained : Channel[String]) -> Unit {
+  inbox.allow_binary(self.is_v2())
+  self.async_inbox = Some(inbox)
+  match host_shim::world() {
+    Some(w) =>
+    scope(w, fn(s : Scope) -> Unit {
+      self.run_loop(inbox, stop, Some(s))
+      host_runtime::cancel(self.async_stop)
+    })
+    None => self.run_loop(inbox, stop, None)
+  }
+  self.async_inbox = None
+  // (`close` twice is once: the run's owner closes it again as the run ends)
+  inbox.close()
+  self.drain()
+  let _ = drained.send(self.id)
+}
+
+fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, bg : Option[Scope]) -> Unit {
+  if !self.started && !host_runtime::cancelled(stop) {
+    let _ = self.start_with_bg(bg)
+  }
+  // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
+  // driver is started for it)
+  while !host_runtime::cancelled(stop) && !self.quarantined {
+    if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+      self.quarantine()
+      break
+    }
+    let due = self.next_due()
+    let wait = if due < 0L { -1L } else if due <= self.now() { 0L } else { due - self.now() }
+    if wait < 0L {
+      if !inbox.wake.wait() {
+        break
+      }
+    } else if wait > 0L {
+      // timer: a connect plugin's own timer, or its reconnect's backoff (a deadline: the inbox wakes it for the rest)
+      let _ = inbox.wake.wait_timeout(wait)
+    }
+    if host_runtime::cancelled(stop) {
+      break
+    }
+    for it in inbox.waiting() {
+      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
+      if host_runtime::cancelled(stop) {
+        reply_inbox_stopped(it)
+        continue
+      }
+      self.take_with_bg(it, bg)
+    }
+    if host_runtime::cancelled(stop) || self.quarantined {
+      break
+    }
+    self.fire_due_with_bg(stop, bg)
+  }
+}
+
+/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
+/// each with what it runs as (its module, manifest and grants: one granted otherwise since is started anew), from one
+/// reckoning, no module read.
+pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = []
+  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
+    Ok(rk) => rk
+    Err(_) => return out
+  }
+  for e in rk.registry.entries {
+    match effective_of(e) {
+      // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
+      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
+      _ => ()
+    }
+  }
+  out
+}
+
+// Whether `m` has a connect this station runs at the version it says.
+fn connect_here(m : proto::Manifest) -> Bool {
+  m.contributes.connect.is_some() && api_refusal(m, "connect") == ""
+}
+
+fn driven(m : proto::Manifest) -> Bool {
+  connect_here(m) || signals_alone(m)
+}
+
+/// Plugin `id` of `ws` as its driver runs it here: its effective manifest, its module's hash and the module, read and
+/// checked (`load_entry`); one of a connect or signal API this station does not speak is refused before its module is read, never a
+/// trap.
+pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
+  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  match reg::find_entry(rk.registry, id) {
+    Some(e) =>
+    match effective_of(e) {
+      Some(m) => {
+        let api = api_refusal(m, if m.contributes.connect.is_some() { "connect" } else { "provider.signal" })
+        if api != "" {
+          return Err(id + " cannot run here: " + api)
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let (e, wasm) = load_entry(self.data, rk, id)?
+  match effective_of(e) {
+    Some(m) if driven(m) => Ok((m, e.wasm_sha256, wasm))
+    _ => Err(id + " has no connect granted here")
+  }
+}
+
+/// Whether plugin `id`'s connect could run on this station now, its module here too.
+pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool {
+  let store = store_of(w, data)
+  if !is_full_here(store, ws) {
+    return false
+  }
+  connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
+}
+
+/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
+/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
+/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
+  let rk = match reckon(data, ws, policy, tally~) {
+    Ok(rk) => rk
+    Err(_) => return false
+  }
+  let runs = match rk.usable(id) {
+    Ok(e) =>
+    match effective_of(e) {
+      Some(m) => connect_here(m)
+      None => false
+    }
+    Err(_) => false
+  }
+  runs && load_entry(data, rk, id) is Ok(_)
+}
+
+// Woken as anything that decides which connects run here may have changed: a registry or a plugin's local state
+// written here (`save_registry`, `save_local`), a connect's claim settled (host_sessions). One for the process.
+let CONNECTS_WAKE : host_mesh::RosterLatch = host_mesh::RosterLatch::new()
+
+/// Tells whoever runs the connects to look again.
+pub fn connects_changed() -> Unit {
+  CONNECTS_WAKE.notify()
+  chats_changed()
+}
+
+/// Waits until told (`connects_changed`), at once where told meanwhile.
+pub fn connects_wait() -> Unit {
+  let _ = CONNECTS_WAKE.wait()
+}
+
+/// The workspaces this is a full station of now, each with the policy in force here.
+pub fn full_workspaces(w : World, data : String) -> Array[(String, reg::SafeModePolicy)] {
+  let store = store_of(w, data)
+  let out : Array[(String, reg::SafeModePolicy)] = []
+  for m in store.full_memberships(now_secs()) {
+    out.push((m.workspace, policy_of(store, m.workspace, now_secs())))
+  }
+  out
+}

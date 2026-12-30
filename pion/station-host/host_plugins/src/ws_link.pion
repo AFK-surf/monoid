@@ -128,11 +128,12 @@ pub fn text_frame(s : String) -> Result[Bytes, String] {
 /// What a socket's bytes came to.
 pub enum LinkEvent {
   Text(String)
-  // (a binary message's bytes: a speech-to-text service's; a connect reads none)
+  // (a binary message's bytes: a speech-to-text service's or a v1alpha2 connect's)
   Binary(Bytes)
   // (a ping: its pong, to be written)
   Pong(Bytes)
-  Ended(String)
+  // (close code, 0 when no close frame arrived, and reason)
+  Ended(Int, String)
 }
 
 /// Reads one socket's frames as its bytes come.
@@ -153,7 +154,7 @@ pub fn LinkReader::feed(self : LinkReader, chunk : Bytes) -> Array[LinkEvent] {
   }
   if chunk.length() == 0 {
     self.ended = true
-    out.push(LinkEvent::Ended("the server ended the connection"))
+    out.push(LinkEvent::Ended(0, "the server ended the connection"))
     return out
   }
   self.dec.feed(chunk)
@@ -166,13 +167,19 @@ pub fn LinkReader::feed(self : LinkReader, chunk : Bytes) -> Array[LinkEvent] {
         Ok(f) => out.push(LinkEvent::Pong(f))
         Err(e) => {
           self.ended = true
-          out.push(LinkEvent::Ended(e))
+          out.push(LinkEvent::Ended(0, e))
           break
         }
       }
-      Ok(Some(websocket::Message::Close(_))) => {
+      Ok(Some(websocket::Message::Close(Some(cf)))) => {
         self.ended = true
-        out.push(LinkEvent::Ended("the server closed the connection"))
+        let why = if cf.reason != "" { cf.reason } else { "the server closed the connection" }
+        out.push(LinkEvent::Ended(cf.code, why))
+        break
+      }
+      Ok(Some(websocket::Message::Close(None))) => {
+        self.ended = true
+        out.push(LinkEvent::Ended(0, "the server closed the connection"))
         break
       }
       Ok(Some(websocket::Message::Binary(b))) => out.push(LinkEvent::Binary(b))
@@ -180,7 +187,7 @@ pub fn LinkReader::feed(self : LinkReader, chunk : Bytes) -> Array[LinkEvent] {
       Ok(Some(_)) => ()
       Err(e) => {
         self.ended = true
-        out.push(LinkEvent::Ended(websocket::ws_error_string(e)))
+        out.push(LinkEvent::Ended(0, websocket::ws_error_string(e)))
         break
       }
     }
@@ -306,10 +313,11 @@ fn open_on(h : Int64, wake : Int, req : String, key : String, left : () -> Resul
   Err("unreachable")
 }
 
-/// Where a socket's reader hands what it read: a message (text, or a binary one's bytes in standard base64) and its end.
+/// Where a socket's reader hands what it read: a message (text, or a binary one's bytes in standard base64) and its end
+/// (`conn`, close `code` or 0 when absent, and `reason`).
 pub struct LinkSink {
   pub frame : (Int64, String, Bool) -> Unit
-  pub dropped : (Int64, String) -> Unit
+  pub dropped : (Int64, Int, String) -> Unit
 }
 
 /// Reads socket `conn` (shell handle `h`) until it ends, each message handed to `sink`; a ping answered at once.
@@ -326,8 +334,8 @@ fn read_link(sink : LinkSink, conn : Int64, h : Int64, wake : Int, first : Strin
           LinkEvent::Pong(b) => {
             let _ = host_native::sock_write(h, b, wake, 5000)
           }
-          LinkEvent::Ended(why) => {
-            (sink.dropped)(conn, why)
+          LinkEvent::Ended(code, why) => {
+            (sink.dropped)(conn, code, why)
             return
           }
         }
@@ -337,12 +345,12 @@ fn read_link(sink : LinkSink, conn : Int64, h : Int64, wake : Int, first : Strin
     chunk = match host_native::sock_read(h, wake, 0) {
       Ok(b) => b
       Err(e) => {
-        (sink.dropped)(conn, e)
+        (sink.dropped)(conn, 0, e)
         return
       }
     }
     if chunk.length() == 0 {
-      (sink.dropped)(conn, "the server ended the connection")
+      (sink.dropped)(conn, 0, "the server ended the connection")
       return
     }
   }
