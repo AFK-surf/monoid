@@ -1,0 +1,255 @@
+// The level a chat keeps as it changes account by itself (a limit, a sign-in lost, a way back to its own accounts, a
+// borrowed account that filled up, a check that took the level away), and the one a connect's new chat begins with: never
+// an account whose launch would refuse it while another takes it.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// `em_config`'s accounts, each with a default model of its own, for a chat or a connect that names none.
+fn ev_config(ids : Array[String], more~ : String = "") -> base_codec::Json {
+  sched_j(base_codec::json_stringify(em_config(ids)).replace("\"models\":[\"" + EM_MODEL + "\"]", "\"models\":[\"" + EM_MODEL + "\"],\"model\":\"" + EM_MODEL + "\"").replace("\"connects\":[", "\"connects\":[" + more))
+}
+
+fn ev_station(tag : String, of : Array[(String, String)], more~ : String = "") -> (sql_db::Db, TurnOwner, base_codec::Json) {
+  let ids : Array[String] = []
+  for a in of { ids.push(a.0) }
+  let cfg = ev_config(ids, more~)
+  let (db, owner) = summary_station("effort-moved-" + tag, cfg)
+  for a in of { em_takes(db, a.0, a.1) }
+  (db, owner, cfg)
+}
+
+fn ev_chat(db : sql_db::Db, runtime : String, effort : String, model : Bool, pinned~ : Bool = false, pool~ : String = "") -> Unit {
+  em_chat(db, runtime, "own", pinned, effort, pool~)
+  if !model { jno_must_run(db, "UPDATE sessions SET model=NULL WHERE key='chat'", []) }
+}
+
+// Each way a chat leaves its account `own` by itself: `spent` where the way itself says `own` is out.
+fn ev_ways(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json) -> Array[(String, () -> Unit)] {
+  let row = fn() -> Map[String, base_codec::Json] { cap_row(db) }
+  [
+    ("a turn begins", fn() -> Unit {
+      fo_set_status(db, "own", "{\"state\":\"login\"}", ccpp_quota_ok(MFC_NOW, 0, 0))
+      let _ = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, row(), "chat", text_column(row(), "runtime"), "own", false)
+      ()
+    }),
+    ("a limit", fn() -> Unit { let _ = spend_profile_plan(Some(w), db, owner, "chat", "own", "Rate limit reached", MFC_NOW); () }),
+    ("a sign-in lost", fn() -> Unit { let _ = auth_failure_outcome(Some(w), db, owner, "chat", "own", "message", "401 Unauthorized", MFC_NOW, tried=["own"]); () }),
+    ("a model refused", fn() -> Unit { let _ = switch_unsupported_plan(Some(w), db, owner, "chat", "own", ["own"], MFC_NOW); () }),
+    ("tools not reached", fn() -> Unit { let _ = tools_unreachable_switch(Some(w), db, owner, "chat", "own", text_column(row(), "runtime"), MFC_NOW); () }),
+    ("its borrowed account full", fn() -> Unit {
+      let launch = PendingFailover::{ row: row(), turn: "t", prompt: "", tried: [], pending: None, thread_id: 0L, trigger_ts: "", unsupported_from: None, on_start: None }
+      let next = borrowed_after_cap(Some(w), db, owner, "chat", launch, MFC_NOW)
+      sched_must(text_column(next.row, "profile") == text_column(row(), "profile"), "the turn goes on where the chat is")
+    }),
+  ]
+}
+
+test "a level as a chat moves by itself: it goes to an account that takes it, or stays where it is" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["mar", "pi"] {
+    for model in [true, false] {
+      for of in [
+        ([("own", EM_MAX), ("low", EM_LOW), ("max", EM_MAX)], "max", "max"),
+        ([("own", EM_MAX), ("none", "[]"), ("max", EM_MAX)], "max", "max"),
+        ([("own", EM_MAX), ("low", EM_LOW)], "max", "own"),
+        // (a level they all take, or none, moves it as ever)
+        ([("own", EM_MAX), ("low", EM_LOW), ("max", EM_MAX)], "high", "low"),
+        ([("own", EM_MAX), ("low", EM_LOW), ("max", EM_MAX)], "", "low"),
+      ] {
+        let (db0, owner0, cfg0) = ev_station("count", of.0)
+        let count = ev_ways(w, db0, owner0, cfg0).length()
+        db0.close()
+        for i in 0..<count {
+          let (db, owner, cfg) = ev_station("ways", of.0)
+          ev_chat(db, runtime, of.1, model)
+          let way = ev_ways(w, db, owner, cfg)[i];
+          (way.1)()
+          let now = em_said(cap_row(db))
+          sched_must(now == runtime + " " + of.2 + " " + of.1, runtime + (if model { "" } else { ", no model" }) + ", " + way.0 + " at \"" + of.1 + "\": " + now)
+          db.close()
+        }
+      }
+    }
+  }
+}
+
+test "a level as a chat moves by itself: its account no longer takes it, so another that does is worth leaving it for" (w : World) {
+  station_sys::set_world(w)
+  let begins = fn(of : Array[(String, String)], pinned : Bool, pool : String, model : Bool) -> String {
+    let (db, owner, cfg) = ev_station("lost", of)
+    ev_chat(db, "mar", "max", model, pinned~, pool~)
+    let (rt, id) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, cap_row(db), "chat", "mar", "own", pinned)
+    let now = em_said(cap_row(db))
+    sched_must(now == rt + " " + id + " max", "what the turn runs on is what is kept: " + now)
+    db.close()
+    id
+  }
+  let all = [("own", EM_LOW), ("low", EM_LOW), ("max", EM_MAX)]
+  for model in [true, false] {
+    sched_must(begins(all, false, "", model) == "max", "to the one that takes it")
+    sched_must(begins(all, true, "", model) == "own", "pinned: a person's choice")
+    sched_must(begins(all, false, "[\"own\",\"low\"]", model) == "own", "never outside the accounts chosen for it")
+    sched_must(begins([("own", EM_LOW), ("low", "[]")], false, "", model) == "own", "none takes it: it stays, and its launch says so")
+    sched_must(begins([("own", EM_MAX), ("max", EM_MAX)], false, "", model) == "own", "its own still takes it")
+  }
+  // (a subscription is not left for a key billed per use only for the level)
+  let (db, owner) = mfc_station("effort-paid")
+  for of in [("c1", EM_LOW), ("c2", EM_LOW), ("api", EM_MAX)] {
+    fo_set_status(db, of.0, "{\"state\":\"ok\",\"account\":\"" + of.0 + "\",\"models\":[\"" + MFC_MODEL + "\"],\"modelEfforts\":{\"mar\":{\"" + MFC_MODEL + "\":" + of.1 + "}},\"checkedAt\":" + MFC_NOW.to_string() + "}", ccpp_quota_ok(MFC_NOW, 0, 0))
+  }
+  for of in [(EM_LOW, "c1"), (EM_MAX, "c2")] {
+    let said = "{\"state\":\"ok\",\"account\":\"c2\",\"models\":[\"" + MFC_MODEL + "\"],\"modelEfforts\":{\"mar\":{\"" + MFC_MODEL + "\":" + of.0 + "}}}"
+    fo_set_status(db, "c2", said, ccpp_quota_ok(MFC_NOW, 0, 0))
+    mfc_chat(db, "mar", "c1", false, "", "NULL")
+    jno_must_run(db, "UPDATE sessions SET effort='max' WHERE key='chat'", [])
+    let (_, id) = maybe_failover_before_turn_with_config(Some(w), db, owner, mfc_config(false), Some("w1"), MFC_NOW, cap_row(db), "chat", "mar", "c1", false)
+    sched_must(id == of.1, "never to a key: " + id)
+  }
+  db.close()
+}
+
+test "a level as a chat moves by itself: held back by it alone, the chat goes to no other runtime and is told what is taken" (w : World) {
+  station_sys::set_world(w)
+  let of = [("own", EM_MAX), ("low", EM_LOW)]
+  let (db, owner, cfg0) = ev_station("held", of)
+  // (another runtime runs the model: going there would drop the level)
+  let cfg = sched_j(base_codec::json_stringify(cfg0).replace("\"runtimes\":[\"mar\",\"pi\"]", "\"runtimes\":[\"mar\",\"pi\",\"claude\"]"))
+  sched_must(station_sys::write_file_mode(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let across = fn(effort : String) -> Result[(String, station_drivers::Profile), String] {
+    select_profile_across_with_config(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, "mar", Some(EM_MODEL), Some("w1"), [], ["own"], true, effort~)
+  }
+  match across("max") {
+    Ok((rt, p)) => panic("to " + rt + " " + p.id)
+    Err(e) => sched_must(e.ends_with("的思考深度只有 low、high"), "told: " + e)
+  }
+  sched_must(across("high") is Ok(("mar", p)) && p.id == "low", "a level it takes")
+  // (what holds it is not the level: gone, the account is no answer, and another runtime is one as ever)
+  jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"login\"}' WHERE profile='low'", [])
+  sched_must(across("max") is Err(e) && !e.contains("思考深度"), "signed out")
+  em_takes(db, "low", EM_LOW)
+  ev_chat(db, "mar", "max", true)
+  let before = mfc_row(db)
+  let spent = spend_profile_plan(Some(w), db, owner, "chat", "own", "Rate limit reached", MFC_NOW)
+  sched_must(spent is Exhausted && mfc_row(db) == before, "a limit: the chat is left as it was: " + mfc_row(db))
+  match reassign_select_explicit_profile(w, db, owner, cfg, Some("w1"), MFC_NOW, "mar", Some(EM_MODEL), Some("w1"), "own", "low", false, "chat", "", "max") {
+    Ok((rt, p)) => panic("a person's choice: " + rt + " " + p.id)
+    Err(e) => sched_must(e.ends_with("的思考深度只有 low、high"), "a person is told: " + e)
+  }
+  // (nor is it woken for one that would not take it)
+  for of in [("max", false), ("high", true)] {
+    jno_must_run(db, "UPDATE profile_status SET quota_json=?1 WHERE profile='own'", [base_codec::json_str(ccpp_quota_blocked(MFC_NOW))])
+    let at = session_refills_at_with_config(db, cfg, Map::new(), "own", "mar", Some(EM_MODEL), MFC_NOW, MFC_NOW, fn(_, _) -> Bool { false }, owner=Some(owner), ws=Some("w1"), home=Some("w1"), effort=of.0)
+    sched_must((at <= MFC_NOW) == of.1, "at " + of.0 + " it goes on in " + (at - MFC_NOW).to_string())
+  }
+  db.close()
+}
+
+test "a level as a chat moves by itself: back to its own accounts only where one takes it" (w : World) {
+  station_sys::set_world(w)
+  for of in [("max", "[\"low\",\"max\"]", Some("max")), ("max", "[\"low\"]", None), ("high", "[\"low\"]", Some("low"))] {
+    let (db, owner, cfg) = ev_station("back", [("own", EM_MAX), ("low", EM_LOW), ("max", EM_MAX)])
+    ev_chat(db, "mar", of.0, true, pool=of.1)
+    let row = cap_row(db)
+    let back = maybe_return_to_pool(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, row, "chat", "mar", "own", Some(EM_MODEL), parse_session_profiles(row), Some("w1"))
+    sched_must(back == of.2 && text_column(cap_row(db), "profile") == of.2.unwrap_or("own"), of.0 + " " + of.1 + ": " + back.unwrap_or("stays"))
+    db.close()
+  }
+}
+
+test "a level as a chat moves by itself: to another runtime it is kept where the account it lands on takes it, whatever others do" (w : World) {
+  station_sys::set_world(w)
+  for of in [("max", "max"), ("low", "")] {
+    let (db, _, cfg) = ev_station("runtime", [("low", EM_LOW), ("max", EM_MAX)])
+    em_chat(db, "grok", "gone", false, "max")
+    sched_must(switch_session_runtime(db, cfg, "chat", cap_row(db), "mar", of.0, MFC_NOW) is Ok(1), "moved")
+    sched_must(em_said(cap_row(db)) == "mar " + of.0 + " " + of.1, em_said(cap_row(db)))
+    db.close()
+  }
+}
+
+// What the newest chat runs on: its runtime, account and level.
+fn ev_newest(db : sql_db::Db) -> String {
+  match db.first("SELECT runtime,profile,effort FROM sessions ORDER BY rowid DESC LIMIT 1", []) { Ok(Some(r)) => em_said(r); _ => "none" }
+}
+
+test "a connect's new chat begins at the level its connect binds only where the account it is on takes it" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["mar", "pi"] {
+    for of in [
+      // (accounts, those the connect binds, the account begun on, the level)
+      ([("low", EM_LOW), ("max", EM_MAX)], "", "max", "max"),
+      ([("low", EM_LOW), ("max", EM_MAX)], ",\"profiles\":[\"low\",\"max\"]", "max", "max"),
+      ([("low", EM_LOW), ("max", EM_MAX)], ",\"profiles\":[\"low\"]", "low", ""),
+      // (none takes it: on any of them, at its default)
+      ([("low", EM_LOW), ("none", "[]")], "", "", ""),
+    ] {
+      for model in [",\"model\":\"" + EM_MODEL + "\"", ""] {
+        for policy in [false, true] {
+          let bind = "{\"runtime\":\"" + runtime + "\",\"effort\":\"max\"" + model + of.1 + "}"
+          let more = "{\"id\":\"connect-team\",\"kind\":\"slack\",\"workspace\":\"w1\",\"bind\":" + bind + "},{\"id\":\"group-1\",\"kind\":\"group\",\"workspace\":\"w1\",\"bind\":" + bind + "},{\"id\":\"one\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"w1\",\"bind\":" + bind + "},"
+          let (db, owner, cfg) = ev_station("connect", of.0, more~)
+          if policy { cas_enforce(db, 2L) }
+          let said = fn(way : String) -> Unit { sched_must(ev_newest(db) == runtime + " " + of.2 + " " + of.3 || (of.2 == "" && [runtime + " low ", runtime + " none "].contains(ev_newest(db))), way + (if policy { ", a policy" } else { "" }) + " bound " + bind + ": " + ev_newest(db)) }
+          sched_must(handle_connect_inbound(None, db, owner, host_connects::ConnectInboundEvent::{ ..cas_event("100.1"), bind_runtime: runtime }), "taken")
+          said("this station's own")
+          sched_must(cas_handed(db, owner.data, owner, "200.1", bind~) == Ok(true), "handed")
+          said("handed here")
+          let run = match group_account(None, db, owner, cfg, "group-1", Some("w1"), runtime, "low", None, MFC_NOW) { Ok(r) => r; Err(e) => panic(e) }
+          sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            inbound_session_made(t, "group-1:s-1", "group-1", "thread", "member-1", run, owner.data + "/s-1", "token-1", MFC_NOW, base_codec::json_str("w1"), cfg~)
+          }) is Ok(_), "a group's")
+          said("a group's")
+          match bind_single_in(db, owner, owner.data, cfg, "w1", MFC_NOW, "one", "", "Room", "kai@example.com", w=Some(w)) { Ok(_) => (); Err(e) => panic(e) }
+          said("a single session's")
+          // (its first turn is not refused for it)
+          for r in db.all("SELECT runtime,profile,model,effort FROM sessions", []).unwrap_or([]) {
+            sched_must(kept_effort_refusal(db, cfg, text_column(r, "runtime"), text_column(r, "profile"), optional(text_column(r, "model")), text_column(r, "effort")).is_none(), "launches: " + em_said(r))
+          }
+          db.close()
+        }
+      }
+    }
+  }
+}
+
+test "a level as a chat moves by itself: a chat waiting for an account that takes its level holds up none of another level" (w : World) {
+  station_sys::set_world(w)
+  // (Codex holds no chat to a level at its launch, so there they wait as one)
+  for of in [("mar", "chat-0,chat-1,chat-3"), ("codex", "chat-0")] {
+    let tag = "effort-cap-" + of.0
+    let (dir, engine, db) = rpf_station(tag, rpf_cfg_with_fallback(scratch(tag)))
+    for i in 0..<4 {
+      let key = "chat-" + i.to_string()
+      rpf_insert_session(db, dir, key, (i + 1).to_int64(), "cc-ok", 0)
+      let k = base_codec::json_str(key)
+      let thread = sql_db::int64_to_json((i + 1).to_int64())
+      jno_must_run(db, "UPDATE sessions SET profile='own',model=?1,runtime=?2,profile_pinned=0,effort=?3 WHERE key=?4", [base_codec::json_str(EM_MODEL), base_codec::json_str(of.0), nullable_text(["max", "high", "max", ""][i]), k])
+      jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES(?1,?1,?2,'message',10,20,'failed','rate_limit: spent','own')", [k, thread])
+      jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES('cap:' || ?1,?1,?2,'message',30,30,'failed','other: session_cap','own')", [k, thread])
+    }
+    let owner = wt_test_owner(dir)
+    restore_cap_waits(db, owner, Map::new(), 100L, 100L)
+    let tried : Array[String] = []
+    let blocked : Map[String, Bool] = Map::new()
+    scope(w, fn(s : Scope) -> Unit {
+      for work in cap_order_batches(db, owner, []) {
+        match work {
+          AutoWork(k, intent) => {
+            let row = ma_row(db, "SELECT * FROM sessions WHERE key='" + k + "'")
+            remember_cap_group(owner, row, k)
+            drain_auto(s, db, owner, k, intent, blocked, fn(_s : Scope, key, _wake) {
+              tried.push(key)
+              remember_cap_group(owner, row, key)
+            })
+          }
+          InputWork(_, _) => panic("unexpected input work")
+        }
+      }
+    })
+    sched_must(tried.join(",") == of.1, of.0 + ": " + tried.join(","))
+    engine.close()
+  }
+}

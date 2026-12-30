@@ -802,7 +802,18 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   (settings::text(value, "speed") == "fast" || (settings::text(value, "speed") == "" && settings::flag(value, "fast"))) &&
   !settings::flag(draft, "fast") &&
   settings::flag(v, "fastUnavailable")
-  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast)
+  // (a MAR or Pi chat that names no model has no option: only letting go of its saved effort can confirm, its accounts
+  // left alone, as they are while those it is kept to are still said as dropped)
+  let runs_fast = fn(x : Option[codec::Json]) -> Bool { settings::text(x, "speed") == "fast" || settings::flag(x, "fast") }
+  let kept_to = settings::text(value, "profile") != "" || !settings::items(value, "profiles").is_empty()
+  let clear_effort = (settings::text(value, "runtime") == "mar" || settings::text(value, "runtime") == "pi") &&
+  settings::text(draft, "runtime") == settings::text(value, "runtime") &&
+  settings::text(draft, "model") == settings::text(value, "model") &&
+  settings::text(value, "effort") != "" && settings::text(draft, "effort") == "" &&
+  settings::field(draft, "context") == settings::field(value, "context") &&
+  runs_fast(draft) == runs_fast(value) &&
+  (settings::text(v, "dropped") != "") == kept_to
+  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast || clear_effort)
 }
 
 /// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even

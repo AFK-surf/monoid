@@ -363,6 +363,23 @@ test "can_confirm allows effort and Standard edits on dropped MAR restrictions w
   check("absent-agy-unchanged-false", "{\"changed\":true,\"agyFileInputAvailable\":true,\"agyFileInputChanged\":false,\"option\":null,\"draft\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false},\"value\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false}}", false)
   check("absent-agy-changed-true", "{\"changed\":true,\"agyFileInputAvailable\":true,\"agyFileInputChanged\":true,\"option\":null,\"draft\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false},\"value\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":true}}", true)
   check("absent-model-effort", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":false,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", false)
+  // A MAR or Pi chat that names no model has no option either: only letting go of its saved level can confirm
+  for rt in ["mar", "pi"] {
+    let kept_dropped = if rt == "mar" { ",\"profiles\":[]" } else { "" }
+    for item in [("unpinned", "", "null", ""), ("pinned", ",\"profile\":\"a\"", "\"gone\"", kept_dropped), ("subset", ",\"profiles\":[\"a\",\"b\"]", "\"gone\"", kept_dropped)] {
+      let (who, accounts, said, picked) = item
+      let of = fn(changed : Bool, said : String, picked : String) -> String {
+        "{\"changed\":" + changed.to_string() + ",\"dropped\":" + said + ",\"option\":null,\"value\":{\"runtime\":\"" + rt + "\",\"effort\":\"max\"" + accounts + "},\"draft\":{\"runtime\":\"" + rt + "\"" + picked + "}}"
+      }
+      let label = "no-model-" + rt + "-" + who
+      check(label + "-open", of(false, said, ",\"effort\":\"max\"" + picked), false)
+      check(label + "-clear", of(true, said, picked), true)
+      check(label + "-level", of(true, said, ",\"effort\":\"high\"" + picked), false)
+      check(label + "-clear-context", of(true, said, ",\"context\":400000" + picked), false)
+      check(label + "-clear-fast", of(true, said, ",\"fast\":true" + picked), false)
+      if accounts != "" { check(label + "-clear-accounts", of(true, "null", ""), false) }
+    }
+  }
 }
 
 test "pick lets go of a saved level no longer offered, even where none is left" {
@@ -405,4 +422,59 @@ test "pick lets go of a saved level no longer offered, even where none is left" 
       t.run_for(ui::move_most_ms)
     }
   }
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
+}
+
+test "a chat that names no model lets go of its saved level and saves that alone" {
+  for phone in [false, true] {
+    for rt in ["mar", "pi"] {
+      for pinned in [false, true] {
+        sf::presenters_reset()
+        sfbase::reset()
+        triple_reset()
+        let desc = rt + (if pinned { " pinned" } else { "" }) + (if phone { " on a phone" } else { "" })
+        let (kept, dropped, picked) = if pinned { (",\"profile\":\"a\"", "\"gone\"", if rt == "mar" { ",\"profiles\":[]" } else { "" }) } else { ("", "null", "") }
+        let pick = fn(effort : String) -> Option[codec::Json] {
+          let chat = "\"runtime\":\"" + rt + "\""
+          let raw = "{\"option\":null,\"options\":[{\"model\":\"gpt-6.3-astra\",\"name\":\"GPT-6.3 Astra\",\"runtimes\":[\"" + rt + "\"]}],\"value\":{" + chat + ",\"effort\":\"max\"" + kept + "},\"draft\":{" + chat + effort + picked + "},\"dropped\":" + dropped + ",\"changed\":" + (effort == "").to_string() + ",\"accounts\":[],\"who\":\"Example\",\"efforts\":[]}"
+          match codec::parse_json(raw) { Ok(j) => Some(j); Err(_) => panic("pick json") }
+        }
+        let now = signals::signal(pick(",\"effort\":\"max\""))
+        let calls : Array[(String, String)] = []
+        let src = sfbase::made_source(
+          topic=fn(name, _) { if name == "pick" { now.get() } else { None } },
+          call=fn(method, params, k) {
+            if method == "pick.save" || params.stringify().contains("\"effort\"") { calls.push((method, params.stringify())) }
+            if params.stringify().contains("\"effort\":null") { now.set(pick("")) }
+            k(Ok(codec::Json::Object(collections::ordered_map_new())))
+          },
+        )
+        let t = ui::Tester::new(fn(_) { }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 })
+        sf::set_words(sfbase::fill)
+        sf::set_language(Some("en"))
+        ui::set_tree_theme(sf::ui_theme_now)
+        ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+        t.draw()
+        open_triple_panel(src, "ws/st1", "session:s-1", .At(120.0, 500.0, 120.0, 36.0))
+        t.run_for(ui::move_most_ms)
+        if t.audit() != [] { panic(desc + ": " + t.audit().join("; ")) }
+        if t.find("Effort · Max").is_none() || t.query(.Button, label="Remove Max").is_none() { panic("no way to clear Max: " + desc) }
+        t.click(.Button, label="Remove Max")
+        t.run_for(ui::move_most_ms)
+        if t.query(.Button, label="Remove Max").is_some() { panic("Max is still said: " + desc) }
+        t.click(.Button, label="Confirm")
+        t.run_for(ui::move_most_ms)
+        if calls.length() != 2 || calls[0].0 != "pick.set" || calls[1].0 != "pick.save" || calls[1].1.contains("\"model\"") {
+          panic("not saved: " + desc + " " + collections::arr_map(calls, fn(c) { c.0 + c.1 }).join(", "))
+        }
+        sf::close_all_presented()
+        t.run_for(ui::move_most_ms)
+      }
+    }
+  }
+  sf::set_language(None)
+  sfbase::reset()
+  triple_reset()
 }

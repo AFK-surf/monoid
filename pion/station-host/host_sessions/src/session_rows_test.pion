@@ -62,8 +62,8 @@ test "a Slack message's new session is the row Node's createSession makes (hub.t
   let kept = InboundRun::{ runtime: "codex", profile: "cx", profiles: cmft_profiles_json(Some(["cx"])), pinned: true, model: Some("gpt-6"), effort: sr_str("high") }
   let free = InboundRun::{ runtime: "claude", profile: "cc", profiles: sr_null(), pinned: false, model: None, effort: sr_null() }
   let made = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    inbound_session_made(t, "slack-1:C1/1.1", "slack-1", "thread", "slack:slack-1:U1", kept, "/d/sessions/slack-1/a/workspace", "tok-a", 7000L, sr_str("w1"))?
-    inbound_session_made(t, "slack-1:C1/2.1", "slack-1", "thread", "slack:slack-1:U2", free, "/d/sessions/slack-1/b/workspace", "tok-b", 7001L, sr_null())
+    inbound_session_made(t, "slack-1:C1/1.1", "slack-1", "thread", "slack:slack-1:U1", kept, "/d/sessions/slack-1/a/workspace", "tok-a", 7000L, sr_str("w1"), cfg=sr_null())?
+    inbound_session_made(t, "slack-1:C1/2.1", "slack-1", "thread", "slack:slack-1:U2", free, "/d/sessions/slack-1/b/workspace", "tok-b", 7001L, sr_null(), cfg=sr_null())
   })
   debug_assert(made is Ok(_), "made")
   sr_same(sr_row(db, "slack-1:C1/1.1"), [

@@ -91,7 +91,7 @@ fn session_goes_on_with(
       }
     }
     if kept_rts.length() == 0 { continue }
-    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model)
+    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => prof_raw.model }, live, snap.check_json(cid), text_column(srow, "effort")))
     if own_ok || across_rts.length() > 0 { return true }
   }
   false

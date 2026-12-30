@@ -146,6 +146,8 @@ fn maybe_return_to_pool(
   listed : Array[String],
   ws : Option[String],
   snap~ : Option[ProfileStatusSnapshot] = None,
+  // (given why, where its level alone keeps it off them: it is then not taken to another runtime, which would drop it)
+  held~ : Array[String] = [],
 ) -> Option[String] {
   if int_column(row, "profile_pinned") != 0L { return None }
   let cur_billed = match failover_profile_config(w_opt, cfg, owner.data, prof_id, rt) {
@@ -159,7 +161,7 @@ fn maybe_return_to_pool(
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   if listed.length() > 0 && eff_listed.length() == 0 { return None }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, moving=metered_only_upgrade, snap~, speed=kept_speed(row)) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, moving=metered_only_upgrade, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), held~) {
     Ok(back) if back.id != prof_id => {
       let back_billed = station_drivers::billed_per_use(back)
       if metered_only_upgrade && back_billed { return None }
@@ -178,7 +180,14 @@ fn maybe_return_to_pool(
         _ => None
       }
     }
-    _ => None
+    _ => {
+      // (it leaves a key for a subscription alone: another key that does not take its level holds nothing back)
+      if metered_only_upgrade && held.length() > 0 {
+        held.clear()
+        if select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, only_paid=true, returning=true, exclude_key=key, moving=true, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), held~).is_ok() { held.clear() }
+      }
+      None
+    }
   }
 }
 

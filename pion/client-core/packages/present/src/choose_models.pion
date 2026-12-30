@@ -387,11 +387,23 @@ pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> A
   reasoning_common(lists, runtime)
 }
 
+/// The accounts whose own default model a MAR or Pi chat of `workspace` that names none runs: those it is kept to
+/// (`asked`), else each that may serve it. A check that failed leaves an account out, but never the one it is pinned to.
+pub fn default_model_accounts(overview : base_codec::Json, workspace : String, joined : Bool, runtime : String, asked : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  if runtime != "mar" && runtime != "pi" { return out }
+  for p in profiles_running_raw(overview, runtime, None) {
+    if asked.length() > 0 && !ch_has(asked, cj_string(p, "id").unwrap_or("")) { continue }
+    if profile_serves(p, workspace, joined) && (asked.length() == 1 || profile_available(p)) { out.push(p) }
+  }
+  out
+}
+
 /// The levels a control offers on `runtime`, its panel and the control closed alike: those of the account it is kept to
-/// (`profile`), or those the accounts chosen (`profiles`) share, else its option's. An empty list is an answer too: the
-/// runtime's usual levels stand in (`usual`, a chat's) only where no option lists the runtime (its model gone, the
-/// runtime turned off).
-pub fn pick_efforts(option : Option[base_codec::Json], runtime : String, accounts : Array[base_codec::Json], profile : Option[String], profiles : Option[Array[String]], usual : Bool) -> Array[String] {
+/// (`profile`), or those the accounts chosen (`profiles`) share, else its option's, else what `defaults`
+/// (`default_model_accounts`) share, each for its own default model. An empty list is an answer too: the runtime's usual
+/// levels stand in (`usual`, a chat's) only where none of these lists the runtime (its model gone, the runtime turned off).
+pub fn pick_efforts(option : Option[base_codec::Json], runtime : String, accounts : Array[base_codec::Json], profile : Option[String], profiles : Option[Array[String]], defaults : Array[base_codec::Json], usual : Bool) -> Array[String] {
   if profile is Some(id) {
     for a in accounts {
       if cj_string(a, "id") != Some(id) { continue }
@@ -409,6 +421,7 @@ pub fn pick_efforts(option : Option[base_codec::Json], runtime : String, account
   }
   match option {
     Some(o) if cj_get(cj_at(o, "efforts"), runtime) is Some(base_codec::Json::Arr(levels)) => ch_strings(levels)
+    _ if defaults.length() > 0 => common_efforts(defaults, runtime, None)
     _ => if usual { reasoning_fallback(runtime) } else { [] }
   }
 }

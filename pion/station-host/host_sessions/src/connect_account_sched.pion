@@ -167,7 +167,9 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
   let home = failover_home_ws(w, owner.data)
   let (pending_total, pending_by_prof) = if new_chat { connect_pending_starts(db, owner) } else { (0, Map::new()) }
   let pick = fn(uncapped : Bool, unopened : Bool) -> Result[station_drivers::Profile, String] {
-    select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, serving_first~, new_chat=new_chat && !kept.pinned, uncapped=uncapped, unopened=unopened, pending_active=if new_chat && !uncapped { Some(pending_by_prof) } else { None })
+    pick_at_effort(kept.runtime, row_text(kept.effort).unwrap_or(""), fn(effort : String) -> Result[station_drivers::Profile, String] {
+      select_profile_with_config(w, db, owner, cfg, home, now_ms, kept.runtime, kept.model, ws, among, [], false, serving_first~, new_chat=new_chat && !kept.pinned, uncapped=uncapped, unopened=unopened, pending_active=if new_chat && !uncapped { Some(pending_by_prof) } else { None }, effort~)
+    })
   }
   let station_full = if new_chat { station_sessions_full(cfg, owner.active.length() + pending_total) } else { None }
   let why = match station_full {
@@ -196,7 +198,9 @@ fn connect_run(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : Optio
       match (local_pool, picked) {
         (Some((cfg, home)), Some(run)) if !run.pinned => {
           let pick = fn(uncapped : Bool) {
-            select_profile_with_config(w, db, owner, cfg, home, now_ms, run.runtime, run.model, ws, bound, [], false, serving_first=run.model.is_some(), new_chat=true, uncapped~)
+            pick_at_effort(run.runtime, row_text(run.effort).unwrap_or(""), fn(effort : String) -> Result[station_drivers::Profile, String] {
+              select_profile_with_config(w, db, owner, cfg, home, now_ms, run.runtime, run.model, ws, bound, [], false, serving_first=run.model.is_some(), new_chat=true, uncapped~, effort~)
+            })
           }
           let account = match pick(false) { Ok(p) => Ok(p); Err(_) => pick(true) }
           return match account {

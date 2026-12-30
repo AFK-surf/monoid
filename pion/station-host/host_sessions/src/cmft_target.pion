@@ -422,9 +422,11 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
 /// `pickRuntimeAndProfile`: delegates to `cmft_pick_with` using `select_profile` to choose among candidate accounts.
 /// Fails closed when an explicit `runtime` or non-empty `bound` profile pool has no enabled matching account in scope,
 /// and only falls back to the first non-ACP account's first runtime when both `runtime` and `bound` are unspecified.
-fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true) -> Result[CmftPick, String] {
+fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true, effort~ : String = "") -> Result[CmftPick, String] {
   cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~) { Ok(p) => p.id; Err(_) => listed[0] }
+    match pick_at_effort(rt, effort, fn(effort : String) -> Result[station_drivers::Profile, String] {
+      select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~, effort~)
+    }) { Ok(p) => p.id; Err(_) => listed[0] }
   })
 }
 

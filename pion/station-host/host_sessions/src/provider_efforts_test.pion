@@ -152,10 +152,14 @@ test "provider efforts: another key or address forgets what the one before offer
   }
   keep_checked_at(db, "one", saved, "", false, 3L)
   debug_assert(db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON profile_status BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), "refuse writes")
-  gone(edit("{\"access\":{\"kind\":\"api-provider\",\"key\":\"new3\"}}"), "the store refused the write")
-  debug_assert(!(prop(stored_check_json(db, "one"), "modelEfforts") is Null) && db.exec("DROP TRIGGER refuse").is_ok(), "not written")
-  debug_assert(door.flush_status_writes(db, 0L) is Ok(1), "written later")
-  gone(stored_check_json(db, "one"), "written later")
+  // (a turn or a setting goes by what the store says: with the levels there to stay, so does the key they are of)
+  let config = fn() -> String { match config_profile(w, dir, "one") { Some(p) => base_codec::json_stringify(p); None => "" } }
+  let was = config()
+  let ask = fn() -> Option[host_http::Reply] { door.edit_profile(w, db, owner, "one", ar_ask("PUT", "/profiles/one", "{\"access\":{\"kind\":\"api-provider\",\"key\":\"new3\"}}", "admin"), b5_overview_stub()) }
+  debug_assert(ask() is Some(r) && r.status == 500 && config() == was, "the store refused the write, so the edit is not made")
+  debug_assert(!(prop(stored_check_json(db, "one"), "modelEfforts") is Null) && !door.tokens.status_writes.rows.contains("one") && ajq_drain_pool_jobs(pool).length() == 0, "nothing of it waits")
+  debug_assert(db.exec("DROP TRIGGER refuse").is_ok() && ask() is None && config() != was, "made again")
+  gone(stored_check_json(db, "one"), "as soon as it is answered")
   debug_assert(db.first("SELECT CAST(checked_at AS TEXT) AS at FROM profile_status WHERE profile='one'", []) is Ok(Some(row)) && text_column(row, "at") == "3", "no new check was made")
   keep_checked_at(db, "one", saved, "", false, 4L)
   let _ = edit("{\"maxConcurrentSessions\":3}")

@@ -491,7 +491,7 @@ fn handle_group_inbound_message(
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
       let created_by = person_of_platform_author("group", connect_id, author)
-      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
+      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json, cfg=config_json_from_snapshot(data))?
       made.push(target_key)
       if single {
         let _ = t.run(

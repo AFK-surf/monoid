@@ -88,7 +88,7 @@ A file's Node source is its head comment's to say.
   egress here. An unreadable policy store keeps what last stood, else refuses.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on (whichever its message
   came through), among the accounts its connect binds alone (kept in the session's `profiles`), with the model and
-  effort it binds (a group connect's too). The station's own cap of sessions is held where a new chat is admitted
+  effort (where taken) it binds (a group's too). The station's own cap of sessions is held where a new chat is admitted
   (`connect_account`), never in the pick, which also serves sessions already here. Where it gives none the chat is not
   begun there, and its placer asks the policy again by one loop: another station answered `connect.event refused`, and
   this station for a chat of its own connect, once. Monoid Hub hears no refusal of what it gave a station's mailbox: one

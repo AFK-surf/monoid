@@ -293,6 +293,17 @@ fn choose_mar_clear_fast_only(o : present::ChooseOf, v : base_codec::Json, draft
   present::cj_bool(next, "fast") == Some(false)
 }
 
+/// Whether raw `draft` on an existing MAR or Pi session with no option (one that names no model) is purely letting go of
+/// its saved level: the one change that needs none, asked alone.
+fn choose_clear_effort_only(o : present::ChooseOf, v : base_codec::Json, draft : base_codec::Json) -> Bool {
+  let runtime = present::cj_text(present::cj_at(v, "value"), "runtime")
+  (o is present::ChooseOf::Session(_)) &&
+  (runtime == Some("mar") || runtime == Some("pi")) &&
+  present::cj_none(present::cj_at(v, "option")) &&
+  present::cj_in(draft, "effort") && present::cj_text(draft, "effort").is_none() &&
+  !ch_any_field(draft, ["model", "runtime", "fast", "speed", "context", "profile", "profiles", "tui", "agyFileInput"])
+}
+
 /// Reply to an instant edit from the same snapshot save reads. The pick subscription
 /// is refreshed after the edit reply and can still show the previous selection.
 struct ChooseSaveState {
@@ -300,6 +311,7 @@ struct ChooseSaveState {
   agy_file_only : Bool
   explicit_new_mode : Bool
   explicit_new_agy_file : Bool
+  clear_effort : Bool
   can_save : Bool
 }
 
@@ -314,6 +326,7 @@ fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::C
   let explicit_new_mode = (o is present::ChooseOf::New) && present::cj_true(v, "claudeModeAvailable") && present::cj_get(draft, "tui").is_some()
   let explicit_new_agy_file = (o is present::ChooseOf::New) && present::cj_true(v, "agyFileInputAvailable") && present::cj_get(draft, "agyFileInput").is_some()
   let clear_mar_fast = choose_mar_clear_fast_only(o, v, draft)
+  let clear_effort = choose_clear_effort_only(o, v, draft)
   // A reply can arrive before the station publishes its new value. An edit
   // back to the old value still needs a write after the previous one settles.
   let in_flight = self.choose.saving.get(key).unwrap_or(0) > 0
@@ -322,8 +335,8 @@ fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::C
     None => false
   }
   let changed = in_flight || present::cj_true(v, "changed") || explicit_new_mode || explicit_new_agy_file || differs
-  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only || agy_file_only || clear_mar_fast)
-  ChooseSaveState::{ mode_only, agy_file_only, explicit_new_mode, explicit_new_agy_file, can_save: changed && valid }
+  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only || agy_file_only || clear_mar_fast || clear_effort)
+  ChooseSaveState::{ mode_only, agy_file_only, explicit_new_mode, explicit_new_agy_file, clear_effort, can_save: changed && valid }
 }
 
 /// `save` (`pick.save`): what the panel picked, made what it runs on; with picks of its own (a frequent
@@ -508,6 +521,8 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("tui", base_codec::json_bool(present::cj_true(next, "tui")))]), None)
       } else if agy_file_only {
         ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput")))]), None)
+      } else if st.clear_effort {
+        ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("effort", base_codec::Json::Null)]), None)
       } else {
         let over = self.choose.saving.get(key).unwrap_or(0) > 0
         let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)

@@ -492,9 +492,9 @@ fn try_switch_missing_profile_locally(
   // `sub_first` is true, return `None` if no local subscription exists so the caller tries
   // cross-station handoff for a free subscription before falling back to a local billed-per-use key.
   let pick_pass = fn(only_paid : Bool) -> Result[(String, station_drivers::Profile), String] {
-    match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, speed~) {
+    match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, speed~, effort=text_column(row, "effort")) {
       Ok(v) => Ok(v)
-      Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, uncapped=true, speed~)
+      Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, uncapped=true, speed~, effort=text_column(row, "effort"))
     }
   }
   let picked = if sub_first {
@@ -727,7 +727,7 @@ fn switch_unlent_profile(
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
   let listed = parse_session_profiles(row)
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return None
   }

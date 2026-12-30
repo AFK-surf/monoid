@@ -883,7 +883,8 @@ fn ClientCore::choose_pick_summary(self : ClientCore, station : String, of_name 
     profile = pf
     profiles = pfs
   }
-  let efforts = present::pick_efforts(option, on_name, accounts, profile, profiles, fixed || is_session)
+  let defaults = if is_session && m.is_none() { present::default_model_accounts(overview, scope_ws, choose_station_is_joined(all_stations, station), on_name, asked) } else { [] }
+  let efforts = present::pick_efforts(option, on_name, accounts, profile, profiles, defaults, fixed || is_session)
   let mut has_local_offer = false
   if options.length() > 0 {
     let show_unrunnable = self.choose.show_unrunnable.get(key).is_some()

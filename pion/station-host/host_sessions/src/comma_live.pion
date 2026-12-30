@@ -511,7 +511,7 @@ fn handle_comma_put(
       // its thread, no title of its own, begun by who said that Message)
       let run = match acp_run { Some(r) => r; None => match task_run { Some(r) => r; None => return Err(reject(CONNECT_REFUSED + "no profile to run on")) } }
       if run.profile == "" { return Err(reject(CONNECT_REFUSED + "no profile to run on")) }
-      inbound_session_made(t, key, connect_id, "thread", creator.unwrap_or(""), run, wd, token, now, ws_json)?
+      inbound_session_made(t, key, connect_id, "thread", creator.unwrap_or(""), run, wd, token, now, ws_json, cfg=config_json_from_snapshot(data))?
     }
     // Ensure thread row exists and session is actively joined (clearing `left_at` on re-invite!).
     let tid = match t.first(

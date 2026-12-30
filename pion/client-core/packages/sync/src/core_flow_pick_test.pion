@@ -750,13 +750,14 @@ fn flow_effort_overview(rt : String, reports : Array[String]) -> String {
   "{\"accountSubsets\":true,\"modelSpeeds\":true,\"sessionRuntimeChange\":true,\"profiles\":[" + rows.join(",") + "]}"
 }
 
-/// A chat on model `m` of `rt` with the saved level `effort` (`""`: none) and `more` fields, over `overview`.
-fn flow_effort_chat(rt : String, overview : String, effort : String, more : String = "") -> (ClientCore, ChStation) {
+/// A chat on model `m` of `rt` (`model`: as it is said) with the saved level `effort` (`""`: none) and `more` fields, over
+/// `overview`.
+fn flow_effort_chat(rt : String, overview : String, effort : String, more : String = "", model : String = "\"m\"") -> (ClientCore, ChStation) {
   let st = ChStation::new()
   let core = ch_core(effect::Runtime::new(), st)
   ch_overview(core, "st1", overview)
   let level = if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }
-  sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"" + rt + "\",\"model\":\"m\"" + level + more + "}]}")
+  sc_put_chat(core, ch_st("st1"), "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7,\"agents\":[{\"key\":\"s-1\",\"runtime\":\"" + rt + "\",\"model\":" + model + level + more + "}]}")
   (core, st)
 }
 
@@ -822,6 +823,64 @@ test "a chat keeps a saved level its accounts no longer take beside those they d
     let _ = ch_call(core, 6, "pick.save", flow_pick_params(form))
     let _ = core.rt.run_ready()
     ch_must(cp_last_body(st, "POST", settings) == "{\"model\":\"m\",\"effort\":null}", rt + " cleared by " + cp_last_body(st, "POST", settings))
+  }
+}
+
+test "a chat that names no model takes the levels its accounts share for their own default models" {
+  let form = "session:s-1"
+  let settings = "/sessions/s-1/settings"
+  // Each account defaults to a model of its own, and says another takes every level.
+  let accounts = fn(rt : String, reports : Array[String]) -> Array[String] {
+    let rows : Array[String] = []
+    for i in 0..<reports.length() {
+      let id = ["a", "b", "c"][i]
+      let own = if reports[i] == "" { "" } else { ",\"own-" + id + "\":" + reports[i] }
+      rows.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtimes\":[\"" + rt + "\"],\"model\":\"own-" + id + "\",\"models\":[\"other\",\"own-" + id + "\"],\"access\":{\"kind\":\"env\"},\"check\":{\"state\":\"ok\",\"modelEfforts\":{\"" + rt + "\":{\"other\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]" + own + "}}}}")
+    }
+    rows
+  }
+  let overview = fn(rows : Array[String]) -> String { "{\"accountSubsets\":true,\"sessionRuntimeChange\":true,\"profiles\":[" + rows.join(",") + "]}" }
+  let pinned = fn(id : String) -> String { ",\"profile\":\"" + id + "\",\"profilePinned\":true" }
+  for rt in ["mar", "pi"] {
+    let usual = if rt == "mar" { "[\"low\",\"medium\",\"high\"]" } else { "[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]" }
+    let out = fn(row : String, state : String) -> String { row.replace("\"state\":\"ok\"", "\"state\":\"" + state + "\"") }
+    let none = accounts(rt, ["[]"])
+    let two = accounts(rt, ["[\"low\",\"high\"]", "[]"])
+    let three = accounts(rt, ["[\"low\",\"high\"]", "[\"high\",\"xhigh\"]", "[\"xhigh\"]"])
+    for item in [
+      ("no level", none, "", "[]"),
+      ("no level, pinned", none, pinned("a"), "[]"),
+      ("its account's, pinned", two, pinned("a"), "[\"low\",\"high\"]"),
+      ("none of its account's, pinned", two, pinned("b"), "[]"),
+      ("not shared", two, ",\"profile\":\"a\"", "[]"),
+      ("shared by all", accounts(rt, ["[\"low\",\"high\"]", "[\"high\"]"]), "", "[\"high\"]"),
+      ("shared by a subset", three, ",\"profiles\":[\"a\",\"b\"]", "[\"high\"]"),
+      ("not shared by a subset", three, ",\"profiles\":[\"a\",\"c\"]", "[]"),
+      ("one is signed out", [two[0], out(two[1], "login")], "", "[\"low\",\"high\"]"),
+      ("pinned to one signed out", [two[0], out(two[1], "login")], pinned("b"), "[]"),
+      ("one of another workspace", [two[0], two[1].replace("\"access\"", "\"serves\":false,\"access\"")], "", "[\"low\",\"high\"]"),
+      // An older station names no default model, or an account does not report on it: as ever.
+      ("no default model", [none[0].replace("\"model\":\"own-a\",", "")], "", usual),
+      ("no report", accounts(rt, [""]), pinned("a"), usual),
+      ("its account is gone", none, pinned("gone"), usual),
+    ] {
+      let (what, rows, more, want) = item
+      let desc = rt + " " + what
+      let (core, st) = flow_effort_chat(rt, overview(rows), "ultra", more=more, model="null")
+      let (sum, full) = pks_check_parity(core, ch_st("st1"), form, desc)
+      ch_must(ch_s(full, "efforts") == want && ch_s(sum, "efforts") == want, desc + " offers " + ch_s(full, "efforts"))
+      ch_must(!present::cj_in(present::cj_at(full, "value"), "model") && ch_text(full, ["draft", "effort"]) == "ultra" && ch_s(full, "changed") == "false", desc + " keeps its level: " + ch_s(full, "draft"))
+      // Its model is not picked here, so another level is not saved, nor the level let go of with something else.
+      let other = ch_ok(core, 1, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":\"high\""))
+      let beside = ch_ok(core, 2, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":null,\"context\":400000"))
+      ch_must(ch_s(other, "canSave") == "false" && ch_s(beside, "canSave") == "false", desc + " saves more than letting go of its level")
+      let _ = ch_ok(core, 3, "pick.set", flow_pick_params(form, ",\"open\":true"))
+      let cleared = ch_ok(core, 4, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":null"))
+      ch_must(ch_s(cleared, "canSave") == "true", desc + " cannot let go of its level")
+      let _ = ch_call(core, 5, "pick.save", flow_pick_params(form))
+      let _ = core.rt.run_ready()
+      ch_must(st.count("POST", settings) == 1 && cp_last_body(st, "POST", settings) == "{\"effort\":null}", desc + " cleared by " + cp_last_body(st, "POST", settings))
+    }
   }
 }
 

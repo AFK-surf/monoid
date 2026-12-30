@@ -60,17 +60,29 @@ fn with_provider_efforts(check : base_codec::Json, levels : Array[(String, base_
 }
 
 // Profile `id` has another key or address now. A new check that fails keeps the models listed before, but must not keep
-// the levels and speeds the old one offered. A write that fails stays queued, and every check reads the queue first.
-fn ProfileDoor::forget_model_efforts(self : ProfileDoor, db : sql_db::Db, id : String, now_mono : Int64) -> Unit {
-  let check = match self.status_of_with_pending(db, id).0 { Some(c) => c; None => return }
+// the levels and speeds the old one offered. Written as config.json is, never queued: a turn, a pick or a setting reads
+// the store alone, and would go by the old ones until a retry. Why the store refused it, the edit then not made; else
+// what puts them back, for an edit config.json refuses after.
+fn ProfileDoor::forget_model_efforts(self : ProfileDoor, db : sql_db::Db, id : String, now_mono : Int64) -> Result[() -> Unit, String] {
+  let nothing = fn() -> Unit { () }
+  let check = match self.status_of_with_pending(db, id).0 { Some(c) => c; None => return Ok(nothing) }
   let mut kept = check
   for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels"] { kept = without_key(kept, k) }
-  if json_fields(kept).length() == json_fields(check).length() { return }
+  if json_fields(kept).length() == json_fields(check).length() { return Ok(nothing) }
   let writes = self.tokens.status_writes
-  let checked_at = match writes.rows.get(id) { Some(row) => match row.check_json { Some((_, at)) => at; None => None }; None => None }
-  writes.queue(id, Some((base_codec::json_stringify(kept), checked_at)), None, now_mono)
-  let _ = self.flush_status_writes(db, now_mono, only=Some(id))
-  self.status_moved(id)
+  let waiting = writes.rows.get(id)
+  let checked_at = match waiting { Some(row) => match row.check_json { Some((_, at)) => at; None => None }; None => None }
+  let put = fn(said : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+    writes.queue(id, Some((base_codec::json_stringify(said), checked_at)), None, now_mono)
+    self.flush_status_writes(db, now_mono, only=Some(id))
+  }
+  match put(kept) {
+    Ok(_) => Ok(fn() -> Unit { let _ = put(check); () })
+    Err(e) => {
+      match waiting { Some(row) => writes.rows.set(id, row); None => writes.drop(id) }
+      Err("could not save the account's new key or address: " + e.message + ". Try again")
+    }
+  }
 }
 
 // A saved chat can move to another account, or a check can drop a level since the choice.
