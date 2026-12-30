@@ -40,17 +40,23 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
   let head : Array[Option[String]] = [None]
   let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
   let tok = match ev_opt { Some(ev) => ev.detail_left_begin(key); None => 0L }
-  let end_left = fn() -> Option[LeftTold] { match ev_opt { Some(ev) => ev.detail_left_end(key, tok); None => None } }
+  let end_left = fn() -> DetailLeft {
+    if tok == 0L { return DetailLeft::Unchanged }
+    match ev_opt { Some(ev) => ev.detail_left_end(key, tok); None => DetailLeft::Stale }
+  }
   let sent = self.station_get_k(st, path, "session", fn(got : StationGot) -> Unit {
     let left = end_left()
     if !current() {
       return
     }
     self.transcripts.detail_reading.remove(tkey)
+    if left is DetailLeft::Stale {
+      return
+    }
     match got {
       StationGot::Answered(status, body) => {
         let body = match (ev_opt, left) {
-          (Some(ev), Some(_)) => ev.detail_as_told(body, left, head[0])
+          (Some(ev), DetailLeft::Told(l)) => ev.detail_as_told(body, Some(l), head[0])
           _ => body
         }
         self.session_detail_took(st, key, status, body, cut=cut)
@@ -409,4 +415,34 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
       done(ex)
     })
   })
+}
+
+/// `#onSession`'s `goesTo`: a session's summary changed: how far its transcript goes, and its detail read again where
+/// shown and its turns changed (`putSummary`'s answer).
+pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, key : String, remove_if_unknown~ : Bool = true) -> Unit {
+  // (a session its station took away leaves no row: `session-removed`, never asked of again)
+  if !store::session_known(self.db, st, key) {
+    if remove_if_unknown {
+      self.transcript_session_removed(st, key)
+    } else {
+      self.session_touch(st, key)
+    }
+    return
+  }
+  let summary = store::session_summary(self.db, st, key)
+  self.transcript_session_summary_goes_to(st, key, summary)
+  let turns = match summary {
+    Some(s) => match tr_u64(base_codec::json_get(s, "turns")) { Some(t) => t; None => -1 }
+    None => -1
+  }
+  let k = tk(st, key)
+  let again = match self.transcripts.detail_turns.get(k) {
+    Some(t) => t != turns
+    None => true
+  }
+  if again && self.session_detail_shown(st, key) {
+    self.session_detail_read(st, key)
+  }
+  self.transcripts.stations_touched = true
+  self.session_touch(st, key)
 }

@@ -58,7 +58,7 @@ test("a code is made once, as asked for, and read back in any case, with spaces 
     assert.match(first.code, /^[A-HJ-NP-Z2-9]{8}$/, "eight letters, none that read alike");
     assert.equal(first.url, `${h.origin}/?ref=${first.code}`);
     assert.deepEqual([first.activated, first.pending, first.claimed_by_me, first.claimed_activated, first.steps], [0, 0, false, false, 0]);
-    assert.deepEqual([first.plan, first.limits, first.cap], ["free", { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null }, { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null }]);
+    assert.deepEqual([first.plan, first.limits, first.cap], ["free", { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null, storage_gib: 0, replica_monthly_puts: 0 }, { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null, storage_gib: 0, replica_monthly_puts: 0 }]);
     assert.equal((await referral(bob)).code, first.code, "the same code each time");
     assert.notEqual((await referral(carol)).code, first.code);
 

@@ -113,6 +113,7 @@ struct FrameRefresh {
   /// What is left of a refresh that gave way between its subscriptions (`emit_topic_refresh_sliced`): only these of
   /// its readers are made, and what `sess.core` says of the topic itself was said already.
   only_sub_ids : Option[Map[Int64, Bool]]
+  cursor : Option[RefreshCursor]
   skip_core_deltas : Bool
   /// What had a whole chat list made again, as it is reported (`chat_list_why`).
   why : Option[String]
@@ -283,7 +284,7 @@ fn cloud_batch_token() -> FrameRefresh {
   FrameRefresh::{
     lists: None, sliced: None, place_only: false, name: "", only: None, changed_keys: None, header_only: false,
     touched_threads: None, unresolved_chat_ids: None, focus_targets: None, deferred_only: false, dirty_pages: false,
-    only_sub_ids: None, skip_core_deltas: false, why: None, gave: 0, gave_from: 0L, cloud_workspaces: None, cloud_me_workspaces: None,
+    only_sub_ids: None, cursor: None, skip_core_deltas: false, why: None, gave: 0, gave_from: 0L, cloud_workspaces: None, cloud_me_workspaces: None,
     archive_moved: false, cloud_batch: true, cloud_from_batch: false,
   }
 }
@@ -300,7 +301,7 @@ fn is_unfiltered_whole_refresh(r : FrameRefresh, name : String) -> Bool {
   !r.cloud_batch && !r.cloud_from_batch && r.name == name && r.lists.is_none() && r.only.is_none() && r.changed_keys.is_none() && !r.header_only &&
   r.touched_threads.is_none() && r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() &&
   !r.deferred_only && !r.dirty_pages && r.cloud_workspaces.is_none() && r.cloud_me_workspaces.is_none() && !r.archive_moved &&
-  (name == "chats" || (r.only_sub_ids.is_none() && !r.skip_core_deltas)) && !r.place_only
+  (name == "chats" || (r.only_sub_ids.is_none() && r.cursor.is_none() && !r.skip_core_deltas)) && !r.place_only
 }
 
 /// Drop queued unfiltered whole-topic refreshes for `name` after a synchronous full `emit_topic_refresh(sess, name)`
@@ -396,27 +397,10 @@ fn refresh_later(
     }
   }
   q.waiting.push(FrameRefresh::{
-    lists, sliced,
-    place_only,
-    name,
-    only,
-    changed_keys,
-    header_only,
-    touched_threads,
-    unresolved_chat_ids,
-    focus_targets,
-    deferred_only,
-    dirty_pages,
-    only_sub_ids: None,
-    skip_core_deltas: false,
-    why,
-    gave: 0,
-    gave_from: 0L,
-    cloud_workspaces: None,
-    cloud_me_workspaces: None,
-    archive_moved: false,
-    cloud_batch: false,
-    cloud_from_batch: false,
+    lists, sliced, place_only, name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids,
+    focus_targets, deferred_only, dirty_pages, only_sub_ids: None, cursor: None, skip_core_deltas: false, why,
+    gave: 0, gave_from: 0L, cloud_workspaces: None, cloud_me_workspaces: None, archive_moved: false,
+    cloud_batch: false, cloud_from_batch: false,
   })
 }
 
@@ -519,6 +503,7 @@ fn run_frame_refresh(
     _ => None
   }
   let is_chat_refresh = r.name == "chat"
+  let prev_pos = match r.cursor { Some(was) => was.pos(); None => -1 }
   if is_chat_refresh { sess.telemetry.steps.chat_refresh_depth += 1 }
   let left = emit_topic_refresh_sliced(
     sess,
@@ -543,6 +528,7 @@ fn run_frame_refresh(
     deferred_only=r.deferred_only,
     dirty_pages=r.dirty_pages,
     only_sub_ids=r.only_sub_ids,
+    cursor=r.cursor,
     skip_core_deltas=r.skip_core_deltas,
     should_yield=may_yield,
     why=r.why,
@@ -552,24 +538,22 @@ fn run_frame_refresh(
   sess.telemetry.steps.note_part("refresh", if r.name == "chats" { "chats:" + r.list_reason() } else { r.name }, from, unsafe { pion_core_mono_us() })
   let rest = match left {
     RefreshLeft::Done => None
-    // (its pages' dirty marks not all cleared: the same refresh again, its readers after them)
     RefreshLeft::DirtyPages => Some(r)
-    RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids), gave: 0 })
-    RefreshLeft::GaveWay(ids, owed) => {
-      // (the list given up begins the count anew where one was made before it)
-      let again = r.gave > 0 && (match r.only_sub_ids { Some(was) => was.length() == ids.length(); None => false })
+    RefreshLeft::Readers(cur) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: cur.router_done, cursor: Some(cur), gave: 0 })
+    RefreshLeft::GaveWay(cur, owed) => {
+      let again = r.gave > 0 && prev_pos == cur.pos()
       Some(FrameRefresh::{
-        ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids), changed_keys: keys_owed(r.changed_keys, owed),
+        ..r, dirty_pages: false, skip_core_deltas: cur.router_done, cursor: Some(cur), changed_keys: keys_owed(r.changed_keys, owed),
         gave: if again { r.gave + 1 } else { 1 }, gave_from: if again { r.gave_from } else { unsafe { pion_core_mono_us() } },
       })
     }
   }
   if r.sliced is Some(s) && rest.is_none() { s.complete = true }
-  if r.lists is Some(l) && rest.is_none() && (l.read_key.is_none() || r.only_sub_ids.is_none()) { l.complete = true }
+  if r.lists is Some(l) && rest.is_none() && (l.read_key.is_none() || (r.only_sub_ids.is_none() && r.cursor.is_none())) { l.complete = true }
   if r.lists.is_none() && whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
   r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
-  r.only_sub_ids.is_none() && !r.skip_core_deltas && r.cloud_workspaces.is_none() && r.cloud_me_workspaces.is_none() && !r.archive_moved {
+  r.only_sub_ids.is_none() && r.cursor.is_none() && !r.skip_core_deltas && r.cloud_workspaces.is_none() && r.cloud_me_workspaces.is_none() && !r.archive_moved {
     names.push(r.name)
   }
   rest

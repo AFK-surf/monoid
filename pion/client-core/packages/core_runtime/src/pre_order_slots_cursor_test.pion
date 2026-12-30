@@ -1,0 +1,340 @@
+// PR-E regression tests:
+// - P1-A: Comma foreground rename reread and standard client `user_asked=true` `/v1/me` commit emit
+//   subscription update frames strictly before the RPC `Ok` frame under queued/backlog conditions.
+// - P1-B: Dual-account `slots_changed` steady-state skip, changed sliced enqueue, and sync migration.
+// - P1-C: Cursor-based sliced refresh reuses a single snapshot across sustained yields for both
+//   runtime `chat` (N=200) and router `chatRow` subscribers, and handles unsubscribe/epoch switch.
+
+import "base_codec"
+import "protocol"
+import "store"
+import "sync"
+
+fn pre_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    unsafe { pion_rt_test_set_queued(0L, 0L) }
+    unsafe { pion_rt_test_set_mono_step(0L) }
+    panic("pre check failed: " + msg)
+  }
+}
+
+fn pre_find_str(haystack : String, needle : String) -> Int {
+  let n = needle.length()
+  if n == 0 || haystack.length() < n { return -1 }
+  for i in 0..=(haystack.length() - n) {
+    if haystack.slice(i, i + n) == needle { return i }
+  }
+  -1
+}
+
+// ── P1-A: Comma foreground write reread wire order ──
+
+test "PR-E P1-A: Comma foreground rename reread emits subscription update before RPC Ok under backlog" {
+  let r = CommaRig::new(kept=true)
+  r.start()
+  let comma = comma_test_some(r.sess.comma, "comma")
+  send(r.h, r.sess, "{\"id\":101,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws1\"}}")
+  let _ = drain_and_emit(r.sess)
+
+  // Queue a backlog refresh and hold `app_waits`/`open_waiting` ON so any sliced refresh would defer.
+  refresh_later(r.sess, "status")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  unsafe { pion_rt_test_emitted_clear() }
+
+  let rpc_id : Int64 = 900L
+  answer_within_reread(
+    r.sess,
+    base_codec::json_obj([("ok", base_codec::json_bool(true))]),
+    fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match res {
+        Ok(v) => emit_reply(r.sess, protocol::CoreEvent::Ok(rpc_id, v, None))
+        Err(e) => emit_call_err(r.sess, rpc_id, e.code, e.message)
+      }
+    },
+    fn(done : () -> Unit) -> Unit { comma_workspace_read_k(r.sess, comma, "ws1", done, sliced=false) },
+  )
+  let renamed = "{\"stations\":[{\"id\":\"st\",\"name\":\"studio-renamed\",\"version\":\"0.1.9\",\"online\":false}]}"
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", renamed)
+
+  // NO manual drain before asserting wire order!
+  let wire = emitted_text()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let sub_at = pre_find_str(wire, "studio-renamed")
+  let ok_at = pre_find_str(wire, "\"id\":900,")
+  pre_must(sub_at >= 0, "expected stations update with studio-renamed on wire: " + wire)
+  pre_must(ok_at >= 0, "expected RPC Ok id=900 on wire: " + wire)
+  pre_must(sub_at < ok_at, "expected stations update BEFORE RPC Ok, sub=" + sub_at.to_string() + " ok=" + ok_at.to_string() + " wire=" + wire)
+  stop_runtime_session(r.sess)
+}
+
+// ── P1-A: Standard client user_asked=true /v1/me wire order ──
+
+test "PR-E P1-A: standard user_asked=true /v1/me emits workspaces update before RPC Ok under backlog" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  let _ = drain_and_emit(sess)
+
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  let _ = drain_and_emit(sess)
+  let cs = match sess.cloud { Some(c) => c; None => panic("no cloud") }
+
+  // Queue backlog and force yielding condition ON.
+  refresh_later(sess, "status")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  unsafe { pion_rt_test_emitted_clear() }
+
+  let rpc_id : Int64 = 901L
+  let updated_me = me_json("u-a", [IT_WS1]).replace("\"name\":\"W0\"", "\"name\":\"UserAskedName\"")
+  // Reconcile /v1/me with user_asked=true (same path as declining an invitation).
+  cs.reconcile_me_k(
+    full=true,
+    user_asked=true,
+    fn(outcome : sync::MeOutcome) -> Unit {
+      match outcome {
+        sync::MeOutcome::Applied(_) => emit_reply(sess, protocol::CoreEvent::Ok(rpc_id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+        _ => emit_call_err(sess, rpc_id, "failed", "unexpected me outcome")
+      }
+    },
+  )
+  let asked = {
+    let _ = h.rt.run_ready()
+    match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("no GET /v1/me") }
+  }
+  h.reply(asked, 200, updated_me)
+
+  // NO manual drain before asserting wire order!
+  let wire = emitted_text()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let sub_at = pre_find_str(wire, "UserAskedName")
+  let ok_at = pre_find_str(wire, "\"id\":901,")
+  pre_must(sub_at >= 0, "expected workspaces update with UserAskedName on wire: " + wire)
+  pre_must(ok_at >= 0, "expected RPC Ok id=901 on wire: " + wire)
+  pre_must(sub_at < ok_at, "expected workspaces update BEFORE RPC Ok, sub=" + sub_at.to_string() + " ok=" + ok_at.to_string() + " wire=" + wire)
+  stop_runtime_session(sess)
+}
+
+// ── P1-B: Dual-account slots_changed ──
+
+test "PR-E P1-B: dual-account slots_changed skips unchanged, slices changed, and migrates moved synchronously" {
+  let x = Mcx::new()
+  x.step(Mc::OpenSlots)
+  x.step(Mc::ReadMe)
+  x.settle_all(8)
+  let dev = x.dev()
+
+  // Scenario 1: steady-state unchanged background /v1/me skips trailing aggregate refreshes.
+  slots_changed(dev, sliced=true, me_changed=true)
+  while frame_refreshes_left([dev]) { let _ = drain_and_emit(dev) }
+  let _ = x.take_frames()
+  let q_before = dev.refreshes.left()
+  slots_changed(dev, sliced=true, me_changed=false)
+  let frames_unchanged = x.take_frames()
+  pre_must(dev.refreshes.left() == q_before, "unchanged slots_changed(sliced=true, me_changed=false) must not enqueue refreshes, got " + dev.refreshes.left().to_string())
+  pre_must(frames_unchanged.length() == 0, "unchanged slots_changed must emit 0 sync frames")
+
+  // Scenario 2: changed background /v1/me enqueues via single cloud_batch slot and delivers after drain.
+  let _ = x.subscribe("{\"topic\":\"workspaces\"}")
+  let _ = drain_and_emit(dev)
+  let _ = x.take_frames()
+  slots_changed(dev, sliced=true, me_changed=true)
+  let c_wait = dev.refreshes.cloud_in_waiting
+  let c_left = dev.refreshes.left()
+  pre_must(c_wait && dev.refreshes.cloud_items.length() == 1 && c_left == 2, "changed slots_changed(sliced=true, me_changed=true) enqueues usageRecap + 1 cloud_batch token, cloud_in_waiting=" + c_wait.to_string() + " left=" + c_left.to_string() + " items=" + dev.refreshes.cloud_items.length().to_string())
+  let mut turns = 0
+  while frame_refreshes_left([dev]) && turns < 200 { let _ = drain_and_emit(dev); turns += 1 }
+  pre_must(!frame_refreshes_left([dev]), "changed slots_changed drained cleanly")
+
+  // Scenario 3: ownership change (moved.length() > 0) bumps workspace auth generation synchronously.
+  let ws_keys = dev.slots.owners_seen.keys()
+  pre_must(ws_keys.length() > 0, "expected at least one owned workspace in dual-account scene")
+  let moved_ws = ws_keys[0]
+  let ws_topic = protocol::Topic::{ name: "workspace", params: [("scope", base_codec::json_str(moved_ws))] }
+  let gen_before = dev.core.auth.auth_gen_of(ws_topic)
+  dev.slots.owners_seen.set(moved_ws, "stale-owner-sub")
+  slots_changed(dev, sliced=true, me_changed=false)
+  let gen_after = dev.core.auth.auth_gen_of(ws_topic)
+  pre_must(gen_after > gen_before, "ownership migration must bump workspace auth gen synchronously: before=" + gen_before.to_string() + " after=" + gen_after.to_string())
+  pre_must(dev.refreshes.cloud_in_waiting, "ownership migration enqueues sliced refreshes")
+  let mut t3 = 0
+  while frame_refreshes_left([dev]) && t3 < 200 { let _ = drain_and_emit(dev); t3 += 1 }
+  pre_must(!frame_refreshes_left([dev]), "migration refreshes drained cleanly")
+}
+
+// ── P1-C: N=200 runtime chat sustained-yield cursor ──
+
+test "PR-E P1-C: N=200 chat subs sustained yield reuses one RefreshCursor snapshot and skips unsubscribed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  let msg = "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"station\",\"ts\":\"t2\",\"text\":\"⚠️ 本轮出错：boom\",\"at\":2000}"
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
+    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str(msg)]),
+  ])
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt != "SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?" {
+      return None
+    }
+    let id = match p[1] { base_codec::Json::Num(n, _) => n.to_int(); _ => 0 }
+    Some([
+      base_codec::json_arr([
+        base_codec::json_int(id), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+        base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+      ]),
+    ])
+  })
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"T\",\"agents\":[]}"),
+    ]),
+  ])
+  h.overviews.set(station, "{\"feedback\":false}")
+  let n = 200
+  for i in 0..<n {
+    send(h, sess, "{\"id\":" + (1000 + i).to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":" + (10 + i).to_string() + "}}")
+  }
+  let _ = drain_and_emit(sess)
+  let init_ok = emitted("\"id\":1000,")
+  // Mutate station overview so every chat sub emits a fresh frame on refresh.
+  rsl2_change(sess, h, station, true)
+  refresh_later(sess, "chat")
+  unsafe { pion_rt_test_emitted_clear() }
+  // Keep yielding condition ON for every single drain turn!
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+
+  let mut first_cur : Option[RefreshCursor] = None
+  let mut turns = 0
+  let mut unsubbed = false
+  while run_frame_refreshes(sess) {
+    turns += 1
+    pre_must(turns <= n + 2, "exceeded expected turn bound: " + turns.to_string())
+    let q = sess.refreshes
+    pre_must(q.head < q.waiting.length(), "expected active cursor item")
+    match q.waiting[q.head].cursor {
+      Some(cur) => match first_cur {
+        None => first_cur = Some(cur)
+        Some(fc) => pre_must(physical_equal(fc, cur), "RefreshCursor must be reused (single snapshot) across yields")
+      }
+      None => panic("expected RefreshCursor on yielded refresh")
+    }
+    if !unsubbed && turns == 5 {
+      // Unsubscribe a pending reader mid-continuation; cursor must skip it cleanly.
+      send(h, sess, "{\"id\":1050,\"unsubscribe\":true}")
+      unsubbed = true
+    }
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pre_must(first_cur.is_some(), "expected at least one yield turn with RefreshCursor")
+  pre_must(turns >= 100 && turns <= n, "expected sustained turn-by-turn yielding, turns=" + turns.to_string())
+  let unsub_hits = emitted("\"id\":1050,")
+  pre_must(unsub_hits == 0, "unsubscribed reader 1050 must be skipped, got " + unsub_hits.to_string())
+  let mut total_hits = 0
+  for i in 0..<n {
+    if i == 50 { continue }
+    total_hits += (if emitted("\"id\":" + (1000 + i).to_string() + ",") > 0 { 1 } else { 0 })
+  }
+  pre_must(total_hits == n - 1, "expected exactly " + (n - 1).to_string() + " updates on wire, got " + total_hits.to_string() + " init_ok=" + init_ok.to_string() + " sample=" + emitted_text().slice(0, if emitted_text().length() < 240 { emitted_text().length() } else { 240 }))
+
+  // Account switch invalidates queued cursor cleanly.
+  refresh_later(sess, "chat")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  pre_must(run_frame_refreshes(sess), "expected yield before epoch bump")
+  sess.core.account_epoch += 1L
+  pre_must(!run_frame_refreshes(sess), "epoch bump drops queued cursor refresh")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  stop_runtime_session(sess)
+}
+
+// ── P1-C: Router chatRow sustained-yield cursor ──
+
+test "PR-E P1-C: router chatRow subs sustained yield reuses one RefreshCursor snapshot" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  let count = 8
+  for i in 0..<count {
+    let key = "chat:c-" + i.to_string()
+    send(h, sess, "{\"id\":" + (2000 + i).to_string() + ",\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}")
+  }
+  let _ = drain_and_emit(sess)
+  let r_len = sess.core.router.named_subs("chatRow").length()
+  pre_must(r_len == count, "expected " + count.to_string() + " router chatRow subs, got " + r_len.to_string())
+
+  refresh_later(sess, "chatRow")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  let mut first_cur : Option[RefreshCursor] = None
+  let mut turns = 0
+  while run_frame_refreshes(sess) {
+    turns += 1
+    pre_must(turns <= count + 2, "router chatRow exceeded turn bound: " + turns.to_string())
+    match sess.refreshes.waiting[sess.refreshes.head].cursor {
+      Some(cur) => {
+        match first_cur {
+          None => first_cur = Some(cur)
+          Some(fc) => pre_must(physical_equal(fc, cur), "router RefreshCursor must be reused across yields")
+        }
+        pre_must(cur.router_readers.length() == count, "expected single router snapshot of " + count.to_string() + ", got " + cur.router_readers.length().to_string())
+      }
+      None => panic("expected RefreshCursor on yielded chatRow refresh")
+    }
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pre_must(first_cur.is_some() && turns >= 2, "expected router chatRow to yield across multiple turns, got " + turns.to_string())
+  stop_runtime_session(sess)
+}
+
+test "PR-E P1-C: router RefreshCursor does not reuse stale projection across yield turns" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = drain_and_emit(sess)
+
+  // Two router subscribers sharing the exact same topic_key ("workspaces").
+  send(h, sess, "{\"id\":3001,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  send(h, sess, "{\"id\":3002,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  let _ = drain_and_emit(sess)
+
+  // Turn 1: rename workspace to "TurnOne" and yield after first subscriber.
+  let me1 = me_json("u-a", [IT_WS1]).replace("\"name\":\"W0\"", "\"name\":\"TurnOne\"")
+  read_me(h, sess)
+  let req1 = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("no GET /v1/me 1") }
+  h.reply(req1, 200, me1)
+  sess.refreshes.let_go()
+  refresh_later(sess, "workspaces")
+  unsafe { pion_rt_test_emitted_clear() }
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  pre_must(run_frame_refreshes(sess), "expected turn 1 to yield after first workspaces subscriber")
+  let w1 = emitted_text()
+  pre_must(w1.contains("TurnOne"), "expected turn 1 subscriber to receive TurnOne: " + w1)
+
+  // Between turn 1 and turn 2, mutate underlying state to "TurnTwo".
+  let me2 = me_json("u-a", [IT_WS1]).replace("\"name\":\"W0\"", "\"name\":\"TurnTwo\"")
+  read_me(h, sess)
+  let req2 = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("no GET /v1/me 2") }
+  h.reply(req2, 200, me2)
+  // Keep only the yielded cursor refresh so we test the resumed turn directly.
+  let saved_head = sess.refreshes.waiting[sess.refreshes.head]
+  sess.refreshes.let_go()
+  sess.refreshes.waiting.push(saved_head)
+  unsafe { pion_rt_test_emitted_clear() }
+
+  // Turn 2: resumed subscriber must observe "TurnTwo", NOT cached "TurnOne".
+  let _ = run_frame_refreshes(sess)
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let w2 = emitted_text()
+  pre_must(w2.contains("TurnTwo"), "resumed turn must observe TurnTwo, got: " + w2)
+  pre_must(!w2.contains("TurnOne"), "resumed turn must NOT reuse stale TurnOne projection: " + w2)
+  stop_runtime_session(sess)
+}

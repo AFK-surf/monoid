@@ -396,23 +396,27 @@ export class DirectoryAdmin {
 
   /**
    * The admin sets how many people and full stations a workspace may hold (its rigs the shared cap), and optionally
-   * explicit platform cloud station limits (`cloud_stations` 0..100 or null, `cloud_station_size` `"standard" | "large"` or null).
-   * `reset` (or members null with no cloud limit fields) gives it back to its creator's plan and clears cloud overrides.
+   * explicit platform cloud station limits (`cloud_stations` 0..100 or null, `cloud_station_size` `"standard" | "large"` or null)
+   * and encrypted replica storage limits (`storage_gib` 0..100000 or null, `replica_monthly_puts` 0..100000000 or null).
+   * `reset` (or members null with no cloud/replica limit fields) gives it back to its creator's plan and clears overrides.
    */
   adminSetLimits(
     workspace: string,
-    input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; reset?: unknown },
-  ): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; reset?: true } {
-    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size, cloud_stations_expires_at, platform_hub_opt_in FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; storage_gib?: unknown; replica_monthly_puts?: unknown; reset?: unknown },
+  ): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; storage_gib?: number | null; replica_monthly_puts?: number | null; reset?: true } {
+    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size, cloud_stations_expires_at, platform_hub_opt_in, storage_gib, replica_monthly_puts FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
     const wasEnterprise = prev.max_members !== null && prev.max_stations !== null;
     const hasCloudCount = input.cloud_stations !== undefined;
     const hasCloudSize = input.cloud_station_size !== undefined;
-    if (input.reset === true || (input.members === null && !hasCloudCount && !hasCloudSize)) {
+    const hasStorageGib = input.storage_gib !== undefined;
+    const hasReplicaPuts = input.replica_monthly_puts !== undefined;
+    const hasAnyOverride = hasCloudCount || hasCloudSize || hasStorageGib || hasReplicaPuts;
+    if (input.reset === true || (input.members === null && !hasAnyOverride)) {
       this.#db.run(
-        "UPDATE workspaces SET max_members = NULL, max_stations = NULL, cloud_stations = NULL, cloud_station_size = NULL, cloud_stations_expires_at = NULL, cloud_stations_expired_notified_at = NULL, platform_hub_opt_in = NULL WHERE id = ?",
+        "UPDATE workspaces SET max_members = NULL, max_stations = NULL, cloud_stations = NULL, cloud_station_size = NULL, cloud_stations_expires_at = NULL, cloud_stations_expired_notified_at = NULL, platform_hub_opt_in = NULL, storage_gib = NULL, replica_monthly_puts = NULL WHERE id = ?",
         workspace,
       );
-      if (wasEnterprise || prev.cloud_stations !== null || prev.cloud_station_size !== null || prev.cloud_stations_expires_at !== null || prev.platform_hub_opt_in !== null) {
+      if (wasEnterprise || prev.cloud_stations !== null || prev.cloud_station_size !== null || prev.cloud_stations_expires_at !== null || prev.platform_hub_opt_in !== null || prev.storage_gib !== null || prev.replica_monthly_puts !== null) {
         this.#host.hubChanged(workspace);
         this.#host.changed(workspace, false, [], null, "none");
       }
@@ -426,10 +430,13 @@ export class DirectoryAdmin {
     const args: SqlStorageValue[] = [];
     let nextCloud: number | null | undefined;
     let nextCloudSize: "standard" | "large" | null | undefined;
+    let nextStorageGib: number | null | undefined;
+    let nextReplicaPuts: number | null | undefined;
     let autoClearedSize = false;
     let enterpriseChanged = false;
     let cloudChanged = false;
-    if (input.members !== undefined || input.stations !== undefined || (!hasCloudCount && !hasCloudSize)) {
+    let replicaChanged = false;
+    if (input.members !== undefined || input.stations !== undefined || !hasAnyOverride) {
       const limits = limitsOf(input);
       sets.push("max_members = ?", "max_stations = ?");
       args.push(limits.members, limits.stations);
@@ -474,6 +481,28 @@ export class DirectoryAdmin {
       args.push(value);
       cloudChanged = cloudChanged || prev.cloud_station_size !== value;
     }
+    if (hasStorageGib) {
+      const value = input.storage_gib === null
+        ? null
+        : typeof input.storage_gib === "number" && Number.isInteger(input.storage_gib) && input.storage_gib >= 0 && input.storage_gib <= 100_000
+          ? input.storage_gib
+          : fail(400, "invalid_limits");
+      nextStorageGib = value;
+      sets.push("storage_gib = ?");
+      args.push(value);
+      replicaChanged = replicaChanged || prev.storage_gib !== value;
+    }
+    if (hasReplicaPuts) {
+      const value = input.replica_monthly_puts === null
+        ? null
+        : typeof input.replica_monthly_puts === "number" && Number.isInteger(input.replica_monthly_puts) && input.replica_monthly_puts >= 0 && input.replica_monthly_puts <= 100_000_000
+          ? input.replica_monthly_puts
+          : fail(400, "invalid_limits");
+      nextReplicaPuts = value;
+      sets.push("replica_monthly_puts = ?");
+      args.push(value);
+      replicaChanged = replicaChanged || prev.replica_monthly_puts !== value;
+    }
     const effectiveCloud = hasCloudCount ? nextCloud! : (prev.cloud_stations as number | null);
     const effectiveCloudSize = hasCloudSize ? nextCloudSize! : (autoClearedSize ? null : (prev.cloud_station_size as "standard" | "large" | null));
     if (effectiveCloudSize !== null && (effectiveCloud === null || effectiveCloud === 0)) fail(400, "invalid_limits");
@@ -487,10 +516,8 @@ export class DirectoryAdmin {
         );
       }
     });
-    if (enterpriseChanged || cloudChanged) {
-      this.#host.hubChanged(workspace);
-      this.#host.changed(workspace, false, [], null, "none");
-    }
+    if (enterpriseChanged || cloudChanged) this.#host.hubChanged(workspace);
+    if (enterpriseChanged || cloudChanged || replicaChanged) this.#host.changed(workspace, false, [], null, "none");
     if ((prev.cloud_stations === null) !== (effectiveCloud === null)) {
       notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (prev.created_by as string | null) ?? null);
     }
@@ -500,6 +527,8 @@ export class DirectoryAdmin {
       stations: this.#host.stationCap(workspace),
       ...(hasCloudCount ? { cloud_stations: nextCloud! } : {}),
       ...(hasCloudSize ? { cloud_station_size: nextCloudSize! } : {}),
+      ...(hasStorageGib ? { storage_gib: nextStorageGib! } : {}),
+      ...(hasReplicaPuts ? { replica_monthly_puts: nextReplicaPuts! } : {}),
     };
   }
 
@@ -646,7 +675,7 @@ export class DirectoryAdmin {
       const paidPlan = !admin ? (paidPlans.get(w.sub as string) ?? null) : null;
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, paidPlan), null, now);
     };
-    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.cloud_stations_expires_at, w.platform_hub_opt_in, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.cloud_stations_expires_at, w.platform_hub_opt_in, w.storage_gib, w.replica_monthly_puts, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,
       w.l4es_enabled FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
@@ -679,6 +708,8 @@ export class DirectoryAdmin {
       ...(w.cloud_station_size === "standard" || w.cloud_station_size === "large" ? { cloud_station_size: w.cloud_station_size } : {}),
       ...(typeof w.cloud_stations_expires_at === "number" ? { cloud_stations_expires_at: w.cloud_stations_expires_at } : {}),
       ...(w.platform_hub_opt_in === 1 ? { platform_hub_opt_in: true } : {}),
+      ...(typeof w.storage_gib === "number" ? { storage_gib: w.storage_gib } : {}),
+      ...(typeof w.replica_monthly_puts === "number" ? { replica_monthly_puts: w.replica_monthly_puts } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));

@@ -68,6 +68,8 @@ fn MeshStationTransport::head_race_k(
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
   again : Bool = false,
   ways : Option[MessageWays] = None,
+  watch_replaced : Option[(mesh::Mesh, mesh::Link, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  may : Option[() -> Bool] = None,
 ) -> Unit {
   let wait_alt = fn(
     m : mesh::Mesh,
@@ -77,13 +79,17 @@ fn MeshStationTransport::head_race_k(
     effect::race_first_k(
       // (its link replaced: asked on the one in its place)
       fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
-        m.replaced_k(link, fn(ex : effect::Exit[Unit]) -> Unit {
+        let on_replaced = fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(None))
             effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
             effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
           }
-        })
+        }
+        match watch_replaced {
+          Some(watch) => watch(m, link, on_replaced)
+          None => m.replaced_k(link, on_replaced)
+        }
       },
       // (slow on its way: asked on a standby as well; with none, or no hedging, it ends as the primary fails)
       fn(rk : (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit {
@@ -111,7 +117,7 @@ fn MeshStationTransport::head_race_k(
       wk,
     )
   }
-  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k, again=again, ways=ways)
+  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k, again=again, ways=ways, watch_replaced=watch_replaced, may=may)
 }
 
 fn MeshStationTransport::head_race_with_k(
@@ -125,6 +131,8 @@ fn MeshStationTransport::head_race_with_k(
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
   again : Bool = false,
   ways : Option[MessageWays] = None,
+  watch_replaced : Option[(mesh::Mesh, mesh::Link, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  may : Option[() -> Bool] = None,
 ) -> Unit {
   let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply, Bool)] {
     match out {
@@ -143,9 +151,16 @@ fn MeshStationTransport::head_race_with_k(
   // (`lost_on`: the link it was lost on; `spent`: the tries it took, one more where it was asked on another way as well)
   let lost = fn(e : effect::EffectError, lost_on : mesh::Link, spent : Int) -> Unit {
     let tried = tries + spent
-    if !mesh_lost(e) || tried >= STATION_LOST_TRIES || (tried > 0 && lost_on.ended().is_none()) || effect::is_interrupted() {
+    if !mesh_lost(e) || tried >= STATION_LOST_TRIES || (tried > 0 && lost_on.ended().is_none() && !(watch_replaced.is_some() && lost_on.is_retiring())) || effect::is_interrupted() {
       k(effect::Exit::Failed(e))
       return
+    }
+    match may {
+      Some(can) if !can() => {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      _ => ()
     }
     // (a link gone let go of here too: the next is the mesh's own)
     match self.active_link {
@@ -157,7 +172,13 @@ fn MeshStationTransport::head_race_with_k(
     }
     pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
       match pex {
-        effect::Exit::Succeeded(next) => self.head_race_k(next, ask, pick, hedge, tried + 1, k, again=again, ways=ways)
+        effect::Exit::Succeeded(next) => {
+          if watch_replaced.is_some() && next.uid == lost_on.uid {
+            k(effect::Exit::Failed(e))
+            return
+          }
+          self.head_race_k(next, ask, pick, hedge, tried + 1, k, again=again, ways=ways, watch_replaced=watch_replaced, may=may)
+        }
         effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
@@ -205,6 +226,8 @@ fn MeshStationTransport::head_race_with_k(
       fk(effect::Exit::Succeeded(()))
     })
   })
+  let race_again = again
+  let chain = watch_replaced.is_some() && race_again && tries + 1 < STATION_LOST_TRIES
   let again = rt.fork_quiet_named("station head again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     let ended = fn(e : Option[effect::EffectError]) -> Unit {
       race.alt_error = e
@@ -229,16 +252,33 @@ fn MeshStationTransport::head_race_with_k(
         return
       }
       race.alternate = Some(other)
-      ask(other, fn(out : effect::Exit[mesh::Reply]) -> Unit {
-        match out {
-          effect::Exit::Succeeded(r) => {
-            race.took(1, r)
-            fk(effect::Exit::Succeeded(()))
+      if chain {
+        self.head_race_k(other, ask, pick, hedge, tries + 1, fn(out : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+          match out {
+            effect::Exit::Succeeded((inner_link, inner_reply, _)) => {
+              race.alternate = Some(inner_link)
+              race.took(1, inner_reply)
+              fk(effect::Exit::Succeeded(()))
+            }
+            effect::Exit::Failed(e) => {
+              race.pick_failed = true
+              ended(Some(e))
+            }
+            effect::Exit::Interrupted => aborted(!effect::is_interrupted())
           }
-          effect::Exit::Failed(e) => ended(Some(e))
-          effect::Exit::Interrupted => aborted(!effect::is_interrupted())
-        }
-      })
+        }, again=race_again, ways=ways, watch_replaced=watch_replaced, may=may)
+      } else {
+        ask(other, fn(out : effect::Exit[mesh::Reply]) -> Unit {
+          match out {
+            effect::Exit::Succeeded(r) => {
+              race.took(1, r)
+              fk(effect::Exit::Succeeded(()))
+            }
+            effect::Exit::Failed(e) => ended(Some(e))
+            effect::Exit::Interrupted => aborted(!effect::is_interrupted())
+          }
+        })
+      }
     }
     wait_alt(m, primary_failed, fn(ex : effect::Exit[Option[mesh::Link]]) -> Unit {
       match ex {
@@ -247,7 +287,7 @@ fn MeshStationTransport::head_race_with_k(
           go(standby)
         }
         // (`again`, and its own link gone: asked again as it fails, a race of its own with a standby in it too)
-        effect::Exit::Succeeded(None) if again && link.ended().is_some() => ended(None)
+        effect::Exit::Succeeded(None) if race_again && link.ended().is_some() => ended(None)
         effect::Exit::Succeeded(None) =>
         pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
           match pex {
@@ -258,10 +298,11 @@ fn MeshStationTransport::head_race_with_k(
               ended(Some(e))
             }
             effect::Exit::Interrupted => {
-              if !self.closed {
+              let whole = self.closed || match may { Some(can) => !can(); None => false }
+              if !whole {
                 race.pick_failed = true
               }
-              aborted(self.closed)
+              aborted(whole)
             }
           }
         })
@@ -423,6 +464,93 @@ fn MeshStationTransport::request_hedged_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   }, again=kept, ways=ways)
+}
+
+/// An idempotent `BULK_HEADER` request raced via `head_race_k(hedge=false, again=true)` on retiring/closed links.
+fn MeshStationTransport::request_bulk_k(
+  self : MeshStationTransport,
+  link : mesh::Link,
+  m : mesh::Mesh,
+  lane : Option[Int],
+  method_name : String,
+  path : String,
+  headers : Array[(String, String)],
+  body : Bytes,
+  trace : Option[(String) -> String],
+  may : () -> Bool,
+  told : Option[(Int) -> Unit],
+  k : (effect::Exit[HttpReply]) -> Unit,
+) -> Unit {
+  let sent = wire_only_stripped(headers)
+  let payload = self.adb_payload(method_name, path, body)
+  let times_body = payload.length() >= BULK_SPEED_MIN_BYTES
+  let seen : Map[Int, Bool] = Map::new()
+  let timings : Map[Int, (Int64, Option[String])] = Map::new()
+  let ask = fn(l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
+    if !may() {
+      done(effect::Exit::Interrupted)
+      return
+    }
+    seen.set(l.uid, true)
+    let asked_at = self.sh.rt.now()
+    let wk = if times_body { l.speed_key() } else { None }
+    timings.set(l.uid, (asked_at, wk))
+    let early = [false]
+    let on_sent : Option[(Int) -> Unit] = match wk {
+      Some(key) =>
+      Some(fn(n : Int) -> Unit {
+        match told { Some(f) => f(n); None => () }
+        self.note_bulk_early_speed(m, l, key, n, asked_at, early)
+      })
+      None => told
+    }
+    link_request_head_k(l, method_name, path, sent, payload, trace, may, on_sent, done)
+  }
+  let pick = fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
+    self.pick_bulk_link_k(m, None, lane, Some(seen), headers, method_name, path, trace, may, 0, pk)
+  }
+  let watch = fn(mesh_cur : mesh::Mesh, cur : mesh::Link, wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    mesh_cur.retiring_or_closed_k(cur, wk)
+  }
+  self.pick_bulk_link_k(m, Some(link), lane, None, headers, method_name, path, trace, may, 0, fn(bex : effect::Exit[mesh::Link]) -> Unit {
+    match bex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(first) => {
+        if !may() {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        self.head_race_k(first, ask, pick, false, 0, fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded((on, reply, _)) => {
+              if !may() {
+                reply.cancel()
+                k(effect::Exit::Interrupted)
+                return
+              }
+              reply_whole_k(reply, fn(rex : effect::Exit[HttpReply]) -> Unit {
+                if !may() {
+                  k(effect::Exit::Interrupted)
+                  return
+                }
+                match (rex, timings.get(on.uid)) {
+                  (effect::Exit::Succeeded(_), Some((asked_at, Some(wk)))) if on.speed_key() == Some(wk) => {
+                    let raw_ms = (self.sh.rt.now() - asked_at).to_int()
+                    m.note_speed(self.config.peer_id, wk, payload.length(), if raw_ms < 1 { 1 } else { raw_ms })
+                  }
+                  _ => ()
+                }
+                k(rex)
+              })
+            }
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        }, again=true, watch_replaced=Some(watch), may=Some(may))
+      }
+    }
+  })
 }
 
 /// The station's `/events` stream opened on its link: its head raced (`head_race_k`), then read on the link it came

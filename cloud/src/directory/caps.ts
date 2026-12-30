@@ -29,6 +29,8 @@ export function freeCaps(steps: number): AccountCaps {
     rigs: Math.min(top.rigs, free.rigs + steps * 3),
     cloud_stations: 0,
     cloud_station_size: null,
+    storage_gib: 0,
+    replica_monthly_puts: 0,
   };
 }
 
@@ -45,8 +47,8 @@ export function capsOf(admin: boolean, beta: boolean, standard: boolean, steps: 
 
 /** What a workspace may hold: an org's (its pool, lowered by the workspace's own sub-limits where set), its own limits
  * (one the admin made for a company, rigs the shared cap), else its creator's (none left: the free plan's).
- * Explicit `own.cloud_stations` overrides both personal and org/enterprise workspaces; an expired
- * `cloud_stations_expires_at` zeros out platform cloud station quota as a single source of truth. */
+ * Explicit `own.cloud_stations`, `own.storage_gib`, and `own.replica_monthly_puts` override both personal and org/enterprise workspaces;
+ * an expired `cloud_stations_expires_at` zeros out platform cloud station quota as a single source of truth. */
 export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator: AccountCaps | null, org: OrgCaps | null = null, now = nowSeconds()): WorkspaceCaps {
   const expired = isCloudStationsExpired(own, now);
   const explicitCloud = expired
@@ -57,6 +59,8 @@ export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator:
           cloud_station_size: (own.cloud_station_size === "large" ? "large" : own.cloud_stations > 0 ? "standard" : null) as ManagedSize | null,
         }
       : null;
+  const explicitStorage = typeof own.storage_gib === "number" ? { storage_gib: own.storage_gib } : null;
+  const explicitPuts = typeof own.replica_monthly_puts === "number" ? { replica_monthly_puts: own.replica_monthly_puts } : null;
   if (org) {
     const sub = (v: unknown, pool: number) => (typeof v === "number" ? Math.min(v, pool) : pool);
     return {
@@ -65,6 +69,8 @@ export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator:
       stations: sub(own.max_stations, org.max_stations),
       rigs: Math.min(RIGS_PER_WORKSPACE, org.max_rigs),
       ...(explicitCloud ?? { cloud_stations: 0, cloud_station_size: null }),
+      ...(explicitStorage ?? { storage_gib: 0 }),
+      ...(explicitPuts ?? { replica_monthly_puts: 0 }),
     };
   }
   if (own.max_members != null && own.max_stations != null) {
@@ -74,8 +80,10 @@ export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator:
       stations: own.max_stations as number,
       rigs: RIGS_PER_WORKSPACE,
       ...(explicitCloud ?? { cloud_stations: 0, cloud_station_size: null }),
+      ...(explicitStorage ?? { storage_gib: 0 }),
+      ...(explicitPuts ?? { replica_monthly_puts: 0 }),
     };
   }
   const { workspaces: _, ...caps } = creator ?? freeCaps(0);
-  return explicitCloud ? { ...caps, ...explicitCloud } : caps;
+  return { ...caps, ...(explicitCloud ?? {}), ...(explicitStorage ?? {}), ...(explicitPuts ?? {}) };
 }

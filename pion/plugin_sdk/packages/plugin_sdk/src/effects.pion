@@ -232,6 +232,137 @@ pub fn Effects::connect_message(self : Effects, uid : String, thread : String, t
   id
 }
 
+/// Emits a structured `connect_event` (`contributes.connect` `v1alpha2`).
+pub fn Effects::connect_event(self : Effects, event : proto::Json) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::EmitConnectEvent(id, event))
+  id
+}
+
+/// Performs a `connect_http` request (`contributes.connect` `v1alpha2`).
+pub fn Effects::connect_http(self : Effects, req : proto::ConnectHttpReq) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ConnectHttp(id, req))
+  id
+}
+
+/// Performs an outbound HTTP request with an explicit timeout (useful for long-polling transports).
+pub fn Effects::connect_http_poll(
+  self : Effects,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body : String,
+  secret_ref : String,
+  timeout_ms : Int64,
+) -> Int64 {
+  self.connect_http(proto::ConnectHttpReq::{
+    method,
+    url,
+    headers,
+    body,
+    secret_ref,
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms,
+    body_file: None,
+    response_mode: "text",
+  })
+}
+
+/// Uploads a host-staged file as the raw request body (`attachments_out`).
+pub fn Effects::connect_http_upload_file(
+  self : Effects,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  secret_ref : String,
+  file_id : String,
+  content_type : String,
+  timeout_ms~ : Int64 = 0L,
+) -> Int64 {
+  self.connect_http(proto::ConnectHttpReq::{
+    method,
+    url,
+    headers,
+    body: "",
+    secret_ref,
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms,
+    body_file: Some(proto::HttpBodyFile::{
+      kind: "file",
+      file_id,
+      field_name: "",
+      filename: "",
+      content_type,
+      fields: [],
+    }),
+    response_mode: "text",
+  })
+}
+
+/// Uploads a host-staged file in a `multipart/form-data` request (`attachments_out`).
+pub fn Effects::connect_http_upload_multipart(
+  self : Effects,
+  url : String,
+  headers : Array[proto::Header],
+  secret_ref : String,
+  file_id : String,
+  field_name : String,
+  filename : String,
+  content_type : String,
+  fields : Array[(String, String)],
+  timeout_ms~ : Int64 = 0L,
+) -> Int64 {
+  self.connect_http(proto::ConnectHttpReq::{
+    method: "POST",
+    url,
+    headers,
+    body: "",
+    secret_ref,
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms,
+    body_file: Some(proto::HttpBodyFile::{
+      kind: "multipart",
+      file_id,
+      field_name,
+      filename,
+      content_type,
+      fields,
+    }),
+    response_mode: "text",
+  })
+}
+
+/// Downloads remote media directly into host staging (`attachments_in`); resolves to `AsyncResult::MediaStaged`.
+pub fn Effects::connect_http_download_media(
+  self : Effects,
+  url : String,
+  headers : Array[proto::Header],
+  secret_ref : String,
+  timeout_ms~ : Int64 = 0L,
+) -> Int64 {
+  self.connect_http(proto::ConnectHttpReq::{
+    method: "GET",
+    url,
+    headers,
+    body: "",
+    secret_ref,
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms,
+    body_file: None,
+    response_mode: "stage_media",
+  })
+}
+
+/// Canonical `Done` answer for `OP_CONNECT_POST` carrying the external message id (and optional thread id).
+pub fn connect_post_done(message_id : String, thread_id~ : String = "") -> proto::InvokeResult {
+  let fs = [("messageId", proto::js(message_id))]
+  if thread_id.length() > 0 {
+    fs.push(("threadId", proto::js(thread_id)))
+  }
+  done(proto::obj(fs))
+}
+
 pub fn Effects::sched_signal(self : Effects, target : String, key : String, value : String, ttl_ms : Int64) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::EmitSchedSignal(id, target, key, value, ttl_ms))
@@ -347,6 +478,20 @@ pub fn runtime_http_stream_opened(results : Array[proto::AsyncResult], id : Int6
   for r in results {
     match r {
       proto::AsyncResult::RuntimeHttpStreamOpened(rid, stream, status, hs) => if rid == id { return Some((stream, status, hs)) }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// The staged media result for effect `id`: `(status, media_handle, size, sha256, content_type)`.
+pub fn media_staged_result(results : Array[proto::AsyncResult], id : Int64) -> Option[(Int, String, Int64, String, String)] {
+  for r in results {
+    match r {
+      proto::AsyncResult::MediaStaged(rid, status, _, media_handle, size, sha256, content_type) =>
+      if rid == id {
+        return Some((status, media_handle, size, sha256, content_type))
+      }
       _ => ()
     }
   }

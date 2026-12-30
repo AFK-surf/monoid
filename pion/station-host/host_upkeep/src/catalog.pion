@@ -64,21 +64,12 @@ struct Catalog {
   mut deferred_superseded : Bool
   mut drained_previous_pin : String
   mut forbid_remote_leaf_reads : Bool
+  leaf_cache_root : String
   last_stats : CatalogCommitStats
 }
 
 fn catalog_s3[T](r : Result[T,station_replica::S3ErrorKind]) -> Result[T,String] {
   match r { Ok(v) => Ok(v); Err(e) => Err(s3_error_text(e)) }
-}
-
-fn catalog_encode(magic : String, rows : Map[String,String]) -> Bytes {
-  let sb = StringBuilder::new()
-  sb.write_string(magic)
-  for k in rows.keys() {
-    sb.write_string("\n")
-    sb.write_string(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(k),base_codec::json_str(rows.get(k).unwrap_or(""))])))
-  }
-  sb.to_string().to_bytes()
 }
 
 fn Catalog::ctx(self : Catalog, path : String) -> station_replica::Sfb1Context {
@@ -112,19 +103,28 @@ fn catalog_sink_get_capped(sink : station_replica::ReplicaSink, key : String, ma
 
 fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[String,String],String] {
   let round = if magic == "P1" { self.round_leaves } else { None }
-  let place = if round.is_some() { station_replica::cloud_target_scope(self.client.target) + "\n" + self.path(id) } else { "" }
+  let leaf_path = if magic == "P1" { self.path(id) } else { "" }
+  let place = if round.is_some() { station_replica::cloud_target_scope(self.client.target) + "\n" + leaf_path } else { "" }
+  let cache_key = if magic == "P1" && self.leaf_cache_root != "" { catalog_leaf_cache_key(self.client.target,leaf_path) } else { "" }
+  let mut from_remote = false
   let blob = match (match round { Some(r) => r.blobs.get(place); None => None }) {
     Some(kept) => kept
     None => {
       if magic == "P1" && self.forbid_remote_leaf_reads { return Err(CATALOG_COLD_LEAF_DEFERRED) }
-      if magic == "P1" { self.last_stats.leaf_gets += 1 }
-      let read = match self.sink.kind {
-        station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
-        station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,self.path(id),catalog_max+1024)?
+      match (if magic == "P1" { catalog_leaf_cache_get(self.leaf_cache_root,cache_key,id) } else { None }) {
+        Some(cached) => { if let Some(r) = round { r.keep(place,cached) }; cached }
+        None => {
+          if magic == "P1" { self.last_stats.leaf_gets += 1 }
+          let read = match self.sink.kind {
+            station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
+            station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,self.path(id),catalog_max+1024)?
+          }
+          if host_shim::sha256_hex(read) != id { return Err(catalog_bad) }
+          if let Some(r) = round { r.keep(place,read) }
+          from_remote = true
+          read
+        }
       }
-      if host_shim::sha256_hex(read) != id { return Err(catalog_bad) }
-      if let Some(r) = round { r.keep(place,read) }
-      read
     }
   }
   let wire = station_replica::sfb1_open(self.key,self.ctx("catalog/"+magic),blob)?
@@ -141,6 +141,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
       _ => return Err(catalog_bad)
     }
   }
+  if from_remote && magic == "P1" && cache_key != "" { catalog_leaf_cache_put(self.leaf_cache_root,cache_key,blob,overwrite=true) }
   Ok(rows)
 }
 
@@ -153,6 +154,7 @@ fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[S
   if let Some(keys) = self.unpublished { keys.push(path) }
   self.last_stats.write_puts += 1
   let _ = catalog_s3((self.sink.put_control)(path, body))?
+  if magic == "P1" && self.leaf_cache_root != "" { catalog_leaf_cache_put(self.leaf_cache_root,catalog_leaf_cache_key(self.client.target,path),body) }
   Ok(hash)
 }
 
@@ -172,7 +174,7 @@ fn Catalog::check_members(self : Catalog, members : Array[String]) -> Result[Uni
 // revision it read and its error. Only a later revision may answer it; the same one again means the page is truly gone.
 fn Catalog::open(client : station_replica::S3Client, ws : String, origin : String, access : Option[CatalogAccess], read : Option[CatalogRead] = None,
   after : Option[(Int64,String)] = None, sink : Option[station_replica::ReplicaSink] = None,
-  round_leaves : Option[CatalogRoundLeaves] = None) -> Result[Catalog,String] {
+  round_leaves : Option[CatalogRoundLeaves] = None, leaf_cache_root : String = "") -> Result[Catalog,String] {
   if access.is_some() && read.is_some() { return Err(catalog_bad) }
   let eff_sink = match sink {
     Some(s) => s
@@ -247,7 +249,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), snap_base_shared:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
-    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false,
+    frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false, leaf_cache_root:leaf_cache_root,
     last_stats:CatalogCommitStats::new(),
   }
   let root = match state { Some(s) => s.root; None => None }
@@ -258,7 +260,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
         // (a read bound to the local pin reopens above it, with a pin read again: archive_read.pion)
         Err(e) if access.is_none() && read.is_none() && after.is_none() && e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
           let revision = match state { Some(s) => s.pin.revision; None => 0L }
-          return Catalog::open(client,ws,origin,None,after=Some((revision,e)),sink=sink)
+          return Catalog::open(client,ws,origin,None,after=Some((revision,e)),sink=sink,leaf_cache_root=leaf_cache_root)
         }
         Err(e) => return Err(e)
       }
@@ -287,10 +289,6 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   Ok(cat)
 }
 
-fn catalog_root_key(k : String) -> Bool {
-  k=="v:pending" || k.starts_with("d:") || k.starts_with("h:") || k.starts_with("g:")
-}
-
 fn Catalog::check_root_row(self : Catalog, k : String, value : Option[String]) -> Result[Unit,String] {
   if k=="v:pending" {
     if value.is_some() && value!=Some("1") { return Err(catalog_bad) }
@@ -317,19 +315,6 @@ fn Catalog::check_root_row(self : Catalog, k : String, value : Option[String]) -
   !station_replica::bundle_valid_tail(size.to_int(),toc.to_int()) ||
   at.to_string() != fields[0] || size.to_string() != fields[4] || toc.to_string() != fields[5] { return Err(catalog_bad) }
   Ok(())
-}
-
-fn catalog_prefix(k : String) -> Bool {
-  if k == "" { return true }
-  let n = k.length()
-  if k.starts_with("A") {
-    if n > 66 || (n > 9 && k.code_unit_at(9) != 48 && k.code_unit_at(9) != 49) { return false }
-  } else if !k.starts_with("B") || n > 65 { return false }
-  n == 1 || station_common::is_lower_hex_len(k.slice(1,n),n-1)
-}
-
-fn catalog_family(k : String) -> String {
-  if k.starts_with("a:") || k.starts_with("m:") { "A" } else { "B" }
 }
 
 // Manifests and tags share eight hash digits before a split can separate them.
