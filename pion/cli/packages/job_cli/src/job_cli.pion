@@ -239,6 +239,12 @@ pub fn report_url(notify_url : String) -> String {
   if notify_url.ends_with(tail) { notify_url.slice(0, notify_url.length() - tail.length()) + "/jobs/report" } else { notify_url }
 }
 
+/// What `report` sends: a run's outcome and words, and which run it is of where the station said so (`run`, else "").
+pub fn report_body(outcome : String, text : String, run : String) -> String {
+  let of = if run == "" { "" } else { ",\"run\":" + json_quoted(run) }
+  "{\"outcome\":" + json_quoted(outcome) + ",\"summary\":" + json_quoted(text) + of + "}"
+}
+
 /// `report`: what came of the job's run, its outcome and words.
 fn report(w : World, args : Array[String]) -> Int {
   let (outcome, text) = match report_args(args) {
@@ -261,8 +267,7 @@ fn report(w : World, args : Array[String]) -> Int {
     io_eprintln(w, "stillfail-job report: STILLFAIL_JOB_TOKEN holds a control character")
     return 1
   }
-  let body = "{\"outcome\":" + json_quoted(outcome) + ",\"summary\":" + json_quoted(text) + "}"
-  match post(w, at, token, "application/json", body) {
+  match post(w, at, token, "application/json", report_body(outcome, text, env_or_empty(w, "STILLFAIL_JOB_RUN"))) {
     Ok(resp) =>
     if resp.status >= 200 && resp.status < 300 {
       0

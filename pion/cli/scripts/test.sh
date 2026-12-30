@@ -53,6 +53,7 @@ station() {
   port="$(cat "$work/port")"
   export STILLFAIL_JOB_TOKEN="tok-1" STILLFAIL_JOB_NOTIFY="http://127.0.0.1:$port/jobs/notify"
   export STILLFAIL_JOB_SCREEN="http://127.0.0.1:$port/jobs/screen"
+  unset STILLFAIL_JOB_RUN
 }
 job() { PATH="$work/bin:$PATH" stillfail-job "$@"; }
 
@@ -73,6 +74,14 @@ if STILLFAIL_JOB_NOTIFY="http://127.0.0.1:$port/fail" job notify x 2>"$work/err"
 grep -q 'the station answered 400: {"error":"unknown job"}' "$work/err" || fail "refusal said: $(cat "$work/err")"
 if STILLFAIL_JOB_NOTIFY= job notify x 2>"$work/err"; then fail "notify outside a job ended 0"; fi
 grep -q 'STILLFAIL_JOB_NOTIFY' "$work/err" || fail "no notify URL said: $(cat "$work/err")"
+
+# What came of a run, and which run where the station said so.
+station '{"screen":"yours"}'
+job report --outcome noop nothing new || fail "report"
+STILLFAIL_JOB_RUN=9f0c job report --outcome failed 'disk "full"' || fail "report of a run"
+want="/jobs/report Bearer_tok-1 application/json $(hex '{"outcome":"noop","summary":"nothing new"}')
+/jobs/report Bearer_tok-1 application/json $(hex '{"outcome":"failed","summary":"disk \"full\"","run":"9f0c"}')"
+[ "$(cat "$work/log")" = "$want" ] || fail "report bodies"
 
 usage="usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
 set +e

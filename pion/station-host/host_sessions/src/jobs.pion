@@ -891,14 +891,10 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
     "report" => {
       let outcome = match field(args, "outcome") { "" => "changed"; o => o }
       if !job_runs::job_run_outcome_ok(outcome) { return text_result("outcome is changed, ok, noop or failed", true) }
-      let was_running = job_store_state(db, id) == "running"
-      match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-        let reported = job_runs::job_run_report_in_tx(t, id, outcome, summary, now)?
-        if reported { job_runs::clear_job_check_deadline(t, id)? }
-        Ok(reported)
-      }) {
-        Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Reported " + outcome + ".", false) }
-        Ok(false) => text_result("unknown job", true)
+      let state = job_store_state_res(db, id)
+      match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::job_run_report_in_tx(t, id, outcome, summary, now) }) {
+        Ok(false) if state is Ok(None) => text_result("unknown job", true)
+        Ok(_) => { note_job_committed(jobs, id, prev_running=Some(state == Ok(Some("running")))); text_result("Reported " + outcome + ".", false) }
         Err(e) => text_result(e.message, true)
       }
     }
@@ -915,9 +911,9 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
 }
 
 // `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
-// run, `{outcome?, summary}` or its words as they are (job_manage's `report`). A schedule's command that reports its run
-// failed wakes its agent, told in the write that keeps the report (its exit then adds nothing: `schedule_finish_command`);
-// one stopped wakes nobody.
+// run, `{outcome?, summary, run?}` or its words as they are (job_manage's `report`). One of a schedule's command that is
+// the first word of its run having failed wakes its agent, told in the write that keeps it (the command's exit then adds
+// nothing: `schedule_finish_command`); one stopped wakes nobody.
 fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
   if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
   let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
@@ -927,9 +923,9 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
     Err(e) => return reply(409,e.message)
   }
   let parsed = match base_codec::json_parse(body) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None }
-  let (outcome, summary) = match parsed {
-    Some(j) => (match field(j,"outcome") { "" => "changed"; o => o }, field(j,"summary").trim())
-    None => ("changed", body.trim())
+  let (outcome, summary, run) = match parsed {
+    Some(j) => (match field(j,"outcome") { "" => "changed"; o => o }, field(j,"summary").trim(), field(j,"run"))
+    None => ("changed", body.trim(), "")
   }
   if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
   if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
@@ -939,15 +935,14 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   let command = int_column(row,"scheduled") != 0L
   let tell = match notices { Some(n) if command && outcome == "failed" && text_column(row,"state") != "stopped" => Some((n, job_runs::schedule_failed_text(text_column(row,"name"), id, 0L, station_store::job_notice_text(summary)))); _ => None }
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    let reported = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true,command~)?
-    if reported { job_runs::clear_job_check_deadline(t, id)? }
-    if tell is Some((n, words)) { n.ahead_in_tx(t, session, words, "", now)? }
-    Ok(reported)
+    let settled = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true,run~)?
+    if settled && tell is Some((n, words)) { n.ahead_in_tx(t, session, words, "", now)? }
+    Ok(settled)
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
-    Ok(_) => {
+    Ok(settled) => {
       note_job_committed(jobs, id, prev_running=Some(was_running))
-      if tell is Some((n, words)) { schedule_tell(jobs, n, session, words, "") }
+      if settled && tell is Some((n, words)) { schedule_tell(jobs, n, session, words, "") }
       told(session)
       reply(200,"{\"ok\":true}")
     }

@@ -249,11 +249,7 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
   let was_running = row.state == "running"
-  let told = match job_runs::schedule_run_reported_failed(db, run) {
-    Ok(r) => r
-    Err(e) => { log_err("jobs: schedule finish run read failed: " + e.message); return true }
-  }
-  if code == 0 && !told && prompt.trim() != "" && !stopped {
+  if code == 0 && prompt.trim() != "" && !stopped {
     let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }) {
       Ok(b) => b
       Err(e) => { log_err("jobs: schedule wake mark failed: " + e.message); return true }
@@ -267,6 +263,10 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     }
     if !settled { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
     return false
+  }
+  let told = match job_runs::schedule_run_reported_failed(db, run) {
+    Ok(r) => r
+    Err(e) => { log_err("jobs: schedule finish run read failed: " + e.message); return true }
   }
   let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
   let words = if code != 0 && !told && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
