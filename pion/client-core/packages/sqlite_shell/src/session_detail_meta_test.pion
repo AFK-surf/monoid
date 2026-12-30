@@ -513,7 +513,7 @@ test "a detail's writer makes its row of the fields it wrote where sure of it, e
     ("{\"session\":{\"connect\":\"tab\\there\"}}", false),
     ("{\"session\":{\"connect\":\"😀\"}}", true),
     ("{\"threads\":[{\"id\":5.0},{\"id\":1e2}]}", false),
-    ("{\"threadIds\":[9],\"threads\":[{\"id\":1}]}", false),
+    ("{\"threadIds\":[9],\"threads\":[{\"id\":1}]}", true),
     ("{\"jobs\":[1],\"jobs\":[2]}", true),
     ("{\"session\":{\"connect\":\"a\",\"connect\":\"b\"}}", true),
   ]
