@@ -103,7 +103,7 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   ], "zh")
   b6e3_pm_must(v1.total == "≈ 285 token/s", "total 285: " + v1.total)
   b6e3_pm_must(v1.total_rate == Some(285.0), "totalRate 285")
-  b6e3_pm_must(v1.active_count == RATE_ROWS + 4, "activeCount 24")
+  b6e3_pm_must(v1.active_count == (RATE_ROWS + 4).to_int64(), "activeCount 24")
   let rows1 = v1.rows.items
   b6e3_pm_must(rows1.length() == RATE_ROWS, "capped at RATE_ROWS")
   b6e3_pm_must(rows1[0].title == "a0", "top row a0")

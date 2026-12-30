@@ -134,7 +134,10 @@ let init_topic_bytes_known_test : Unit = {
     // 12.3 KB): in places the 2 more that came again whole. Of each `usageWorkload` 3.0 KB is `null`s, which the JSON
     // before left out. Whole values and deltas together did not grow: places 61,833 -> 61,814 B, settings-device-pages
     // 69,337 -> 63,571 B.)
-    ("places", 59, 10, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0),
+    // (places recorded again 2026-12-30 with typed agentRates envelope: agentRates itself unchanged at 2 values / 1 again;
+    // main's core repeats lockPrompts empty 3->11 again (+368 B), archive reading/done 0->1 again (+363 B), and
+    // workspaces loaded false->true 0->1 again (+255 B), plus stations +525 B / profiles -730 B.)
+    ("places", 61, 20, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0),
     // (send-flying and sheets-sinking recorded again as still.fail's notices were drawn anew. What came whole grew with
     // main's core since the recordings before: prefs +3,314 B, chats grouped by arc +1,623 B. The whole values that came
     // again are main's core's too: chats once (1,515 B), the rest small (composer 228 B, live 212 B, chatJobs 172 B,
@@ -151,7 +154,10 @@ let init_topic_bytes_known_test : Unit = {
     // +264 B; notify-off's stations and profiles come once and small (18,104 B twice, now 1,706 B). The whole values that
     // came again are small ones main's core says again: lockPrompts empty (46 B, 8 times), vaults (279 B), agentRates
     // (228 B).
-    ("settings-add-station", 29, 13, 0), ("settings-appearance", 30, 28, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 63, 16, 0),
+    // (settings-device-pages recorded again 2026-12-30 with typed agentRates envelope: agentRates itself unchanged at
+    // 2 values / 1 again; main's core repeats lockPrompts empty 4->9 again (+230 B), vaults 7->12 again (+1,470 B),
+    // usage reading/done 0->1 again (+2,184 B), and workspaces loaded false->true 0->1 again (+255 B).)
+    ("settings-add-station", 29, 13, 0), ("settings-appearance", 30, 28, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 67, 28, 0),
     // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
     ("settings-profile", 53, 1, 0),
     // The picker sends one whole value (1,133 B) and two deltas. Before the first tap, the typed

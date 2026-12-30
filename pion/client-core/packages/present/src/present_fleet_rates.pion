@@ -133,7 +133,7 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> core_bus::Type
     status,
     basis: i18n::tr(lang, "core-views.rates.basis"),
     rows: core_bus::Rows::of(rows),
-    active_count: all.length(),
+    active_count: all.length().to_int64(),
     more: if all.length() > RATE_ROWS { i18n::tr(lang, "core-views.rates.more", [("n", (all.length() - RATE_ROWS).to_string())]) } else { "" },
     notes: core_bus::Rows::of(notes),
   }

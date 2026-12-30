@@ -663,7 +663,7 @@ test "live agent output rates as sent are AgentRatesView: unavailable, connected
     status: "无法读取",
     basis: "按模型输出估算",
     rows: core_bus::Rows::of([]),
-    active_count: 0,
+    active_count: 0L,
     more: "",
     notes: core_bus::Rows::of([]),
   }
@@ -696,7 +696,7 @@ test "live agent output rates as sent are AgentRatesView: unavailable, connected
     total_rate: Some(276.0),
     status: "23 个会话正在输出",
     rows: core_bus::Rows::of(rows),
-    active_count: 23,
+    active_count: 23L,
     more: "另有 3 个会话计入合计",
     notes: core_bus::Rows::of(["1 台 station 未连接，未计入合计。"]),
   }

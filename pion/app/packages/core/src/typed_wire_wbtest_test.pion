@@ -863,7 +863,7 @@ test "agentRates typed view: native view_mark head round-trips through typed_of 
   if tw_rows(s.value) != "agentRates;" + head_text { panic("tw_rows agentRates") }
   match typed_of(head) {
     Some(core_bus::TypedView::AgentRates(v)) => {
-      if !physical_equal(v, snap) || v.total_rate != None || v.active_count != 1 || v.rows.items[0].chat != None {
+      if !physical_equal(v, snap) || v.total_rate != None || v.active_count != 1L || v.rows.items[0].chat != None {
         panic("agentRates mismatch")
       }
       let (tname, wire) = core_bus::view_text(core_bus::TypedView::AgentRates(v))

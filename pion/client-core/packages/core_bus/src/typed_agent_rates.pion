@@ -22,7 +22,7 @@ pub struct TypedAgentRatesView {
   pub status : String
   pub basis : String
   pub rows : Rows[TypedAgentRateRow]
-  pub active_count : Int
+  pub active_count : Int64
   pub more : String
   pub notes : Rows[String]
 }
@@ -69,7 +69,7 @@ pub impl json::FromJson for TypedAgentRatesView {
     let mut status : Option[String] = None
     let mut basis : Option[String] = None
     let mut rows : Option[Rows[TypedAgentRateRow]] = None
-    let mut active_count = 0
+    let mut active_count = 0L
     let mut more : Option[String] = None
     let mut notes : Option[Rows[String]] = None
     while r.next_key()? {
@@ -89,7 +89,13 @@ pub impl json::FromJson for TypedAgentRatesView {
         "status" => status = Some(json::at_key(r.read_string(), k)?)
         "basis" => basis = Some(json::at_key(r.read_string(), k)?)
         "rows" => rows = Some(json::at_key(Rows::read_json(r), k)?)
-        "activeCount" => active_count = json::at_key(r.read_int_in(0L, 2147483647L, "u32"), k)?.to_int()
+        "activeCount" => {
+          let d = json::at_key(r.read_double(), k)?
+          if !d.is_finite() || d != d.floor() || d < 0.0 || d > 4294967295.0 {
+            return Err(json::key_error(r.type_error("u32 integer"), k))
+          }
+          active_count = d.to_int64()
+        }
         "more" => more = Some(json::at_key(r.read_string(), k)?)
         "notes" => notes = Some(json::at_key(Rows::read_json(r), k)?)
         _ => r.skip_value()?
