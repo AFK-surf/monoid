@@ -1,0 +1,219 @@
+// One file's peek for its card (`filePeek`, `shared/shapes/common.ts` `FilePeek`, `FilePeekLines`, `FilePeekImage`),
+// as the core makes it and the app reads it, whole (`view_pipe.pion`). Required `Int64` fields (`size`, `mtime`,
+// `lines.start`) and optional `Int64` fields (`lines.at`, `count`) reuse `read_exact_i64_key` / `read_opt_exact_i64`
+// (exact signed `Int64`, accepting `-0.0`/`10.0`/`1e2`, rejecting fractions and overflow). Optional fields (`lines`,
+// `image`, `entries`, `count`, `time`, `lines.at`) accept omitted keys or explicit `null` on decode and omit when `None`
+// on encode (`2:?`).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedFilePeekLines {
+  pub start : Int64
+  pub text : Rows[String]
+  pub at : Option[Int64]
+}
+
+#derive(Eq)
+pub struct TypedFilePeekImage {
+  pub mime_type : String
+  pub picture : String
+}
+
+#derive(Eq)
+pub struct TypedFilePeekView {
+  pub kind : String
+  pub path : String
+  pub name : String
+  pub size : Int64
+  pub mtime : Int64
+  pub mime_type : String
+  pub lines : Option[TypedFilePeekLines]
+  pub image : Option[TypedFilePeekImage]
+  pub entries : Option[Rows[String]]
+  pub count : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+pub impl json::WriteJson for TypedFilePeekLines {
+  fn write_json(self : TypedFilePeekLines, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"start\":")
+    self.start.write_json(sb)
+    sb.write_string(",\"text\":")
+    self.text.write_json(sb)
+    match self.at {
+      Some(n) => {
+        sb.write_string(",\"at\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFilePeekLines {
+  fn read_json(r : json::Reader) -> Result[TypedFilePeekLines, json::DecodeError] {
+    r.begin_object()?
+    let mut start : Option[Int64] = None
+    let mut text : Option[Rows[String]] = None
+    let mut at : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "start" => start = Some(read_exact_i64_key(r, k)?)
+        "text" => text = Some(json::at_key(Rows::read_json(r), k)?)
+        "at" => at = read_opt_exact_i64(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let start = match start { Some(v) => v; None => return Err(r.missing_key("start")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    Ok(TypedFilePeekLines::{ start, text, at })
+  }
+}
+
+pub impl json::WriteJson for TypedFilePeekImage {
+  fn write_json(self : TypedFilePeekImage, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"type\":")
+    json::write_json_string(sb, self.mime_type)
+    sb.write_string(",\"picture\":")
+    json::write_json_string(sb, self.picture)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFilePeekImage {
+  fn read_json(r : json::Reader) -> Result[TypedFilePeekImage, json::DecodeError] {
+    r.begin_object()?
+    let mut mime_type : Option[String] = None
+    let mut picture : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "type" => mime_type = Some(json::at_key(r.read_string(), k)?)
+        "picture" => picture = Some(json::at_key(r.read_string(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let mime_type = match mime_type { Some(v) => v; None => return Err(r.missing_key("type")) }
+    let picture = match picture { Some(v) => v; None => return Err(r.missing_key("picture")) }
+    Ok(TypedFilePeekImage::{ mime_type, picture })
+  }
+}
+
+pub impl json::WriteJson for TypedFilePeekView {
+  fn write_json(self : TypedFilePeekView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"path\":")
+    json::write_json_string(sb, self.path)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"size\":")
+    self.size.write_json(sb)
+    sb.write_string(",\"mtime\":")
+    self.mtime.write_json(sb)
+    sb.write_string(",\"type\":")
+    json::write_json_string(sb, self.mime_type)
+    match self.lines {
+      Some(ls) => {
+        sb.write_string(",\"lines\":")
+        ls.write_json(sb)
+      }
+      None => ()
+    }
+    match self.image {
+      Some(im) => {
+        sb.write_string(",\"image\":")
+        im.write_json(sb)
+      }
+      None => ()
+    }
+    match self.entries {
+      Some(es) => {
+        sb.write_string(",\"entries\":")
+        es.write_json(sb)
+      }
+      None => ()
+    }
+    match self.count {
+      Some(n) => {
+        sb.write_string(",\"count\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    match self.time {
+      Some(t) => {
+        sb.write_string(",\"time\":")
+        t.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+fn read_stamp_fields(r : json::Reader) -> Result[Fields[TypedStampEntry], json::DecodeError] {
+  r.begin_object()?
+  let items : Array[TypedStampEntry] = []
+  while r.next_key()? {
+    let name = r.key()
+    let stamp = json::at_key(TypedStamp::read_json(r), name)?
+    let entry = TypedStampEntry::{ key: name, stamp }
+    let mut replaced = false
+    for i in 0..<items.length() {
+      if items[i].key == name {
+        items[i] = entry
+        replaced = true
+        break
+      }
+    }
+    if !replaced {
+      items.push(entry)
+    }
+  }
+  Ok(Fields::of(items))
+}
+
+pub impl json::FromJson for TypedFilePeekView {
+  fn read_json(r : json::Reader) -> Result[TypedFilePeekView, json::DecodeError] {
+    r.begin_object()?
+    let mut kind : Option[String] = None
+    let mut path : Option[String] = None
+    let mut name : Option[String] = None
+    let mut size : Option[Int64] = None
+    let mut mtime : Option[Int64] = None
+    let mut mime_type : Option[String] = None
+    let mut lines : Option[TypedFilePeekLines] = None
+    let mut image : Option[TypedFilePeekImage] = None
+    let mut entries : Option[Rows[String]] = None
+    let mut count : Option[Int64] = None
+    let mut time : Option[Fields[TypedStampEntry]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "kind" => kind = Some(json::at_key(r.read_string(), k)?)
+        "path" => path = Some(json::at_key(r.read_string(), k)?)
+        "name" => name = Some(json::at_key(r.read_string(), k)?)
+        "size" => size = Some(read_exact_i64_key(r, k)?)
+        "mtime" => mtime = Some(read_exact_i64_key(r, k)?)
+        "type" => mime_type = Some(json::at_key(r.read_string(), k)?)
+        "lines" => lines = if r.take_null() { None } else { Some(json::at_key(TypedFilePeekLines::read_json(r), k)?) }
+        "image" => image = if r.take_null() { None } else { Some(json::at_key(TypedFilePeekImage::read_json(r), k)?) }
+        "entries" => entries = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        "count" => count = read_opt_exact_i64(r, k)?
+        "time" => time = if r.take_null() { None } else { Some(json::at_key(read_stamp_fields(r), k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let size = match size { Some(v) => v; None => return Err(r.missing_key("size")) }
+    let mtime = match mtime { Some(v) => v; None => return Err(r.missing_key("mtime")) }
+    let mime_type = match mime_type { Some(v) => v; None => return Err(r.missing_key("type")) }
+    Ok(TypedFilePeekView::{ kind, path, name, size, mtime, mime_type, lines, image, entries, count, time })
+  }
+}

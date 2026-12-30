@@ -112,6 +112,7 @@ test "tool_part_node image renders metadata and thumbnail when filePeek succeeds
     ("path", codec::Json::String(path)),
     ("name", codec::Json::String("win_screen.png")),
     ("size", codec::Json::Number(24576.0, Option::None)),
+    ("mtime", codec::Json::Number(0.0, Option::None)),
     ("type", codec::Json::String("image/png")),
     ("image", codec::Json::Object(collections::ordered_map_from_array([
       ("type", codec::Json::String("image/png")),
@@ -176,6 +177,7 @@ test "tool_part_node image degrades cleanly on filePeek error and non-image bina
     ("path", codec::Json::String(path)),
     ("name", codec::Json::String("win_screen.png")),
     ("size", codec::Json::Number(1024.0, Option::None)),
+    ("mtime", codec::Json::Number(0.0, Option::None)),
     ("type", codec::Json::String("application/octet-stream")),
   ]))
   let bin_src = ti_mock_source(Some(bin_peek), Option::None, bin_asked)

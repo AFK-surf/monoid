@@ -110,8 +110,8 @@ fn file_link_card(l : sf::LinkOf, src : sfbase::Source, station : String, agent 
   let scope_ = "file-peek-node/" + peek_cards.v.to_string()
   let params = file_peek_params(station, agent, path, line)
   link_card_reads(l, src, scope_, "filePeek", params, came=fn() { (src.refresh)("filePeek", params) }, warm=fn(v) {
-    if v is Some(_) {
-      sfbase::file_peek_picture_ask(src, station, agent, path, line, v)
+    if sfbase::file_peek_view(v) is Some(fv) {
+      sfbase::file_peek_picture_typed_ask(src, station, agent, path, line, fv)
     }
   })
   sf::LinkCard::{

@@ -325,7 +325,10 @@ fn file_card_refresh_case(intermediate : Bool) -> Unit {
   if !(sent[0].contains("\"path\":\"src/a.ts\"")) { panic("assertion failed at peek_read_wbtest.mbt:365: expected true") }
   if !(sent[0].contains("\"line\":12")) { panic("assertion failed at peek_read_wbtest.mbt:366: expected true") }
   t.frame_at(entered + hover_open_ms)
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("before-entry")]))])))])))
+  let dir_val = fn(entry : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("size", codec::Json::Number(0.0, Option::None)), ("mtime", codec::Json::Number(0.0, Option::None)), ("type", codec::Json::String("")), ("entries", codec::Json::Array([codec::Json::String(entry)]))]))
+  }
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", dir_val("before-entry"))])))
   t.frame()
   if !(t.find("before-entry") is Some(_)) { panic("assertion failed at peek_read_wbtest.mbt:370: expected true") }
   t.move_to(700.0, 700.0)
@@ -336,11 +339,11 @@ fn file_card_refresh_case(intermediate : Bool) -> Unit {
   if !(sent[1].contains("\"id\":1") && sent[1].contains("\"unsubscribe\":true")) { panic("assertion failed at peek_read_wbtest.mbt:376: expected true") }
   if !(sent[2].contains("\"id\":2") && sent[2].contains("\"subscribe\"")) { panic("assertion failed at peek_read_wbtest.mbt:377: expected true") }
   if !(t.find("before-entry") is Some(_)) { panic("assertion failed at peek_read_wbtest.mbt:378: the card stays open with its old value while refreshing") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("late-entry")]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", dir_val("late-entry"))])))
   t.frame()
   if !(t.find("before-entry") is Some(_)) { panic("assertion failed at peek_read_wbtest.mbt:381: expected true") }
   if !(t.find("late-entry") is Option::None) { panic("assertion failed at peek_read_wbtest.mbt:382: expected true") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("dir")), ("name", codec::Json::String("a.ts")), ("path", codec::Json::String("src/a.ts")), ("entries", codec::Json::Array([codec::Json::String("after-entry")]))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("value", dir_val("after-entry"))])))
   t.frame()
   if !(t.find("after-entry") is Some(_)) { panic("assertion failed at peek_read_wbtest.mbt:385: expected true") }
   let left = t.time()

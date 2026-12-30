@@ -2170,3 +2170,93 @@ test "folders and folder as sent are PersonalFoldersView and PersonalFolderView:
     panic("folder_opt_i64 accepted overflow or fraction")
   }
 }
+
+test "a file's peek as sent is FilePeek: text, image, dir, binary, and card_file_words_until" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let sent = fn(raw : String, what : String, full : Bool) -> core_bus::TypedFilePeekView {
+    guard present::file_peek_typed(peek_shown(cst_parse(raw)), c) is Some(fv) else { panic("expected FilePeek for " + what) }
+    ans_is("FilePeek", "filePeek", core_bus::TypedView::FilePeek(fv), what, full=full)
+    fv
+  }
+  let text = sent("{\"kind\":\"text\",\"path\":\"/w/a.pion\",\"name\":\"a.pion\",\"size\":42,\"mtime\":1791277140000,\"type\":\"text/plain\",\"lines\":{\"start\":10,\"text\":[\"l1\",\"l2\"],\"at\":11}}", "text", false)
+  let until = card_file_words_until(text, c)
+  if !(until is Some(u) && u == (c.now / 60000L + 1L) * 60000L) {
+    panic("filePeek words until mismatch")
+  }
+  let img = sent("{\"kind\":\"image\",\"path\":\"/w/s.png\",\"name\":\"s.png\",\"size\":2,\"mtime\":1791277000000,\"type\":\"image/png\",\"image\":{\"type\":\"image/png\",\"width\":1,\"height\":1,\"data\":\"aGk=\"}}", "image", false)
+  guard img.image is Some(im) && im.mime_type == "image/png" && im.picture != "" && im.picture != "aGk=" else {
+    panic("image.data must become image.picture token")
+  }
+  let _ = sent("{\"kind\":\"dir\",\"path\":\"/w/src/\",\"name\":\"src\",\"size\":0,\"mtime\":0,\"type\":\"\",\"entries\":[\"a\",\"b/\"],\"count\":2}", "dir", false)
+  let _ = sent("{\"kind\":\"binary\",\"path\":\"/w/a.bin\",\"name\":\"a.bin\",\"size\":9,\"mtime\":0,\"type\":\"application/octet-stream\"}", "binary", false)
+  if present::file_peek_typed(peek_shown(cst_parse("{\"kind\":\"text\",\"name\":\"f\",\"text\":\"t0\"}")), c) is Some(_) { panic("incomplete filePeek must return None") }
+  let full = core_bus::TypedFilePeekView::{
+    kind: "text",
+    path: "/w/all.pion",
+    name: "all.pion",
+    size: 123L,
+    mtime: 1791277140000L,
+    mime_type: "text/plain",
+    lines: Some(core_bus::TypedFilePeekLines::{ start: 1L, text: core_bus::Rows::of(["a"]), at: Some(1L) }),
+    image: Some(core_bus::TypedFilePeekImage::{ mime_type: "image/png", picture: "tok" }),
+    entries: Some(core_bus::Rows::of(["x"])),
+    count: Some(1L),
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "mtime", stamp: present::present_stamp_typed(1791277140000.0, c) }])),
+  }
+  ans_is("FilePeek", "filePeek", core_bus::TypedView::FilePeek(full), "full", full=true)
+}
+
+test "filePeek cache uses exact integer comparison (Int64 MAX vs MAX+1) and card_file_words_until uses raw Int64 mtime" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  // P2-3: mtime == Int64::MAX must still produce a refresh deadline using raw v.mtime.
+  let max_mtime = 9223372036854775807L
+  let fp_max = core_bus::TypedFilePeekView::{
+    kind: "text",
+    path: "/w/max.txt",
+    name: "max.txt",
+    size: 1L,
+    mtime: max_mtime,
+    mime_type: "text/plain",
+    lines: None,
+    image: None,
+    entries: None,
+    count: None,
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "mtime", stamp: present::present_stamp_typed(max_mtime.to_double(), c) }])),
+  }
+  let u = card_file_words_until(fp_max, c)
+  if !(u is Some(got_u) && got_u == stamp_words_until(max_mtime, c)) {
+    panic("card_file_words_until must not skip Int64::MAX mtime")
+  }
+
+  // P2-2: LinkCards::put must invalidate cached CardShown when size changes from Int64::MAX to Int64::MAX + 1.
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  let topic_s = "{\"topic\":\"filePeek\",\"station\":\"" + st + "\",\"key\":\"s1\",\"path\":\"big.bin\"}"
+  let _ = ch_topic(core, 1, topic_s)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s1/peek?path=big.bin", 200, "{\"kind\":\"binary\",\"path\":\"/w/big.bin\",\"name\":\"big.bin\",\"size\":9223372036854775807,\"mtime\":0,\"type\":\"application/octet-stream\"}")
+  let _ = rt.run_ready()
+  let told1 = core.drain_pending_wire_events()
+  let last1 = if told1.length() > 0 { told1[told1.length() - 1].0 } else { "" }
+  if !last1.contains("\"size\":9223372036854775807") {
+    panic("expected typed FilePeek with Int64::MAX size, got: " + last1)
+  }
+  // Re-subscribing issues GET #2 (seq=2) for the same card; answer with Int64::MAX + 1.
+  let _ = ch_topic(core, 2, topic_s)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  st1.answer("GET", "/sessions/s1/peek?path=big.bin", 200, "{\"kind\":\"binary\",\"path\":\"/w/big.bin\",\"name\":\"big.bin\",\"size\":9223372036854775808,\"mtime\":0,\"type\":\"application/octet-stream\"}")
+  let _ = rt.run_ready()
+  let held_s = match core.card_now(st, file_peek_key("s1", "big.bin", None)) { Some(j) => bc_s(j); None => "NONE" }
+  if !held_s.contains("9223372036854775808") {
+    panic("expected held card updated to Int64::MAX + 1, got: " + held_s)
+  }
+  let told2 = core.drain_pending_wire_events()
+  let last2 = if told2.length() > 0 { told2[told2.length() - 1].0 } else { "" }
+  if last2.contains("9223372036854775807") || !last2.contains("\"value\":null") {
+    panic("expected value:null (cache invalidated) for Int64::MAX + 1 size, got: " + last2)
+  }
+  core.stop()
+}

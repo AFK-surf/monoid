@@ -84,6 +84,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ScreenCard(_)) => other.write_string("sc")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::BoardDrafts(_)) => other.write_string("bd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::MessagePeek(_)) => other.write_string("mp")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::FilePeek(_)) => other.write_string("fp")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WorkspaceWays(_)) => other.write_string("ww")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Folders(_)) => other.write_string("fl")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Folder(_)) => other.write_string("fd")
