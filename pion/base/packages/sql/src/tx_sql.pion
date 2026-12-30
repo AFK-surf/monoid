@@ -1,0 +1,719 @@
+// Pure SQL statement lexical helpers and transaction-control / read-only query classifiers.
+
+fn sql_is_space(u : Int) -> Bool {
+  u == 32 || u == 9 || u == 10 || u == 13
+}
+
+fn sql_is_ident(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+fn sql_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    if u >= 65 && u <= 90 {
+      sb.write_byte((u + 32).to_byte())
+    } else {
+      sb.write_byte(u.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn sql_next_word(s : String, start : Int) -> (String, Int) {
+  let n = s.length()
+  let mut i = start
+  while i < n && sql_is_space(s.code_unit_at(i)) {
+    i += 1
+  }
+  let word_start = i
+  while i < n && sql_is_ident(s.code_unit_at(i)) {
+    i += 1
+  }
+  (sql_ascii_lower(s.slice(word_start, i)), i)
+}
+
+/// Extract the single DML target table name when unambiguous; returns `None` (fail-open) on
+/// multi-statement SQL, DDL, qualified/quoted names, or unrecognized syntax.
+fn sql_write_target_table(sql : String) -> Option[String] {
+  let n = sql.length()
+  let mut end = n
+  while end > 0 && sql_is_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+  }
+  for i in 0..<end {
+    if sql.code_unit_at(i) == 59 {
+      return None
+    }
+  }
+  let (w0, p0) = sql_next_word(sql, 0)
+  let (tbl, pt) = match w0 {
+    "insert" => {
+      let (w1, p1) = sql_next_word(sql, p0)
+      if w1 == "into" {
+        sql_next_word(sql, p1)
+      } else if w1 == "or" {
+        let (_, p2) = sql_next_word(sql, p1)
+        let (w3, p3) = sql_next_word(sql, p2)
+        if w3 == "into" { sql_next_word(sql, p3) } else { ("", p3) }
+      } else {
+        ("", p1)
+      }
+    }
+    "replace" => {
+      let (w1, p1) = sql_next_word(sql, p0)
+      if w1 == "into" { sql_next_word(sql, p1) } else { ("", p1) }
+    }
+    "update" => {
+      let (w1, p1) = sql_next_word(sql, p0)
+      if w1 == "or" {
+        let (_, p2) = sql_next_word(sql, p1)
+        sql_next_word(sql, p2)
+      } else {
+        (w1, p1)
+      }
+    }
+    "delete" => {
+      let (w1, p1) = sql_next_word(sql, p0)
+      if w1 == "from" { sql_next_word(sql, p1) } else { ("", p1) }
+    }
+    _ => ("", p0)
+  }
+  if tbl.length() == 0 {
+    return None
+  }
+  if pt < end {
+    let next = sql.code_unit_at(pt)
+    if !sql_is_space(next) && next != 40 {
+      return None
+    }
+    let mut after = pt
+    while after < end && sql_is_space(sql.code_unit_at(after)) {
+      after += 1
+    }
+    if after < end {
+      let c = sql.code_unit_at(after)
+      let is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      if c != 40 && !is_alpha {
+        return None
+      }
+    }
+  }
+  Some(tbl)
+}
+
+/// Only the single statement produced with a positive Int page count. Even a
+/// trailing semicolon or comment leaves the batch subject to full invalidation.
+fn sql_incremental_vacuum(sql : String) -> Bool {
+  let prefix = "PRAGMA incremental_vacuum("
+  if !sql.starts_with(prefix) { return false }
+  let start = prefix.length()
+  let end = sql.length() - 1
+  if end <= start || end - start > 10 || sql.code_unit_at(end) != 41 || sql.code_unit_at(start) == 48 { return false }
+  let mut pages = 0L
+  for i in start..<end {
+    let c = sql.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+    pages = pages * 10L + (c - 48).to_int64()
+  }
+  pages <= 2147483647L
+}
+
+/// Only the unquoted names used by fixed maintenance statements. A watch of
+/// SQLite's own schema or statistics can see an index change.
+fn sql_plain_name_end(s : String, start : Int) -> Int {
+  let mut at = start
+  while at < s.length() && sql_is_ident(s.code_unit_at(at)) {
+    if at == start && s.code_unit_at(at) >= 48 && s.code_unit_at(at) <= 57 { return start }
+    at += 1
+  }
+  at
+}
+
+fn sql_plain_savepoint(sql : String, prefix : String) -> Bool {
+  sql.starts_with(prefix) && sql.length() > prefix.length() && sql_plain_name_end(sql, prefix.length()) == sql.length()
+}
+
+/// Guard the form supplied by the index owner. SQLite checks the expressions.
+/// Never admit a batch, a comment or a truncated statement, even in a literal.
+fn sql_index_definition(s : String) -> Bool {
+  let drop = if s.starts_with("DROP INDEX IF EXISTS ") { "DROP INDEX IF EXISTS " } else { "DROP INDEX " }
+  if s.starts_with(drop) {
+    let mut at = drop.length()
+    let has_main = at + 5 <= s.length() && s.slice(at, at + 5) == "main."
+    if has_main { at += 5 }
+    if has_main && at < s.length() && s.code_unit_at(at) == 34 {
+      return s.length() >= at + 3 && s.code_unit_at(s.length() - 1) == 34 && sql_plain_name_end(s, at + 1) == s.length() - 1
+    }
+    return s.length() > at && sql_plain_name_end(s, at) == s.length()
+  }
+  let create = if s.starts_with("CREATE INDEX IF NOT EXISTS ") { "CREATE INDEX IF NOT EXISTS " } else { "CREATE INDEX " }
+  if !s.starts_with(create) || s.contains(";") || s.contains("\u{0}") || s.contains("--") || s.contains("/*") || s.contains("*/") { return false }
+  let name_at = if create.length() + 5 <= s.length() && s.slice(create.length(), create.length() + 5) == "main." { create.length() + 5 } else { create.length() }
+  let name = sql_plain_name_end(s, name_at)
+  if name == name_at || name + 4 >= s.length() || s.slice(name, name + 4) != " ON " { return false }
+  let mut at = sql_plain_name_end(s, name + 4)
+  if at == name + 4 { return false }
+  if at < s.length() && s.code_unit_at(at) == 32 { at += 1 }
+  if at + 2 >= s.length() || s.code_unit_at(at) != 40 || !sql_is_ident(s.code_unit_at(at + 1)) { return false }
+  let mut depth = 0
+  let mut quoted = false
+  let mut predicate = false
+  for i in at..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 39 { quoted = !quoted }
+    if quoted { continue }
+    if c == 40 { depth += 1 }
+    if c == 41 {
+      depth -= 1
+      if depth < 0 { return false }
+      if depth == 0 && !predicate && i + 1 < s.length() {
+        if i + 8 >= s.length() || s.slice(i + 1, i + 8) != " WHERE " || !sql_is_ident(s.code_unit_at(i + 8)) { return false }
+        predicate = true
+      }
+    }
+  }
+  depth == 0 && !quoted
+}
+
+/// Whether `sql` is the one definition of `table` made where it is not, and nothing else: no batch, no comment, and
+/// `table` the plain name in small letters its generation is kept by.
+fn sql_table_definition(sql : String, table : String) -> Bool {
+  if table == "" || sql_plain_name_end(table, 0) != table.length() || sql_ascii_lower(table) != table || table.starts_with("sqlite_") { return false }
+  sql.starts_with("CREATE TABLE IF NOT EXISTS " + table + " (") && !sql.contains(";") && !sql.contains("\u{0}") && !sql.contains("--") && !sql.contains("/*")
+}
+
+fn sql_is_tx_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+}
+
+fn sql_trim_one_semi(sql : String) -> Int {
+  let mut end = sql.length()
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+  }
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  end
+}
+
+fn sql_skip_tx_prefix(sql : String, end : Int) -> Int {
+  let mut i = 0
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if sql_is_tx_space(c) {
+      i += 1
+    } else if i + 2 < end && c == 239 && sql.code_unit_at(i + 1) == 187 && sql.code_unit_at(i + 2) == 191 {
+      i += 3
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn sql_skip_until(sql : String, end : Int, start : Int, stop : Int, doubled : Bool, need_close : Bool) -> Int {
+  let mut i = start
+  while i < end {
+    let q = sql.code_unit_at(i)
+    if q == 0 { return -1 }
+    if q == stop {
+      if doubled && i + 1 < end && sql.code_unit_at(i + 1) == stop {
+        i += 2
+        continue
+      }
+      return i + 1
+    }
+    i += 1
+  }
+  if need_close { -1 } else { end }
+}
+
+fn sql_skip_block_comment(sql : String, end : Int, start : Int) -> Int {
+  let mut j = start
+  while j < end {
+    let q = sql.code_unit_at(j)
+    if q == 0 { return -1 }
+    if q == 42 && j + 1 < end && sql.code_unit_at(j + 1) == 47 {
+      return j + 2
+    }
+    j += 1
+  }
+  -1
+}
+
+/// Skip whitespace, UTF-8 BOM, `--` line comments, and `/* ... */` block comments.
+/// Returns `-1` on a NUL byte or unclosed `/*` comment.
+fn sql_skip_ws_and_comments(sql : String, start : Int, end : Int) -> Int {
+  let mut i = start
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 { return -1 }
+    if sql_is_tx_space(c) {
+      i += 1
+    } else if i + 2 < end && c == 239 && sql.code_unit_at(i + 1) == 187 && sql.code_unit_at(i + 2) == 191 {
+      i += 3
+    } else if c == 45 && i + 1 < end && sql.code_unit_at(i + 1) == 45 {
+      let next = sql_skip_until(sql, end, i + 2, 10, false, false)
+      if next < 0 { return -1 }
+      i = next
+    } else if c == 47 && i + 1 < end && sql.code_unit_at(i + 1) == 42 {
+      let next = sql_skip_block_comment(sql, end, i + 2)
+      if next < 0 { return -1 }
+      i = next
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn sql_skip_atom(sql : String, i : Int, end : Int) -> Int {
+  let c = sql.code_unit_at(i)
+  if c == 39 || c == 34 || c == 96 {
+    sql_skip_until(sql, end, i + 1, c, true, true)
+  } else if c == 91 {
+    sql_skip_until(sql, end, i + 1, 93, false, true)
+  } else if c == 45 && i + 1 < end && sql.code_unit_at(i + 1) == 45 {
+    sql_skip_until(sql, end, i + 2, 10, false, false)
+  } else if c == 47 && i + 1 < end && sql.code_unit_at(i + 1) == 42 {
+    sql_skip_block_comment(sql, end, i + 2)
+  } else {
+    i + 1
+  }
+}
+
+fn sql_has_multi_stmt_or_nul(sql : String, end : Int) -> Bool {
+  let mut i = 0
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 || c == 59 { return true }
+    let next = sql_skip_atom(sql, i, end)
+    if next < 0 { return true }
+    i = next
+  }
+  false
+}
+
+fn sql_has_unsafe_tx_syntax(sql : String, end : Int) -> Bool {
+  for i in 0..<end {
+    let c = sql.code_unit_at(i)
+    if c == 59 || c == 0 { return true }
+    if i + 1 < end {
+      let d = sql.code_unit_at(i + 1)
+      if (c == 45 && d == 45) || (c == 47 && d == 42) { return true }
+    }
+  }
+  false
+}
+
+fn sql_match_word_ci(sql : String, start : Int, end : Int, lower : String) -> Int {
+  let len = lower.length()
+  if start < 0 || start + len > end { return -1 }
+  for i in 0..<len {
+    let mut c = sql.code_unit_at(start + i)
+    if c >= 65 && c <= 90 { c += 32 }
+    if c != lower.code_unit_at(i) { return -1 }
+  }
+  let next = start + len
+  if next < end && sql_is_ident(sql.code_unit_at(next)) { return -1 }
+  next
+}
+
+fn sql_is_plain_no_tx_open_head(sql : String, start : Int, end : Int) -> Bool {
+  if start >= end { return true }
+  let mut c = sql.code_unit_at(start)
+  if c >= 65 && c <= 90 { c += 32 }
+  match c {
+    97 => sql_match_word_ci(sql, start, end, "alter") >= 0 || sql_match_word_ci(sql, start, end, "analyze") >= 0 || sql_match_word_ci(sql, start, end, "attach") >= 0
+    99 => sql_match_word_ci(sql, start, end, "commit") >= 0 || sql_match_word_ci(sql, start, end, "create") >= 0
+    100 => sql_match_word_ci(sql, start, end, "delete") >= 0 || sql_match_word_ci(sql, start, end, "detach") >= 0 || sql_match_word_ci(sql, start, end, "drop") >= 0
+    101 => sql_match_word_ci(sql, start, end, "end") >= 0 || sql_match_word_ci(sql, start, end, "explain") >= 0
+    105 => sql_match_word_ci(sql, start, end, "insert") >= 0
+    112 => sql_match_word_ci(sql, start, end, "pragma") >= 0
+    114 => sql_match_word_ci(sql, start, end, "reindex") >= 0 || sql_match_word_ci(sql, start, end, "release") >= 0 || sql_match_word_ci(sql, start, end, "replace") >= 0 || sql_match_word_ci(sql, start, end, "rollback") >= 0
+    115 => sql_match_word_ci(sql, start, end, "select") >= 0
+    117 => sql_match_word_ci(sql, start, end, "update") >= 0
+    118 => sql_match_word_ci(sql, start, end, "vacuum") >= 0
+    119 => sql_match_word_ci(sql, start, end, "with") >= 0
+    _ => false
+  }
+}
+
+fn sql_plain_tx_end(sql : String, start : Int, end : Int) -> Bool {
+  let mut p0 = sql_match_word_ci(sql, start, end, "commit")
+  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "end") }
+  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "rollback") }
+  if p0 < 0 { return false }
+  if sql_has_unsafe_tx_syntax(sql, end) { return false }
+  let mut at = p0
+  while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
+  if at >= end { return true }
+  let p1 = sql_match_word_ci(sql, at, end, "transaction")
+  if p1 < 0 { return false }
+  at = p1
+  while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
+  at >= end
+}
+
+fn sql_is_tx_begin(sql : String) -> Bool {
+  if sql == "BEGIN IMMEDIATE" { return true }
+  let end = sql_trim_one_semi(sql)
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  start >= 0 && sql_match_word_ci(sql, start, end, "begin") >= 0
+}
+
+fn sql_is_tx_commit(sql : String) -> Bool {
+  if sql == "COMMIT" || sql == "END" || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") { return true }
+  let end = sql_trim_one_semi(sql)
+  if sql_has_multi_stmt_or_nul(sql, end) { return true }
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  if start < 0 { return true }
+  sql_match_word_ci(sql, start, end, "commit") >= 0 || sql_match_word_ci(sql, start, end, "end") >= 0 || sql_match_word_ci(sql, start, end, "release") >= 0
+}
+
+fn sql_is_tx_rollback(sql : String) -> Bool {
+  if sql == "ROLLBACK" { return true }
+  let end = sql_trim_one_semi(sql)
+  if sql_has_multi_stmt_or_nul(sql, end) { return false }
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  if start < 0 { return false }
+  let p0 = sql_match_word_ci(sql, start, end, "rollback")
+  if p0 < 0 { return false }
+  let mut at = sql_skip_ws_and_comments(sql, p0, end)
+  if at < 0 { return false }
+  if at >= end { return true }
+  let p1 = sql_match_word_ci(sql, at, end, "transaction")
+  if p1 < 0 { return false }
+  at = sql_skip_ws_and_comments(sql, p1, end)
+  at >= 0 && at >= end
+}
+
+fn sql_is_tx_commit_end(sql : String) -> Bool {
+  if sql == "COMMIT" || sql == "END" { return true }
+  let end = sql_trim_one_semi(sql)
+  if sql_has_multi_stmt_or_nul(sql, end) { return false }
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  if start < 0 { return false }
+  let mut p0 = sql_match_word_ci(sql, start, end, "commit")
+  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "end") }
+  if p0 < 0 { return false }
+  let mut at = sql_skip_ws_and_comments(sql, p0, end)
+  if at < 0 { return false }
+  if at >= end { return true }
+  let p1 = sql_match_word_ci(sql, at, end, "transaction")
+  if p1 < 0 { return false }
+  at = sql_skip_ws_and_comments(sql, p1, end)
+  at >= 0 && at >= end
+}
+
+fn sql_is_tx_savepoint(sql : String) -> Bool {
+  if sql_plain_savepoint(sql, "SAVEPOINT ") { return true }
+  let end = sql_trim_one_semi(sql)
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  start >= 0 && sql_match_word_ci(sql, start, end, "savepoint") >= 0
+}
+
+fn sql_is_tx_rollback_to(sql : String) -> Bool {
+  if sql_plain_savepoint(sql, "ROLLBACK TO SAVEPOINT ") { return true }
+  let end = sql_trim_one_semi(sql)
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  if start < 0 { return false }
+  let p0 = sql_match_word_ci(sql, start, end, "rollback")
+  if p0 < 0 { return false }
+  let p1 = sql_skip_ws_and_comments(sql, p0, end)
+  p1 >= 0 && sql_match_word_ci(sql, p1, end, "to") >= 0
+}
+
+fn sql_head_is_tx_control(sql : String, start : Int, end : Int) -> Bool {
+  sql_match_word_ci(sql, start, end, "begin") >= 0 ||
+  sql_match_word_ci(sql, start, end, "commit") >= 0 ||
+  sql_match_word_ci(sql, start, end, "end") >= 0 ||
+  sql_match_word_ci(sql, start, end, "release") >= 0 ||
+  sql_match_word_ci(sql, start, end, "rollback") >= 0 ||
+  sql_match_word_ci(sql, start, end, "savepoint") >= 0
+}
+
+fn sql_after_create_trigger(sql : String, start : Int, end : Int) -> Int {
+  let p0 = sql_match_word_ci(sql, start, end, "create")
+  if p0 < 0 { return -1 }
+  let mut at = sql_skip_ws_and_comments(sql, p0, end)
+  if at < 0 { return -1 }
+  let mut p_temp = sql_match_word_ci(sql, at, end, "temp")
+  if p_temp < 0 { p_temp = sql_match_word_ci(sql, at, end, "temporary") }
+  if p_temp >= 0 {
+    at = sql_skip_ws_and_comments(sql, p_temp, end)
+    if at < 0 { return -1 }
+  }
+  sql_match_word_ci(sql, at, end, "trigger")
+}
+
+/// True when any top-level statement in `sql` is transaction control (or contains NUL / unclosed `/*`).
+/// Understands SQLite `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ...; END` bodies (including nested `CASE ... END`)
+/// so semicolons and the closing `END` inside a trigger definition are not mistaken for transaction control.
+fn sql_is_tx_any_control(sql : String) -> Bool {
+  let end = sql.length()
+  let mut i = 0
+  let mut at_head = true
+  // 0 = normal SQL, 1 = CREATE TRIGGER header before BEGIN, 2 = trigger body between BEGIN and END.
+  let mut trigger_state = 0
+  let mut case_depth = 0
+  let mut after_dot = false
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 { return true }
+    if trigger_state == 0 {
+      if at_head {
+        let start = sql_skip_ws_and_comments(sql, i, end)
+        if start < 0 { return true }
+        if start >= end { return false }
+        if sql.code_unit_at(start) == 59 {
+          i = start + 1
+          continue
+        }
+        if sql_head_is_tx_control(sql, start, end) { return true }
+        let after_trig = sql_after_create_trigger(sql, start, end)
+        if after_trig >= 0 {
+          trigger_state = 1
+          at_head = false
+          after_dot = false
+          i = after_trig
+          continue
+        }
+        at_head = false
+        i = start
+        continue
+      }
+      if c == 59 {
+        at_head = true
+        i += 1
+        continue
+      }
+      let next = sql_skip_atom(sql, i, end)
+      if next < 0 {
+        return c == 47 || c == 0
+      }
+      i = next
+      continue
+    }
+    let cur = sql_skip_ws_and_comments(sql, i, end)
+    if cur < 0 { return true }
+    if cur >= end { return true }
+    let ch = sql.code_unit_at(cur)
+    if ch == 46 {
+      after_dot = true
+      i = cur + 1
+      continue
+    }
+    if sql_is_ident(ch) {
+      let mut word_end = cur
+      while word_end < end && sql_is_ident(sql.code_unit_at(word_end)) { word_end += 1 }
+      if !after_dot {
+        if trigger_state == 1 {
+          if sql_match_word_ci(sql, cur, word_end, "begin") >= 0 {
+            trigger_state = 2
+            case_depth = 0
+          }
+        } else if sql_match_word_ci(sql, cur, word_end, "case") >= 0 {
+          case_depth += 1
+        } else if sql_match_word_ci(sql, cur, word_end, "end") >= 0 {
+          if case_depth > 0 {
+            case_depth -= 1
+          } else {
+            trigger_state = 0
+            at_head = false
+          }
+        } else if sql_head_is_tx_control(sql, cur, word_end) {
+          return true
+        }
+      }
+      after_dot = false
+      i = word_end
+      continue
+    }
+    after_dot = false
+    if ch == 59 && trigger_state == 1 {
+      return true
+    }
+    let next = sql_skip_atom(sql, cur, end)
+    if next < 0 { return true }
+    i = next
+  }
+  trigger_state != 0
+}
+
+fn sql_tx_open_control(sql : String) -> Bool {
+  sql_is_tx_begin(sql) || sql_is_tx_savepoint(sql)
+}
+
+fn sql_tx_commit_control(sql : String) -> Bool {
+  sql_is_tx_commit(sql)
+}
+
+fn sql_tx_close_control(sql : String) -> Bool {
+  sql == "COMMIT" || sql == "ROLLBACK" || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") || sql_plain_savepoint(sql, "ROLLBACK TO SAVEPOINT ")
+}
+
+/// Strict plain transaction boundary: writes no page of its own.
+fn sql_tx_control(sql : String) -> Bool {
+  sql == "BEGIN IMMEDIATE" ||
+  sql == "COMMIT" ||
+  sql == "ROLLBACK" ||
+  sql_plain_savepoint(sql, "SAVEPOINT ") ||
+  sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") ||
+  sql_plain_savepoint(sql, "ROLLBACK TO SAVEPOINT ")
+}
+
+fn sql_skip_paren_group(sql : String, open_pos : Int, end : Int) -> Int {
+  if open_pos < 0 || open_pos >= end || sql.code_unit_at(open_pos) != 40 { return -1 }
+  let mut i = open_pos + 1
+  let mut depth = 1
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 { return -1 }
+    if c == 40 {
+      depth += 1
+      i += 1
+    } else if c == 41 {
+      depth -= 1
+      if depth == 0 { return i + 1 }
+      i += 1
+    } else {
+      let next = sql_skip_atom(sql, i, end)
+      if next < 0 { return -1 }
+      i = next
+    }
+  }
+  -1
+}
+
+fn sql_skip_cte_name(sql : String, start : Int, end : Int) -> Int {
+  if start < 0 || start >= end { return -1 }
+  let c = sql.code_unit_at(start)
+  if c == 34 || c == 96 || c == 39 {
+    sql_skip_until(sql, end, start + 1, c, true, true)
+  } else if c == 91 {
+    sql_skip_until(sql, end, start + 1, 93, false, true)
+  } else {
+    let mut i = start
+    while i < end && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+    if i == start { -1 } else { i }
+  }
+}
+
+fn sql_pragma_is_read_only(sql : String, after_pragma : Int, end : Int) -> Bool {
+  let mut i = sql_skip_ws_and_comments(sql, after_pragma, end)
+  if i < 0 || i >= end { return false }
+  let name_start = i
+  let name_end = sql_skip_cte_name(sql, name_start, end)
+  if name_end < 0 { return false }
+  let mut name = sql_ascii_lower(sql.slice(name_start, name_end))
+  let mut scan = sql_skip_ws_and_comments(sql, name_end, end)
+  if scan < 0 { return false }
+  if scan < end && sql.code_unit_at(scan) == 46 {
+    let p2 = sql_skip_ws_and_comments(sql, scan + 1, end)
+    let p2_end = sql_skip_cte_name(sql, p2, end)
+    if p2_end < 0 { return false }
+    name = sql_ascii_lower(sql.slice(p2, p2_end))
+    scan = p2_end
+  }
+  if name == "incremental_vacuum" || name == "wal_checkpoint" || name == "optimize" || name == "shrink_memory" {
+    return false
+  }
+  let mut j = sql_skip_ws_and_comments(sql, scan, end)
+  if j < 0 { return false }
+  if j < end && sql.code_unit_at(j) == 40 {
+    let is_reader = name == "table_info" || name == "table_xinfo" || name == "index_info" || name == "index_xinfo" || name == "index_list" || name == "foreign_key_list" || name == "foreign_key_check" || name == "integrity_check" || name == "quick_check" || name == "stats" || name == "table_list"
+    if !is_reader { return false }
+  }
+  while j < end {
+    let c = sql.code_unit_at(j)
+    if c == 0 || c == 61 { return false }
+    let next = sql_skip_atom(sql, j, end)
+    if next < 0 { return false }
+    j = next
+  }
+  true
+}
+
+fn sql_with_is_read_only(sql : String, after_with : Int, end : Int) -> Bool {
+  let mut i = sql_skip_ws_and_comments(sql, after_with, end)
+  if i < 0 { return false }
+  let rec_end = sql_match_word_ci(sql, i, end, "recursive")
+  if rec_end >= 0 {
+    i = sql_skip_ws_and_comments(sql, rec_end, end)
+    if i < 0 { return false }
+  }
+  while true {
+    i = sql_skip_cte_name(sql, i, end)
+    if i < 0 { return false }
+    i = sql_skip_ws_and_comments(sql, i, end)
+    if i < 0 || i >= end { return false }
+    if sql.code_unit_at(i) == 40 {
+      i = sql_skip_paren_group(sql, i, end)
+      if i < 0 { return false }
+      i = sql_skip_ws_and_comments(sql, i, end)
+      if i < 0 || i >= end { return false }
+    }
+    let as_end = sql_match_word_ci(sql, i, end, "as")
+    if as_end < 0 { return false }
+    i = sql_skip_ws_and_comments(sql, as_end, end)
+    if i < 0 || i >= end { return false }
+    let not_end = sql_match_word_ci(sql, i, end, "not")
+    if not_end >= 0 {
+      let after_not = sql_skip_ws_and_comments(sql, not_end, end)
+      let mat_end = sql_match_word_ci(sql, after_not, end, "materialized")
+      if mat_end < 0 { return false }
+      i = sql_skip_ws_and_comments(sql, mat_end, end)
+      if i < 0 || i >= end { return false }
+    } else {
+      let mat_end = sql_match_word_ci(sql, i, end, "materialized")
+      if mat_end >= 0 {
+        i = sql_skip_ws_and_comments(sql, mat_end, end)
+        if i < 0 || i >= end { return false }
+      }
+    }
+    i = sql_skip_paren_group(sql, i, end)
+    if i < 0 { return false }
+    i = sql_skip_ws_and_comments(sql, i, end)
+    if i < 0 || i >= end { return false }
+    if sql.code_unit_at(i) == 44 {
+      i = sql_skip_ws_and_comments(sql, i + 1, end)
+      if i < 0 || i >= end { return false }
+      continue
+    }
+    break
+  }
+  sql_match_word_ci(sql, i, end, "select") >= 0 || sql_match_word_ci(sql, i, end, "values") >= 0
+}
+
+/// Conservative read-only query classifier used to gate `all`/`all_within` during rollback undo
+/// and detect DML-with-RETURNING writes inside deferred batches.
+fn sql_is_read_only_query(sql : String) -> Bool {
+  let end = sql_trim_one_semi(sql)
+  if sql_has_multi_stmt_or_nul(sql, end) { return false }
+  let start = sql_skip_ws_and_comments(sql, 0, end)
+  if start < 0 || start >= end { return false }
+  if sql_match_word_ci(sql, start, end, "select") >= 0 ||
+  sql_match_word_ci(sql, start, end, "values") >= 0 ||
+  sql_match_word_ci(sql, start, end, "explain") >= 0 {
+    return true
+  }
+  let pragma_end = sql_match_word_ci(sql, start, end, "pragma")
+  if pragma_end >= 0 {
+    return sql_pragma_is_read_only(sql, pragma_end, end)
+  }
+  let with_end = sql_match_word_ci(sql, start, end, "with")
+  if with_end >= 0 {
+    return sql_with_is_read_only(sql, with_end, end)
+  }
+  false
+}

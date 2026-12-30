@@ -50,9 +50,11 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 
 /// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
+  self.plain_tx_depth = 0
+  self.plain_tx_gen = -1L
   self.tx_open = false
   self.tx_gen += 1L
-  if self.savepoint_depth == 0 && self.plain_tx_depth == 0 && !self.tx_opening {
+  if !self.tx_opening {
     self.tx_tainted = false
   }
   self.generation += 1L
@@ -79,15 +81,7 @@ fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit 
       rolled_back = true
     }
     if rolled_back && !self.closed {
-      if self.use_native { self.tx_open = false }
-      self.generation += 1L
-      self.any_table_gen += 1L
-      self.occupied = None
-      self.tx_gen += 1L
-      if self.soon_open {
-        self.clear_rolled_back_soon()
-      }
-      if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
+      self.note_confirmed_auto_rollback()
     }
   }
 }
@@ -96,6 +90,15 @@ fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit 
 /// interrupted read).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
   let q = self.as_built(sql)
+  if self.undo_depth > 0 && !sql_is_read_only_query(q) {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.in_managed_tx() && sql_is_tx_any_control(q) {
+    return Within::Failed(shell::ShellError::{ message: "cannot run unmanaged transaction control inside managed transaction" })
+  }
+  if self.soon_open && !self.read_only && !self.closed && !sql_is_read_only_query(q) && !sql_is_tx_any_control(q) {
+    self.soon_write_count += 1
+  }
   if self.use_native {
     return match self.native_all(q, params_of_json(params), Some(b)) {
       SqlResult::Err(e) => {
@@ -104,7 +107,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
         w
       }
       SqlResult::Ok(rows) => {
-        self.note_tx_sql(q, allow_multi=false)
+        if !self.closed { self.note_tx_sql(q, allow_multi=false) }
         Within::Done(rows)
       }
     }
@@ -122,7 +125,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       w
     }
     SqlResult::Ok(rows) => {
-      self.note_tx_sql(q, allow_multi=false)
+      if !self.closed { self.note_tx_sql(q, allow_multi=false) }
       Within::Done(rows)
     }
   }
@@ -254,7 +257,9 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     return Within::Refused("in_transaction")
   }
   let id = base_codec::json_int(self.id)
-  self.tx_tainted = false
+  if !self.in_unsettled_tx_raw() {
+    self.tx_tainted = false
+  }
   self.tx_opening = true
   // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
   let begun = if self.use_native { self.native_begin(b) } else { self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) }
@@ -274,8 +279,10 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   }
   // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
   // own targets, and rolled_back below still invalidates every table on failure.
+  let step_plain_gen = self.tx_gen
   self.tx_open = true
   self.plain_tx_depth += 1
+  self.plain_tx_gen = step_plain_gen
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
@@ -285,8 +292,11 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   let tainted = self.tx_tainted || self.read_only
   let commit = match body { SqlResult::Ok(_) => !tainted; SqlResult::Err(_) => false }
   let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
-  if !self.closed && self.plain_tx_depth > 0 {
+  if !self.closed && self.plain_tx_gen == step_plain_gen && self.plain_tx_depth > 0 {
     self.plain_tx_depth -= 1
+    if self.plain_tx_depth == 0 {
+      self.plain_tx_gen = -1L
+    }
   }
   match ended {
     shell::AskResult::Err(e) => {

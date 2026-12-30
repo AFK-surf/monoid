@@ -67,18 +67,14 @@ pub fn Sql::in_soon_tx[T](
     SqlResult::Ok(n) => {
       if self.tx_tainted || (self.soon_open && self.read_only) {
         if self.soon_open && self.soon_batches == batch_before {
-          self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+          self.do_rollback_soon()
         } else if self.soon_open {
           self.rollback_soon()
         }
         SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
       } else if self.soon_losses != losses_before || self.tx_gen != tx_gen_before || !self.soon_open || self.soon_batches != batch_before {
         if self.soon_open {
-          if self.soon_losses != losses_before {
-            self.do_rollback_soon(count_loss=true)
-          } else {
-            self.rollback_soon()
-          }
+          self.do_rollback_soon()
         }
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
       } else {
@@ -88,11 +84,7 @@ pub fn Sql::in_soon_tx[T](
     }
     SqlResult::Err(e) => {
       if self.soon_open && self.soon_batches == batch_before {
-        if self.soon_outer_dirty || self.soon_losses != losses_before || !opened {
-          self.do_rollback_soon(count_loss=true)
-        } else {
-          self.do_rollback_soon(count_loss=false)
-        }
+        self.do_rollback_soon()
       }
       SqlResult::Err(e)
     }
@@ -130,13 +122,14 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 /// Roll back and clear the pending deferred batch, cancelling its timer and callbacks.
 pub fn Sql::rollback_soon(self : Sql) -> Unit {
   if !self.soon_open { return }
-  self.do_rollback_soon(count_loss=self.soon_outer_dirty || self.savepoint_depth > 0)
+  self.do_rollback_soon()
 }
 
-fn Sql::do_rollback_soon(self : Sql, count_loss : Bool = true) -> Unit {
+fn Sql::do_rollback_soon(self : Sql) -> Unit {
   if self.closed { return }
+  let count_loss = self.soon_write_count > 0
   self.soon_open = false
-  self.soon_outer_dirty = false
+  self.soon_write_count = 0
   self.soon_before_commit.clear()
   self.soon_flush_checks.clear()
   self.savepoint_owners.clear()
@@ -144,7 +137,7 @@ fn Sql::do_rollback_soon(self : Sql, count_loss : Bool = true) -> Unit {
   self.stop_soon_timer()
   self.tx_gen += 1L
   if count_loss { self.soon_losses += 1L }
-  let _ = self.exec_now("ROLLBACK", force_tx_close=true)
+  let _ = self.exec_now("ROLLBACK", force_tx_close=true, managed_tx_control=true)
   if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
   self.run_savepoint_undo(1)
 }
@@ -296,12 +289,12 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
     return SqlResult::Err(shell::ShellError::{ message: "cannot flush deferred batch inside active transaction or savepoint" })
   }
   if self.tx_tainted || self.read_only {
-    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    self.do_rollback_soon()
     return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back: read-only or tainted" })
   }
   match self.run_soon_before_commit() {
     SqlResult::Err(e) => {
-      if self.soon_open { self.do_rollback_soon(count_loss=self.soon_outer_dirty) }
+      if self.soon_open { self.do_rollback_soon() }
       return SqlResult::Err(e)
     }
     SqlResult::Ok(_) => ()
@@ -313,25 +306,24 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
     return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
   }
   if self.in_soon_depth > 0 || self.in_savepoint() || self.in_unsettled_tx_excluding_soon() {
-    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    self.do_rollback_soon()
     return SqlResult::Err(shell::ShellError::{ message: "deferred batch left an active savepoint or transaction" })
   }
   if self.tx_tainted || self.read_only {
-    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    self.do_rollback_soon()
     return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back: read-only or tainted" })
   }
-  let had_write = self.soon_outer_dirty
   self.soon_open = false
   self.soon_flush_checks.clear()
   self.stop_soon_timer()
   // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
   // so what was read and shared since, a page's first value among it, stands)
-  match self.exec_now("COMMIT", seen=false) {
+  match self.exec_now("COMMIT", seen=false, managed_tx_control=true) {
     SqlResult::Ok(_) => {
       if self.closed {
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
       }
-      self.soon_outer_dirty = false
+      self.soon_write_count = 0
       self.savepoint_owners.clear()
       self.savepoint_depth = 0
       self.savepoint_undo.clear()
@@ -342,7 +334,7 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
     }
     SqlResult::Err(e) => {
       if !self.closed {
-        self.do_rollback_soon(count_loss=had_write)
+        self.do_rollback_soon()
       }
       SqlResult::Err(e)
     }

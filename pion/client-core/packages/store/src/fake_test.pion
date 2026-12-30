@@ -241,7 +241,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
 
   if op == "sql.exec" {
-    if stmt.starts_with("SAVEPOINT chat_opened_install; ") && stmt.ends_with(" RELEASE chat_opened_install;") || stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_chat_marks_row() || stmt == sql_ensure_chat_opened_named() || stmt == sql_ensure_chat_opened_pack() || stmt == sql_drop_chat_opened_meta() || stmt == sql_ensure_sync_tag() {
+    if fake_is_burst_savepoint(stmt) || fake_is_chat_opened_install_batch(stmt) || stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_chat_marks_row() || stmt == sql_ensure_chat_opened_named() || stmt == sql_ensure_chat_opened_pack() || stmt == sql_drop_chat_opened_meta() || stmt == sql_ensure_sync_tag() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_budget_indexes() || stmt == sql_budget_small_indexes() || stmt == sql_budget_said_indexes() || stmt == sql_said_station_at_index() || stmt == sql_said_at_index() || stmt == SLACK_SAID_AT_DDL {
@@ -1105,4 +1105,68 @@ fn FakeDb::chat_schema_rows(self : FakeDb, rows : Array[base_codec::Json], full 
     fake_push_obj(rows, full, "index", "chat", "chat_summary_plain", base_codec::json_str(sqlite_kept_ddl(chat_summary_plain_ddl())))
     fake_push_obj(rows, full, "index", "chat", "chat_origin_thread", base_codec::json_str("CREATE INDEX chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"))
   }
+}
+
+fn fake_is_burst_savepoint(stmt : String) -> Bool {
+  let prefixes = ["SAVEPOINT burst_", "RELEASE SAVEPOINT burst_", "ROLLBACK TO SAVEPOINT burst_"]
+  for p in prefixes {
+    if stmt.starts_with(p) && stmt.length() > p.length() {
+      let mut all_digits = true
+      for i in p.length()..<stmt.length() {
+        let c = stmt.code_unit_at(i)
+        if c < 48 || c > 57 {
+          all_digits = false
+          break
+        }
+      }
+      if all_digits { return true }
+    }
+  }
+  false
+}
+
+fn fake_trim_prefix_ws(s : String) -> String {
+  let mut i = 0
+  while i < s.length() && (s.code_unit_at(i) == 32 || s.code_unit_at(i) == 9 || s.code_unit_at(i) == 10 || s.code_unit_at(i) == 13) {
+    i += 1
+  }
+  if i == 0 { s } else { s.slice(i, s.length()) }
+}
+
+fn fake_is_chat_opened_install_batch(stmt : String) -> Bool {
+  if stmt.length() == 0 { return false }
+  let parts : Array[String] = [
+    OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";",
+    "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;",
+    "INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;",
+    "DELETE FROM station_overview_field WHERE address >= '';",
+    "DELETE FROM chat_opened_delta;",
+  ]
+  for pair in overview_profile_defs() {
+    parts.push(if pair.0 == "station_profile_pid" { "DROP INDEX station_profile_pid;" } else { "DROP TRIGGER " + pair.0 + ";" })
+    parts.push(pair.1 + ";")
+  }
+  for pair in overview_field_defs() {
+    parts.push("DROP TRIGGER " + pair.0 + ";")
+    parts.push(pair.1 + ";")
+  }
+  for pair in chat_opened_delta_defs() {
+    parts.push("DROP TRIGGER " + pair.0 + ";")
+    parts.push(pair.1 + ";")
+  }
+  let mut rest = fake_trim_prefix_ws(stmt)
+  let mut matched_any = false
+  while rest.length() > 0 {
+    let mut took = false
+    for p in parts {
+      if rest.starts_with(p) {
+        rest = fake_trim_prefix_ws(rest.slice(p.length(), rest.length()))
+        matched_any = true
+        took = true
+        break
+      }
+    }
+    if !took { return false }
+  }
+  matched_any
 }

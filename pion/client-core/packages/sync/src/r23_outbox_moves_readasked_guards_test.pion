@@ -1386,10 +1386,11 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
     }
   })
   let p4 = omr_parse("{\"session\":\"sess-mv-4\",\"station\":\"st2\",\"thread\":24,\"there\":104}")
-  let _ = ev.keep_moved_event(sql::Burst::in_step(db_b), p4)
+  let r4 = ev.keep_moved_event(sql::Burst::in_step(db_b), p4)
   hook_b[0] = None
   omr_must(!armed_b[0], "move mid-write close hook fired")
-  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write close tainted untracked with 0L")
+  omr_must(r4 is sql::SqlResult::Err(_), "mid-write close must return Err on closed handle")
+  omr_must(ev.rows_told_chat_writes == 0L, "mid-write close must not count chat writes")
   ev.db = db_a
 
   // 8. P1-5: same-burst write to station B's `chat` row makes `after - before != expected_chat_writes`,
