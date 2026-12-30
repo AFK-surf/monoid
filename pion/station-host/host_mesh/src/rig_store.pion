@@ -636,7 +636,12 @@ fn Plane::handle_persist_rig_full_pending(self : Plane, store : station_cloud::C
 }
 
 fn Plane::handle_take_rig_add(self : Plane, store : station_cloud::CloudStore, ws : String, rig_id : String, rig_owner : String, signed_json : String, pin_json : Option[String], secs : Int64, reply : Channel[Result[Option[String], (Int, String)]]) -> Unit {
-  let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, secs)
+  // (whoever asks saw it in the roster: asked again while the store was busy, it may have left or be another's since)
+  let res = match find_roster_rig_in_store(store, ws, rig_id, secs) {
+    None => Err((404, "no such rig in this workspace"))
+    Some(r) if r.owner != rig_owner => Err((403, "only the rig's owner takes it into the workspace"))
+    Some(_) => take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, secs)
+  }
   // (a rig signed for here is brought what pins it at once, the lock and, where its chain moved, the logs and bodies:
   // no frame of the control plane tells of it)
   if res.is_ok() { self.members_changed(secs); self.rosters_changed(); self.mark_lock_sync_dirty() }

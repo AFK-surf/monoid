@@ -1,17 +1,20 @@
 import "form"
 import "sql_db"
+import "station_cloud"
 import "station_sys"
 
 // A rig's vouch while another writer has the store: the plane says so and keeps nothing, and is asked again.
 
+fn vouch_asked(t : RmWorld) -> Result[Option[String], (Int, String)] {
+  let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
+  t.s0_plane.handle_take_rig_add(t.s0_store, t.ws, t.rig_id, "alice", rm_signed_add(t), None, RM_SECS, reply)
+  match reply.try_recv() { Ok(Some(r)) => r; _ => panic("the plane says nothing") }
+}
+
 test "a rig's vouch the store has no room for is told apart, keeps nothing and is taken once the other writer is done" (w : World) {
   station_sys::set_world(w)
   let t = rm_setup("busy")
-  let ask = fn() -> Result[Option[String], (Int, String)] {
-    let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
-    t.s0_plane.handle_take_rig_add(t.s0_store, t.ws, t.rig_id, "alice", rm_signed_add(t), None, RM_SECS, reply)
-    match reply.try_recv() { Ok(Some(r)) => r; _ => panic("the plane says nothing") }
-  }
+  let ask = fn() -> Result[Option[String], (Int, String)] { vouch_asked(t) }
   // (the plane's write waits its 250 ms out: the other writer is on this very thread and lets go after it)
   let other = match sql_db::Db::attach(t.s0_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match other.tx(fn(_ : sql_db::Db) -> Result[Result[Option[String], (Int, String)], sql_db::SqlError] { Ok(ask()) }) {
@@ -68,4 +71,23 @@ test "a rig's vouch asked of the plane goes to it again where the store was busy
     }
   })
   debug_assert(said.try_recv() is Ok(Some(Ok(Some("{\"pin\":1}")))), "the second answer is the asker's")
+}
+
+test "a rig's vouch is refused where its rig left the workspace, or is another's, since it was asked for" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("left")
+  let st = match t.s0_store.state { Some(s) => s; None => panic("no state") }
+  let rig = st.rigs[0]
+  let since = fn(rigs : Array[station_cloud::Rig]) -> String {
+    t.s0_store.state = Some(station_cloud::CloudState::{ ..st, rigs })
+    let said = match vouch_asked(t) { Ok(_) => "taken"; Err((code, why)) => code.to_string() + " " + why }
+    said + (if read_persisted_rig_add(t.s0_store, t.ws, t.rig_id) is Ok(None) { ", nothing kept" } else { ", kept" })
+  }
+  let gone = since([])
+  debug_assert(gone == "404 no such rig in this workspace, nothing kept", gone)
+  let other = since([station_cloud::Rig::{ ..rig, owner: "bob" }])
+  debug_assert(other == "403 only the rig's owner takes it into the workspace, nothing kept", other)
+  let still = since([rig])
+  debug_assert(still == "taken, kept", still)
+  rm_cleanup_dir(t.s0_dir)
 }
