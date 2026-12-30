@@ -24,6 +24,7 @@ pub struct WeixinSendOutcome {
   pub ok : Bool
   pub last_id : String
   pub delivered_text : Bool
+  pub all_text_delivered : Bool
   pub delivered_text_body : String
   pub delivered_attachments_json : Option[String]
   pub delivered_paths : Array[String]
@@ -419,6 +420,7 @@ fn wx_failed_outcome(error : String) -> WeixinSendOutcome {
     ok: false,
     last_id: "",
     delivered_text: false,
+    all_text_delivered: false,
     delivered_text_body: "",
     delivered_attachments_json: None,
     delivered_paths: [],
@@ -430,6 +432,7 @@ fn wx_failed_outcome(error : String) -> WeixinSendOutcome {
 fn wx_partial_outcome(
   last_id : String,
   sent_chunks : Array[String],
+  all_text_delivered : Bool,
   sent_atts : Array[base_codec::Json],
   delivered_names : Array[String],
   delivered_paths : Array[String],
@@ -446,6 +449,7 @@ fn wx_partial_outcome(
       ok: false,
       last_id: "",
       delivered_text: false,
+      all_text_delivered: false,
       delivered_text_body: "",
       delivered_attachments_json: None,
       delivered_paths: [],
@@ -461,6 +465,7 @@ fn wx_partial_outcome(
     ok: false,
     last_id: last_id,
     delivered_text: sent_chunks.length() > 0,
+    all_text_delivered: all_text_delivered,
     delivered_text_body: sent_chunks.join("\n"),
     delivered_attachments_json: att_opt,
     delivered_paths: delivered_paths,
@@ -509,13 +514,14 @@ pub fn weixin_post_outcome_for_thread(
   let sent_atts : Array[base_codec::Json] = []
   let delivered_names : Array[String] = []
   let delivered_paths : Array[String] = []
+  let mut all_text_delivered = !(text.trim() != "" || prepared_files.length() == 0)
   if text.trim() != "" || prepared_files.length() == 0 {
     let chunks = station_connects::weixin_split_text(text)
     for chunk in chunks {
       if check_binding {
         match weixin_recheck_live_binding(data, cfg, to_user_id, thread_ts) {
           Ok(_) => ()
-          Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, "text", e)
+          Err(e) => return wx_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
         }
       }
       let cid = "sf-" + now_ms.to_string() + "-" + idx.to_string()
@@ -528,26 +534,27 @@ pub fn weixin_post_outcome_for_thread(
           last_id = id
           sent_chunks.push(chunk)
         }
-        Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, "text", e)
+        Err(e) => return wx_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
       }
       idx = idx + 1
     }
+    all_text_delivered = true
   }
   for file in prepared_files {
     if check_binding {
       match weixin_recheck_live_binding(data, cfg, to_user_id, thread_ts) {
         Ok(_) => ()
-        Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, file.name, e)
+        Err(e) => return wx_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, file.name, e)
       }
     }
     let (enc_param, aes_key_b64, raw_size, cipher_size, raw_md5) = match weixin_upload_media_preflighted(base_url, cfg, hdrs, to_user_id, file) {
       Ok(u) => u
-      Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, file.name, e)
+      Err(e) => return wx_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, file.name, e)
     }
     if check_binding {
       match weixin_recheck_live_binding(data, cfg, to_user_id, thread_ts) {
         Ok(_) => ()
-        Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, file.name, e)
+        Err(e) => return wx_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, file.name, e)
       }
     }
     let media_obj = base_codec::json_obj([
@@ -595,7 +602,7 @@ pub fn weixin_post_outcome_for_thread(
           ("size", base_codec::json_int(raw_size)),
         ]))
       }
-      Err(e) => return wx_partial_outcome(last_id, sent_chunks, sent_atts, delivered_names, delivered_paths, file.name, e)
+      Err(e) => return wx_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, file.name, e)
     }
     idx = idx + 1
   }
@@ -608,6 +615,7 @@ pub fn weixin_post_outcome_for_thread(
     ok: true,
     last_id: last_id,
     delivered_text: sent_chunks.length() > 0,
+    all_text_delivered: true,
     delivered_text_body: sent_chunks.join("\n"),
     delivered_attachments_json: att_opt,
     delivered_paths: delivered_paths,

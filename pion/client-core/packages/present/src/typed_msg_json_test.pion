@@ -217,6 +217,10 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
     signin_ask: None,
     login: None,
     station: Some("st-1"),
+    title: Some("Deploy?"),
+    context: Some("See [plan](https://example.com)"),
+    context_md: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"See plan\"]]]" }),
+    quote: Some(core_bus::TypedQuote::{ author: "Lin", text: "Ship tonight", comment: "", ts: Some("100.1"), role: Some("person"), file: None }),
   }
   let elsewhere = core_bus::TypedChatSentElsewhere::{
     key: "ew-1",

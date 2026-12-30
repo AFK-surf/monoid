@@ -622,3 +622,34 @@ test "opened item keeps valid sibling fields on malformed agents, last, and sinc
     3,
   )
 }
+
+test "opened_state: card.title wins over block+need; untitled cards keep need priority" {
+  let titled_row = pst_parse("{\"agents\":[{\"key\":\"s1\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Fallback need\",\"endedAt\":2000}}],\"card\":{\"seq\":10,\"card\":{\"type\":\"options\",\"title\":\"Approve rollout\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]},\"message\":{\"seq\":10,\"text\":\"Long body\"}}}")
+  let presented_titled = op_present_row(titled_row, "en")
+  let agents_titled = session_state::raw_sessions_of_row(presented_titled)
+  let stood_titled = op_stood(agents_titled)
+  let line_titled = op_row_state_line(presented_titled, agents_titled, stood_titled, op_asks(presented_titled), "en")
+  match line_titled {
+    Some((text, Some(lead))) => {
+      if !text.contains("Approve rollout") || lead.kind != "decision" {
+        panic("expected titled card to beat block+need, got text=" + text + " lead=" + lead.kind)
+      }
+    }
+    _ => panic("expected Some(line) for titled block+need row")
+  }
+  let raw_line_titled = op_row_state_line(titled_row, agents_titled, stood_titled, op_asks(titled_row), "en")
+  match raw_line_titled {
+    Some((text, _)) => if !text.contains("Approve rollout") { panic("raw titled row should prefer card.title, got " + text) }
+    None => panic("expected Some(line) for raw titled row")
+  }
+
+  let untitled_row = pst_parse("{\"agents\":[{\"key\":\"s2\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Confirm window\",\"endedAt\":2000}}],\"card\":{\"seq\":11,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]},\"message\":{\"seq\":11,\"text\":\"Long body\"}}}")
+  let presented_untitled = op_present_row(untitled_row, "en")
+  let agents_untitled = session_state::raw_sessions_of_row(presented_untitled)
+  let stood_untitled = op_stood(agents_untitled)
+  let line_untitled = op_row_state_line(presented_untitled, agents_untitled, stood_untitled, op_asks(presented_untitled), "en")
+  match line_untitled {
+    Some((text, _)) => if text != "Waiting on need" { panic("untitled card should keep block+need priority, got " + text) }
+    None => panic("expected Some(line) for untitled block+need row")
+  }
+}

@@ -110,6 +110,15 @@ pub struct CardQuestion {
 }
 
 // @json
+pub struct CardQuote {
+  pub ts : String
+  pub author : String
+  pub text : String
+  // @json(omit_none = true)
+  pub role : Option[String]
+}
+
+// @json
 pub struct ConversationCard {
   // @json(rename = "type")
   pub kind : String
@@ -123,6 +132,12 @@ pub struct ConversationCard {
   pub multiple : Option[Bool]
   // @json(omit_none = true)
   pub questions : Option[Array[CardQuestion]]
+  // @json(omit_none = true)
+  pub title : Option[String]
+  // @json(omit_none = true)
+  pub context : Option[String]
+  // @json(omit_none = true)
+  pub quote : Option[CardQuote]
 }
 
 // @json

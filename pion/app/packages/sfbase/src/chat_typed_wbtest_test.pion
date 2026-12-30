@@ -918,3 +918,27 @@ test "direct-read batch C drops empty-id switch_station targets without creating
   guard scv.switch_station is Some(scw) else { panic("expected 0-target skip/clock switch_station kept") }
   ct_must(switch_targets(scw).length() == 0 && scw.handoff_skip_reason == Some("single_station") && scw.reset_at == Some(9000000L), "0-target skip/clock fields preserved")
 }
+
+test "msg_without_trees strips card.contextMd while keeping other card fields" {
+  let raw = ctw_parse_codec("{\"seq\":1,\"ts\":\"t1\",\"card\":{\"type\":\"options\",\"title\":\"Deploy?\",\"context\":\"See plan\",\"contextMd\":[[\"p\",[\"See plan\"]]],\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}}")
+  let stripped = msg_without_trees(raw)
+  match stripped {
+    codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "card") {
+      Some(codec::Json::Object(cd)) => {
+        ct_must(!collections::ordered_map_contains_mapkey(cd, "contextMd"), "card.contextMd must be stripped")
+        ct_must(collections::ordered_map_contains_mapkey(cd, "title"), "card.title must remain")
+        ct_must(collections::ordered_map_contains_mapkey(cd, "context"), "card.context must remain")
+      }
+      _ => panic("expected card object")
+    }
+    _ => panic("expected root object")
+  }
+  // Original JSON object is not mutated.
+  match raw {
+    codec::Json::Object(ro) => match collections::ordered_map_get_mapkey(ro, "card") {
+      Some(codec::Json::Object(rcd)) => ct_must(collections::ordered_map_contains_mapkey(rcd, "contextMd"), "original card.contextMd intact")
+      _ => panic("expected original card object")
+    }
+    _ => panic("expected original root object")
+  }
+}

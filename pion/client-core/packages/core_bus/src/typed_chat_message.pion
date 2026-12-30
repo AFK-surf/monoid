@@ -428,6 +428,10 @@ pub struct TypedMessageCard {
   pub signin_ask : Option[TypedSignInAsk]
   pub login : Option[String]
   pub station : Option[String]
+  pub title : Option[String]
+  pub context : Option[String]
+  pub context_md : Option[TypedMd]
+  pub quote : Option[TypedQuote]
 }
 
 #derive(Eq, Json)

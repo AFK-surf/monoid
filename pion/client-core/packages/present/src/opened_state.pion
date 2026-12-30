@@ -186,7 +186,9 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
       if op_dismissed(c) {
         fields.push(("dismissed", base_codec::json_bool(true)))
       } else {
-        fields.push(("text", base_codec::json_str(views::decision_line(hw_s(hw_at(c, "message"), "text"), lang))))
+        let card_obj = hw_at(c, "card")
+        fields.push(("card", card_obj))
+        fields.push(("text", base_codec::json_str(views::card_decision_line(card_obj, hw_s(hw_at(c, "message"), "text"), lang))))
       }
       out = op_with(out, "decision", base_codec::json_obj(fields))
     }
@@ -355,11 +357,18 @@ fn op_row_state_line(
 ) -> Option[(String, Option[OpLead])] {
   let (pending, let_go) = asks
   let p = if keep_card { pending } else { None }
+  let mut card_has_title = false
   let card : Option[(String, Option[OpLead])] = match p {
     Some(c) => {
-      let line = match hw_str(c, "text") {
-        Some(g) => g
-        None => views::decision_line(hw_s(hw_at(c, "message"), "text"), lang)
+      let card_obj = hw_at(c, "card")
+      let explicit = views::card_explicit_title(card_obj)
+      card_has_title = explicit.is_some()
+      let line = match explicit {
+        Some(t) => i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)])
+        None => match hw_str(c, "text") {
+          Some(g) => g
+          None => views::card_decision_line(card_obj, hw_s(hw_at(c, "message"), "text"), lang)
+        }
       }
       let word = match ctx { Some(x) => x.decision_empty_word; None => i18n::tr(lang, "core-logic.decisions.line.empty") }
       let lead = if line.starts_with(word) {
@@ -398,7 +407,7 @@ fn op_row_state_line(
       for i in 0..<agents.length() {
         if stood[i].status == "block" {
           let need = op_turn_said(agents[i].as_json(), "need").is_some()
-          if card.is_some() && !need {
+          if card.is_some() && (card_has_title || !need) {
             return card
           }
           return said(agents[i])
