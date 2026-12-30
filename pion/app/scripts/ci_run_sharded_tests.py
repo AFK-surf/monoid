@@ -464,6 +464,62 @@ def _write_verified_reach_snap(
     os.replace(tmp_path, dst_path)
 
 
+def _truncate_text(raw: str, keep_bytes: int = 2048) -> str:
+    raw_bytes = raw.encode("utf-8", errors="replace")
+    if len(raw_bytes) <= keep_bytes * 2:
+        return raw
+    omitted = len(raw_bytes) - keep_bytes * 2
+    head = raw_bytes[:keep_bytes].decode("utf-8", errors="replace")
+    tail = raw_bytes[-keep_bytes:].decode("utf-8", errors="replace")
+    return f"{head}\n... ({omitted} bytes omitted) ...\n{tail}"
+
+
+def _summarize_failed_build_stdout(raw_stdout: str) -> str:
+    if not raw_stdout:
+        return ""
+    try:
+        data = json.loads(raw_stdout)
+    except (ValueError, TypeError):
+        return _truncate_text(raw_stdout)
+    if not isinstance(data, dict):
+        return _truncate_text(raw_stdout)
+    summary: dict[str, object] = {}
+    for key in ("ok", "error", "reach_snapshot", "selection", "packages", "no_run"):
+        if key in data:
+            summary[key] = data[key]
+    bins = data.get("binaries")
+    if isinstance(bins, list):
+        compact_bins: list[object] = []
+        for item in bins:
+            if isinstance(item, dict):
+                entry: dict[str, object] = {}
+                for bk in ("package", "binary"):
+                    if bk in item:
+                        entry[bk] = item[bk]
+                tests = item.get("tests")
+                if isinstance(tests, list):
+                    entry["tests_count"] = len(tests)
+                files = item.get("files")
+                if isinstance(files, list):
+                    entry["files_count"] = len(files)
+                compact_bins.append(entry)
+            else:
+                compact_bins.append(item)
+        summary["binaries"] = compact_bins
+    if not summary:
+        return _truncate_text(raw_stdout)
+    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+
+
+def _write_linked_file(path: str) -> None:
+    linked_abs = os.path.abspath(path)
+    os.makedirs(os.path.dirname(linked_abs), exist_ok=True)
+    tmp_path = f"{linked_abs}.tmp.{os.getpid()}"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write("ok\n")
+    os.replace(tmp_path, linked_abs)
+
+
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
@@ -491,8 +547,9 @@ def build_and_find_testbin(
         env=env,
     )
     if r.returncode != 0:
+        stdout_summary = _summarize_failed_build_stdout(r.stdout)
         sys.stderr.write(
-            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{r.stdout}\n{r.stderr}\n"
+            f"FAIL: pionc test --no-run failed for {pkg_dir} (rc={r.returncode}):\n{stdout_summary}\n{r.stderr}\n"
         )
         sys.exit(2)
     try:
@@ -882,6 +939,11 @@ def _main_impl() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument(
+        "--linked-file",
+        default=None,
+        help="Optional marker file written atomically after synchronous testbin linking (before --build-only exit or test execution)",
+    )
     ap.add_argument("--build-only", action="store_true", help="Link every testbin the passes ask for and run no test")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
@@ -1229,6 +1291,8 @@ def _main_impl() -> int:
         if args.save_testbin:
             testbin, bin_env = built[variant_key({})]
             save_testbin(testbin, args.save_testbin, args.pkg_dir, ref_names, ref_files, bin_env)
+        if args.linked_file:
+            _write_linked_file(args.linked_file)
         if args.build_only:
             print(f"Build only: ran no test of {args.pkg_dir}", flush=True)
             return 0

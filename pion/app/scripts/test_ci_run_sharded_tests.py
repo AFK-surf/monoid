@@ -1589,6 +1589,114 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
                 )
                 self.assertNotIn("cannot be used with known-fail files", r_empty.stderr)
 
+    def test_linked_file_written_before_tests_and_on_build_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-linked-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            # Testbin asserts the --linked-file marker already exists before running any test.
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "marker = os.environ['STUB_LINKED_FILE']\n"
+                "if os.environ.get('STUB_BUILD_ONLY') == '1':\n"
+                "    print('testbin must not run in build-only', file=sys.stderr)\n"
+                "    sys.exit(9)\n"
+                "if not os.path.isfile(marker):\n"
+                "    print(f'missing linked marker before test: {marker}', file=sys.stderr)\n"
+                "    sys.exit(1)\n"
+                "tok = sys.argv[2]\n"
+                "print(tok)\n"
+                "for _ in sys.argv[3:]: print(tok)\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r})",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'files': ['src/alpha_test.pion', 'src/beta_test.pion'], 'selected': [0, 1]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+
+            linked_run = os.path.join(tmp, "nested", "dir", "sfapp-linked.ok")
+            r_run = run_runner(
+                [pkg, "--shard", "1/1", "--chunk-size", "2", "--jobs", "1", "--linked-file", linked_run],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_run),
+            )
+            self.assertEqual(r_run.returncode, 0, r_run.stderr + r_run.stdout)
+            self.assertIn("passed=2, expected_upstream_red=0, unexpected_failed=0", r_run.stdout)
+            self.assertTrue(os.path.isfile(linked_run))
+            self.assertEqual(os.listdir(os.path.dirname(linked_run)), ["sfapp-linked.ok"])
+
+            linked_bo = os.path.join(tmp, "bo", "sfapp-linked.ok")
+            r_bo = run_runner(
+                [pkg, "--shard", "1/1", "--build-only", "--linked-file", linked_bo],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_bo, STUB_BUILD_ONLY="1"),
+            )
+            self.assertEqual(r_bo.returncode, 0, r_bo.stderr + r_bo.stdout)
+            self.assertIn("Build only: ran no test", r_bo.stdout)
+            self.assertTrue(os.path.isfile(linked_bo))
+            self.assertEqual(os.listdir(os.path.dirname(linked_bo)), ["sfapp-linked.ok"])
+
+    def test_failed_build_summarizes_large_json_and_truncates_non_json(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-rc4-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            stub_pionc = os.path.join(tmp, "stub_pionc_rc4.py")
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "mode = os.environ['STUB_RC4_MODE']",
+                "if mode == 'json':",
+                "    tests = [f'test_case_{i}' for i in range(3000)]",
+                "    files = [f'src/file_{i}_test.pion' for i in range(3000)]",
+                "    payload = {",
+                "        'ok': False,",
+                "        'no_run': True,",
+                "        'error': 'reach snapshot verification failed',",
+                "        'packages': ['sfapp'],",
+                "        'reach_snapshot': {'ok': False, 'error': 'reach_mismatch'},",
+                "        'selection': {'packages': [{'package': 'sfapp', 'candidates': 3000, 'selected': 0, 'skipped': 0}]},",
+                "        'binaries': [{'package': 'sfapp', 'binary': '/tmp/sfapp-testbin', 'tests': tests, 'files': files}],",
+                "    }",
+                "    print(json.dumps(payload))",
+                "    print('drv_reach_rebuild_pkg_no_qbe: reach_mismatch', file=sys.stderr)",
+                "    sys.exit(4)",
+                "print('HEAD_SENTINEL_' + ('x' * 10000) + '_TAIL_SENTINEL')",
+                "print('non-json stderr detail', file=sys.stderr)",
+                "sys.exit(4)",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+
+            r_json = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="json"),
+            )
+            self.assertEqual(r_json.returncode, 2)
+            self.assertIn("rc=4", r_json.stderr)
+            self.assertIn('"error":"reach_mismatch"', r_json.stderr)
+            self.assertIn('"selection":', r_json.stderr)
+            self.assertIn('"tests_count":3000', r_json.stderr)
+            self.assertIn('"files_count":3000', r_json.stderr)
+            self.assertIn('"package":"sfapp"', r_json.stderr)
+            self.assertIn('"binary":"/tmp/sfapp-testbin"', r_json.stderr)
+            self.assertIn("drv_reach_rebuild_pkg_no_qbe: reach_mismatch", r_json.stderr)
+            self.assertNotIn("test_case_2999", r_json.stderr)
+            self.assertNotIn("src/file_2999_test.pion", r_json.stderr)
+            self.assertLess(len(r_json.stderr), 1000)
+
+            r_text = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="text"),
+            )
+            self.assertEqual(r_text.returncode, 2)
+            self.assertIn("HEAD_SENTINEL_", r_text.stderr)
+            self.assertIn("_TAIL_SENTINEL", r_text.stderr)
+            self.assertIn("bytes omitted", r_text.stderr)
+            self.assertIn("non-json stderr detail", r_text.stderr)
+            self.assertLess(len(r_text.stderr), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()
