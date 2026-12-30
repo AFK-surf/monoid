@@ -141,11 +141,16 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
       make_cloud_op(params, "PUT", "/v1/workspaces/" + ws + "/garden/files", Some(base_codec::json_obj([("files", base_codec::json_bool(files))])))
     }
     "workspace.deleteGarden" => make_ws_cloud_op(params, "DELETE", "/garden", None)
-    "workspace.addServerless" => make_ws_cloud_op(params, "POST", "/serverless-stations", Some(p_pick(params, ["size", "system"])))
+    "workspace.addServerless" => make_ws_cloud_op(params, "POST", "/serverless-stations", Some(p_pick(params, ["size", "system", "pool", "sleep_mode"])))
+    "workspace.wakeServerless" => make_ws_cloud_op_at(params, "id", "POST", "/serverless-stations/", "/wake", None)
+    "workspace.setServerlessSleepMode" => make_ws_cloud_op_at(params, "id", "PATCH", "/serverless-stations/", "", Some(p_pick(params, ["sleep_mode"])))
     "workspace.deleteServerless" => {
       let forced = if p_bool(params, "force") { "?force=1" } else { "" }
       make_ws_cloud_op_at(params, "id", "DELETE", "/serverless-stations/", forced, None)
     }
+    "workspace.replicaStatus" => make_ws_cloud_op(params, "GET", "/replica", None)
+    "workspace.issueReplicaToken" => make_ws_cloud_op(params, "POST", "/replica/token", None)
+    "workspace.revokeReplicaToken" => make_ws_cloud_op(params, "DELETE", "/replica/token", None)
     "workspace.setRelays" => make_ws_cloud_op(params, "PUT", "/relays", Some(p_pick(params, ["relays"])))
     "workspace.setWay" => make_ws_cloud_op(params, "PUT", "/ways", Some(p_pick(params, ["way", "on"])))
     "workspace.delete" => make_ws_cloud_op(params, "DELETE", "", None)

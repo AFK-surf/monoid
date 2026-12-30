@@ -353,6 +353,10 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   let had_up = self.any_station_link_up()
   self.station_links.set(st, seen)
+  if seen.state == "online" {
+    self.station_cards.direct_woken.remove(st)
+    self.station_cards.cancel_direct_woken_timer(st)
+  }
   if now_down {
     self.clear_host_silent(st)
   }
@@ -645,20 +649,143 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationDiag(views::project_station_diag(with_routes))))
 }
 
+/// Matching non-failed `managed` station entry for `sid` (by `station` or `id`) in workspace `ws`.
+pub fn ClientCore::managed_station_entry(self : ClientCore, ws : String, sid : String) -> Option[base_codec::Json] {
+  if ws.length() == 0 || sid.length() == 0 {
+    return None
+  }
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) =>
+    match base_codec::json_get(v, "managed") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          let item = xs[i]
+          let st_id = cj_string(item, "station").unwrap_or("")
+          let rec_id = cj_string(item, "id").unwrap_or("")
+          if !present::cj_true(item, "failed") && (st_id == sid || rec_id == sid) {
+            return Some(item)
+          }
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  None
+}
+
+fn ClientCore::direct_woken_moved(self : ClientCore, st : String) -> Unit {
+  self.station_cards.touch("stationDiag")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "stationDiag" && topic_text(t, "station") == st
+  }, names=Some(["stationDiag"]))
+}
+
+fn ClientCore::cloud_down_flipped_station_diag(self : ClientCore) -> Unit {
+  self.station_cards.touch("stationDiag")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "stationDiag"
+  }, names=Some(["stationDiag"]))
+}
+
+/// Clear any active direct-wake `"woken"` state and cancel its expiry timer fiber for `st`.
+pub fn ClientCore::clear_direct_woken(self : ClientCore, st : String) -> Unit {
+  let had = self.station_cards.direct_woken.contains(st)
+  self.station_cards.direct_woken.remove(st)
+  self.station_cards.cancel_direct_woken_timer(st)
+  if had {
+    self.direct_woken_moved(st)
+  }
+}
+
+/// Record that direct cloud wake returned `"running"` for `st`, holding `stationDiag`'s `asleep` as `"woken"` until
+/// `until_ms` (monotonic `self.rt.now()`), link-up, `clear_direct_woken`, or `account_epoch` change; refreshes
+/// `stationDiag` on set and expiry via an interruptible timer fiber.
+pub fn ClientCore::note_direct_woken(self : ClientCore, st : String, until_ms : Int64, on_expire : Option[() -> Unit] = None) -> Unit {
+  if st.length() == 0 {
+    return
+  }
+  let now = self.rt.now()
+  if until_ms <= now {
+    self.clear_direct_woken(st)
+    return
+  }
+  self.station_cards.cancel_direct_woken_timer(st)
+  let epoch = self.account_epoch
+  self.station_cards.direct_woken_seq += 1L
+  let seq = self.station_cards.direct_woken_seq
+  self.station_cards.direct_woken.set(st, (until_ms, epoch, seq))
+  self.direct_woken_moved(st)
+  let delay = if until_ms - now > 2147483647L { 2147483647 } else { (until_ms - now).to_int() }
+  let timer = self.rt.fork_quiet_named("direct-woken-expire", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: expire the direct-wake "woken" grace window and refresh stationDiag.
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) && self.account_epoch == epoch {
+        match self.station_cards.direct_woken.get(st) {
+          Some((_, e, s)) if e == epoch && s == seq => {
+            self.station_cards.direct_woken.remove(st)
+            self.station_cards.direct_woken_timers.remove(st)
+            self.direct_woken_moved(st)
+            match on_expire {
+              Some(f) => f()
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      done(ex)
+    })
+  })
+  self.station_cards.direct_woken_timers.set(st, timer)
+}
+
 /// How serverless station `sid` of `ws` (`st`) stands while it is not up: as its workspace's Hub keeps it
 /// (`HubClientPool::station_asleep`), or `woken` where the Hub says it is up and its link is yet to be made: the last
 /// try was answered that it sleeps, which it no longer does. A later try that fails for anything else is a fault as any
 /// station's, so `woken` never hides one.
+/// For platform cloud stations (never connected to Hub) or managed stations without a Hub route, falls back to
+/// `direct_woken` (`"woken"` until expiry/online/epoch change) or `"sleeping"` when `sleep_mode != "always_on"`.
 fn ClientCore::station_asleep_said(self : ClientCore, st : String, ws : String, sid : String) -> Option[(String, String)] {
-  let pool = match self.hub_connects.pool { Some(p) => p; None => return None }
-  if !pool.serverless_online(ws, sid) { return pool.station_asleep(ws, sid) }
-  match self.station_events(st) {
-    Some(ev) if ev.link.state != "online" => match ev.link.why {
-      LinkWhy::Failed(e) if is_station_sleeping_error(e) => Some(("woken", ""))
-      _ => None
+  match self.hub_connects.pool {
+    Some(pool) => {
+      if pool.serverless_online(ws, sid) {
+        return match self.station_events(st) {
+          Some(ev) if ev.link.state != "online" => match ev.link.why {
+            LinkWhy::Failed(e) if is_station_sleeping_error(e) => Some(("woken", ""))
+            _ => None
+          }
+          _ => None
+        }
+      }
+      match pool.station_asleep(ws, sid) {
+        Some(s) => return Some(s)
+        None => ()
+      }
     }
-    _ => None
+    None => ()
   }
+  if self.link_up(st) || self.cloud_down() {
+    return None
+  }
+  let managed = match self.managed_station_entry(ws, sid) {
+    Some(item) => item
+    None => return None
+  }
+  let is_platform = cj_string(managed, "pool") == Some("platform")
+  let has_hub_route = match self.hub_connects.pool {
+    Some(pool) => pool.route_url(ws).is_some()
+    None => false
+  }
+  if !is_platform && has_hub_route {
+    return None
+  }
+  match self.station_cards.direct_woken.get(st) {
+    Some((until_ms, epoch, _)) if epoch == self.account_epoch && self.rt.now() < until_ms => return Some(("woken", ""))
+    _ => ()
+  }
+  let sleep_mode = cj_string(managed, "sleep_mode").unwrap_or("auto")
+  if sleep_mode != "always_on" { Some(("sleeping", "")) } else { None }
 }
 
 /// The Hub's presence of its stations may have moved (`HubClientPool::watch`): the diagnostics shown said again, as

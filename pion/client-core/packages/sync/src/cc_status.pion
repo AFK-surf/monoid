@@ -348,6 +348,7 @@ pub fn ClientCore::status_socket_down(
   self.status_look_again(now)
   if !was {
     self.recause_station_links()
+    self.cloud_down_flipped_station_diag()
   }
 }
 
@@ -357,16 +358,21 @@ pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Uni
     if self.status_downs.length() == 0 && self.status.downs_by_sub.length() == 0 {
       return
     }
+    let was = self.cloud_down()
     self.status.downs_by_sub.clear()
     self.status.down_subs_order.clear()
     self.status_downs.clear()
     self.status_changed()
     self.recause_station_links()
+    if was {
+      self.cloud_down_flipped_station_diag()
+    }
     return
   }
   if self.status.downs_by_sub.get(sub).is_none() {
     return
   }
+  let was = self.cloud_down()
   self.status.downs_by_sub.remove(sub)
   let kept : Array[String] = []
   for s in self.status.down_subs_order {
@@ -381,6 +387,9 @@ pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Uni
   self.status_sync_downs()
   self.status_changed()
   self.recause_station_links()
+  if was && !self.cloud_down() {
+    self.cloud_down_flipped_station_diag()
+  }
 }
 
 /// Bind a `CloudSync` instance's `/v1/events` WebSocket status hooks directly to this `ClientCore`.

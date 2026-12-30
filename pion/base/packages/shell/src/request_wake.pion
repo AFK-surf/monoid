@@ -236,6 +236,7 @@ fn Shell::waking_fetch_k(
   args : base_codec::Json,
   ask : ((effect::Exit[Answer]) -> Unit) -> Unit,
   k : (effect::Exit[Answer]) -> Unit,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let method_name = wake_ascii_lower(field_opt_str(args, "method").unwrap_or(""))
   let hedge = method_name == "get" || method_name == "head" || has_request_hedge(args, wakes.hedge_header)
@@ -248,7 +249,7 @@ fn Shell::waking_fetch_k(
   }
   once(fn(ex : effect::Exit[Answer]) -> Unit {
     match ex {
-      effect::Exit::Failed(_) if method_name == "put" || method_name == "patch" => wakes.resend_k(once, k)
+      effect::Exit::Failed(_) if (method_name == "put" || method_name == "patch") && may_send() => wakes.resend_k(once, k)
       _ => k(ex)
     }
   })
