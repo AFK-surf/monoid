@@ -1,6 +1,8 @@
 // See station/src/replica/catalog-page.ts. Only the SFB1 plaintext changes.
+import "base_codec"
 import "host_native"
 import "host_shim"
+import "station_common"
 
 let catalog_leaf_plain : Int = 4194304
 let catalog_leaf_wire : Int = 524288
@@ -90,4 +92,31 @@ fn catalog_unpack_page(magic : String, wire : Bytes) -> Result[Bytes,String] {
     for i in 3..<plain.length() { if plain[i].to_int() == 10 { return Err(catalog_bad) } }
   }
   Ok(plain)
+}
+
+fn catalog_encode(magic : String, rows : Map[String,String]) -> Bytes {
+  let sb = StringBuilder::new()
+  sb.write_string(magic)
+  for k in rows.keys() {
+    sb.write_string("\n")
+    sb.write_string(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(k),base_codec::json_str(rows.get(k).unwrap_or(""))])))
+  }
+  sb.to_string().to_bytes()
+}
+
+fn catalog_root_key(k : String) -> Bool {
+  k=="v:pending" || k.starts_with("d:") || k.starts_with("h:") || k.starts_with("g:")
+}
+
+fn catalog_prefix(k : String) -> Bool {
+  if k == "" { return true }
+  let n = k.length()
+  if k.starts_with("A") {
+    if n > 66 || (n > 9 && k.code_unit_at(9) != 48 && k.code_unit_at(9) != 49) { return false }
+  } else if !k.starts_with("B") || n > 65 { return false }
+  n == 1 || station_common::is_lower_hex_len(k.slice(1,n),n-1)
+}
+
+fn catalog_family(k : String) -> String {
+  if k.starts_with("a:") || k.starts_with("m:") { "A" } else { "B" }
 }
