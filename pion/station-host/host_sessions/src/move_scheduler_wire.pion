@@ -476,6 +476,46 @@ fn single_connect_cannot(
   }
 }
 
+struct SingleNonRoutedConnectItem {
+  cid : String
+  full_id : String
+  is_bound : Bool
+  shared_other_key : String
+}
+
+struct SingleChatConnectDeps {
+  by_chat : Map[String, Array[String]]
+  connects : Array[SingleNonRoutedConnectItem]
+}
+
+fn connect_unmoved_chat_keys_on_db(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  connect_id : String,
+  has_ts : Bool,
+) -> Result[Array[String], String] {
+  if connect_id == "" || ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
+  }
+  let sql = if has_ts {
+    "SELECT DISTINCT s.key AS key FROM sessions s WHERE COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND (s.connect=?1 OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect=?1 AND ts.session=s.key)) ORDER BY s.key"
+  } else {
+    "SELECT s.key AS key FROM sessions s WHERE s.connect=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) ORDER BY s.key"
+  }
+  match db.all(sql, [base_codec::json_str(connect_id), base_codec::json_str(home), base_codec::json_str(ws)]) {
+    Ok(rs) => {
+      let out : Array[String] = []
+      for r in rs {
+        let k = text_column(r, "key")
+        if k != "" && !out.contains(k) { out.push(k) }
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
 // Unmoved chat keys of `connect_id` in workspace `ws` (including archived sessions and
 // `thread_sessions` rows whose `sessions.connect` is empty or differs), matching
 // `move_station.pion` `connect_has_unmoved_chats`.
@@ -496,24 +536,9 @@ fn connect_unmoved_chat_keys(
     Ok(b) => b
     Err(e) => { db.close(); return Err(e.message) }
   }
-  let sql = if has_ts {
-    "SELECT DISTINCT s.key AS key FROM sessions s WHERE COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND (s.connect=?1 OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect=?1 AND ts.session=s.key)) ORDER BY s.key"
-  } else {
-    "SELECT s.key AS key FROM sessions s WHERE s.connect=?1 AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) ORDER BY s.key"
-  }
-  let rows = db.all(sql, [base_codec::json_str(connect_id), base_codec::json_str(home), base_codec::json_str(ws)])
+  let res = connect_unmoved_chat_keys_on_db(db, home, ws, connect_id, has_ts)
   db.close()
-  match rows {
-    Ok(rs) => {
-      let out : Array[String] = []
-      for r in rs {
-        let k = text_column(r, "key")
-        if k != "" && !out.contains(k) { out.push(k) }
-      }
-      Ok(out)
-    }
-    Err(e) => Err(e.message)
-  }
+  res
 }
 
 fn single_routed_connect_unmoved_keys(
@@ -527,41 +552,21 @@ fn single_routed_connect_unmoved_keys(
   if item == "" { return Ok([]) }
   let cs = host_upkeep::connects_in(w, data, home, ws)?
   let qualified = item.contains("@")
+  let mut matched_cid = ""
   for c in cs {
     let cid = field(c, "id")
     let full = connect_item_id(cid, here_id)
     if (qualified && full == item) || (!qualified && cid == item) {
       if prop(c, "routed") is Bool(true) {
-        return connect_unmoved_chat_keys(data, home, ws, cid)
+        matched_cid = cid
       }
-      return Ok([])
+      break
     }
   }
-  Ok([])
-}
-
-// Local non-routed connects still on this station in `ws` referenced by `keys`
-// (via `sessions.connect` or `thread_sessions.connect`), returning deduplicated `(cid, full_item_id, is_bound)`.
-fn chat_local_non_routed_connects(
-  w : World,
-  data : String,
-  home : String,
-  ws : String,
-  here_id : String,
-  keys : Array[String],
-) -> Result[Array[(String, String, Bool)], String] {
-  if keys.length() == 0 { return Ok([]) }
-  let cs = host_upkeep::connects_in(w, data, home, ws)?
-  if cs.length() == 0 { return Ok([]) }
-  let local_by_id : Map[String, String] = Map::new()
-  for c in cs {
-    let cid = field(c, "id")
-    if cid == "" { continue }
-    if prop(c, "routed") is Bool(true) { continue }
-    if prop(c, "there") is Bool(true) { continue }
-    local_by_id.set(cid, connect_item_id(cid, here_id))
+  if matched_cid == "" { return Ok([]) }
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
   }
-  if local_by_id.length() == 0 { return Ok([]) }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
@@ -570,49 +575,153 @@ fn chat_local_non_routed_connects(
     Ok(b) => b
     Err(e) => { db.close(); return Err(e.message) }
   }
-  let keys_json = base_codec::json_stringify(station_common::json_str_arr(keys))
-  let sql = if has_ts {
-    "SELECT connect FROM (SELECT connect FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(connect,'') != '' UNION SELECT connect FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1)) AND COALESCE(connect,'') != '') ORDER BY connect"
-  } else {
-    "SELECT DISTINCT connect FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND COALESCE(connect,'') != '' ORDER BY connect"
-  }
-  let rows = db.all(sql, [base_codec::json_str(keys_json)])
-  db.close()
-  let rs = match rows {
+  let raw = match connect_unmoved_chat_keys_on_db(db, home, ws, matched_cid, has_ts) {
     Ok(xs) => xs
-    Err(e) => return Err(e.message)
+    Err(e) => { db.close(); return Err(e) }
   }
-  let out : Array[(String, String, Bool)] = []
+  if raw.length() == 0 {
+    db.close()
+    return Ok([])
+  }
+  let raw_set : Map[String, Bool] = Map::new()
+  for k in raw { raw_set.set(k, true) }
+  let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  for r in rs {
-    let cid = text_column(r, "connect")
-    if cid == "" || cid == "chat" || cid == "ember" || cid == "stillfail" { continue }
-    if !local_by_id.contains(cid) || seen.contains(cid) { continue }
-    seen.set(cid, true)
-    let full = local_by_id.get(cid).unwrap_or(cid)
-    let is_bound = match raw_connect_entry(w, data, cid) {
-      None => true
-      Some(e) => host_upkeep::connect_has_binding(e)
+  for k in raw {
+    let tg = host_upkeep::handover_together(db, k)
+    let mut primary = k
+    for tk in tg {
+      if raw_set.contains(tk) {
+        primary = tk
+        break
+      }
     }
-    out.push((cid, full, is_bound))
+    if !seen.contains(primary) {
+      seen.set(primary, true)
+      out.push(primary)
+    }
   }
+  db.close()
   Ok(out)
 }
 
-fn attach_single_chat_connect_needs(
+// Single read-only snapshot of local non-routed connects still on this station in `ws`
+// referenced by unmoved sessions in `eff_chat_keys` (and their `together_keys`).
+// Excludes `handed_over` and out-of-workspace rows, and detects any unmoved external chat
+// still sharing each non-routed connect outside `moving_keys`.
+fn build_single_chat_connect_deps(
   w : World,
   data : String,
   home : String,
   ws : String,
   here_id : String,
+  eff_chat_keys : Array[String],
+) -> Result[SingleChatConnectDeps, String] {
+  let empty = SingleChatConnectDeps::{ by_chat: Map::new(), connects: [] }
+  if eff_chat_keys.length() == 0 || ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok(empty)
+  }
+  let cs = host_upkeep::connects_in(w, data, home, ws)?
+  if cs.length() == 0 { return Ok(empty) }
+  let local_by_id : Map[String, String] = Map::new()
+  for c in cs {
+    let cid = field(c, "id")
+    if cid == "" { continue }
+    if prop(c, "routed") is Bool(true) { continue }
+    if prop(c, "there") is Bool(true) { continue }
+    local_by_id.set(cid, connect_item_id(cid, here_id))
+  }
+  if local_by_id.length() == 0 { return Ok(empty) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let moving_keys : Map[String, Bool] = Map::new()
+  let group_by_chat : Map[String, Array[String]] = Map::new()
+  for ck in eff_chat_keys {
+    let tg = host_upkeep::handover_together(db, ck)
+    group_by_chat.set(ck, tg)
+    for k in tg { moving_keys.set(k, true) }
+  }
+  let sql = if has_ts {
+    "SELECT DISTINCT c.connect AS connect FROM (" +
+    "SELECT s.connect AS connect FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(s.connect,'') != '' " +
+    "UNION " +
+    "SELECT ts.connect AS connect FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.session IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(ts.connect,'') != ''" +
+    ") c ORDER BY c.connect"
+  } else {
+    "SELECT DISTINCT s.connect AS connect FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?1)) AND COALESCE(NULLIF(s.ws,''),?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(s.connect,'') != '' ORDER BY s.connect"
+  }
+  let by_chat : Map[String, Array[String]] = Map::new()
+  let ordered_cids : Array[String] = []
+  let seen_cids : Map[String, Bool] = Map::new()
+  for ck in eff_chat_keys {
+    let keys = group_by_chat.get(ck).unwrap_or([ck])
+    let keys_json = base_codec::json_stringify(station_common::json_str_arr(keys))
+    let rows = match db.all(sql, [base_codec::json_str(keys_json), base_codec::json_str(home), base_codec::json_str(ws)]) {
+      Ok(xs) => xs
+      Err(e) => { db.close(); return Err(e.message) }
+    }
+    let chat_full_ids : Array[String] = []
+    let seen_chat_cids : Map[String, Bool] = Map::new()
+    for r in rows {
+      let cid = text_column(r, "connect")
+      if cid == "" || cid == "chat" || cid == "ember" || cid == "stillfail" { continue }
+      if !local_by_id.contains(cid) || seen_chat_cids.contains(cid) { continue }
+      seen_chat_cids.set(cid, true)
+      let full = local_by_id.get(cid).unwrap_or(cid)
+      chat_full_ids.push(full)
+      if !seen_cids.contains(cid) {
+        seen_cids.set(cid, true)
+        ordered_cids.push(cid)
+      }
+    }
+    if chat_full_ids.length() > 0 {
+      by_chat.set(ck, chat_full_ids)
+    }
+  }
+  let connects : Array[SingleNonRoutedConnectItem] = []
+  for cid in ordered_cids {
+    let unmoved = match connect_unmoved_chat_keys_on_db(db, home, ws, cid, has_ts) {
+      Ok(xs) => xs
+      Err(e) => { db.close(); return Err(e) }
+    }
+    let mut shared_other = ""
+    for uk in unmoved {
+      if !moving_keys.contains(uk) {
+        shared_other = uk
+        break
+      }
+    }
+    let full = local_by_id.get(cid).unwrap_or(cid)
+    let is_bound = match raw_connect_entry(w, data, cid) {
+      None => true
+      Some(e) => host_upkeep::connect_has_binding(e)
+    }
+    connects.push(SingleNonRoutedConnectItem::{
+      cid: cid,
+      full_id: full,
+      is_bound: is_bound,
+      shared_other_key: shared_other,
+    })
+  }
+  db.close()
+  Ok(SingleChatConnectDeps::{ by_chat: by_chat, connects: connects })
+}
+
+fn attach_single_chat_connect_needs(
   items : Array[station_replica::MoveItem],
-) -> Result[Array[station_replica::MoveItem], String] {
-  if items.length() == 0 { return Ok(items) }
+  snap : SingleChatConnectDeps,
+) -> Array[station_replica::MoveItem] {
+  if items.length() == 0 || snap.connects.length() == 0 { return items }
   let out : Array[station_replica::MoveItem] = []
   for it in items {
-    let keys = together_keys(data, it.id)
-    let local_cs = chat_local_non_routed_connects(w, data, home, ws, here_id, keys)?
-    if local_cs.length() == 0 {
+    let full_ids = snap.by_chat.get(it.id).unwrap_or([])
+    if full_ids.length() == 0 {
       out.push(it)
       continue
     }
@@ -625,8 +734,7 @@ fn attach_single_chat_connect_needs(
         needs.push(n)
       }
     }
-    for entry in local_cs {
-      let (_, full_id, _) = entry
+    for full_id in full_ids {
       let nk = "connects " + full_id
       if !seen.contains(nk) {
         seen.set(nk, true)
@@ -635,7 +743,21 @@ fn attach_single_chat_connect_needs(
     }
     out.push(station_replica::MoveItem::{ ..it, needs: needs })
   }
-  Ok(out)
+  out
+}
+
+fn single_non_routed_connect_cannot(
+  entry : SingleNonRoutedConnectItem,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  lang : host_upkeep::Words,
+) -> (Option[String], Bool) {
+  let (c_opt, ag) = single_connect_cannot(entry.is_bound, peer_accounts, peer_accounts_err, lang)
+  if c_opt is Some(_) { return (c_opt, ag) }
+  if entry.shared_other_key != "" {
+    return (Some("connect still has another unmoved chat: chats " + entry.shared_other_key), false)
+  }
+  (None, false)
 }
 
 fn MoveHandle::resolve_scheduled_chat_keys(
@@ -1019,9 +1141,39 @@ fn MoveHandle::build_scheduled_move_modules(
     }
   }
 
+  let routed_unmoved_cache : Array[Array[String]] = []
+  let get_routed_unmoved = fn() -> Result[Array[String], String] {
+    if routed_unmoved_cache.length() > 0 { return Ok(routed_unmoved_cache[0]) }
+    let ks = match routed_connect_needs {
+      Some(xs) => xs
+      None => if chat_keys.length() > 0 { chat_keys } else { single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item)? }
+    }
+    routed_unmoved_cache.push(ks)
+    Ok(ks)
+  }
+  let nr_deps_cache : Array[SingleChatConnectDeps] = []
+  let get_nr_deps = fn() -> Result[SingleChatConnectDeps, String] {
+    if nr_deps_cache.length() > 0 { return Ok(nr_deps_cache[0]) }
+    let eff_keys = if eff_mod == "connects" { get_routed_unmoved()? } else { chat_keys }
+    let snap = build_single_chat_connect_deps(w, data, home, ws, here_id, eff_keys)?
+    nr_deps_cache.push(snap)
+    Ok(snap)
+  }
+
   let undo = fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
     self.back_one(w, data, lang, plane, box, here_id, home, ws, src, it, ask_history, history, extra_notes, [], undo=true, repo_dir=repo_dirs.get(it.id).unwrap_or(""))?
     let _ = moved_state.remove(it.module_id + " " + it.id)
+    if it.module_id == "connects" {
+      let bare = connect_raw_id_of_item(it.id, here_id)
+      if bare != "" && moved_connects.contains(bare) {
+        let kept : Array[String] = []
+        for mc in moved_connects {
+          if mc != bare { kept.push(mc) }
+        }
+        moved_connects.clear()
+        for mc in kept { moved_connects.push(mc) }
+      }
+    }
     Ok(())
   }
 
@@ -1084,18 +1236,16 @@ fn MoveHandle::build_scheduled_move_modules(
     noop_move_module("chats", ["accounts", "connects", "repos", "vault"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
         let eff_chat_keys = if !whole && eff_mod == "connects" {
-          match routed_connect_needs {
-            Some(ks) => ks
-            None => if chat_keys.length() > 0 { chat_keys } else { single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item)? }
-          }
+          get_routed_unmoved()?
         } else {
           chat_keys
         }
         let base_items = build_chat_move_items(data, home, ws, lang, eff_chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
         let items = if whole {
           attach_whole_chat_needs(data, ws, base_items, whole_repos, whole_vaults, skip_repos, skip_vault)?
-        } else if eff_mod == "chats" {
-          attach_single_chat_connect_needs(w, data, home, ws, here_id, base_items)?
+        } else if eff_mod == "chats" || eff_mod == "connects" {
+          let snap = get_nr_deps()?
+          attach_single_chat_connect_needs(base_items, snap)
         } else {
           base_items
         }
@@ -1150,7 +1300,7 @@ fn MoveHandle::build_scheduled_move_modules(
           Ok(items)
         }
       },
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+      fn(it : station_replica::MoveItem, dst : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         self.move_chat_group_with(
           data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs && !skip_accounts, moved_state, lent,
           fn(k : String) -> Result[Unit, String] {
@@ -1161,7 +1311,19 @@ fn MoveHandle::build_scheduled_move_modules(
           fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
           fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
           fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
-            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy, moved_connects=moved_connects, on_left=fn(why : String) -> Unit { extra_notes.push(move_note("chats", it.id, why)) })
+            let eff_sf = if sf != "" {
+              sf
+            } else {
+              match wf {
+                Some(mw) if mw.module_id == "connects" => base_codec::json_stringify(base_codec::json_obj([
+                  ("module", base_codec::json_str("connects")),
+                  ("id", base_codec::json_str(mw.id)),
+                  ("label", base_codec::json_str(mw.label.unwrap_or(mw.id))),
+                ]))
+                _ => ""
+              }
+            }
+            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=eff_sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy, moved_connects=moved_connects, on_left=fn(why : String) -> Unit { extra_notes.push(move_note("chats", it.id, why)) })
           },
           fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
           fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },
@@ -1177,13 +1339,15 @@ fn MoveHandle::build_scheduled_move_modules(
         if !whole && eff_mod == "connects" {
           let mut cannot : Option[String] = None
           let mut again = false
-          if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) {
-            if host_upkeep::connects_in(w, data, home, ws) is Ok(cs) {
-              let qualified = item.contains("@")
-              for c in cs {
-                let cid = field(c, "id")
-                let full = connect_item_id(cid, here_id)
-                if (qualified && full == item) || (!qualified && cid == item) {
+          let mut target_cid = connect_raw_id_of_item(item, here_id)
+          let qualified = item.contains("@")
+          if host_upkeep::connects_in(w, data, home, ws) is Ok(cs) {
+            for c in cs {
+              let cid = field(c, "id")
+              let full = connect_item_id(cid, here_id)
+              if (qualified && full == item) || (!qualified && cid == item) {
+                target_cid = cid
+                if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) {
                   let is_bound = match raw_connect_entry(w, data, cid) {
                     None => true
                     Some(e) => host_upkeep::connect_has_binding(e)
@@ -1191,41 +1355,45 @@ fn MoveHandle::build_scheduled_move_modules(
                   let (c_opt, ag) = single_connect_cannot(is_bound, peer_accounts, peer_accounts_err, lang)
                   cannot = c_opt
                   again = ag
-                  break
                 }
+                break
               }
             }
           }
-          let unmoved = match routed_connect_needs {
-            Some(ks) => ks
-            None => single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item)?
-          }
+          let unmoved = get_routed_unmoved()?
           let needs : Array[station_replica::MoveNeed] = []
           for ck in unmoved {
             needs.push(station_replica::MoveNeed::{ module_id: "chats", id: ck })
           }
-          Ok([station_replica::MoveItem::{ module_id: "connects", id: item, label: item, needs, cannot, again, size: None, leaves: None }])
+          let out : Array[station_replica::MoveItem] = [
+            station_replica::MoveItem::{ module_id: "connects", id: item, label: item, needs, cannot, again, size: None, leaves: None },
+          ]
+          let snap = get_nr_deps()?
+          for entry in snap.connects {
+            if entry.full_id == item || entry.cid == target_cid { continue }
+            let (c_opt, ag) = single_non_routed_connect_cannot(entry, peer_accounts, peer_accounts_err, lang)
+            out.push(station_replica::MoveItem::{ module_id: "connects", id: entry.full_id, label: entry.full_id, needs: [], cannot: c_opt, again: ag, size: None, leaves: None })
+          }
+          Ok(out)
         } else if !whole && eff_mod == "chats" {
           let out : Array[station_replica::MoveItem] = []
-          let seen : Map[String, Bool] = Map::new()
-          for ck in chat_keys {
-            let keys = together_keys(data, ck)
-            let local_cs = chat_local_non_routed_connects(w, data, home, ws, here_id, keys)?
-            for entry in local_cs {
-              let (_, full_id, is_bound) = entry
-              if seen.contains(full_id) { continue }
-              seen.set(full_id, true)
-              let (cannot, again) = single_connect_cannot(is_bound, peer_accounts, peer_accounts_err, lang)
-              out.push(station_replica::MoveItem::{ module_id: "connects", id: full_id, label: full_id, needs: [], cannot, again, size: None, leaves: None })
-            }
+          let snap = get_nr_deps()?
+          for entry in snap.connects {
+            let (cannot, again) = single_non_routed_connect_cannot(entry, peer_accounts, peer_accounts_err, lang)
+            out.push(station_replica::MoveItem::{ module_id: "connects", id: entry.full_id, label: entry.full_id, needs: [], cannot, again, size: None, leaves: None })
           }
           Ok(out)
         } else {
           Ok([])
         }
       },
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err) {
+      fn(it : station_replica::MoveItem, dst : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        match wf {
+          Some(mw) => return Err(lang.tr("station.move.sched.needsFirst", [("need", mw.module_id + " " + mw.id)]))
+          None => ()
+        }
+        let ignored_done : Array[base_codec::Json] = []
+        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, ignored_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err) {
           Null => {
             moved_state.set("connects " + it.id, true)
             let bare = connect_raw_id_of_item(it.id, here_id)

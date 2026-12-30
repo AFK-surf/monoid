@@ -74,12 +74,22 @@ fn mscd_make_ins(w : World, dst_dir : String) -> host_upkeep::HandIns {
   }
 }
 
-fn mscd_spawn_actor(w : World, s : Scope, box : host_runtime::Mailbox[Request]) -> Unit {
+fn mscd_spawn_actor(w : World, s : Scope, box : host_runtime::Mailbox[Request], on_pause_late_dir~ : String = "", resumed_calls~ : Option[AtomicInt] = None) -> Unit {
   let _ = w
   spawn(s, fn() -> Unit {
     while true {
       match box.recv_timeout(5000L) {
-        Ok(Some(Request::ConnectsPause(_, ch))) => { let _ = ch.send(true) }
+        Ok(Some(Request::ConnectsPause(_, ch))) => {
+          if on_pause_late_dir != "" {
+            let db = match sql_db::Db::attach(on_pause_late_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+            mscd_seed_session(db, on_pause_late_dir, "dk:late", "dk", "'ws1'")
+            db.close()
+          }
+          let _ = ch.send(true)
+        }
+        Ok(Some(Request::ConnectsResume)) => {
+          match resumed_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
+        }
         Ok(Some(Request::Hold(_, ch))) => { let _ = ch.send(true) }
         Ok(Some(Request::HoldAllOrWait(_, ch))) => { let _ = ch.send(HoldOutcome::Held) }
         Ok(Some(Request::HoldAllOrWaitWithReserve(_, _, ch))) => { let _ = ch.send(HoldOutcome::Held) }
@@ -105,6 +115,8 @@ fn mscd_spawn_mesh(
   begin_calls : AtomicInt,
   seen_awaiting : Mutex[Array[String]],
   peer_accounts_json : String,
+  seen_stopped_for~ : Option[Mutex[Array[String]]] = None,
+  fail_begin~ : Bool = false,
 ) -> Unit {
   spawn(s, fn() -> Unit {
     let ins = mscd_make_ins(w, dst_dir)
@@ -149,6 +161,17 @@ fn mscd_spawn_mesh(
             if method == "handover.begin" {
               let _ = begin_calls.fetch_add(1)
               events.with_lock(fn(xs) { xs.push("handover.begin") })
+              match seen_stopped_for {
+                Some(m) => {
+                  let sf = prop(req, "stoppedFor")
+                  m.with_lock(fn(xs) { xs.push(base_codec::json_stringify(sf)) })
+                }
+                None => ()
+              }
+              if fail_begin {
+                reply.tell(Err("simulated handover.begin failure"))
+                continue
+              }
             }
             match ins.answer_from(w, "st-a", "ws1", req_str, raw_bytes) {
               Ok(ans) => reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
@@ -412,22 +435,108 @@ test "move single connect deps: single-session non-routed chat withNeeds=false r
   mscd_check(ref1.length() == 1 && field(ref1[0], "why").contains("connects dks@st-a"), "withNeeds=false must refuse naming connects dks@st-a: " + base_codec::json_stringify(last1))
   mscd_check(take1.load() == 0 && begin1.load() == 0, "refused single-session chat must invoke 0 connect.take / handover.begin")
 
-  // 2) arriveStopped=true, withNeeds=false regression check: no connect.take, fails cleanly in hand_over with connectFirst.
+  // 2) arriveStopped=true, withNeeds=false passes stoppedFor.module == "connects" to handover.begin with 0 connect.take.
+  let seen_sf : Mutex[Array[String]] = Mutex::new([])
   let box1b_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
   let box1b = match box1b_res { Ok(b) => b; Err(e) => panic(e) }
   let plane1b = host_mesh::PlaneInbox::new()
   let wait1b : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
   scope(w, fn(s : Scope) -> Unit {
     mscd_spawn_actor(w, s, box1b)
-    mscd_spawn_mesh(w, s, plane1b, dst1, evs1, take1, begin1, aw1, "{\"here\":{}}")
+    mscd_spawn_mesh(w, s, plane1b, dst1, evs1, take1, begin1, aw1, "{\"here\":{\"own:p-local@st-a\":\"p-local\"}}", seen_stopped_for=Some(seen_sf))
     h1.run_scheduled_go(w, src1, lang1, plane1b, box1b, "st-b", "B", "ws1", "chats", ks, "alice", false, true, Some(wait1b))
     plane1b.input.close()
     box1b.stop()
   })
   let last1b = h1.get("last:ws1")
-  mscd_check(take1.load() == 0 && begin1.load() == 0 && !(prop(last1b, "failed") is Null), "arriveStopped=true without withNeeds must not move connect or hand over unmoved non-routed chat: " + base_codec::json_stringify(last1b))
+  let sf_list = seen_sf.with_lock(fn(xs) { xs.copy() })
+  mscd_check(take1.load() == 0 && begin1.load() == 1, "arriveStopped=true without withNeeds must pass handover.begin with 0 connect.take: " + base_codec::json_stringify(last1b))
+  mscd_check(sf_list.length() == 1, "expected 1 stoppedFor captured, got: " + sf_list.join(","))
+  let sf_j = match base_codec::json_parse(sf_list[0]) { Ok(j) => j; Err(e) => panic(e) }
+  mscd_check(field(sf_j, "module") == "connects" && field(sf_j, "id") == "dks@st-a", "stoppedFor must identify connects dks@st-a, got: " + sf_list[0])
+  mscd_check(prop(last1b, "failed") is Null && mscd_json_strs(prop(last1b, "done")).contains("chats " + ks), "arriveStopped=true chat handover must succeed waiting for connect: " + base_codec::json_stringify(last1b))
+
+  // 2b) End-to-end `run_scheduled_go` with `withNeeds=true` verifies `last.done` orders connects before chats.
+  let src_e2e = mscd_tmp_dir("nr-e2e-src")
+  let dst_e2e = mscd_tmp_dir("nr-e2e-dst")
+  mscd_write_cfg(src_e2e, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"},\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_e2e, "[]")
+  let db_e2e = mscd_init_db(src_e2e)
+  let dst_db_e2e = mscd_init_db(dst_e2e)
+  dst_db_e2e.close()
+  mscd_seed_session(db_e2e, src_e2e, ks, "dks", "'ws1'")
+  db_e2e.close()
+  let lang_e2e = host_upkeep::config_lang(w, src_e2e)
+  let h_e2e = MoveHandle::new_inert(src_e2e)
+  let take_e2e = AtomicInt::new(0)
+  let begin_e2e = AtomicInt::new(0)
+  let evs_e2e : Mutex[Array[String]] = Mutex::new([])
+  let aw_e2e : Mutex[Array[String]] = Mutex::new([])
+  let box_e2e_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_e2e = match box_e2e_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_e2e = host_mesh::PlaneInbox::new()
+  let wait_e2e : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_e2e)
+    mscd_spawn_mesh(w, s, plane_e2e, dst_e2e, evs_e2e, take_e2e, begin_e2e, aw_e2e, "{\"here\":{}}")
+    h_e2e.run_scheduled_go(w, src_e2e, lang_e2e, plane_e2e, box_e2e, "st-b", "B", "ws1", "chats", ks, "alice", true, false, Some(wait_e2e))
+    plane_e2e.input.close()
+    box_e2e.stop()
+  })
+  let last_e2e = h_e2e.get("last:ws1")
+  let done_e2e = mscd_json_strs(prop(last_e2e, "done"))
+  let ie_conn = mscd_index_of(done_e2e, "connects dks@st-a")
+  let ie_chat = mscd_index_of(done_e2e, "chats " + ks)
+  mscd_check(prop(last_e2e, "failed") is Null && ie_conn >= 0 && ie_chat >= 0 && ie_conn < ie_chat, "run_scheduled_go last.done must order connects before chats: " + base_codec::json_stringify(last_e2e))
+
+  // 2c) End-to-end rollback: when chat handover.begin fails after connect moved, connect must NOT appear in `last.done`.
+  let src_rb = mscd_tmp_dir("nr-rb-src")
+  let dst_rb = mscd_tmp_dir("nr-rb-dst")
+  mscd_write_cfg(src_rb, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"},\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_rb, "[]")
+  let db_rb = mscd_init_db(src_rb)
+  let dst_db_rb = mscd_init_db(dst_rb)
+  dst_db_rb.close()
+  mscd_seed_session(db_rb, src_rb, ks, "dks", "'ws1'")
+  db_rb.close()
+  let lang_rb = host_upkeep::config_lang(w, src_rb)
+  let h_rb = MoveHandle::new_inert(src_rb)
+  let take_rb = AtomicInt::new(0)
+  let begin_rb = AtomicInt::new(0)
+  let evs_rb : Mutex[Array[String]] = Mutex::new([])
+  let aw_rb : Mutex[Array[String]] = Mutex::new([])
+  let box_rb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_rb = match box_rb_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_rb = host_mesh::PlaneInbox::new()
+  let wait_rb : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_rb)
+    mscd_spawn_mesh(w, s, plane_rb, dst_rb, evs_rb, take_rb, begin_rb, aw_rb, "{\"here\":{}}", fail_begin=true)
+    h_rb.run_scheduled_go(w, src_rb, lang_rb, plane_rb, box_rb, "st-b", "B", "ws1", "chats", ks, "alice", true, false, Some(wait_rb))
+    plane_rb.input.close()
+    box_rb.stop()
+  })
+  let last_rb = h_rb.get("last:ws1")
+  let done_rb = mscd_json_strs(prop(last_rb, "done"))
+  mscd_check(take_rb.load() == 1 && !(prop(last_rb, "failed") is Null) && !done_rb.contains("connects dks@st-a"), "rolled-back connect must NOT appear in last.done: " + base_codec::json_stringify(last_rb))
+  mscd_cleanup(src_e2e)
+  mscd_cleanup(dst_e2e)
+  mscd_cleanup(src_rb)
+  mscd_cleanup(dst_rb)
 
   // 3) Direct `build_scheduled_move_modules` + `MoveScheduler::move_forward` with withNeeds=true checks `moved_connects` AND `done` order.
+  // Use a fresh source/destination since subcase 2 handed `ks` over with `stoppedFor=connects`.
+  let src_d = mscd_tmp_dir("nr-dir-src")
+  let dst_d = mscd_tmp_dir("nr-dir-dst")
+  mscd_write_cfg(src_d, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\"},\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_d, "[]")
+  let db_d = mscd_init_db(src_d)
+  let dst_db_d = mscd_init_db(dst_d)
+  dst_db_d.close()
+  mscd_seed_session(db_d, src_d, ks, "dks", "'ws1'")
+  db_d.close()
+  let lang_d = host_upkeep::config_lang(w, src_d)
+  let h_d = MoveHandle::new_inert(src_d)
   let moved_conn : Array[String] = []
   let take2 = AtomicInt::new(0)
   let begin2 = AtomicInt::new(0)
@@ -441,9 +550,9 @@ test "move single connect deps: single-session non-routed chat withNeeds=false r
   let mut outcome_errs : Array[String] = []
   scope(w, fn(s : Scope) -> Unit {
     mscd_spawn_actor(w, s, box2)
-    mscd_spawn_mesh(w, s, plane2, dst1, evs2, take2, begin2, aw2, "{\"here\":{}}")
-    let mods = h1.build_scheduled_move_modules(
-      w, src1, lang1, plane2, box2, "st-b", "B", "ws1", "st-a", "ws1",
+    mscd_spawn_mesh(w, s, plane2, dst_d, evs2, take2, begin2, aw2, "{\"here\":{}}")
+    let mods = h_d.build_scheduled_move_modules(
+      w, src_d, lang_d, plane2, box2, "st-b", "B", "ws1", "st-a", "ws1",
       false, "chats", ks, true, false, false, "", false, Some(base_codec::json_obj([("here", base_codec::json_obj([]))])), "", [ks],
       Map::new(), [], extra_done2, [], [], moved_connects=moved_conn,
     )
@@ -522,6 +631,8 @@ test "move single connect deps: single-session non-routed chat withNeeds=false r
 
   mscd_cleanup(src1)
   mscd_cleanup(dst1)
+  mscd_cleanup(src_d)
+  mscd_cleanup(dst_d)
   mscd_cleanup(src_b)
   mscd_cleanup(dst_b)
 }
@@ -536,19 +647,19 @@ test "move single connect deps: routed and non-routed connects coexisting report
     "{\"id\":\"dks@st-orig\",\"name\":\"Hop2\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]",
   )
   let db = mscd_init_db(dir)
-  mscd_seed_session(db, dir, "k2", "dk", "'ws1'")
+  mscd_seed_session(db, dir, "dk:k2", "dk", "'ws1'")
   mscd_check(
     db.exec(
       "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','300.1',1000),(2,'slack:T1','C1','300.2',1001),(3,'telegram','TG1','300.3',1002);" +
-      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'k2','dk',1000),(2,'k2','dks',1001),(3,'k2','dks@st-orig',1002);",
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'dk:k2','dk',1000),(2,'dk:k2','dks',1001),(3,'dk:k2','dks@st-orig',1002);",
     ).is_ok(),
     "seed coexisting thread_sessions",
   )
   db.close()
 
-  // chat_local_non_routed_connects excludes routed `dk` and keeps `dks` + `dks@st-orig`.
-  let local_cs = match chat_local_non_routed_connects(w, dir, "ws1", "ws1", "st-a", ["k2"]) { Ok(xs) => xs; Err(e) => panic(e) }
-  mscd_check(local_cs.length() == 2 && local_cs[0].0 == "dks" && local_cs[0].1 == "dks@st-a" && local_cs[1].0 == "dks@st-orig" && local_cs[1].1 == "dks@st-orig", "unexpected local non-routed connects")
+  // build_single_chat_connect_deps excludes routed `dk` and keeps `dks` + `dks@st-orig`.
+  let snap = match build_single_chat_connect_deps(w, dir, "ws1", "ws1", "st-a", ["dk:k2"]) { Ok(xs) => xs; Err(e) => panic(e) }
+  mscd_check(snap.connects.length() == 2 && snap.connects[0].cid == "dks" && snap.connects[0].full_id == "dks@st-a" && snap.connects[1].cid == "dks@st-orig" && snap.connects[1].full_id == "dks@st-orig", "unexpected local non-routed connects")
   mscd_check(connect_raw_id_of_item("dks@st-a", "st-a") == "dks", "local suffix stripped")
   mscd_check(connect_raw_id_of_item("dks@st-orig", "st-a") == "dks@st-orig", "foreign origin preserved for second hop")
 
@@ -559,10 +670,10 @@ test "move single connect deps: routed and non-routed connects coexisting report
   let plane = host_mesh::PlaneInbox::new()
   plane.input.close()
 
-  // Verify zero cycles for eff_mod="connects" (dk@st-a) and eff_mod="chats" (k2).
+  // Verify zero cycles AND full `N -> k -> R` nodes and edges for both eff_mod="connects" and eff_mod="chats".
   for eff_mod in ["connects", "chats"] {
-    let item = if eff_mod == "connects" { "dk@st-a" } else { "k2" }
-    let keys = if eff_mod == "connects" { ["k2"] } else { ["k2"] }
+    let item = if eff_mod == "connects" { "dk@st-a" } else { "dk:k2" }
+    let keys = ["dk:k2"]
     let mods = h.build_scheduled_move_modules(
       w, dir, lang, plane, box, "st-b", "B", "ws1", "st-a", "ws1",
       false, eff_mod, item, true, false, false, "", false, None, "", keys,
@@ -574,15 +685,224 @@ test "move single connect deps: routed and non-routed connects coexisting report
     for pi in plan.items { raw_items.push(pi.item) }
     let cycles = station_replica::detect_item_cycles(raw_items)
     mscd_check(cycles.length() == 0, "expected 0 cycles for eff_mod=" + eff_mod)
-    if eff_mod == "chats" {
-      for pi in plan.items {
-        if pi.item.module_id == "chats" && pi.item.id == "k2" {
-          for n in pi.item.needs {
-            mscd_check(!(n.module_id == "connects" && n.id == "dk@st-a"), "chats k2 must NOT depend on routed dk@st-a")
-          }
+    let mut k_needs_dks = false
+    let mut k_needs_orig = false
+    let mut k_needs_dk = false
+    let mut dk_needs_k = false
+    let mut saw_dks = false
+    let mut saw_orig = false
+    for pi in plan.items {
+      if pi.item.module_id == "chats" && pi.item.id == "dk:k2" {
+        for n in pi.item.needs {
+          if n.module_id == "connects" && n.id == "dks@st-a" { k_needs_dks = true }
+          if n.module_id == "connects" && n.id == "dks@st-orig" { k_needs_orig = true }
+          if n.module_id == "connects" && n.id == "dk@st-a" { k_needs_dk = true }
         }
+      } else if pi.item.module_id == "connects" && pi.item.id == "dk@st-a" {
+        for n in pi.item.needs {
+          if n.module_id == "chats" && n.id == "dk:k2" { dk_needs_k = true }
+        }
+      } else if pi.item.module_id == "connects" && pi.item.id == "dks@st-a" {
+        saw_dks = true
+        mscd_check(pi.item.needs.length() == 0, "dks@st-a must have empty needs")
+      } else if pi.item.module_id == "connects" && pi.item.id == "dks@st-orig" {
+        saw_orig = true
+        mscd_check(pi.item.needs.length() == 0, "dks@st-orig must have empty needs")
       }
+    }
+    mscd_check(saw_dks && saw_orig && k_needs_dks && k_needs_orig && !k_needs_dk, "missing expected N -> k edges for eff_mod=" + eff_mod)
+    if eff_mod == "connects" {
+      mscd_check(dk_needs_k, "connects dk@st-a must depend on chats dk:k2")
     }
   }
   mscd_cleanup(dir)
+}
+
+test "move single connect deps: routed group folding, arriveStopped refusal, and post-pause TOCTOU recheck" (w : World) {
+  station_sys::set_world(w)
+
+  // 1) P1-2: two keys in the same conversation sharing routed `dk` fold to one `chats` item.
+  let src_g = mscd_tmp_dir("grp-fold-src")
+  let dst_g = mscd_tmp_dir("grp-fold-dst")
+  mscd_write_cfg(src_g, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_g, "[]")
+  let db_g = mscd_init_db(src_g)
+  let dst_db_g = mscd_init_db(dst_g)
+  dst_db_g.close()
+  mscd_seed_session(db_g, src_g, "dk:k1", "dk", "'ws1'")
+  mscd_seed_session(db_g, src_g, "dk:k2", "dk", "'ws1'")
+  mscd_check(db_g.exec("UPDATE sessions SET conv='dk:k1' WHERE key IN ('dk:k1','dk:k2');").is_ok(), "set conv group")
+  db_g.close()
+  let folded = match single_routed_connect_unmoved_keys(w, src_g, "ws1", "ws1", "st-a", "dk@st-a") { Ok(xs) => xs; Err(e) => panic(e) }
+  mscd_check(folded.length() == 1 && folded[0] == "dk:k1", "expected folded [dk:k1], got: " + folded.join(","))
+
+  let lang_g = host_upkeep::config_lang(w, src_g)
+  let h_g = MoveHandle::new_inert(src_g)
+  let take_g = AtomicInt::new(0)
+  let begin_g = AtomicInt::new(0)
+  let evs_g : Mutex[Array[String]] = Mutex::new([])
+  let aw_g : Mutex[Array[String]] = Mutex::new([])
+  let box_g_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_g = match box_g_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_g = host_mesh::PlaneInbox::new()
+  let wait_g : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_g)
+    mscd_spawn_mesh(w, s, plane_g, dst_g, evs_g, take_g, begin_g, aw_g, "{\"here\":{}}")
+    h_g.run_scheduled_go(w, src_g, lang_g, plane_g, box_g, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_g))
+    plane_g.input.close()
+    box_g.stop()
+  })
+  let last_g = h_g.get("last:ws1")
+  let done_g = mscd_json_strs(prop(last_g, "done"))
+  mscd_check(prop(last_g, "failed") is Null && begin_g.load() == 1 && take_g.load() == 1, "folded group must hand over once then move connect: " + base_codec::json_stringify(last_g))
+  mscd_check(mscd_index_of(done_g, "chats dk:k1") >= 0 && mscd_index_of(done_g, "connects dk@st-a") > mscd_index_of(done_g, "chats dk:k1"), "folded group order wrong: " + base_codec::json_stringify(last_g))
+
+  // 2) P1-4a: routed connect with `withNeeds=false, arriveStopped=true` must still refuse with 0 connect.take.
+  let src_as = mscd_tmp_dir("routed-as-src")
+  let dst_as = mscd_tmp_dir("routed-as-dst")
+  mscd_write_cfg(src_as, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_as, "[]")
+  let db_as = mscd_init_db(src_as)
+  let dst_db_as = mscd_init_db(dst_as)
+  dst_db_as.close()
+  mscd_seed_session(db_as, src_as, "dk:s1", "dk", "'ws1'")
+  db_as.close()
+  let lang_as = host_upkeep::config_lang(w, src_as)
+  let h_as = MoveHandle::new_inert(src_as)
+  let take_as = AtomicInt::new(0)
+  let begin_as = AtomicInt::new(0)
+  let evs_as : Mutex[Array[String]] = Mutex::new([])
+  let aw_as : Mutex[Array[String]] = Mutex::new([])
+  let box_as_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_as = match box_as_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_as = host_mesh::PlaneInbox::new()
+  let wait_as : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_as)
+    mscd_spawn_mesh(w, s, plane_as, dst_as, evs_as, take_as, begin_as, aw_as, "{\"here\":{}}")
+    h_as.run_scheduled_go(w, src_as, lang_as, plane_as, box_as, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", false, true, Some(wait_as))
+    plane_as.input.close()
+    box_as.stop()
+  })
+  let last_as = h_as.get("last:ws1")
+  mscd_check(take_as.load() == 0 && !(prop(last_as, "failed") is Null) && field(prop(last_as, "failed"), "error").contains("chats dk:s1"), "routed connect arriveStopped must refuse naming dk:s1: " + base_codec::json_stringify(last_as))
+
+  // 3) P1-4b: post-pause TOCTOU check in `move_single_connect` stops a newly arrived chat, resumes connects, and invokes 0 connect.take.
+  let src_tc = mscd_tmp_dir("routed-toctou-src")
+  let dst_tc = mscd_tmp_dir("routed-toctou-dst")
+  mscd_write_cfg(src_tc, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_tc, "[]")
+  let db_tc = mscd_init_db(src_tc)
+  let dst_db_tc = mscd_init_db(dst_tc)
+  dst_db_tc.close()
+  db_tc.close()
+  let h_tc = MoveHandle::new_inert(src_tc)
+  let take_tc = AtomicInt::new(0)
+  let begin_tc = AtomicInt::new(0)
+  let resumed_tc = AtomicInt::new(0)
+  let evs_tc : Mutex[Array[String]] = Mutex::new([])
+  let aw_tc : Mutex[Array[String]] = Mutex::new([])
+  let box_tc_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_tc = match box_tc_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_tc = host_mesh::PlaneInbox::new()
+  let done_tc : Array[base_codec::Json] = []
+  let mut err_tc = base_codec::json_null()
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_tc, on_pause_late_dir=src_tc, resumed_calls=Some(resumed_tc))
+    mscd_spawn_mesh(w, s, plane_tc, dst_tc, evs_tc, take_tc, begin_tc, aw_tc, "{\"here\":{}}")
+    err_tc = h_tc.move_single_connect(w, src_tc, plane_tc, box_tc, "st-b", "ws1", "dk@st-a", done_tc, peer_accounts=Some(base_codec::json_obj([("here", base_codec::json_obj([]))])))
+    plane_tc.input.close()
+    box_tc.stop()
+  })
+  mscd_check(!(err_tc is Null) && field(err_tc, "error").contains("dk:late"), "TOCTOU recheck must reject newly arrived dk:late: " + base_codec::json_stringify(err_tc))
+  mscd_check(take_tc.load() == 0 && resumed_tc.load() >= 1 && done_tc.length() == 0, "TOCTOU rejection must resume connects with 0 connect.take")
+
+  mscd_cleanup(src_g)
+  mscd_cleanup(dst_g)
+  mscd_cleanup(src_as)
+  mscd_cleanup(dst_as)
+  mscd_cleanup(src_tc)
+  mscd_cleanup(dst_tc)
+}
+
+test "move single connect deps: shared non-routed connect refused and handed_over chat retry skips connect.take" (w : World) {
+  station_sys::set_world(w)
+
+  // 1) P1-3: shared non-routed connect with another unmoved chat refuses with 0 connect.take.
+  let src_sh = mscd_tmp_dir("nr-shared-src")
+  let dst_sh = mscd_tmp_dir("nr-shared-dst")
+  mscd_write_cfg(src_sh, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_sh, "[]")
+  let db_sh = mscd_init_db(src_sh)
+  let dst_db_sh = mscd_init_db(dst_sh)
+  dst_db_sh.close()
+  mscd_seed_session(db_sh, src_sh, "dks:s-1", "dks", "'ws1'")
+  mscd_seed_session(db_sh, src_sh, "dks:s-2", "dks", "'ws1'")
+  db_sh.close()
+  let lang_sh = host_upkeep::config_lang(w, src_sh)
+  let h_sh = MoveHandle::new_inert(src_sh)
+  let take_sh = AtomicInt::new(0)
+  let begin_sh = AtomicInt::new(0)
+  let evs_sh : Mutex[Array[String]] = Mutex::new([])
+  let aw_sh : Mutex[Array[String]] = Mutex::new([])
+  let box_sh_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_sh = match box_sh_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_sh = host_mesh::PlaneInbox::new()
+  let wait_sh : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_sh)
+    mscd_spawn_mesh(w, s, plane_sh, dst_sh, evs_sh, take_sh, begin_sh, aw_sh, "{\"here\":{}}")
+    h_sh.run_scheduled_go(w, src_sh, lang_sh, plane_sh, box_sh, "st-b", "B", "ws1", "chats", "dks:s-1", "alice", true, false, Some(wait_sh))
+    plane_sh.input.close()
+    box_sh.stop()
+  })
+  let last_sh = h_sh.get("last:ws1")
+  let ref_sh = match prop(last_sh, "refused") { Arr(xs) => xs; _ => [] }
+  mscd_check(ref_sh.length() == 1 && field(ref_sh[0], "why").contains("dks:s-2"), "shared non-routed connect must refuse naming dks:s-2: " + base_codec::json_stringify(last_sh))
+  mscd_check(take_sh.load() == 0 && begin_sh.load() == 0, "shared non-routed refusal must invoke 0 connect.take / handover.begin")
+
+  // 2) P1-7: retrying an already handed_over chat with stale connect refs skips non-routed connect dependency.
+  let src_ho = mscd_tmp_dir("nr-handed-src")
+  let dst_ho = mscd_tmp_dir("nr-handed-dst")
+  mscd_write_cfg(src_ho, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_ho, "[]")
+  let db_ho = mscd_init_db(src_ho)
+  let dst_db_ho = mscd_init_db(dst_ho)
+  dst_db_ho.close()
+  mscd_seed_session(db_ho, src_ho, "dks:s-done", "dks", "'ws1'")
+  mscd_check(
+    db_ho.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','400.1',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'dks:s-done','dks',1000);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('dks:s-done','st-b','ws1',1,1,1001);",
+    ).is_ok(),
+    "seed handed_over chat with stale connect refs",
+  )
+  db_ho.close()
+  let snap_ho = match build_single_chat_connect_deps(w, src_ho, "ws1", "ws1", "st-a", ["dks:s-done"]) { Ok(x) => x; Err(e) => panic(e) }
+  mscd_check(snap_ho.connects.length() == 0, "handed_over chat must attach 0 non-routed connects")
+  let lang_ho = host_upkeep::config_lang(w, src_ho)
+  let h_ho = MoveHandle::new_inert(src_ho)
+  let take_ho = AtomicInt::new(0)
+  let begin_ho = AtomicInt::new(0)
+  let evs_ho : Mutex[Array[String]] = Mutex::new([])
+  let aw_ho : Mutex[Array[String]] = Mutex::new([])
+  let box_ho_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_ho = match box_ho_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_ho = host_mesh::PlaneInbox::new()
+  let wait_ho : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_ho)
+    mscd_spawn_mesh(w, s, plane_ho, dst_ho, evs_ho, take_ho, begin_ho, aw_ho, "{\"here\":{}}")
+    h_ho.run_scheduled_go(w, src_ho, lang_ho, plane_ho, box_ho, "st-b", "B", "ws1", "chats", "dks:s-done", "alice", true, false, Some(wait_ho))
+    plane_ho.input.close()
+    box_ho.stop()
+  })
+  mscd_check(take_ho.load() == 0 && begin_ho.load() == 0, "retrying handed_over chat must invoke 0 connect.take / handover.begin")
+
+  mscd_cleanup(src_sh)
+  mscd_cleanup(dst_sh)
+  mscd_cleanup(src_ho)
+  mscd_cleanup(dst_ho)
 }
