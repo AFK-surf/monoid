@@ -405,7 +405,7 @@ test "shared marks: a 304 still writes what a read taken here raises, and replay
   let (db, st, link) = smf_seeded(rt, s, "smf-304-guard", 200)
   let station = base_codec::json_str(SMF_ST)
   // the station took a read here higher than its answer says: the 304 writes it, as before
-  link.ev.woke.reads_confirmed.set(3, 99999)
+  link.ev.woke.reads_confirmed.set(3L, 99999)
   smf_fetch(rt, link)
   smf_must(st.log[1].1 == 304, "answered 304")
   let raised = smf_meter(s)

@@ -1,0 +1,1468 @@
+// Keyset cursor codec, SQL predicates, query parsing, and total-order comparison for `chatListPluginData`.
+// Split from `cc_topics_chat_list_plugin.pion` to keep both files well under the 1,500-line ceiling.
+
+import "base_codec"
+import "core_bus"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+let CLP_DEFAULT_MAX_BYTES : Int = 15360
+let CLP_HARD_MAX_BYTES : Int = 16384
+let CLP_MIN_MAX_BYTES : Int = 256
+let CLP_DEFAULT_LIMIT : Int = 200
+let CLP_MAX_LIMIT : Int = 200
+let CLP_MAX_TAGS : Int = 16
+let CLP_TITLE_MAX_BYTES : Int = 48
+
+struct ClpQuery {
+  q_scope : String
+  tags : Array[String]
+  tag_all : Bool
+  unread : Bool
+  since_ms : Int64
+  until_ms : Int64
+  sort : String
+  limit : Int
+  cursor : Option[String]
+  key : String
+}
+
+struct ClpRow {
+  station : String
+  archived : Int
+  archived_mark : Int
+  id : String
+  ord : Double
+  session : Option[String]
+  pinned_is_null : Bool
+  pinned_val : Double
+  pinned_at : Option[Int64]
+  last_active_ts : Double
+  last_active : Int64
+  created_ts : Double
+  created_at : Int64
+  archived_ts : Double
+  archived_at : Int64
+  unread : Option[Int]
+  mine : Int
+  hidden_col : Int
+  watched_col : Int
+  folder : Option[String]
+  json : String
+  thread : Option[Int64]
+}
+
+struct ClpSortKey {
+  unr : Int
+  pin_is_null : Bool
+  pin : Double
+  ts : Double
+  ord : Double
+  station : String
+  id : String
+}
+
+struct ClpCursor {
+  qfp : String
+  sort_code : String
+  unr : Int
+  pin_is_null : Bool
+  pin : Double
+  ts : Double
+  ord : Double
+  station : String
+  id : String
+}
+
+fn clp_in_order(xs : Array[String]) -> String {
+  if xs.length() == 0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  sb.write_char('\u{1}')
+  for x in xs {
+    sb.write_string(x)
+    sb.write_char('\u{1}')
+  }
+  sb.to_string()
+}
+
+fn clp_topic_is_archived(topic : protocol::Topic) -> Bool {
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) =>
+    match base_codec::json_obj_get(fs, "scope") {
+      Some(base_codec::Json::Str(s)) => s == "archived"
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn clp_sort_code(q : ClpQuery) -> String {
+  let is_arch = q.q_scope == "archived"
+  if q.sort == "created_desc" {
+    "cd"
+  } else if q.sort == "created_asc" {
+    "ca"
+  } else if is_arch && q.sort == "unread_first" {
+    "ua"
+  } else if is_arch {
+    "aa"
+  } else if q.sort == "unread_first" {
+    "u"
+  } else {
+    "a"
+  }
+}
+
+fn clp_query_fingerprint(q : ClpQuery) -> String {
+  let sorted_tags = q.tags.copy()
+  let nt = sorted_tags.length()
+  for i in 1..<nt {
+    let cur = sorted_tags[i]
+    let mut j = i
+    while j > 0 && sorted_tags[j - 1] > cur {
+      sorted_tags[j] = sorted_tags[j - 1]
+      j -= 1
+    }
+    sorted_tags[j] = cur
+  }
+  let tag_sb = StringBuilder::new()
+  for t in sorted_tags {
+    tag_sb.write_string(t.length().to_string())
+    tag_sb.write_char(':')
+    tag_sb.write_string(t)
+    tag_sb.write_char(',')
+  }
+  let canon = q.q_scope + "|" + tag_sb.to_string() + "|" + (if q.tag_all { "all" } else { "any" }) +
+  "|" + (if q.unread { "1" } else { "0" }) + "|" + q.since_ms.to_string() + "|" + q.until_ms.to_string() +
+  "|" + q.sort + (if q.key.length() > 0 { "|k=" + q.key } else { "" })
+  // FNV-1a 32-bit hash rendered as lowercase hex.
+  let mut h : Int64 = 2166136261L
+  let bs = canon.to_bytes()
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * 16777619L
+    h = h & 4294967295L
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 28
+  while shift >= 0 {
+    let nib = ((h >> shift) & 15L).to_int()
+    sb.write_char(hex.code_unit_at(nib).unsafe_to_char())
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+fn clp_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+/// Compact reversible ASCII encoding for cursor path segments (keeps `[0-9a-zA-Z/_.-]` unexpanded).
+fn clp_cur_encode(s : String) -> String {
+  let hex = "0123456789abcdef"
+  let bs = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    let safe = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+    b == 47 || b == 95 || b == 45 || b == 46
+    if safe {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_char(hex.code_unit_at((b >> 4) & 15).unsafe_to_char())
+      sb.write_char(hex.code_unit_at(b & 15).unsafe_to_char())
+    }
+  }
+  sb.to_string()
+}
+
+fn clp_cur_decode(s : String) -> Option[String] {
+  let n = s.length()
+  if n == 0 {
+    return None
+  }
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b == 37 {
+      if i + 2 >= n {
+        return None
+      }
+      let hi = clp_hex_nibble(s.code_unit_at(i + 1))
+      let lo = clp_hex_nibble(s.code_unit_at(i + 2))
+      if hi < 0 || lo < 0 {
+        return None
+      }
+      sb.write_byte(((hi << 4) | lo) as Byte)
+      i += 3
+    } else if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+    b == 47 || b == 95 || b == 45 || b == 46 {
+      sb.write_byte(b as Byte)
+      i += 1
+    } else {
+      return None
+    }
+  }
+  Some(sb.to_string())
+}
+
+fn clp_num_param(d : Double) -> sql::SqlParam {
+  if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+    sql::SqlParam::Int64(d.to_int64())
+  } else {
+    sql::SqlParam::Double(d)
+  }
+}
+
+fn clp_parse_num(s : String) -> Option[Double] {
+  if s.length() == 0 {
+    return None
+  }
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Num(d, _)) if d.is_finite() => Some(d)
+    _ => None
+  }
+}
+
+fn clp_sort_key_of(
+  row : ClpRow,
+  eff_pin_is_null : Bool,
+  eff_pin_val : Double,
+  eff_unread : Bool,
+  sort_code : String,
+) -> ClpSortKey {
+  let unr = if (sort_code == "u" || sort_code == "ua") && eff_unread { 1 } else { 0 }
+  let (pin_is_null, pin) = if sort_code == "a" || sort_code == "u" {
+    (eff_pin_is_null, if eff_pin_is_null { 0.0 } else { eff_pin_val })
+  } else {
+    (true, 0.0)
+  }
+  let ts = if sort_code == "cd" || sort_code == "ca" {
+    row.created_ts
+  } else if sort_code == "aa" || sort_code == "ua" {
+    row.archived_ts
+  } else {
+    row.last_active_ts
+  }
+  ClpSortKey::{ unr, pin_is_null, pin, ts, ord: row.ord, station: row.station, id: row.id }
+}
+
+fn clp_make_cursor(qfp : String, sort_code : String, key : ClpSortKey) -> String {
+  let pin_s = if key.pin_is_null { "-" } else { base_codec::json_num_repr(key.pin, "") }
+  "k2:" + qfp + ":" + sort_code + ":" + key.unr.to_string() + ":" + pin_s + ":" +
+  base_codec::json_num_repr(key.ts, "") + ":" + base_codec::json_num_repr(key.ord, "") + ":" +
+  clp_cur_encode(key.station) + ":" + clp_cur_encode(key.id)
+}
+
+fn clp_resolve_cursor(cursor : Option[String], qfp : String, sort_code : String) -> (Option[ClpCursor], Bool) {
+  guard cursor is Some(c) && c.length() > 0 else { return (None, false) }
+  let parts = c.split(":")
+  if parts.length() != 9 || parts[0] != "k2" || parts[1] != qfp || parts[2] != sort_code {
+    return (None, true)
+  }
+  let unr = if parts[3] == "1" {
+    1
+  } else if parts[3] == "0" {
+    0
+  } else {
+    return (None, true)
+  }
+  let (pin_is_null, pin) = if parts[4] == "-" {
+    (true, 0.0)
+  } else {
+    match clp_parse_num(parts[4]) {
+      Some(p) => (false, p)
+      None => return (None, true)
+    }
+  }
+  let ts = match clp_parse_num(parts[5]) {
+    Some(v) => v
+    None => return (None, true)
+  }
+  let ord = match clp_parse_num(parts[6]) {
+    Some(d) => d
+    None => return (None, true)
+  }
+  let station = match clp_cur_decode(parts[7]) {
+    Some(s) if s.length() > 0 => s
+    _ => return (None, true)
+  }
+  let id = match clp_cur_decode(parts[8]) {
+    Some(s) if s.length() > 0 => s
+    _ => return (None, true)
+  }
+  (Some(ClpCursor::{ qfp, sort_code, unr, pin_is_null, pin, ts, ord, station, id }), false)
+}
+
+/// Compare two sort keys: returns `true` iff `a` sorts strictly before `b`.
+fn clp_sort_key_before(a : ClpSortKey, b : ClpSortKey, sort_code : String) -> Bool {
+  if sort_code == "u" || sort_code == "ua" {
+    if a.unr != b.unr {
+      return a.unr > b.unr
+    }
+  }
+  if sort_code == "a" || sort_code == "u" {
+    if a.pin_is_null != b.pin_is_null {
+      return !a.pin_is_null
+    }
+    if !a.pin_is_null && a.pin != b.pin {
+      return a.pin > b.pin
+    }
+  }
+  if sort_code == "ca" {
+    if a.ts != b.ts { return a.ts < b.ts }
+  } else {
+    if a.ts != b.ts { return a.ts > b.ts }
+  }
+  if a.station != b.station { return a.station < b.station }
+  if a.ord != b.ord { return a.ord < b.ord }
+  a.id < b.id
+}
+
+fn clp_key_after_cursor(key : ClpSortKey, cur : ClpCursor) -> Bool {
+  let ckey = ClpSortKey::{
+    unr: cur.unr,
+    pin_is_null: cur.pin_is_null,
+    pin: cur.pin,
+    ts: cur.ts,
+    ord: cur.ord,
+    station: cur.station,
+    id: cur.id,
+  }
+  clp_sort_key_before(ckey, key, cur.sort_code)
+}
+
+fn clp_unread_sql_expr(alias : String, has_rd~ : Bool = false, has_sm_rd~ : Bool = false) -> String {
+  let j = alias + ".json"
+  let json_unread = "(CASE WHEN json_valid(" + j + ") THEN (json_type(" + j + ", '$.unread') IS 'true') ELSE 0 END)"
+  if !has_rd && !has_sm_rd {
+    return "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0 ELSE " + json_unread + " END)"
+  }
+  let last_seq = "(CASE WHEN json_valid(" + j + ") THEN (CASE WHEN json_type(" + j + ", '$.last.seq') = 'integer' AND typeof(json_extract(" + j + ", '$.last.seq')) = 'integer' THEN CAST(json_extract(" + j + ", '$.last.seq') AS INTEGER) ELSE 0 END) ELSE 0 END)"
+  let sm_fallback = if has_sm_rd {
+    "coalesce((SELECT " + last_seq + " > CAST(sm_rd.v AS INTEGER) FROM shared_mark AS sm_rd WHERE " + alias + ".thread IS NOT NULL AND sm_rd.station = " + alias + ".station AND sm_rd.kind = 'read' AND sm_rd.k = CAST(" + alias + ".thread AS TEXT) AND CAST(CAST(sm_rd.v AS INTEGER) AS TEXT) = sm_rd.v AND CAST(sm_rd.v AS INTEGER) >= 0), " + json_unread + ")"
+  } else {
+    json_unread
+  }
+  let noseq_false = if has_sm_rd {
+    " WHEN instr(" + j + ", '\"last\"') = 0 AND instr(" + j + ", 'true') = 0 AND instr(" + j + ", char(92)) = 0 THEN 0"
+  } else {
+    ""
+  }
+  if has_rd {
+    "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0 WHEN rd.seq IS NOT NULL THEN (CASE WHEN rd.seq >= 0 THEN " + last_seq + " > rd.seq ELSE " + json_unread + " END)" + noseq_false + " ELSE " + sm_fallback + " END)"
+  } else {
+    "(CASE WHEN " + alias + ".unread IS NOT NULL THEN " + alias + ".unread <> 0" + noseq_false + " ELSE " + sm_fallback + " END)"
+  }
+}
+
+fn clp_keyset_where_sql(
+  cur : ClpCursor,
+  alias : String,
+  params : Array[sql::SqlParam],
+  has_rd~ : Bool = false,
+  has_sm_rd~ : Bool = false,
+  pin_stage~ : Int = 0,
+) -> String {
+  if pin_stage == 15 {
+    return " AND " + alias + ".pinned_at IS NULL"
+  }
+  if pin_stage == 14 {
+    let pi_pin = params.length() + 1
+    params.push(clp_num_param(cur.pin))
+    return " AND " + alias + ".pinned_at IS NOT NULL AND " + alias + ".pinned_at < ?" + pi_pin.to_string()
+  }
+  if pin_stage == 13 {
+    let pi_pin = params.length() + 1
+    params.push(clp_num_param(cur.pin))
+    let pi_ts = params.length() + 1
+    params.push(clp_num_param(cur.ts))
+    return " AND " + alias + ".pinned_at = ?" + pi_pin.to_string() + " AND " + alias + ".last_active < ?" + pi_ts.to_string()
+  }
+  if pin_stage == 23 {
+    let pi_ts = params.length() + 1
+    params.push(clp_num_param(cur.ts))
+    return " AND " + alias + ".pinned_at IS NULL AND " + alias + ".last_active < ?" + pi_ts.to_string()
+  }
+  if pin_stage >= 10 && pin_stage <= 12 {
+    let pi_pin = params.length() + 1
+    params.push(clp_num_param(cur.pin))
+    let pi_ts = params.length() + 1
+    params.push(clp_num_param(cur.ts))
+    let pi_st = params.length() + 1
+    params.push(sql::SqlParam::Text(cur.station))
+    let head = " AND " + alias + ".pinned_at = ?" + pi_pin.to_string() + " AND " + alias + ".last_active = ?" + pi_ts.to_string()
+    if pin_stage == 12 {
+      return head + " AND " + alias + ".station > ?" + pi_st.to_string()
+    }
+    let pi_ord = params.length() + 1
+    params.push(clp_num_param(cur.ord))
+    if pin_stage == 11 {
+      return head + " AND " + alias + ".station = ?" + pi_st.to_string() + " AND " + alias + ".ord > ?" + pi_ord.to_string()
+    }
+    let pi_id = params.length() + 1
+    params.push(sql::SqlParam::Text(cur.id))
+    return head + " AND " + alias + ".station = ?" + pi_st.to_string() + " AND " + alias + ".ord = ?" + pi_ord.to_string() + " AND " + alias + ".id > ?" + pi_id.to_string()
+  }
+  if pin_stage >= 20 && pin_stage <= 22 {
+    let pi_ts = params.length() + 1
+    params.push(clp_num_param(cur.ts))
+    let pi_st = params.length() + 1
+    params.push(sql::SqlParam::Text(cur.station))
+    let head = " AND " + alias + ".pinned_at IS NULL AND " + alias + ".last_active = ?" + pi_ts.to_string()
+    if pin_stage == 22 {
+      return head + " AND " + alias + ".station > ?" + pi_st.to_string()
+    }
+    let pi_ord = params.length() + 1
+    params.push(clp_num_param(cur.ord))
+    if pin_stage == 21 {
+      return head + " AND " + alias + ".station = ?" + pi_st.to_string() + " AND " + alias + ".ord > ?" + pi_ord.to_string()
+    }
+    let pi_id = params.length() + 1
+    params.push(sql::SqlParam::Text(cur.id))
+    return head + " AND " + alias + ".station = ?" + pi_st.to_string() + " AND " + alias + ".ord = ?" + pi_ord.to_string() + " AND " + alias + ".id > ?" + pi_id.to_string()
+  }
+  let pi_ts = params.length() + 1
+  params.push(clp_num_param(cur.ts))
+  let pi_st = params.length() + 1
+  params.push(sql::SqlParam::Text(cur.station))
+  let pi_ord = params.length() + 1
+  params.push(clp_num_param(cur.ord))
+  let pi_id = params.length() + 1
+  params.push(sql::SqlParam::Text(cur.id))
+  let p_ts = "?" + pi_ts.to_string()
+  let p_st = "?" + pi_st.to_string()
+  let p_ord = "?" + pi_ord.to_string()
+  let p_id = "?" + pi_id.to_string()
+  let tie = alias + ".station >= " + p_st + " AND (" + alias + ".station > " + p_st + " OR (" + alias + ".station = " + p_st +
+  " AND (" + alias + ".ord > " + p_ord + " OR (" + alias + ".ord = " + p_ord + " AND " + alias + ".id > " + p_id + "))))"
+  if cur.sort_code == "ca" {
+    let ts_expr = "coalesce(" + alias + ".created_at, " + alias + ".last_active)"
+    " AND (" + ts_expr + " > " + p_ts + " OR (" + ts_expr + " = " + p_ts + " AND " + tie + "))"
+  } else if cur.sort_code == "cd" {
+    let ts_expr = "coalesce(" + alias + ".created_at, " + alias + ".last_active)"
+    " AND (" + ts_expr + " < " + p_ts + " OR (" + ts_expr + " = " + p_ts + " AND " + tie + "))"
+  } else if cur.sort_code == "ua" {
+    let unr_expr = clp_unread_sql_expr(alias, has_rd=has_rd, has_sm_rd=has_sm_rd)
+    let ts_expr = "coalesce(" + alias + ".archived_at, 0)"
+    if cur.unr == 1 {
+      " AND ((" + unr_expr + " = 1 AND (" + ts_expr + " < " + p_ts + " OR (" + ts_expr + " = " + p_ts + " AND " + tie + "))) OR " + unr_expr + " = 0)"
+    } else {
+      " AND (" + unr_expr + " = 0 AND (" + ts_expr + " < " + p_ts + " OR (" + ts_expr + " = " + p_ts + " AND " + tie + ")))"
+    }
+  } else if cur.sort_code == "aa" {
+    let ts_expr = "coalesce(" + alias + ".archived_at, 0)"
+    " AND (" + ts_expr + " < " + p_ts + " OR (" + ts_expr + " = " + p_ts + " AND " + tie + "))"
+  } else {
+    let pin_expr = alias + ".pinned_at"
+    if !cur.pin_is_null {
+      let pi_pin = params.length() + 1
+      params.push(clp_num_param(cur.pin))
+      let p_pin = "?" + pi_pin.to_string()
+      " AND ((" + pin_expr + " IS NOT NULL AND (" + pin_expr + " < " + p_pin +
+      " OR (" + pin_expr + " = " + p_pin + " AND (" + alias + ".last_active < " + p_ts +
+      " OR (" + alias + ".last_active = " + p_ts + " AND " + tie + "))))) OR " + pin_expr + " IS NULL)"
+    } else {
+      " AND " + pin_expr + " IS NULL AND " + alias + ".last_active <= " + p_ts +
+      " AND (" + alias + ".last_active < " + p_ts +
+      " OR (" + alias + ".last_active = " + p_ts + " AND " + tie + "))"
+    }
+  }
+}
+
+fn clp_parse_query(topic : protocol::Topic) -> Result[ClpQuery, String] {
+  let mut q_scope = "all"
+  let tags : Array[String] = []
+  let mut tag_all = false
+  let mut unread = false
+  let mut since_ms = 0L
+  let mut has_since = false
+  let mut until_ms = 0L
+  let mut has_until = false
+  let mut sort = "active_desc"
+  let mut limit = CLP_DEFAULT_LIMIT
+  let mut cursor : Option[String] = None
+  let mut key = ""
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) => {
+      match base_codec::json_obj_get(fs, "scope") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "all" || s == "mine" || s == "watching" || s == "archived" {
+          q_scope = s
+        } else {
+          return Err("invalid query.scope: " + s)
+        }
+        Some(_) => return Err("query.scope must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "tags") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            if tags.length() >= CLP_MAX_TAGS {
+              break
+            }
+            match x {
+              base_codec::Json::Str(t) if t.length() > 0 && !tags.contains(t) => tags.push(t)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "tagMode") {
+        Some(base_codec::Json::Str(m)) =>
+        if m == "all" {
+          tag_all = true
+        } else if m == "any" {
+          tag_all = false
+        } else {
+          return Err("invalid query.tagMode: " + m)
+        }
+        Some(_) => return Err("query.tagMode must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "unread") {
+        Some(base_codec::Json::Bool(b)) => unread = b
+        _ => ()
+      }
+      match base_codec::json_get(base_codec::Json::Obj(fs), "sinceMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          since_ms = n.to_int64()
+          has_since = true
+        }
+        _ => ()
+      }
+      match base_codec::json_get(base_codec::Json::Obj(fs), "untilMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          until_ms = n.to_int64()
+          has_until = true
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "sort") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "active" || s == "active_desc" {
+          sort = "active_desc"
+        } else if s == "created" || s == "created_desc" {
+          sort = "created_desc"
+        } else if s == "created_asc" {
+          sort = "created_asc"
+        } else if s == "unread_first" {
+          sort = "unread_first"
+        } else {
+          return Err("invalid query.sort: " + s)
+        }
+        Some(_) => return Err("query.sort must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "limit") {
+        Some(base_codec::Json::Num(n, _)) if n == n => {
+          let v = n.to_int()
+          limit = if v < 1 { 1 } else if v > CLP_MAX_LIMIT { CLP_MAX_LIMIT } else { v }
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "cursor") {
+        Some(base_codec::Json::Str(c)) if c.length() > 0 => cursor = Some(c)
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "key") {
+        Some(base_codec::Json::Str(k)) if k.length() > 0 => key = k
+        Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) | None => ()
+        Some(_) => return Err("query.key must be a string")
+      }
+    }
+    Some(base_codec::Json::Null) | None => ()
+    _ => return Err("query must be an object")
+  }
+  if has_since && has_until && since_ms > until_ms {
+    return Err("query.sinceMs must be <= query.untilMs")
+  }
+  Ok(ClpQuery::{ q_scope, tags, tag_all, unread, since_ms, until_ms, sort, limit, cursor, key })
+}
+
+fn clp_max_bytes(topic : protocol::Topic) -> Int {
+  match topic.param_num("maxBytes") {
+    Some(n) => if n == n {
+      let v = n.to_int()
+      if v < CLP_MIN_MAX_BYTES { CLP_MIN_MAX_BYTES } else if v > CLP_HARD_MAX_BYTES { CLP_HARD_MAX_BYTES } else { v }
+    } else {
+      CLP_DEFAULT_MAX_BYTES
+    }
+    None => CLP_DEFAULT_MAX_BYTES
+  }
+}
+
+fn clp_row_mapper(r : sql::SqlRow) -> ClpRow {
+  let pinned_is_null = r.col_int(6) == 1
+  let pinned_val = r.col_double(7)
+  let last_active_ts = r.col_double(8)
+  let created_ts = r.col_double(9)
+  let archived_ts = r.col_double(10)
+  ClpRow::{
+    station: r.col_text(0),
+    archived: r.col_int(1),
+    archived_mark: r.col_int(2),
+    id: r.col_text(3),
+    ord: r.col_double(4),
+    session: r.col_opt_text(5),
+    pinned_is_null,
+    pinned_val,
+    pinned_at: if pinned_is_null { None } else { Some(pinned_val.to_int64()) },
+    last_active_ts,
+    last_active: last_active_ts.to_int64(),
+    created_ts,
+    created_at: created_ts.to_int64(),
+    archived_ts,
+    archived_at: archived_ts.to_int64(),
+    unread: r.col_opt_int(11),
+    mine: r.col_int(12),
+    hidden_col: r.col_int(13),
+    watched_col: r.col_int(14),
+    folder: r.col_opt_text(15),
+    json: r.col_text(16),
+    thread: r.col_opt_int64(17),
+  }
+}
+
+fn clp_select_cols(db : sql::Sql) -> String {
+  let (folder_col, _) = store::personal_folder_columns(db)
+  let folder_expr = if folder_col == "pin_folder" {
+    "c.pin_folder"
+  } else {
+    store::chat_column_of("pin_folder", "c.json")
+  }
+  "SELECT c.station, c.archived, coalesce(c.archived_mark, 0), c.id, c.ord, c.session, " +
+  "c.pinned_at IS NULL, coalesce(c.pinned_at, 0), c.last_active, " +
+  "coalesce(c.created_at, c.last_active), coalesce(c.archived_at, 0), " +
+  "c.unread, c.mine, coalesce(c.hidden, 0), coalesce(c.watched, 0), " + folder_expr + ", c.json, c.thread "
+}
+
+struct ClpPersonEdit {
+  idx : Int
+  prev : core_bus::TypedClpPerson
+  prev_exp : Bool
+}
+
+struct ClpPeopleSnapshot {
+  people : Array[core_bus::TypedClpPerson]
+  people_exp : Array[Bool]
+  ident_idx : Map[String, Int]
+  id_idx : Map[String, Int]
+  alias_idx : Map[String, Int]
+  chats : Array[core_bus::TypedClpChat]
+}
+
+fn clp_clone_idx_map(m : Map[String, Int]) -> Map[String, Int] {
+  let out : Map[String, Int] = Map::new()
+  for k in m.keys() {
+    if let Some(v) = m.get(k) { out.set(k, v) }
+  }
+  out
+}
+
+fn clp_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else {
+      sb.write_byte(bs[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn clp_row_tags(doc : base_codec::Json, ov : views::ChatChangeOverlay) -> Array[String] {
+  for pair in ov.classify {
+    if pair.0 == "tags" {
+      match pair.1 {
+        base_codec::Json::Null => return []
+        base_codec::Json::Arr(xs) => {
+          let out : Array[String] = []
+          for x in xs {
+            match x {
+              base_codec::Json::Str(t) if t.length() > 0 && !out.contains(t) => out.push(t)
+              _ => ()
+            }
+          }
+          return out
+        }
+        _ => ()
+      }
+    }
+  }
+  let out : Array[String] = []
+  for item in present::cj_arr(doc, "tags") {
+    match item {
+      base_codec::Json::Str(t) if t.length() > 0 && !out.contains(t) => out.push(t)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn clp_row_created_at(doc : base_codec::Json, fallback : Int64) -> Int64 {
+  match present::pt_u64(base_codec::json_get(doc, "createdAt")) {
+    Some(n) if n >= 0.0 => n.to_int64()
+    _ => fallback
+  }
+}
+
+fn clp_row_parent(doc : base_codec::Json, row_station : String) -> Option[String] {
+  match base_codec::json_get(doc, "opener") {
+    Some(base_codec::Json::Obj(fs)) => {
+      let op_station = match base_codec::json_obj_get(fs, "station") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let op_session = match base_codec::json_obj_get(fs, "session") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => match base_codec::json_obj_get(fs, "id") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => ""
+        }
+      }
+      if op_session.length() > 0 {
+        if op_station.length() > 0 {
+          let norm_station = if !op_station.contains("/") && row_station.contains("/") {
+            choose_scope_of(row_station) + "/" + op_station
+          } else {
+            op_station
+          }
+          return Some(norm_station + "/" + op_session)
+        }
+        if row_station.length() > 0 {
+          return Some(row_station + "/" + op_session)
+        }
+        return Some(op_session)
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(doc, "parent") {
+    Some(base_codec::Json::Str(p)) if p.length() > 0 => Some(p)
+    _ => None
+  }
+}
+
+fn clp_intern_station(
+  stations : Array[core_bus::TypedClpStation],
+  index : Map[String, Int],
+  addr : String,
+  briefs_by_addr : Map[String, core_bus::TypedClpStation],
+) -> Int {
+  match index.get(addr) {
+    Some(i) => i
+    None => match briefs_by_addr.get(addr) {
+      Some(st) => {
+        let idx = stations.length()
+        stations.push(st)
+        index.set(addr, idx)
+        idx
+      }
+      None => -1
+    }
+  }
+}
+
+fn clp_intern_folder(
+  folders : Array[core_bus::TypedClpFolder],
+  index : Map[String, Int],
+  fid : String,
+  names_by_id : Map[String, String],
+) -> Bool {
+  if index.contains(fid) {
+    return true
+  }
+  match names_by_id.get(fid) {
+    Some(name) => {
+      let idx = folders.length()
+      folders.push(core_bus::TypedClpFolder::{ id: fid, name })
+      index.set(fid, idx)
+      true
+    }
+    None => false
+  }
+}
+
+fn clp_bind_person_key(
+  map : Map[String, Int],
+  key : String,
+  idx : Int,
+  added_log : Array[String],
+) -> Unit {
+  if key.length() == 0 || map.contains(key) {
+    return
+  }
+  map.set(key, idx)
+  added_log.push(key)
+}
+
+fn clp_merge_person_name(
+  prev_id : String,
+  prev_name : String,
+  prev_exp : Bool,
+  next_name : String,
+  next_exp : Bool,
+) -> (String, Bool) {
+  if prev_exp {
+    (prev_name, true)
+  } else if next_exp {
+    (next_name, true)
+  } else if prev_name.length() > 0 && prev_name != prev_id {
+    (prev_name, false)
+  } else if next_name.length() > 0 {
+    (next_name, false)
+  } else {
+    (prev_name, false)
+  }
+}
+
+fn clp_remap_idx_map(map : Map[String, Int], keep : Int, drop : Int) -> Unit {
+  for k in map.keys() {
+    match map.get(k) {
+      Some(v) if v == drop => map.set(k, keep)
+      Some(v) if v > drop => map.set(k, v - 1)
+      _ => ()
+    }
+  }
+}
+
+fn clp_remap_int_array(xs : Array[Int], keep : Int, drop : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for v in xs {
+    let nv = if v == drop { keep } else if v > drop { v - 1 } else { v }
+    if !out.contains(nv) {
+      out.push(nv)
+    }
+  }
+  out
+}
+
+fn clp_intern_person(
+  people : Array[core_bus::TypedClpPerson],
+  people_exp : Array[Bool],
+  ident_idx : Map[String, Int],
+  id_idx : Map[String, Int],
+  alias_idx : Map[String, Int],
+  pid : views::RowPersonIdentity,
+  people_before : Int,
+  added_ident : Array[String],
+  added_id : Array[String],
+  added_alias : Array[String],
+  edits : Array[ClpPersonEdit],
+  chats : Array[core_bus::TypedClpChat],
+  p_refs : Array[Int],
+  snap_out : Array[ClpPeopleSnapshot],
+) -> (Int, Bool) {
+  let id_low = clp_ascii_lower(pid.id)
+  let matched : Array[Int] = []
+  let push_match = fn(i : Int) -> Unit {
+    if i >= 0 && !matched.contains(i) {
+      matched.push(i)
+    }
+  }
+  if pid.ident_key.length() > 0 {
+    if let Some(i) = ident_idx.get(pid.ident_key) { push_match(i) }
+  }
+  if id_low.length() > 0 {
+    if let Some(i) = id_idx.get(id_low) { push_match(i) }
+  }
+  if pid.is_me {
+    if let Some(i) = alias_idx.get("\u{1}me") { push_match(i) }
+  }
+  for al in pid.aliases {
+    if al.length() > 0 {
+      if let Some(i) = alias_idx.get(al) { push_match(i) }
+    }
+  }
+  if matched.length() > 0 {
+    // Pick the lowest existing index as canonical and merge any additional transitive matches into it.
+    for i in 1..<matched.length() {
+      let cur = matched[i]
+      let mut j = i
+      while j > 0 && cur < matched[j - 1] {
+        matched[j] = matched[j - 1]
+        j -= 1
+      }
+      matched[j] = cur
+    }
+    let keep = matched[0]
+    let mut did_merge = false
+    if matched.length() > 1 {
+      did_merge = true
+      if snap_out.length() == 0 {
+        snap_out.push(ClpPeopleSnapshot::{
+          people: people.copy(),
+          people_exp: people_exp.copy(),
+          ident_idx: clp_clone_idx_map(ident_idx),
+          id_idx: clp_clone_idx_map(id_idx),
+          alias_idx: clp_clone_idx_map(alias_idx),
+          chats: chats.copy(),
+        })
+      }
+      let mut mi = matched.length() - 1
+      while mi >= 1 {
+        let drop = matched[mi]
+        let keep_p = people[keep]
+        let drop_p = people[drop]
+        let (mn, me_exp) = clp_merge_person_name(keep_p.id, keep_p.name, people_exp[keep], drop_p.name, people_exp[drop])
+        let merged_me = if keep_p.me == Some(true) || drop_p.me == Some(true) { Some(true) } else { None }
+        people[keep] = core_bus::TypedClpPerson::{ ..keep_p, name: mn, me: merged_me }
+        people_exp[keep] = me_exp
+        // Compact arrays by removing index `drop`.
+        let mut s = drop
+        while s + 1 < people.length() {
+          people[s] = people[s + 1]
+          people_exp[s] = people_exp[s + 1]
+          s += 1
+        }
+        let _ = people.pop()
+        let _ = people_exp.pop()
+        clp_remap_idx_map(ident_idx, keep, drop)
+        clp_remap_idx_map(id_idx, keep, drop)
+        clp_remap_idx_map(alias_idx, keep, drop)
+        for ci in 0..<chats.length() {
+          let remapped = clp_remap_int_array(chats[ci].p.items.to_array(), keep, drop)
+          chats[ci] = core_bus::TypedClpChat::{ ..chats[ci], p: core_bus::Rows::of(remapped) }
+        }
+        let next_refs = clp_remap_int_array(p_refs, keep, drop)
+        p_refs.clear()
+        for rv in next_refs { p_refs.push(rv) }
+        mi -= 1
+      }
+    }
+    let prev = people[keep]
+    let prev_exp = people_exp[keep]
+    let next_me = if pid.is_me { Some(true) } else { prev.me }
+    let (next_name, next_exp) = clp_merge_person_name(prev.id, prev.name, prev_exp, pid.name, pid.has_explicit_name)
+    if next_me != prev.me || next_name != prev.name || next_exp != prev_exp {
+      // P1-1 (R4): only record `people_edits` while no pre-merge snapshot has been captured for this row.
+      if snap_out.length() == 0 && keep < people_before {
+        edits.push(ClpPersonEdit::{ idx: keep, prev, prev_exp })
+      }
+      people[keep] = core_bus::TypedClpPerson::{ ..prev, name: next_name, me: next_me }
+      people_exp[keep] = next_exp
+    }
+    clp_bind_person_key(ident_idx, pid.ident_key, keep, added_ident)
+    clp_bind_person_key(id_idx, id_low, keep, added_id)
+    if next_me == Some(true) {
+      clp_bind_person_key(alias_idx, "\u{1}me", keep, added_alias)
+    }
+    for al in pid.aliases {
+      clp_bind_person_key(alias_idx, al, keep, added_alias)
+    }
+    return (keep, did_merge)
+  }
+  let idx = people.length()
+  let entry = core_bus::TypedClpPerson::{
+    id: pid.id,
+    name: if pid.name.length() > 0 { pid.name } else { pid.id },
+    me: if pid.is_me { Some(true) } else { None },
+  }
+  people.push(entry)
+  people_exp.push(pid.has_explicit_name)
+  clp_bind_person_key(ident_idx, pid.ident_key, idx, added_ident)
+  clp_bind_person_key(id_idx, id_low, idx, added_id)
+  if pid.is_me {
+    clp_bind_person_key(alias_idx, "\u{1}me", idx, added_alias)
+  }
+  for al in pid.aliases {
+    clp_bind_person_key(alias_idx, al, idx, added_alias)
+  }
+  (idx, false)
+}
+
+fn clp_people_wire_bytes_total(people : Array[core_bus::TypedClpPerson]) -> Int {
+  let mut b = 0
+  for i in 0..<people.length() {
+    b += (if i > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(people[i])
+  }
+  b
+}
+
+fn clp_chats_wire_bytes_total(chats : Array[core_bus::TypedClpChat]) -> Int {
+  let mut b = 0
+  for i in 0..<chats.length() {
+    b += (if i > 0 { 1 } else { 0 }) + core_bus::clp_chat_wire_bytes(chats[i])
+  }
+  b
+}
+
+fn clp_intern_tag(tags : Array[String], index : Map[String, Int], tag : String) -> Int {
+  match index.get(tag) {
+    Some(i) => i
+    None => {
+      let idx = tags.length()
+      tags.push(tag)
+      index.set(tag, idx)
+      idx
+    }
+  }
+}
+
+fn clp_split_key(key : String) -> Option[(String, String)] {
+  let parts = key.split("/")
+  if parts.length() < 2 {
+    return None
+  }
+  let target = parts[parts.length() - 1]
+  let mut st = parts[0]
+  for i in 1..<(parts.length() - 1) {
+    st = st + "/" + parts[i]
+  }
+  if st.length() == 0 || target.length() == 0 {
+    return None
+  }
+  Some((st, target))
+}
+
+fn clp_physical_key(r : ClpRow) -> String {
+  r.station + "\u{1}" + r.archived.to_string() + "\u{1}" + r.id
+}
+
+fn clp_logical_key(station : String, id : String) -> String {
+  station + "\u{1}" + id
+}
+
+fn clp_existing_physical_ids_batch(
+  db : sql::Sql,
+  station : String,
+  ids : Array[String],
+) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  if ids.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let json_arr : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for id in ids {
+    if id.length() > 0 && !seen.contains(id) {
+      seen.set(id, true)
+      json_arr.push(base_codec::json_str(id))
+    }
+  }
+  if json_arr.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  // Check raw physical existence (`archived IN (0, 1)`) without `led`/`mine`/`hidden`/`archived_mark` filters.
+  let stmt = "SELECT DISTINCT c.id FROM json_each(?2) AS k CROSS JOIN chat AS c" + id_idx +
+  " WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = k.value"
+  match store::rows_typed(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(json_arr)))], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(xs) => {
+      for x in xs { out.set(x, true) }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+struct ClpMarkSql {
+  reads : Map[String, Int64]
+  hidden : Map[String, Bool]
+  pins : Map[String, Option[Int64]]
+  reads_keys : Array[(String, Int64, Int64)]
+  hidden_keys : Array[(String, String, Bool)]
+  pins_keys : Array[(String, String, Option[Int64])]
+  reads_json : Option[String]
+  hidden_json : Option[String]
+}
+
+fn clp_empty_mark_sql() -> ClpMarkSql {
+  ClpMarkSql::{
+    reads: Map::new(),
+    hidden: Map::new(),
+    pins: Map::new(),
+    reads_keys: [],
+    hidden_keys: [],
+    pins_keys: [],
+    reads_json: None,
+    hidden_json: None,
+  }
+}
+
+fn clp_resolve_mark_sql(
+  _db : sql::Sql,
+  marks : views::ViewerMarks,
+  stations : Array[String],
+  q : ClpQuery,
+) -> sql::SqlResult[ClpMarkSql] {
+  if stations.length() == 0 { return sql::SqlResult::Ok(clp_empty_mark_sql()) }
+  let reads : Map[String, Int64] = Map::new()
+  let reads_keys : Array[(String, Int64, Int64)] = []
+  let need_reads = q.unread || q.sort == "unread_first"
+  let hidden : Map[String, Bool] = Map::new()
+  let hidden_keys : Array[(String, String, Bool)] = []
+  let pins : Map[String, Option[Int64]] = Map::new()
+  let pins_keys : Array[(String, String, Option[Int64])] = []
+  let need_pins = q.q_scope != "archived"
+  if need_reads {
+    for ov in views::collect_mem_read_overrides(marks, stations, skip_synced_db_reads=true) {
+      reads.set(views::viewer_mark_key(ov.0, ov.1.to_string()), ov.2)
+      reads_keys.push(ov)
+    }
+  }
+  for st in stations {
+    if let Some(m) = marks.pending_hidden_by_st.get(st) {
+      for th_s in m.keys() {
+        if let Some(b) = m.get(th_s) {
+          hidden.set(views::viewer_mark_key(st, th_s), b)
+          hidden_keys.push((st, th_s, b))
+        }
+      }
+    }
+    if need_pins {
+      if let Some(m) = marks.pending_pins_by_st.get(st) {
+        for target in m.keys() {
+          if let Some(opt_at) = m.get(target) {
+            pins.set(views::viewer_mark_key(st, target), opt_at)
+            pins_keys.push((st, target, opt_at))
+          }
+        }
+      }
+    }
+  }
+  let reads_json = if reads_keys.length() > 32 {
+    let xs : Array[(String, base_codec::Json)] = []
+    for it in reads_keys { xs.push((views::viewer_mark_key(it.0, it.1.to_string()), base_codec::json_int64(it.2))) }
+    Some(base_codec::json_stringify(base_codec::json_obj(xs)))
+  } else { None }
+  let hidden_json = if hidden_keys.length() > 32 {
+    let xs : Array[(String, base_codec::Json)] = []
+    for it in hidden_keys { if it.2 { xs.push((views::viewer_mark_key(it.0, it.1), base_codec::json_int(1))) } }
+    if xs.length() > 0 { Some(base_codec::json_stringify(base_codec::json_obj(xs))) } else { None }
+  } else { None }
+  sql::SqlResult::Ok(ClpMarkSql::{ reads, hidden, pins, reads_keys, hidden_keys, pins_keys, reads_json, hidden_json })
+}
+
+fn clp_eff_unread(row : ClpRow, doc : base_codec::Json, pending_reads : Map[String, Int64], db_reads_i64 : Map[String, Int64], db_reads : Map[String, Int], extra_db_reads : Map[String, Int64] = Map::new()) -> Bool {
+  match row.unread { Some(u) => return u != 0; None => () }
+  if let Some(th) = row.thread {
+    let mk = views::viewer_mark_key(row.station, th.to_string())
+    let read_opt : Option[Int64] = match pending_reads.get(mk) {
+      Some(r) => if r >= 0L { Some(r) } else { None }
+      None => match db_reads_i64.get(mk) {
+        Some(r) => if r >= 0L { Some(r) } else { None }
+        None => match db_reads.get(mk) {
+          Some(r) => if r >= 0 { Some(r.to_int64()) } else { None }
+          None => match extra_db_reads.get(mk) { Some(r) if r >= 0L => Some(r); _ => None }
+        }
+      }
+    }
+    if let Some(read_seq) = read_opt { return views::parse_strict_last_seq_i64(doc) > read_seq }
+  }
+  j_bool(doc, "unread")
+}
+
+fn clp_eff_hidden(row : ClpRow, doc : base_codec::Json, pending_hidden : Map[String, Bool], ov : views::ChatChangeOverlay) -> Bool {
+  match ov.hidden_override {
+    Some(b) => return b
+    None => ()
+  }
+  match row.thread {
+    Some(th) => match pending_hidden.get(views::viewer_mark_key(row.station, th.to_string())) {
+      Some(b) => return b
+      None => ()
+    }
+    None => ()
+  }
+  row.hidden_col != 0 || j_bool(doc, "hidden")
+}
+
+fn clp_eff_pending_pin(
+  marks : views::ViewerMarks,
+  mark_sql : ClpMarkSql,
+  station : String,
+  id : String,
+  session : String,
+) -> Option[Option[Int64]] {
+  let id_mk = views::viewer_mark_key(station, id)
+  let sess_mk = if session.length() > 0 && session != id { views::viewer_mark_key(station, session) } else { "" }
+  match mark_sql.pins.get(id_mk) {
+    Some(Some(at)) => return Some(Some(at))
+    Some(None) => {
+      if sess_mk.length() > 0 {
+        match mark_sql.pins.get(sess_mk) {
+          Some(opt_at) => return Some(opt_at)
+          None => match marks.db_pins.get(sess_mk) {
+            Some(at) => return Some(Some(at))
+            None => return Some(None)
+          }
+        }
+      }
+      return Some(None)
+    }
+    None => ()
+  }
+  if sess_mk.length() > 0 {
+    if let Some(sess_opt) = mark_sql.pins.get(sess_mk) {
+      if marks.db_pins.contains(id_mk) {
+        return None
+      }
+      return Some(sess_opt)
+    }
+  }
+  None
+}
+
+fn clp_eff_sql_pin(row : ClpRow, pending_pin : Option[Option[Int64]], ov : views::ChatChangeOverlay) -> (Bool, Double) {
+  match ov.pin_override {
+    Some(false) => (true, 0.0)
+    Some(true) => (false, match ov.pinned_at_override { Some(v) => v.to_double(); None => row.last_active_ts })
+    None => match pending_pin {
+      Some(Some(at)) => (false, at.to_double())
+      Some(None) => (true, 0.0)
+      None => (row.pinned_is_null, row.pinned_val)
+    }
+  }
+}
+
+fn clp_read_by_id_all(
+  db : sql::Sql,
+  station : String,
+  id : String,
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpRow]] {
+  let cols = clp_select_cols(db)
+  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
+  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  let id_sql = cols + "FROM chat AS c" + id_idx +
+  " WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = ?2 AND coalesce(c.led, 0) = 0" +
+  mine_sql + " ORDER BY c.archived ASC"
+  store::rows_typed(db, id_sql, [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], clp_row_mapper)
+}
+
+fn clp_read_by_key(
+  db : sql::Sql,
+  station : String,
+  target : String,
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpRow]] {
+  let cols = clp_select_cols(db)
+  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
+  let sess_idx = if db.indexes_later.contains("chat_session") { "" } else { " INDEXED BY chat_session" }
+  let sess_sql = cols + "FROM chat AS c" + sess_idx +
+  " WHERE c.station = ?1 AND c.session = ?2 AND c.archived IN (0, 1) AND coalesce(c.led, 0) = 0" +
+  mine_sql + " ORDER BY c.archived ASC"
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(target)]
+  let out : Array[ClpRow] = []
+  let seen_phys : Map[String, Bool] = Map::new()
+  let ids_to_expand : Array[String] = []
+  let add_row = fn(x : ClpRow) -> Unit {
+    let pk = clp_physical_key(x)
+    if !seen_phys.contains(pk) {
+      seen_phys.set(pk, true)
+      out.push(x)
+    }
+    if x.id != target && !ids_to_expand.contains(x.id) {
+      ids_to_expand.push(x.id)
+    }
+  }
+  match store::rows_typed(db, sess_sql, args, clp_row_mapper) {
+    sql::SqlResult::Ok(xs) => { for x in xs { add_row(x) } }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match clp_read_by_id_all(db, station, target, mine_only_policy) {
+    sql::SqlResult::Ok(xs) => { for x in xs { add_row(x) } }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if ids_to_expand.length() > 0 {
+    match clp_read_by_ids_batch(db, station, ids_to_expand, mine_only_policy) {
+      sql::SqlResult::Ok(xs) => { for x in xs { add_row(x) } }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Batch lookup by direct `thread` (`chat_thread`) and `origin_thread` (`chat_origin_thread`) as two mutually
+/// exclusive indexed queries so SQLite never falls back to scanning `chat_ord` on an `OR` predicate.
+fn clp_read_by_threads_batch(
+  db : sql::Sql,
+  station : String,
+  threads : Array[Int64],
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpRow]] {
+  if threads.length() == 0 { return sql::SqlResult::Ok([]) }
+  let seen_t : Map[Int64, Bool] = Map::new()
+  let json_arr : Array[base_codec::Json] = []
+  for th in threads {
+    if !seen_t.contains(th) { seen_t.set(th, true); json_arr.push(base_codec::json_int64(th)) }
+  }
+  let cols = clp_select_cols(db)
+  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
+  let payload = base_codec::json_stringify(base_codec::json_arr(json_arr))
+  let th_idx = if db.indexes_later.contains("chat_thread") { "" } else { " INDEXED BY chat_thread" }
+  let orig_idx = if db.indexes_later.contains("chat_origin_thread") { "" } else { " INDEXED BY chat_origin_thread" }
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(payload)]
+  let out : Array[ClpRow] = []
+  let seen_phys : Map[String, Bool] = Map::new()
+  let add_unique = fn(xs : Array[ClpRow]) -> Unit {
+    for x in xs {
+      let pk = clp_physical_key(x)
+      if !seen_phys.contains(pk) { seen_phys.set(pk, true); out.push(x) }
+    }
+  }
+  let th_stmt = cols + "FROM json_each(?2) AS k CROSS JOIN chat AS c" + th_idx +
+  " WHERE c.station = ?1 AND c.thread = k.value AND c.archived IN (0, 1) AND coalesce(c.led, 0) = 0" + mine_sql +
+  " ORDER BY c.archived ASC"
+  match store::rows_typed(db, th_stmt, args, clp_row_mapper) {
+    sql::SqlResult::Ok(xs) => add_unique(xs)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let orig_stmt = cols + "FROM json_each(?2) AS k CROSS JOIN chat AS c" + orig_idx +
+  " WHERE c.station = ?1 AND c.thread IS NULL AND c.origin_thread = k.value AND c.archived IN (0, 1) AND coalesce(c.led, 0) = 0" + mine_sql +
+  " ORDER BY c.archived ASC"
+  match store::rows_typed(db, orig_stmt, args, clp_row_mapper) {
+    sql::SqlResult::Ok(xs) => add_unique(xs)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn clp_read_by_ids_batch(
+  db : sql::Sql,
+  station : String,
+  ids : Array[String],
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpRow]] {
+  if ids.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let cols = clp_select_cols(db)
+  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
+  let json_arr : Array[base_codec::Json] = []
+  for id in ids { json_arr.push(base_codec::json_str(id)) }
+  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  let stmt = cols + "FROM json_each(?2) AS k CROSS JOIN chat AS c" + id_idx +
+  " WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = k.value AND coalesce(c.led, 0) = 0" + mine_sql
+  store::rows_typed(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(json_arr)))], clp_row_mapper)
+}
+
+/// Batch point-lookup by both `session` (`chat_session`) and `id` (`chat_named_id`) in O(M log N) / 2 SQL statements.
+fn clp_read_by_keys_batch(
+  db : sql::Sql,
+  station : String,
+  targets : Array[String],
+  mine_only_policy : Bool,
+) -> sql::SqlResult[Array[ClpRow]] {
+  if targets.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let seen_t : Map[String, Bool] = Map::new()
+  let json_arr : Array[base_codec::Json] = []
+  for t in targets {
+    if t.length() > 0 && !seen_t.contains(t) {
+      seen_t.set(t, true)
+      json_arr.push(base_codec::json_str(t))
+    }
+  }
+  if json_arr.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let cols = clp_select_cols(db)
+  let mine_sql = if mine_only_policy { " AND c.mine = 1" } else { "" }
+  let payload = base_codec::json_stringify(base_codec::json_arr(json_arr))
+  let sess_idx = if db.indexes_later.contains("chat_session") { "" } else { " INDEXED BY chat_session" }
+  let id_idx = if db.indexes_later.contains("chat_named_id") { "" } else { " INDEXED BY chat_named_id" }
+  let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(payload)]
+  let out : Array[ClpRow] = []
+  let seen_phys : Map[String, Bool] = Map::new()
+  let sess_stmt = cols + "FROM json_each(?2) AS k CROSS JOIN chat AS c" + sess_idx +
+  " WHERE c.station = ?1 AND c.session = k.value AND c.archived IN (0, 1) AND coalesce(c.led, 0) = 0" + mine_sql
+  match store::rows_typed(db, sess_stmt, args, clp_row_mapper) {
+    sql::SqlResult::Ok(xs) => {
+      for x in xs {
+        let pk = clp_physical_key(x)
+        if !seen_phys.contains(pk) {
+          seen_phys.set(pk, true)
+          out.push(x)
+        }
+      }
+    }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let id_stmt = cols + "FROM json_each(?2) AS k CROSS JOIN chat AS c" + id_idx +
+  " WHERE c.station = ?1 AND c.archived IN (0, 1) AND c.id = k.value AND coalesce(c.led, 0) = 0" + mine_sql
+  match store::rows_typed(db, id_stmt, args, clp_row_mapper) {
+    sql::SqlResult::Ok(xs) => {
+      for x in xs {
+        let pk = clp_physical_key(x)
+        if !seen_phys.contains(pk) {
+          seen_phys.set(pk, true)
+          out.push(x)
+        }
+      }
+    }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn clp_changing_thread_of(row : ClpRow, doc : base_codec::Json) -> Option[Int64] {
+  match row.thread {
+    Some(th) => Some(th)
+    None => match base_codec::json_get(doc, "origin") {
+      Some(o) => j_opt_int64(o, "thread")
+      None => None
+    }
+  }
+}
+
+fn clp_matches_scope_filters(
+  row : ClpRow,
+  doc : base_codec::Json,
+  rtags : Array[String],
+  archived : Bool,
+  archived_mark : Int,
+  deleted : Bool,
+  hidden : Bool,
+  unread : Bool,
+  watched : Bool,
+  q : ClpQuery,
+  mine_forced : Bool,
+) -> Bool {
+  if deleted || hidden { return false }
+  let want_arch = q.q_scope == "archived"
+  if archived != want_arch { return false }
+  if want_arch && archived_mark != 1 { return false }
+  if mine_forced && row.mine != 1 { return false }
+  if q.unread && !unread { return false }
+  if q.q_scope == "watching" && !watched { return false }
+  if q.since_ms > 0L && row.last_active_ts < q.since_ms.to_double() { return false }
+  if q.until_ms > 0L && row.last_active_ts > q.until_ms.to_double() { return false }
+  if q.tags.length() > 0 {
+    if q.tag_all {
+      for t in q.tags {
+        if !rtags.contains(t) { return false }
+      }
+    } else {
+      let mut any = false
+      for t in q.tags {
+        if rtags.contains(t) { any = true; break }
+      }
+      if !any { return false }
+    }
+  }
+  let _ = doc
+  true
+}

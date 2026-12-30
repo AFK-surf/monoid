@@ -723,10 +723,10 @@ test "b6c2a R2 P2-1 & P2-2: empty SSE entries preserves dirty_threads, and live_
     None => panic("missing SSE stream")
   }
   // P2-1 SSE check: mark thread 7 dirty, then feed SSE `event: thread` with `entries: []` -> `dirty_threads` MUST keep `7`!
-  core.events.dirty_threads.set(7, true)
+  core.events.dirty_threads.set(7L, true)
   push("id: p21.1\nevent: thread\ndata: {\"id\":7,\"entries\":[]}\n\n".to_bytes())
   r2_pump(rt, 10)
-  r2_must(core.events.dirty_threads.get(7) == Some(true), "P2-1: empty SSE entries:[] did NOT clear dirty_threads[7]")
+  r2_must(core.events.dirty_threads.get(7L) == Some(true), "P2-1: empty SSE entries:[] did NOT clear dirty_threads[7]")
 
   // P2-2: Live SSE for unopened thread 99 retains `0` entries!
   push("id: p22.1\nevent: thread\ndata: {\"id\":99,\"entries\":[{\"n\":1,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"hi\"}]}\n\n".to_bytes())

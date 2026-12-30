@@ -10,7 +10,7 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
   for s in marks.selves { selves.push(base_codec::json_str(s)) }
   let inputs : Array[(String,base_codec::Json)] = [
     ("name",base_codec::json_str(st.name)), ("swipe",base_codec::json_bool(true)),
-    ("multi",base_codec::json_bool(multi)), ("me",base_codec::json_str(marks.me)), ("selves",base_codec::json_arr(selves)),
+    ("multi",base_codec::json_bool(multi)), ("me",base_codec::json_str(marks.me)), ("sub",base_codec::json_str(marks.sub)), ("selves",base_codec::json_arr(selves)),
     ("archiveHint",base_codec::json_str(archive_hint)), ("members",base_codec::json_str(marks.members_key)),
   ]
   match marks.slack_by_station.get(st.address) {
@@ -36,10 +36,11 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
 /// The key of a kept row: `prefix` (its station's) and what the viewer's marks say of this chat beyond its record.
 /// The marks are in memory alone, none of a station not heard in this run. So a pin that the record's own column says
 /// too is not in the key: with it, each start would make every pinned row again.
-fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
-  let mark = if marks.pins.length() > 0 { marks.pins.get(wr.station + ":" + wr.id) } else { None }
+fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int], session : String = "", thread_i64 : Option[Int64] = None) -> String {
+  let mark = if marks.pins.length() > 0 { viewer_pin_of(marks, wr.station, wr.id, session) } else { None }
   let pin = if mark == wr.pinned_at { None } else { mark }
-  if pin.is_none() && thread.is_none() { return prefix + "}" }
+  let eff_th : Option[Int64] = match thread_i64 { Some(t) => Some(t); None => match thread { Some(t) => Some(t.to_int64()); None => None } }
+  if pin.is_none() && eff_th.is_none() { return prefix + "}" }
   let sb = StringBuilder::new()
   sb.write_string(prefix)
   match pin {
@@ -49,16 +50,16 @@ fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], 
     }
     None => ()
   }
-  match thread {
+  match eff_th {
     Some(th) => {
       sb.write_string(",\"thread\":")
       sb.write_string(th.to_string())
-      let check_read = db_unread.is_none() && marks.reads.length() > 0
+      let check_read = db_unread.is_none()
       let check_hidden = marks.hidden.length() > 0
       if check_read || check_hidden {
         let tk = wr.station + ":" + th.to_string()
         if check_read {
-          match marks.reads.get(tk) {
+          match viewer_read_of_i64(marks, wr.station, th.to_string()) {
             Some(n) => {
               sb.write_string(",\"read\":")
               sb.write_string(n.to_string())
@@ -75,6 +76,309 @@ fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], 
   }
   sb.write_char('}')
   sb.to_string()
+}
+
+/// Load persisted `shared_mark(kind='read')` values for uncovered `(station, thread)` pairs into a read-only `ViewerMarks` overlay.
+pub fn marks_with_missing_reads(db : sql::Sql, marks : ViewerMarks, pairs : Array[(String, Int64)]) -> sql::SqlResult[ViewerMarks] {
+  let missing : Array[(String, Int64)] = []
+  for p in pairs {
+    if viewer_read_uncovered(marks, p.0, p.1.to_string()) {
+      missing.push(p)
+    }
+  }
+  if missing.length() == 0 {
+    return sql::SqlResult::Ok(marks)
+  }
+  match store::load_persisted_read_marks_i64(db, missing) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(loaded) => sql::SqlResult::Ok(marks.with_persisted_reads_i64(loaded))
+  }
+}
+
+fn meta_fp_read_matches(e : MemoEntry, v : Option[Int64]) -> Bool {
+  if e.raw_json.length() > 0 {
+    let want = match v { Some(n) => "|R:" + n.to_string() + "|"; None => "|R:-|" }
+    return e.meta_fp.contains(want)
+  }
+  let needle = ",\"thread\":"
+  let nlen = needle.length()
+  let mut pos = -1
+  let mut i = 0
+  while i + nlen <= e.meta_fp.length() {
+    if e.meta_fp.slice(i, i + nlen) == needle { pos = i }
+    i += 1
+  }
+  let tail = if pos >= 0 { e.meta_fp.slice(pos, e.meta_fp.length()) } else { e.meta_fp }
+  match v {
+    Some(n) => {
+      let tag = ",\"read\":" + n.to_string()
+      tail.contains(tag + ",") || tail.contains(tag + "}")
+    }
+    None => !tail.contains(",\"read\":")
+  }
+}
+
+fn revalidate_null_unread_kept(
+  db : sql::Sql,
+  marks : ViewerMarks,
+  selected : Array[(store::ChatWindowRow, Bool, String)],
+  kept_entries : Map[String, MemoEntry],
+  need : Array[store::ChatWindowRow],
+  memo : RowsMemo,
+) -> ViewerMarks {
+  if kept_entries.length() == 0 { return marks }
+  let cands : Array[(store::ChatWindowRow, String, MemoEntry, Int64)] = []
+  let missing : Array[(String, Int64)] = []
+  for item in selected {
+    let wr = item.0
+    let dk = memo_key(wr.station, wr.id)
+    match kept_entries.get(dk) {
+      Some(e) if e.db_unread.is_none() => {
+        if let Some(th) = e.row.thread {
+          if viewer_read_uncovered(marks, wr.station, th.to_string()) {
+            cands.push((wr, dk, e, th))
+            missing.push((wr.station, th))
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if missing.length() == 0 { return marks }
+  let loaded = match store::load_persisted_read_marks_i64(db, missing) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return marks
+  }
+  let need_seen : Map[String, Bool] = Map::new()
+  for w in need { need_seen.set(memo_key(w.station, w.id), true) }
+  for c in cands {
+    let (wr, dk, e, th) = c
+    let v = loaded.get(viewer_mark_key(wr.station, th.to_string()))
+    if !meta_fp_read_matches(e, v) {
+      kept_entries.remove(dk)
+      if memo.rows_reused > 0 { memo.rows_reused -= 1 }
+      if !need_seen.contains(dk) {
+        need_seen.set(dk, true)
+        need.push(wr)
+      }
+    }
+  }
+  marks.with_persisted_reads_i64(loaded)
+}
+
+fn settle_sm_guard(db : sql::Sql) -> Option[store::DbGuard] {
+  let g = store::DbGuard::new(["shared_mark"], require_trusted=false)
+  match g.settle(db) {
+    store::DbSettle::Kept | store::DbSettle::Reset => Some(g)
+    store::DbSettle::Unusable => None
+  }
+}
+
+fn list_sm_guard_for(g : Option[store::DbGuard], rows : Array[(String, String, Option[Int64], Option[Int], String)], force : Bool = false) -> Option[store::DbGuard] {
+  match g {
+    None => None
+    Some(guard_) => {
+      if force { return Some(guard_) }
+      for r in rows {
+        if r.3.is_none() && r.2.is_some() { return Some(guard_) }
+      }
+      None
+    }
+  }
+}
+
+pub fn collect_mem_read_overrides(marks : ViewerMarks, stations : Array[String], skip_synced_db_reads~ : Bool = false) -> Array[(String, Int64, Int64)] {
+  let out : Array[(String, Int64, Int64)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(st : String, th_s : String) -> Unit {
+    if !stations.contains(st) { return }
+    let key = viewer_mark_key(st, th_s)
+    if seen.contains(key) { return }
+    if let Some(th) = base_codec::parse_int64_str(th_s) {
+      seen.set(key, true)
+      let eff = match viewer_read_of_i64(marks, st, th_s) {
+        Some(v) => v
+        None => -1L
+      }
+      if skip_synced_db_reads && eff >= 0L {
+        let raw_k = st + ":" + th_s
+        let unmirrored_raw = match marks.reads.get(raw_k) {
+          Some(v) => marks.raw_reads_mirror.get(raw_k) != Some(v)
+          None => false
+        }
+        if !marks.pending_reads_i64.contains(key) &&
+        !marks.pending_reads.contains(key) &&
+        !marks.extra_db_reads.contains(key) &&
+        !unmirrored_raw &&
+        marks.db_reads_mirror.get(key) == Some(eff) {
+          return
+        }
+      }
+      out.push((st, th, eff))
+    }
+  }
+  let add_mk = fn(mk : String) -> Unit {
+    let sep = mk.index_of("\u{0}")
+    if sep > 0 { add(mk.slice(0, sep), mk.slice(sep + 1, mk.length())) }
+  }
+  for st in stations {
+    if let Some(m) = marks.pending_reads_i64_by_st.get(st) { for th_s in m.keys() { add(st, th_s) } }
+    if let Some(m) = marks.pending_reads_by_st.get(st) { for th_s in m.keys() { add(st, th_s) } }
+  }
+  for mk in marks.pending_reads_i64.keys() { add_mk(mk) }
+  for mk in marks.pending_reads.keys() { add_mk(mk) }
+  for mk in marks.db_reads_i64.keys() { add_mk(mk) }
+  for mk in marks.db_reads.keys() { add_mk(mk) }
+  for mk in marks.extra_db_reads.keys() { add_mk(mk) }
+  for rk in marks.reads.keys() {
+    if marks.raw_reads_mirror.get(rk) != marks.reads.get(rk) {
+      for st in stations {
+        let pref = st + ":"
+        if rk.starts_with(pref) { add(st, rk.slice(pref.length(), rk.length())) }
+      }
+    }
+  }
+  out
+}
+
+fn merge_unread_null_cands(
+  db : sql::Sql,
+  wq : store::ChatWindowQuery,
+  f : store::ChatListFilter,
+  marks : ViewerMarks,
+  cands : Array[(store::ChatWindowRow, Bool)],
+  total : Int,
+) -> sql::SqlResult[(ViewerMarks, Int, Bool)] {
+  let mem_overrides = collect_mem_read_overrides(marks, wq.stations)
+  let (sql_count, sql_rows, has_any_null) = match store::query_chat_unread_null_window(db, wq, f, mem_overrides, wq.limit) {
+    sql::SqlResult::Ok(res) => res
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if sql_count == 0 {
+    return sql::SqlResult::Ok((marks, total, has_any_null))
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for c in cands { seen.set(memo_key(c.0.station, c.0.id), true) }
+  for r in sql_rows {
+    let dk = memo_key(r.station, r.id)
+    if seen.contains(dk) { continue }
+    seen.set(dk, true)
+    cands.push((r, false))
+  }
+  sql::SqlResult::Ok((marks, total + sql_count, has_any_null))
+}
+
+fn preload_restore_read_marks(
+  db : sql::Sql,
+  stations : Array[StationBrief],
+  changing_by_station : Map[String, Array[(store::ChangingRow, base_codec::Json)]],
+  marks : ViewerMarks,
+) -> ViewerMarks {
+  let pairs : Array[(String, Int64)] = []
+  for st_brief in stations {
+    let chs = match changing_by_station.get(st_brief.address) {
+      Some(rs) => rs
+      None => continue
+    }
+    for j in 0..<chs.length() {
+      let cj = chs[j].1
+      let restore_raw = match base_codec::json_get(cj, "restore") {
+        Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+        _ => continue
+      }
+      if let Some(r_th) = j_opt_int64(restore_raw, "thread") {
+        pairs.push((st_brief.address, r_th))
+      }
+    }
+  }
+  if pairs.length() == 0 { return marks }
+  match marks_with_missing_reads(db, marks, pairs) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => marks
+  }
+}
+
+/// Finalize deferred `chat_row` entries whose `db_unread` is `None`:
+/// batch-load missing persisted `shared_mark(kind='read')` values once, then verify `listed_key == r.key`.
+/// Restores 100% saved-row reuse on fresh `RowsMemo` / cold open regardless of mark density.
+fn settle_deferred_kept_rows(
+  db : sql::Sql,
+  marks : ViewerMarks,
+  deferred : Array[(store::ChatWindowRow, String, String, core_bus::TypedChatItem, base_codec::Json, String, Option[Int], Int64, Option[Int], Option[Int64], Option[Int], String)],
+  kept_entries : Map[String, MemoEntry],
+  kept_asking : Array[(store::ChatWindowRow, Int, Int, Bool)],
+  need : Array[store::ChatWindowRow],
+  memo : RowsMemo,
+  row_gen : Int64,
+) -> ViewerMarks {
+  if deferred.length() == 0 { return marks }
+  let pairs : Array[(String, Int64)] = []
+  for d in deferred {
+    if let Some(th) = d.3.thread {
+      if viewer_read_uncovered(marks, d.0.station, th.to_string()) {
+        pairs.push((d.0.station, th))
+      }
+    }
+  }
+  let eff_marks = match marks_with_missing_reads(db, marks, pairs) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => marks
+  }
+  for d in deferred {
+    let (wr, dk, r_key, saved, state, session, th, last, asked, ov_th, unread, prefix) = d
+    let key = listed_key(prefix, wr, th, eff_marks, unread, session=session, thread_i64=saved.thread)
+    if key != r_key {
+      need.push(wr)
+      continue
+    }
+    kept_entries.set(dk, MemoEntry::{index_fp: "", meta_fp: key, row: saved, raw_json: "",
+      created_at: j_opt_int64(state, "createdAt").unwrap_or(0L), db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
+      archived: j_bool(state, "archived"), client_key: saved.client_key,
+      db: Some(db), chat_gen: row_gen, session, thread: th, ov_thread: ov_th, asked, answered: false})
+    memo.rows_reused += 1
+    match memo.laps { Some(laps) => laps.kept += 1; None => () }
+    match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq, true)); _ => () }
+  }
+  eff_marks
+}
+
+fn window_marks_for_payloads(
+  db : sql::Sql,
+  marks : ViewerMarks,
+  selected : Array[(store::ChatWindowRow, Bool, String)],
+  payloads : Map[String, (String, Option[Int])],
+  parsed : Map[String, base_codec::Json],
+  memo : RowsMemo,
+  workspace : String,
+) -> ViewerMarks {
+  let missing : Array[(String, Int64)] = []
+  for item in selected {
+    let wr = item.0
+    let dk = memo_key(wr.station, wr.id)
+    let (raw_json_str, db_unread) = match payloads.get(dk) {
+      Some(pair) => pair
+      None => continue
+    }
+    if db_unread.is_some() { continue }
+    let mk = scoped_memo_key(workspace, wr.station, wr.id)
+    let th_opt : Option[Int64] = match memo.rows.get(mk) {
+      Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => p.row.thread
+      _ => {
+        let j = match parsed.get(dk) { Some(v) => v; None => parse_json_or_null(raw_json_str) }
+        j_opt_int64(j, "thread")
+      }
+    }
+    if let Some(th) = th_opt {
+      if viewer_read_uncovered(marks, wr.station, th.to_string()) {
+        missing.push((wr.station, th))
+      }
+    }
+  }
+  if missing.length() == 0 { return marks }
+  match store::load_persisted_read_marks_i64(db, missing) {
+    sql::SqlResult::Ok(loaded) => marks.with_persisted_reads_i64(loaded)
+    sql::SqlResult::Err(_) => marks
+  }
 }
 
 // Read kept rows beside their indexed owners. A miss carries its source record
@@ -123,7 +427,7 @@ fn listed_payload_sql(active_only : Bool, shared : Bool, per_row_bypass : Bool =
 fn resolve_overlaid_kept_ids(
   db : sql::Sql, keys : Array[store::ChatWindowRow],
   changing_id_map : Map[String, Map[String, ChatChangeOverlay]],
-  changing_th_map : Map[String, Map[Int, ChatChangeOverlay]],
+  changing_th_map : Map[String, Map[Int64, ChatChangeOverlay]],
 ) -> Map[String, Bool] {
   let ids : Map[String, Bool] = Map::new()
   if changing_id_map.length() == 0 && changing_th_map.length() == 0 { return ids }
@@ -142,7 +446,7 @@ fn resolve_overlaid_kept_ids(
       for key in m.keys() { sessions.push(base_codec::json_arr([station, base_codec::json_str(key)])) }
     }
     if let Some(m) = changing_th_map.get(wr.station) {
-      for th in m.keys() { threads.push(base_codec::json_arr([station, base_codec::json_int(th)])) }
+      for th in m.keys() { threads.push(base_codec::json_arr([station, base_codec::json_int64(th)])) }
     }
   }
   let collect = fn(r : sql::SqlRow) -> Bool {
@@ -291,21 +595,21 @@ pub fn rewrite_kept_chat_checked(db : sql::Sql, station : String, id : String, k
     }
   }
   let ctx = parse_json_or_null(tail)
-  if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(None) }
+  if base_codec::json_get(ctx,"multi").is_none() || base_codec::json_get(ctx,"sub").is_none() || j_opt_int64(ctx,"thread") != j_opt_int64(raw,"thread") { return sql::SqlResult::Ok(None) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0}
   // (the workspace's members the key was made with, as its view lists them now: none else)
   let members = members(match station.index_of("/") { -1 => station; at => station.slice(0, at) })
-  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_member_index(members)
+  let marks = ViewerMarks::new(j_str(ctx,"me")).with_sub(j_str(ctx,"sub")).with_station_slack_users([(station, ctx)]).with_member_index(members)
   if marks.members_key != j_str(ctx,"members") { return sql::SqlResult::Ok(None) }
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }
   }
   marks.set_pin(station,id,j_opt_int64(ctx,"pin"))
-  match j_opt_int(ctx,"thread") {
+  match j_opt_int64(ctx,"thread") {
     Some(th) => {
       let tk = station + ":" + th.to_string()
-      match j_opt_int(ctx,"read") { Some(n) => marks.set_read(station,th,n); None => () }
+      match j_opt_int64(ctx,"read") { Some(n) => marks.set_read_i64_seq(station,th,n,from_db=true); None => () }
       if j_bool(ctx,"hidden") { marks.hidden.set(tk,true) }
     }
     None => ()

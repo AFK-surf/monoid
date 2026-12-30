@@ -10,7 +10,7 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
   let ev = match self.station_events(st) { Some(events) => events; None => return false }
   let raced = cut >= 0L && ev.revisions.since(th, cut)
   let mut counts_only = false
-  let summary = if !requested && (raced || ev.revisions.changed.contains(th) || attachment_versions(view) != (0L, 0L)) {
+  let summary = if !requested && (raced || ev.revisions.changed.contains(th.to_int64()) || attachment_versions(view) != (0L, 0L)) {
     match self.page_summary(st, th) {
       Some((held, last)) => {
         if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) {
@@ -29,13 +29,15 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
     None => return false
   }
   match read {
-    Some(n) => {
+    Some(n64) => {
       let key = rr_mark_key(st, th)
-      let confirmed = self.read_recovery.confirmed_reads.get(key).unwrap_or(0)
-      if n >= confirmed {
-        self.read_recovery.confirmed_reads.set(key, n)
-        let held = self.read_recovery.held_reads.get(rr_thread_key(st, th)).unwrap_or(0)
-        self.viewer_marks.reads.set(key, if held > n { held } else { n })
+      let confirmed = self.read_recovery.get_confirmed_i64(key).unwrap_or(0L)
+      if n64 >= confirmed {
+        self.read_recovery.set_confirmed_i64(key, n64)
+        let rk = rr_thread_key(st, th)
+        let held = self.read_recovery.get_held_i64(rk).unwrap_or(-1L)
+        let queued = self.read_recovery.get_queued_i64(rk).unwrap_or(-1L)
+        let _ = self.viewer_marks.confirm_read_preserving_pending_i64(st, th.to_int64(), n64, min_pending=if held > queued { held } else { queued })
       }
     }
     None => ()

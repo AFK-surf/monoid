@@ -202,6 +202,10 @@ pub fn ClientCore::set_viewer(
   if !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
     viewer_changed = true
   }
+  let next_sub = if sub.length() > 0 { sub } else { self.viewer_marks.sub }
+  if self.viewer_marks.sub != next_sub {
+    viewer_changed = true
+  }
   if viewer_changed {
     self.events.set_viewer_email(next_me)
     self.events.set_viewer_selves(next_selves)
@@ -216,7 +220,7 @@ pub fn ClientCore::set_viewer(
       }
     }
     let prev = self.viewer_marks
-    self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, selves: next_selves }
+    self.viewer_marks = views::ViewerMarks::{ ..prev, me: next_me, sub: next_sub, selves: next_selves }
     // Full row cache invalidation whenever viewer identity or Slack selves change.
     self.rows_memo = views::RowsMemo::new()
     self.clear_dirty_rows()

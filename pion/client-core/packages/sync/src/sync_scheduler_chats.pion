@@ -475,14 +475,42 @@ pub let THREAD_FETCH_PAGES : Int = 4
 /// `ENTRIES_PAGE` at most, else the latest page; never the thread whole (the station answers a bare `/entries` with
 /// every entry it keeps).
 pub fn SyncScheduler::thread_entries_path(self : SyncScheduler, thread : Int) -> String {
+  self.thread_entries_path_i64(thread.to_int64())
+}
+
+pub fn SyncScheduler::thread_entries_path_i64(self : SyncScheduler, thread : Int64) -> String {
   let held = match self.events.db.all(
     "SELECT max(n) FROM entry WHERE station = ? AND thread = ?",
-    params=[base_codec::json_str(self.events.station), base_codec::json_int(thread)],
+    params=[base_codec::json_str(self.events.station), base_codec::json_int64(thread)],
   ) {
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
     sql::SqlResult::Err(_) => 0
   }
-  entries_path(thread, if held > 0 { TRead::After(held) } else { TRead::Latest })
+  entries_path_i64(thread, if held > 0 { TRead::After(held) } else { TRead::Latest })
+}
+
+fn SyncScheduler::apply_thread_entries_reply_i64(
+  self : SyncScheduler, key : String, order_label : String, thread : Int64, cut : Int64,
+  enqueue_epoch : Int64, enqueue_cred_epoch : Int64, mark : ReadLinkMark, cap_gen : Int64, j : base_codec::Json,
+) -> Result[Int, String] {
+  if thread >= -2147483648L && thread <= 2147483647L {
+    return self.apply_thread_entries_reply(key, order_label, thread.to_int(), cut, enqueue_epoch, enqueue_cred_epoch, mark, cap_gen, j)
+  }
+  if let Some(msg) = self.commit_mark_err(enqueue_epoch, enqueue_cred_epoch, mark) { return Err(msg) }
+  if !is_valid_thread_entries_payload_i64(j, thread) { return Err("malformed_thread_entries") }
+  if self.events.revisions.stale_i64(thread, cut) {
+    (self.events.on_thread_dirty)(thread)
+    return Err("stale_thread_entries")
+  }
+  match self.events.apply_thread_entries_i64(thread, j, cut=cut) {
+    sql::SqlResult::Err(e) => Err(e.to_string())
+    sql::SqlResult::Ok(n) => {
+      self.pending_refresh.remove(key)
+      self.completed_order.push(order_label)
+      self.notify_mark_confirmed("chat:" + self.station + "/" + thread.to_string(), cap_gen, mark)
+      Ok(n)
+    }
+  }
 }
 
 /// Whether a page of `/threads/<id>/entries` read (`{last, entries}`) leaves more after it: a whole page whose last
@@ -509,6 +537,18 @@ pub fn thread_entries_more(payload : base_codec::Json) -> Bool {
 pub fn SyncScheduler::fetch_thread_k(
   self : SyncScheduler,
   thread : Int,
+  priority : Int,
+  is_foreground : Bool,
+  k : (effect::Exit[Int]) -> Unit,
+  allow_cred_retry : Bool = true,
+  pages : Int = THREAD_FETCH_PAGES,
+) -> Unit {
+  self.fetch_thread_k_i64(thread.to_int64(), priority, is_foreground, k, allow_cred_retry=allow_cred_retry, pages=pages)
+}
+
+pub fn SyncScheduler::fetch_thread_k_i64(
+  self : SyncScheduler,
+  thread : Int64,
   priority : Int,
   is_foreground : Bool,
   k : (effect::Exit[Int]) -> Unit,
@@ -546,7 +586,7 @@ pub fn SyncScheduler::fetch_thread_k(
             return
           }
           // (what is held read as the request goes: a read before it lands asks only what is after)
-          let path = self.thread_entries_path(thread)
+          let path = self.thread_entries_path_i64(thread)
           mark.capture(self)
           let req_fn = self.transport.request_k
           req_fn("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
@@ -571,7 +611,7 @@ pub fn SyncScheduler::fetch_thread_k(
           })
         }
         let apply_json = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
-          let res = self.apply_thread_entries_reply(
+          let res = self.apply_thread_entries_reply_i64(
             key,
             "thread:" + thread.to_string(),
             thread,
@@ -606,12 +646,12 @@ pub fn SyncScheduler::fetch_thread_k(
         None => ()
       }
       if self.take_auth_stale_retry(key, enqueue_epoch, ex) {
-        self.fetch_thread_k(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages)
+        self.fetch_thread_k_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages)
         return
       }
       match ex {
         effect::Exit::Succeeded(_) if more_box[0] && pages > 1 && self.transport_epoch == enqueue_epoch =>
-        self.fetch_thread_k(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages - 1)
+        self.fetch_thread_k_i64(thread, priority, false, k, allow_cred_retry=allow_cred_retry, pages=pages - 1)
         other => k(other)
       }
     },

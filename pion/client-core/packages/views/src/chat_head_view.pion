@@ -49,7 +49,7 @@ pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : S
       None => ()
     }
   }
-  match by_thread.get(thread) {
+  match by_thread.get(thread.to_int64()) {
     Some(change) => overlay = merge_overlays(overlay, change)
     None => ()
   }
