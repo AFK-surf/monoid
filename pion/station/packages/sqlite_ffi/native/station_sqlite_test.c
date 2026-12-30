@@ -41,6 +41,12 @@
 
 typedef struct sqlite3_stmt sqlite3_stmt;
 
+#ifdef _MSC_VER
+typedef __int64 mock_sqlite3_int64;
+#else
+typedef long long mock_sqlite3_int64;
+#endif
+
 typedef struct mock_sqlite3_io_methods mock_sqlite3_io_methods;
 typedef struct mock_sqlite3_file mock_sqlite3_file;
 struct mock_sqlite3_file {
@@ -49,20 +55,47 @@ struct mock_sqlite3_file {
     int sync_fail;
     int read_calls;
     int read_fail;
+    int file_size_calls;
+    int file_size_fail;
+    int64_t file_size;
+    int64_t last_read_off;
+    int last_read_len;
     uint8_t read_buf[100];
 };
 struct mock_sqlite3_io_methods {
     int iVersion;
     int (*xClose)(mock_sqlite3_file *);
-    int (*xRead)(mock_sqlite3_file *, void *, int iAmt, int64_t iOfst);
-    int (*xWrite)(mock_sqlite3_file *, const void *, int iAmt, int64_t iOfst);
-    int (*xTruncate)(mock_sqlite3_file *, int64_t size);
+    int (*xRead)(mock_sqlite3_file *, void *, int iAmt, mock_sqlite3_int64 iOfst);
+    int (*xWrite)(mock_sqlite3_file *, const void *, int iAmt, mock_sqlite3_int64 iOfst);
+    int (*xTruncate)(mock_sqlite3_file *, mock_sqlite3_int64 size);
     int (*xSync)(mock_sqlite3_file *, int flags);
+    int (*xFileSize)(mock_sqlite3_file *, mock_sqlite3_int64 *pSize);
 };
 
-static int mock_file_read(mock_sqlite3_file *f, void *buf, int iAmt, int64_t iOfst) {
+static int mock_file_read(mock_sqlite3_file *f, void *buf, int iAmt, mock_sqlite3_int64 iOfst) {
     f->read_calls++;
-    if (f->read_fail || iOfst != 0 || iAmt < 0 || iAmt > (int)sizeof(f->read_buf)) {
+    f->last_read_off = (int64_t)iOfst;
+    f->last_read_len = iAmt;
+    if (f->read_fail || iAmt < 0 || iOfst < 0) {
+        return 10;
+    }
+    if (f->file_size > 0) {
+        if ((int64_t)iOfst >= f->file_size) {
+            memset(buf, 0, (size_t)iAmt);
+            return 522; // SQLITE_IOERR_SHORT_READ
+        }
+        int64_t avail = f->file_size - (int64_t)iOfst;
+        int take = avail < (int64_t)iAmt ? (int)avail : iAmt;
+        for (int i = 0; i < take; i++) {
+            ((uint8_t *)buf)[i] = (uint8_t)(((int64_t)iOfst + i) & 0xFF);
+        }
+        if (take < iAmt) {
+            memset((uint8_t *)buf + take, 0, (size_t)(iAmt - take));
+            return 522; // SQLITE_IOERR_SHORT_READ
+        }
+        return 0;
+    }
+    if (iOfst != 0 || iAmt > (int)sizeof(f->read_buf)) {
         return 10;
     }
     memcpy(buf, f->read_buf, (size_t)iAmt);
@@ -75,6 +108,15 @@ static int mock_file_sync(mock_sqlite3_file *f, int flags) {
     return f->sync_fail ? 10 : 0;
 }
 
+static int mock_file_size(mock_sqlite3_file *f, mock_sqlite3_int64 *pSize) {
+    f->file_size_calls++;
+    if (f->file_size_fail) {
+        return 10;
+    }
+    *pSize = (mock_sqlite3_int64)f->file_size;
+    return 0;
+}
+
 static const mock_sqlite3_io_methods g_mock_io_methods = {
     1,
     NULL,
@@ -82,6 +124,7 @@ static const mock_sqlite3_io_methods g_mock_io_methods = {
     NULL,
     NULL,
     mock_file_sync,
+    mock_file_size,
 };
 
 static const mock_sqlite3_io_methods g_mock_io_methods_null_xread = {
@@ -91,6 +134,27 @@ static const mock_sqlite3_io_methods g_mock_io_methods_null_xread = {
     NULL,
     NULL,
     mock_file_sync,
+    mock_file_size,
+};
+
+static const mock_sqlite3_io_methods g_mock_io_methods_null_xsize = {
+    1,
+    NULL,
+    mock_file_read,
+    NULL,
+    NULL,
+    mock_file_sync,
+    NULL,
+};
+
+static const mock_sqlite3_io_methods g_mock_io_methods_v0 = {
+    0,
+    NULL,
+    mock_file_read,
+    NULL,
+    NULL,
+    mock_file_sync,
+    mock_file_size,
 };
 
 struct sqlite3 {
@@ -3216,6 +3280,96 @@ int main(void) {
         config_rc = 0;
         REQUIRE(stq_close(qh) == 0);
         REQUIRE(stq_set_qpsg(qh, 1) == 21);
+    }
+
+    // stq_main_file_size & stq_preheat_main_chunk: reads through SQLite's own VFS handle
+    // with zero extra FDs opened/closed, handles aligned/tail chunks, EOF short read, and errors.
+    {
+        int64_t ph = stq_open(":memory:", 6, 0);
+        REQUIRE(ph > 0);
+        sqlite3 *pc = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+        REQUIRE(pc != NULL);
+        pc->main_file.pMethods = &g_mock_io_methods;
+        pc->main_file.file_size = 600000;
+#ifndef _WIN32
+        int fds_before = count_open_fds_bounded();
+#endif
+        REQUIRE(stq_main_file_size(ph) == 600000);
+        REQUIRE(pc->main_file.file_size_calls == 1);
+
+        uint8_t *pbuf = (uint8_t *)malloc(262144);
+        REQUIRE(pbuf != NULL);
+        // Full aligned chunk.
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 262144, pbuf) == 262144);
+        REQUIRE(pc->main_file.last_read_off == 0 && pc->main_file.last_read_len == 262144);
+        REQUIRE(pbuf[0] == 0 && pbuf[255] == 255);
+        // Second full chunk.
+        REQUIRE(stq_preheat_main_chunk(ph, 262144, 262144, pbuf) == 262144);
+        // Exact non-aligned tail chunk (600000 - 524288 = 75712).
+        REQUIRE(stq_preheat_main_chunk(ph, 524288, 75712, pbuf) == 75712);
+        REQUIRE(pc->main_file.last_read_off == 524288 && pc->main_file.last_read_len == 75712);
+        // Read past EOF triggers SQLITE_IOERR_SHORT_READ -> returns 0 (EOF).
+        REQUIRE(stq_preheat_main_chunk(ph, 524288, 262144, pbuf) == 0);
+        REQUIRE(stq_preheat_main_chunk(ph, 600000, 4096, pbuf) == 0);
+#ifndef _WIN32
+        REQUIRE(count_open_fds_bounded() == fds_before);
+#endif
+        // Read I/O error -> -1.
+        pc->main_file.read_fail = 1;
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, pbuf) == -1);
+        pc->main_file.read_fail = 0;
+        // Invalid arguments -> -1 without calling xRead.
+        int calls_before = pc->main_file.read_calls;
+        REQUIRE(stq_preheat_main_chunk(ph, -1, 4096, pbuf) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 0, pbuf) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, -4, pbuf) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 1048577, pbuf) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, NULL) == -1);
+        REQUIRE(pc->main_file.read_calls == calls_before);
+        // Negative/error file_size and missing methods/iVersion < 1 -> -1.
+        pc->main_file.file_size = -5;
+        REQUIRE(stq_main_file_size(ph) == -1);
+        pc->main_file.file_size = 600000;
+        pc->main_file.file_size_fail = 1;
+        REQUIRE(stq_main_file_size(ph) == -1);
+        pc->main_file.file_size_fail = 0;
+        pc->main_file.pMethods = &g_mock_io_methods_null_xsize;
+        REQUIRE(stq_main_file_size(ph) == -1);
+        pc->main_file.pMethods = &g_mock_io_methods_null_xread;
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, pbuf) == -1);
+        pc->main_file.pMethods = &g_mock_io_methods_v0;
+        REQUIRE(stq_main_file_size(ph) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, pbuf) == -1);
+        pc->main_file.pMethods = &g_mock_io_methods;
+        pc->file_ctl_null = 1;
+        REQUIRE(stq_main_file_size(ph) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, pbuf) == -1);
+        pc->file_ctl_null = 0;
+        REQUIRE(stq_close(ph) == 0);
+        // Closed handle -> -1.
+        REQUIRE(stq_main_file_size(ph) == -1);
+        REQUIRE(stq_preheat_main_chunk(ph, 0, 4096, pbuf) == -1);
+        free(pbuf);
+    }
+
+    // stq_close automatically enables NO_CKPT_ON_CLOSE when the bound stop word is said,
+    // even if set_no_ckpt_on_close was never called explicitly; unsaid stop word leaves it 0.
+    {
+        int64_t sw = 0;
+        int64_t h1 = stq_open(":memory:", 6, 0);
+        REQUIRE(h1 > 0);
+        REQUIRE(stq_stop_on(h1, &sw) == 0);
+        no_ckpt_at_close = -1;
+        REQUIRE(stq_close(h1) == 0);
+        REQUIRE(no_ckpt_at_close == 0);
+
+        int64_t h2 = stq_open(":memory:", 6, 0);
+        REQUIRE(h2 > 0);
+        REQUIRE(stq_stop_on(h2, &sw) == 0);
+        stq_word_store(&sw, 1);
+        no_ckpt_at_close = -1;
+        REQUIRE(stq_close(h2) == 0);
+        REQUIRE(no_ckpt_at_close == 1);
     }
 
     printf("station_sqlite_test: ALL PASSED\n");
