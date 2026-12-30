@@ -73,7 +73,7 @@ fn clc_read_rel(root : String, rel : String, cap : Int64 = CATALOG_LEAF_CACHE_MA
 fn clc_count_cache_files(root : String) -> (Int, Int64) {
   let entries = match station_sys::read_dir_stats_under_nofollow(root, CATALOG_LEAF_CACHE_REL) {
     Ok(xs) => xs
-    Err(_) => return (0, 0L)
+    Err(c) => panic("read_dir_stats_under_nofollow failed: " + c.to_string())
   }
   let mut count = 0
   let mut total = 0L
@@ -532,7 +532,9 @@ test "catalog_leaf_cache: hard-bounded put enforces max_files/max_bytes, restart
   catalog_leaf_cache_put_bounded(heal_root, hc, payload, false, 64, 64, 80L, 40L)
   let (g2_cnt, g2_bytes) = clc_count_cache_files(heal_root)
   let bud_grown2 = clc_budget_of(heal_root)
-  debug_assert(g2_bytes <= 80L && bud_grown2.0 == g2_cnt && bud_grown2.1 == g2_bytes, "post-grown 3rd write bounded <= 80B: " + g2_bytes.to_string())
+  let payload_id = crypto::sha256_hex(payload)
+  debug_assert(catalog_leaf_cache_get(heal_root, hc, payload_id) == Some(payload), "post-grown hc readable")
+  debug_assert(g2_bytes <= 80L && bud_grown2.0 == g2_cnt && bud_grown2.1 == g2_bytes && bud_grown2.2 && !bud_grown2.3, "post-grown 3rd write bounded <= 80B: " + g2_bytes.to_string())
 
   let (_, trunc_root) = rw3_tmp("clc-heal-trunc")
   catalog_leaf_cache_put_bounded(trunc_root, ha, payload, false, 64, 64, 80L, 40L)
@@ -545,11 +547,28 @@ test "catalog_leaf_cache: hard-bounded put enforces max_files/max_bytes, restart
   catalog_leaf_cache_put_bounded(trunc_root, hc, payload, false, 64, 64, 80L, 40L)
   let (t2_cnt, t2_bytes) = clc_count_cache_files(trunc_root)
   let bud_trunc2 = clc_budget_of(trunc_root)
-  debug_assert(t2_bytes <= 80L && bud_trunc2.0 == t2_cnt && bud_trunc2.1 == t2_bytes, "post-trunc 3rd write bounded <= 80B: " + t2_bytes.to_string())
+  debug_assert(catalog_leaf_cache_get(trunc_root, hc, payload_id) == Some(payload), "post-trunc hc readable")
+  debug_assert(t2_bytes <= 80L && bud_trunc2.0 == t2_cnt && bud_trunc2.1 == t2_bytes && bud_trunc2.2 && !bud_trunc2.3, "post-trunc 3rd write bounded <= 80B: " + t2_bytes.to_string())
+
+  // Cold-miss writes passing overwrite=true MUST NOT rescan the directory on every leaf.
+  let (_, cold_root) = rw3_tmp("clc-cold-overwrite-scans")
+  let scans_before = CATALOG_LEAF_CACHE_SCANS.load()
+  for i in 0..<6 {
+    let ch = crypto::sha256_hex(("clc-cold-ow-" + i.to_string()).to_bytes())
+    catalog_leaf_cache_put_bounded(cold_root, ch, payload, true, 16, 12, 4096L, 3072L)
+  }
+  let scans_delta = CATALOG_LEAF_CACHE_SCANS.load() - scans_before
+  let (cold_cnt, cold_bytes) = clc_count_cache_files(cold_root)
+  let bud_cold = clc_budget_of(cold_root)
+  debug_assert(scans_delta == 1, "6 cold overwrite=true writes scan once, got " + scans_delta.to_string())
+  debug_assert(cold_cnt == 6 && cold_bytes == 192L && bud_cold.0 == 6 && bud_cold.1 == 192L && bud_cold.2 && !bud_cold.3, "cold overwrite=true budget exact")
+
   catalog_leaf_cache_reset_budget(heal_root)
   catalog_leaf_cache_reset_budget(trunc_root)
+  catalog_leaf_cache_reset_budget(cold_root)
   brd_rm_rf(heal_root)
   brd_rm_rf(trunc_root)
+  brd_rm_rf(cold_root)
   brd_rm_rf(rig.root)
 }
 

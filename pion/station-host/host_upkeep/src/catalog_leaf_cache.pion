@@ -3,6 +3,9 @@
 // via `station_sys` `*_under_nofollow` primitives (including directory-handle stats), written 0600 atomically with
 // `sync=false` only outside catalog write locks, verified against `expected_id` on read without unlinking, and
 // hard-bounded per `root` via a single-writer `busy` slot and oldest-first `mtime_ms` pruning.
+// 1024 files / 32 MiB is the per-process managed budget cap (a ~1s rolling handover can momentarily hold 1 extra
+// file, pruned back to 768 on the next write). `catalog_write_locks_held() > 0` guarantees zero disk I/O for
+// write-lock holders, and pruning yields immediately on concurrent write locks so writers never block on cache.
 import "host_shim"
 import "station_replica"
 import "station_sys"
@@ -28,6 +31,7 @@ enum PutBudgetOutcome {
 }
 
 let CATALOG_LEAF_CACHE_BUDGETS : Mutex[Map[String, LeafCacheBudget]] = Mutex::new(Map::new())
+let CATALOG_LEAF_CACHE_SCANS : AtomicInt = AtomicInt::new(0)
 
 fn catalog_leaf_cache_key(target : station_replica::NormalizedS3Target, path : String) -> String {
   host_shim::sha256_hex((station_replica::cloud_target_scope(target) + "\n" + path).to_bytes())
@@ -97,6 +101,7 @@ fn catalog_leaf_cache_scan_and_prune(
   need_bytes : Int64,
   skip_name : String = "",
 ) -> Option[(Int, Int64)] {
+  let _ = CATALOG_LEAF_CACHE_SCANS.fetch_add(1)
   let entries = match station_sys::read_dir_stats_under_nofollow(root, CATALOG_LEAF_CACHE_REL) {
     Ok(xs) => xs
     Err(_) => return None
@@ -157,16 +162,20 @@ fn catalog_leaf_cache_put_step(
     return PutBudgetOutcome::Invalidate
   }
   let rel = CATALOG_LEAF_CACHE_REL + "/" + cache_key + ".enc"
+  let mut existed_file = false
   match station_sys::lstat_under_nofollow(root, rel) {
-    Ok(("file", _, _)) => if !overwrite { return PutBudgetOutcome::Keep }
+    Ok(("file", _, _)) => {
+      if !overwrite { return PutBudgetOutcome::Keep }
+      existed_file = true
+    }
     Ok(_) => return PutBudgetOutcome::Keep
     Err(-2) => ()
     Err(_) => return PutBudgetOutcome::Invalidate
   }
-  let need_sync = overwrite || !cur_init || cur_count + 1 > max_files || cur_bytes + body_bytes > max_bytes
+  let need_sync = existed_file || !cur_init || cur_count + 1 > max_files || cur_bytes + body_bytes > max_bytes
   let (base_count, base_bytes) = if need_sync {
     if catalog_write_locks_held() > 0 { return PutBudgetOutcome::Invalidate }
-    let skip_name = if overwrite { cache_key + ".enc" } else { "" }
+    let skip_name = if existed_file { cache_key + ".enc" } else { "" }
     match catalog_leaf_cache_scan_and_prune(root, max_files, prune_files, max_bytes, prune_bytes, 1, body_bytes, skip_name=skip_name) {
       Some((c, bt)) => (c, bt)
       None => return PutBudgetOutcome::Invalidate

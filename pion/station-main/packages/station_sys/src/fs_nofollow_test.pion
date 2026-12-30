@@ -134,5 +134,5 @@ test "lstat_under_nofollow and read_dir_stats_under_nofollow inspect entries wit
   let fd_after = count_open_fds_linux(w)
   expect(fd_before < 0 || fd_after == fd_before, "FD count unchanged: " + fd_before.to_string() + " -> " + fd_after.to_string())
 
-  expect(unlink(dir_link) && unlink(link_path) && unlink(ok_path) && rmdir(sub) && rmdir(root), "cleanup")
+  expect((if fs::is_windows() { rmdir(dir_link) } else { unlink(dir_link) }) && unlink(link_path) && unlink(ok_path) && rmdir(sub) && rmdir(root), "cleanup")
 }
