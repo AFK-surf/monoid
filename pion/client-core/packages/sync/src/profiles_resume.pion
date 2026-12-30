@@ -70,6 +70,7 @@ struct PrSaid {
   seq : Int64
   mut clock : present::PresentClock
   mut valid_before : Int64
+  made_gen : Int64
   rows : Array[base_codec::Json]
   mut next : Int
 }
@@ -184,6 +185,38 @@ fn ClientCore::profiles_making(self : ClientCore, stamp : String, held : Bool) -
   }
 }
 
+/// Snapshot the waiter state before a speculative `pw_profiles_whole` attempt so a non-yielding fallback leaves
+/// `w.stamp`, `w.held`, `w.restarts`, `w.said_stage`, and `profiles_yield_now` untouched.
+fn ClientCore::profiles_making_save(self : ClientCore) -> Option[(Int64, String, Bool, Int, String, Option[() -> Bool])] {
+  let r = self.profiles_resume
+  match (self.profiles_yield_now, r.asking) {
+    (Some(_), Some((id, _, _))) =>
+    match r.waiting.get(id) {
+      Some(w) => Some((id, w.stamp, w.held, w.restarts, w.said_stage, self.profiles_yield_now))
+      None => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::profiles_making_restore(self : ClientCore, saved : Option[(Int64, String, Bool, Int, String, Option[() -> Bool])]) -> Unit {
+  match saved {
+    Some((id, stamp, held, restarts, said_stage, yield_now)) => {
+      self.profiles_yield_now = yield_now
+      match self.profiles_resume.waiting.get(id) {
+        Some(w) => {
+          w.stamp = stamp
+          w.held = held
+          w.restarts = restarts
+          w.said_stage = said_stage
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
 /// The list being answered gave way, made as far as is held (`held`) under `stamp`.
 fn ClientCore::profiles_gave_way(self : ClientCore, stamp : String, held : Bool) -> Unit {
   self.profiles_yielded = true
@@ -235,21 +268,21 @@ fn pr_second_end(now : Int64) -> Int64 {
   views::floor_div(now, 1000L) * 1000L + 1000L
 }
 
-fn pr_logins_valid_before(logins : Array[base_codec::Json], c : present::PresentClock, cap : Int64) -> Int64 {
-  let mut lim = cap
-  for login in logins {
-    if lim <= c.now + 1L { return lim }
-    lim = present::profile_clock_valid_before(login, c, lim)
-  }
-  lim
-}
-
-fn pr_said_hit(said : Map[String, PrSaid], key : String, stamp : String, seq : Int64, clock : present::PresentClock) -> Option[PrSaid] {
+fn pr_said_hit(said : Map[String, PrSaid], key : String, stamp : String, seq : Int64, clock : present::PresentClock, made_gen : Int64 = -1L) -> Option[PrSaid] {
   match said.get(key) {
     Some(s) =>
-    if s.stamp == stamp && s.seq == seq && s.clock.offset_min == clock.offset_min && s.clock.lang == clock.lang && clock.now >= s.clock.now && clock.now < s.valid_before {
-      s.clock = clock
-      Some(s)
+    if s.stamp == stamp && s.seq == seq && s.clock.offset_min == clock.offset_min && s.clock.lang == clock.lang && clock.now >= s.clock.now {
+      let ok = if s.made_gen >= 0L {
+        s.made_gen == made_gen && views::floor_div(clock.now, 60000L) == views::floor_div(s.clock.now, 60000L)
+      } else {
+        clock.now < s.valid_before
+      }
+      if ok {
+        s.clock = clock
+        Some(s)
+      } else {
+        None
+      }
     } else {
       None
     }
@@ -281,46 +314,8 @@ fn ClientCore::pr_said_run(
   true
 }
 
-/// `n` items of `name` for `ws` in slices (`say` skips `None`), yielding while `profiles_yield_now` is set.
-fn ClientCore::profiles_said(
-  self : ClientCore,
-  name : String,
-  ws : String,
-  stamp : String,
-  seq : Int64,
-  clock : present::PresentClock,
-  n : Int,
-  say : (Int, present::PresentClock) -> Option[base_codec::Json],
-  valid_before : Option[(Int, present::PresentClock, Int64) -> Int64] = None,
-) -> Option[Array[base_codec::Json]] {
-  let r = self.profiles_resume
-  let said = r.said
-  let mut y = self.profiles_yield_now.is_some()
-  let key = match r.asking { Some((id, _, _)) => id.to_string() + "\u{1}" + name; None => pr_list_key(name, ws) }
-  let wait = fn() { match r.asking { Some((id, _, _)) => r.waiting.get(id); None => None } }
-  let hit = if y { pr_said_hit(said, key, stamp, seq, clock) } else { None }
-  if y {
-    said.remove(key)
-    if hit.is_none() && wait() is Some(w) && w.said_stage.length() > 0 {
-      w.restarts += 1
-      w.said_stage = ""
-      if w.restarts >= PROFILES_RESTARTS_MOST { self.profiles_yield_now = None; y = false }
-    }
-  }
-  let s = match hit { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), rows: [], next: 0 } }
-  if !self.pr_said_run(s, n, say, valid_before, y) {
-    pr_partial_room(said, key)
-    said.set(key, s)
-    self.profiles_gave_way(stamp, true)
-    if wait() is Some(w) { w.said_stage = name }
-    return None
-  }
-  if wait() is Some(w) { w.said_stage = "" }
-  Some(s.rows)
-}
-
 /// Two-stage sliced shaping (`name1` rows then `name2` logins): stage 1 stays in local `carry` unless stage 2 yields,
-/// so a non-yielding call never touches or evicts `said`.
+/// so a non-yielding call never adds to or evicts other entries from `said`.
 fn ClientCore::profiles_said_pair(
   self : ClientCore,
   name1 : String,
@@ -334,7 +329,6 @@ fn ClientCore::profiles_said_pair(
   valid1 : Option[(Int, present::PresentClock, Int64) -> Int64],
   n2 : Int,
   say2 : (Int, present::PresentClock) -> Option[base_codec::Json],
-  valid2 : Option[(Int, present::PresentClock, Int64) -> Int64],
 ) -> Option[(Array[base_codec::Json], Array[base_codec::Json])] {
   let r = self.profiles_resume
   let said = r.said
@@ -354,7 +348,7 @@ fn ClientCore::profiles_said_pair(
       }
     }
   }
-  let s1 = match hit1 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), rows: [], next: 0 } }
+  let s1 = match hit1 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), made_gen: -1L, rows: [], next: 0 } }
   if !self.pr_said_run(s1, n1, say1, valid1, y) {
     pr_partial_room(said, key1)
     said.set(key1, s1)
@@ -362,7 +356,8 @@ fn ClientCore::profiles_said_pair(
     if wait() is Some(w) { w.said_stage = name1 }
     return None
   }
-  let hit2 = if y { pr_said_hit(said, key2, stamp, seq, clock) } else { None }
+  let made_gen = self.made.clear_gen
+  let hit2 = if y { pr_said_hit(said, key2, stamp, seq, clock, made_gen=made_gen) } else { None }
   if y {
     said.remove(key2)
     if hit2.is_none() && wait() is Some(w) && w.said_stage == name2 {
@@ -371,8 +366,8 @@ fn ClientCore::profiles_said_pair(
       if w.restarts >= PROFILES_RESTARTS_MOST { self.profiles_yield_now = None; y = false }
     }
   }
-  let s2 = match hit2 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), rows: [], next: 0 } }
-  if !self.pr_said_run(s2, n2, say2, valid2, y) {
+  let s2 = match hit2 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: 0L, made_gen, rows: [], next: 0 } }
+  if !self.pr_said_run(s2, n2, say2, None, y) {
     pr_partial_room(said, key1, keep=key2)
     said.set(key1, s1)
     pr_partial_room(said, key2, keep=key1)

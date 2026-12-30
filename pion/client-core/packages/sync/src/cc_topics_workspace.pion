@@ -951,12 +951,14 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     }
   } else {
     // (the list whole: of what is kept too, where that is whole now)
+    let saved_making = self.profiles_making_save()
     match self.pw_profiles_whole(id, ws_scope) {
       Some(ev) => return Some(ev)
       None => ()
     }
     // (it gave way: not to be made the other way, but gone on with)
     if self.profiles_yielded { return None }
+    self.profiles_making_restore(saved_making)
   }
   let infos = match self.page_stations(id, ws_scope) {
     Ok(s) => s
@@ -987,24 +989,19 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   let valid1 = fn(wi : Int, c : present::PresentClock, cap : Int64) -> Int64 {
     present::profile_clock_valid_before(present::cj_at(all_items[wi], "profile"), c, cap)
   }
-  let valid2 = fn(i : Int, c : present::PresentClock, cap : Int64) -> Int64 {
-    pr_logins_valid_before(present::cj_arr(stations[i].overview, "machineLogins"), c, cap)
-  }
   let say2 = fn(i : Int, _ : present::PresentClock) -> Option[base_codec::Json] { self.profile_station_logins(stations[i]) }
   let (items, machine_logins) = match window {
     Some(_) => {
       let out : Array[base_codec::Json] = []
       for wi in from..<upto { match shape(wi, clock) { Some(r) => out.push(r); None => () } }
-      let logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), say2, valid_before=Some(valid2)) {
-        Some(xs) => xs
-        None => return None
-      }
+      let logins : Array[base_codec::Json] = []
+      for i in 0..<stations.length() { match say2(i, clock) { Some(r) => logins.push(r); None => () } }
       (out, logins)
     }
     None => match self.profiles_said_pair(
       "profiles:rows", "profiles", ws_scope, stamp, kept.seq, clock,
       all_items.length(), shape, Some(valid1),
-      stations.length(), say2, Some(valid2),
+      stations.length(), say2,
     ) {
       Some(pair) => pair
       None => return None

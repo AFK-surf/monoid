@@ -553,6 +553,17 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     }
     None => None
   }
+  let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
+    sql::SqlResult::Ok(u) => u
+    sql::SqlResult::Err(_) => {
+      self.pc.whole.remove(ws)
+      return None
+    }
+  }
+  if unread.length() > store::PC_PAGE_MOST {
+    self.pc.whole.remove(ws)
+    return None
+  }
   self.profiles_making(stamp, going.is_some())
   self.pc.partial.remove(ws)
   let p = match going {
@@ -564,7 +575,7 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     self.pw_hold(ws, p)
     return None
   }
-  let w = match self.pw_whole_made(ws, roster, p, ident, made) {
+  let w = match self.pw_whole_made(ws, roster, p, ident, made, unread) {
     Some(w) => w
     None => {
       // (one that cannot be read lets go of the list before; one that gave way may still make its accounts of it)
@@ -580,7 +591,7 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
 }
 
 /// `pw_whole`'s list made on from `p` to its end.
-fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, p : PwPartial, ident : String, made : Int) -> Option[PwWhole] {
+fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, p : PwPartial, ident : String, made : Int, unread : Array[String]) -> Option[PwWhole] {
   let page_reuse = match p.reuse {
     Some((old, touched, _)) => Some((old, touched))
     None => None
@@ -632,14 +643,7 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
     }
     None => ()
   }
-  // (the stations up whose overview is not read: kept apart as they are read, few)
-  let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
-    sql::SqlResult::Ok(u) => u
-    sql::SqlResult::Err(_) => return None
-  }
-  if unread.length() > store::PC_PAGE_MOST {
-    return None
-  }
+  // (the stations up whose overview is not read: checked before making in `pw_whole`, few)
   let waiting : Array[String] = []
   for address in unread {
     match roster.by_address.get(address) {
@@ -693,9 +697,6 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
     }),
     offers.length(),
     fn(i, _) { self.pw_offer_said(offers[i]) },
-    Some(fn(i, c, cap) {
-      pr_logins_valid_before(present::cj_arr_of(offers[i].2), c, cap)
-    }),
   ) {
     Some(pair) => pair
     None => return None

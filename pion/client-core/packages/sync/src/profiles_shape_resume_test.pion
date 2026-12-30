@@ -71,11 +71,25 @@ fn pshr_profile(i : Int, j : Int, now : Int64, rich : Bool, reauth_at : Int64 = 
   base_codec::json_obj(fs)
 }
 
-fn pshr_overview(i : Int, now : Int64, count : Int, round : Int, with_login : Bool = true, reauth_at : Int64 = -1L, last_end : Int64 = -1L, last_checked : Int64 = -1L, win_reset : Int64 = -1L, late_reauth_j : Int = -1, late_ra : Int64 = -1L) -> String {
+fn pshr_overview(i : Int, now : Int64, count : Int, round : Int, with_login : Bool = true, reauth_at : Int64 = -1L, last_end : Int64 = -1L, last_checked : Int64 = -1L, win_reset : Int64 = -1L, late_reauth_j : Int = -1, late_ra : Int64 = -1L, login_checked : Int64 = -1L, login_scoped_reset : Int64 = -1L) -> String {
   let ps : Array[base_codec::Json] = []
   for j in 0..<count {
     let ra = if j == late_reauth_j && late_ra > 0L { late_ra } else { reauth_at }
     ps.push(pshr_profile(i, j, now, j != 4 || round > 0, reauth_at=ra, last_end=last_end, last_checked=last_checked, win_reset=win_reset))
+  }
+  let q_fields : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(if login_checked > 0L { login_checked } else { now - 30000L })),
+    ("windows", base_codec::json_arr([])),
+  ]
+  if login_scoped_reset > 0L {
+    q_fields.push(("scoped", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_int(100)),
+        ("resetsAt", base_codec::json_int64(login_scoped_reset)),
+      ]),
+    ])))
   }
   let logins : Array[base_codec::Json] = if with_login {
     [base_codec::json_obj([
@@ -84,11 +98,7 @@ fn pshr_overview(i : Int, now : Int64, count : Int, round : Int, with_login : Bo
       ("runtime", base_codec::json_str("codex")),
       ("email", base_codec::json_str("own" + i.to_string() + "@example.com")),
       ("plan", base_codec::json_str("plus")),
-      ("quota", base_codec::json_obj([
-        ("state", base_codec::json_str("ok")),
-        ("checkedAt", base_codec::json_int64(now - 30000L)),
-        ("windows", base_codec::json_arr([])),
-      ])),
+      ("quota", base_codec::json_obj(q_fields)),
     ])]
   } else { [] }
   match base_codec::json_parse(pcs_overview(ps, round)) {
@@ -97,7 +107,7 @@ fn pshr_overview(i : Int, now : Int64, count : Int, round : Int, with_login : Bo
   }
 }
 
-fn pshr_open(rt : effect::Runtime, kept : Bool, count : Int = 5, now_cell : Option[Array[Int64]] = None, lang : String = "en", logins_n : Int = 17, reauth_at : Int64 = -1L, last_end : Int64 = -1L, last_checked : Int64 = -1L, win_reset : Int64 = -1L) -> (ClientCore, sqlite_shell::SqliteShell) {
+fn pshr_open(rt : effect::Runtime, kept : Bool, count : Int = 5, now_cell : Option[Array[Int64]] = None, lang : String = "en", logins_n : Int = 17, reauth_at : Int64 = -1L, last_end : Int64 = -1L, last_checked : Int64 = -1L, win_reset : Int64 = -1L, login_checked : Int64 = -1L, login_scoped_reset : Int64 = -1L) -> (ClientCore, sqlite_shell::SqliteShell) {
   let (core, s) = pcs_open(rt, PSHR_STATIONS)
   let base = match now_cell { Some(c) => c[0]; None => PSHR_BASE_NOW }
   let clock = match now_cell { Some(c) => c; None => [base] }
@@ -106,7 +116,7 @@ fn pshr_open(rt : effect::Runtime, kept : Bool, count : Int = 5, now_cell : Opti
   for i in 1..<(PSHR_STATIONS + 1) {
     let _ = pcb_ok(core.db.run(
       "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'",
-      params=[base_codec::json_str(pshr_overview(i, PSHR_BASE_NOW, count, 0, with_login=i <= logins_n, reauth_at=reauth_at, last_end=last_end, last_checked=last_checked, win_reset=win_reset)), base_codec::json_str(pcs_address(i))],
+      params=[base_codec::json_str(pshr_overview(i, PSHR_BASE_NOW, count, 0, with_login=i <= logins_n, reauth_at=reauth_at, last_end=last_end, last_checked=last_checked, win_reset=win_reset, login_checked=login_checked, login_scoped_reset=login_scoped_reset)), base_codec::json_str(pcs_address(i))],
     ))
   }
   if kept {
@@ -141,10 +151,10 @@ fn pshr_answer(core : ClientCore, id : Int, as_id : Int) -> String {
   text.replace("\"id\":" + id.to_string() + ",", "\"id\":" + as_id.to_string() + ",")
 }
 
-fn pshr_cold_answer(kept : Bool, count : Int, now_ms : Int64, lang : String, offset_min : Int, as_id : Int, logins_n : Int = 17, reauth_at : Int64 = -1L, last_end : Int64 = -1L, drop_first : Bool = false, last_checked : Int64 = -1L, win_reset : Int64 = -1L) -> String {
+fn pshr_cold_answer(kept : Bool, count : Int, now_ms : Int64, lang : String, offset_min : Int, as_id : Int, logins_n : Int = 17, reauth_at : Int64 = -1L, last_end : Int64 = -1L, drop_first : Bool = false, last_checked : Int64 = -1L, win_reset : Int64 = -1L, login_checked : Int64 = -1L, login_scoped_reset : Int64 = -1L) -> String {
   let rt = effect::Runtime::new()
   let clock = [now_ms]
-  let (core, _) = pshr_open(rt, kept, count=count, now_cell=Some(clock), lang=lang, logins_n=logins_n, reauth_at=reauth_at, last_end=last_end, last_checked=last_checked, win_reset=win_reset)
+  let (core, _) = pshr_open(rt, kept, count=count, now_cell=Some(clock), lang=lang, logins_n=logins_n, reauth_at=reauth_at, last_end=last_end, last_checked=last_checked, win_reset=win_reset, login_checked=login_checked, login_scoped_reset=login_scoped_reset)
   core.utc_offset_min = offset_min
   if drop_first {
     let _ = pcb_ok(core.db.run(
@@ -489,7 +499,7 @@ test "profiles shape resume: hold keeps finished rows past full capacity when lo
     // Seed 7 unrelated entries so holding row_key reaches PROFILES_PARTIAL_MOST (8).
     let dummy_clock = core.station_clock()
     for d in 0..<7 {
-      core.profiles_resume.said.set("dummy-" + d.to_string(), PrSaid::{ ws: "other-" + d.to_string(), stamp: "s", seq: 0L, clock: dummy_clock, valid_before: pr_second_end(dummy_clock.now), rows: [], next: 1 })
+      core.profiles_resume.said.set("dummy-" + d.to_string(), PrSaid::{ ws: "other-" + d.to_string(), stamp: "s", seq: 0L, clock: dummy_clock, valid_before: pr_second_end(dummy_clock.now), made_gen: -1L, rows: [], next: 1 })
     }
     let mut turns = 0
     let mut got = ""
@@ -593,18 +603,25 @@ test "profiles shape resume: same-second ms boundaries match cold" {
   for kept in [true, false] {
     let tag = if kept { "kept" } else { "parts" }
     let row_key = pshr_said_key(6, if kept { "profiles:pw" } else { "profiles:rows" })
-    // (a) Front-slice reauthAt + quota.last expiry at +10.5s.
-    let rt1 = effect::Runtime::new()
-    let c1 = [PSHR_BASE_NOW + 10200L]
-    let (core1, _) = pshr_open(rt1, kept, now_cell=Some(c1), reauth_at=mid, last_end=mid)
-    let _ = pshr_answer(core1, 5, 6)
-    pshr_must(pshr_turn(core1, 6, false) is None, tag + "/front: paused")
-    c1[0] = PSHR_BASE_NOW + 10800L
-    pshr_must(pshr_turn(core1, 6, true) is None, tag + "/front: restarted at 10.8s")
-    pshr_must(match core1.profiles_resume.said.get(row_key) { Some(s) => s.next == 16; None => false }, tag + "/front: discarded old prefix")
-    let got1 = pshr_finish(core1, 6)
-    pshr_must(got1 == pshr_cold_answer(kept, 5, PSHR_BASE_NOW + 10800L, "en", 0, 6, reauth_at=mid, last_end=mid), tag + "/front: matches cold")
-    core1.stop()
+    // (a) Front-slice reauthAt and quota.last expiry verified independently at +10.5s.
+    let front_cases : Array[(String, Int64, Int64)] = [
+      ("reauth_front", mid, ra_ok),
+      ("last_front", ra_ok, mid),
+    ]
+    for fc in front_cases {
+      let (label, ra, le) = fc
+      let rt1 = effect::Runtime::new()
+      let c1 = [PSHR_BASE_NOW + 10200L]
+      let (core1, _) = pshr_open(rt1, kept, now_cell=Some(c1), reauth_at=ra, last_end=le)
+      let _ = pshr_answer(core1, 5, 6)
+      pshr_must(pshr_turn(core1, 6, false) is None, tag + "/" + label + ": paused")
+      c1[0] = PSHR_BASE_NOW + 10800L
+      pshr_must(pshr_turn(core1, 6, true) is None, tag + "/" + label + ": restarted at 10.8s")
+      pshr_must(match core1.profiles_resume.said.get(row_key) { Some(s) => s.next == 16; None => false }, tag + "/" + label + ": discarded old prefix")
+      let got1 = pshr_finish(core1, 6)
+      pshr_must(got1 == pshr_cold_answer(kept, 5, PSHR_BASE_NOW + 10800L, "en", 0, 6, reauth_at=ra, last_end=le), tag + "/" + label + ": matches cold")
+      core1.stop()
+    }
 
     // (b) Only later-slice row 20 expires at +10.5s: prefix 0..<16 reused, row 20 uses live 10.8s.
     let rt2 = effect::Runtime::new()
@@ -672,23 +689,25 @@ test "profiles shape resume: each invalidation increments restarts exactly once"
         params=[base_codec::json_str(pshr_overview(1, PSHR_BASE_NOW, 5, round, late_reauth_j=0, late_ra=PSHR_BASE_NOW + 10000L * (round + 1).to_int64())), base_codec::json_str(pcs_address(1))],
       ))
       if kept { core.pc_station_written(OPS_WS); pcs_turns(rt) }
-      // Advance until shaping itself runs under the new stamp (rebuild may yield first).
-      let mut r : Option[String] = None
-      for _ in 0..<20 {
-        r = pshr_turn(core, 6, true)
-        if r is Some(_) { break }
-        let entered = match (core.profiles_resume.said.get(row_key), core.profiles_resume.waiting.get(6L)) {
-          (Some(s), Some(w)) => s.stamp != old_stamp && s.stamp == w.stamp
-          _ => false
-        }
-        if entered { break }
-      }
       if round < PROFILES_RESTARTS_MOST {
+        // Advance until shaping itself runs under the new stamp (rebuild may yield first).
+        let mut r : Option[String] = None
+        let mut entered = false
+        for _ in 0..<20 {
+          r = pshr_turn(core, 6, true)
+          if r is Some(_) { break }
+          entered = match (core.profiles_resume.said.get(row_key), core.profiles_resume.waiting.get(6L)) {
+            (Some(s), Some(w)) => s.stamp != old_stamp && s.stamp == w.stamp
+            _ => false
+          }
+          if entered { break }
+        }
+        pshr_must(entered, tag + ": round " + round.to_string() + " entered new stamp")
         pshr_must(r is None, tag + ": round " + round.to_string() + " still yields")
         let cnt = match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts; None => -1 }
         pshr_must(cnt == round, tag + ": expected restarts=" + round.to_string() + ", got " + cnt.to_string())
       } else {
-        pshr_must(r is Some(_), tag + ": round 3 finishes without yielding")
+        pshr_must(pshr_turn(core, 6, true) is Some(_), tag + ": round 3 finishes on first turn")
       }
     }
     pshr_must(core.profiles_resume.said.length() == 0 && core.profiles_resume.waiting.length() == 0, tag + ": clean")
@@ -704,7 +723,7 @@ test "profiles shape resume: non-yielding stage 2 leaves 8 said entries intact" 
     let _ = pshr_answer(core, 5, 6)
     let dc = core.station_clock()
     for d in 0..<8 {
-      core.profiles_resume.said.set("keep-" + d.to_string(), PrSaid::{ ws: "other-" + d.to_string(), stamp: "s", seq: 0L, clock: dc, valid_before: pr_second_end(dc.now), rows: [], next: 1 })
+      core.profiles_resume.said.set("keep-" + d.to_string(), PrSaid::{ ws: "other-" + d.to_string(), stamp: "s", seq: 0L, clock: dc, valid_before: pr_second_end(dc.now), made_gen: -1L, rows: [], next: 1 })
     }
     core.set_profiles_yield(Some(fn() { false }), resumed=false)
     let ans = core.handle_wire(pshr_msg(6))
@@ -716,4 +735,123 @@ test "profiles shape resume: non-yielding stage 2 leaves 8 said entries intact" 
     }
     core.stop()
   }
+}
+
+test "profiles shape resume: stage 2 honors made eviction and minute boundary" {
+  let t1 = PSHR_BASE_NOW + 10200L
+  let t2 = PSHR_BASE_NOW + 10800L
+  let login_key = pshr_said_key(6, "profiles")
+  for kept in [true, false] {
+    let tag = if kept { "kept" } else { "parts" }
+    let cases : Array[(String, Int64, Int64)] = [
+      ("checked", PSHR_BASE_NOW - 34000L, -1L),
+      ("scoped", -1L, PSHR_BASE_NOW + 40500L),
+    ]
+    for case_ in cases {
+      let (label, lc, sr) = case_
+      let cold_t2 = pshr_cold_answer(kept, 1, t2, "en", 0, 6, logins_n=17, login_checked=lc, login_scoped_reset=sr)
+      // Same minute, no `made` eviction: minute-cache wording stands.
+      let rt1 = effect::Runtime::new()
+      let c1 = [t1]
+      let (core1, _) = pshr_open(rt1, kept, count=1, now_cell=Some(c1), logins_n=17, login_checked=lc, login_scoped_reset=sr)
+      let warm_t1 = pshr_answer(core1, 5, 6)
+      pshr_must(warm_t1 != cold_t2, tag + "/" + label + ": field differs across t1/t2")
+      let mut paused1 = false
+      for turn in 0..<10 {
+        pshr_must(pshr_turn(core1, 6, turn > 0) is None, tag + "/" + label + ": paused")
+        if core1.profiles_resume.said.contains(login_key) { paused1 = true; break }
+      }
+      pshr_must(paused1, tag + "/" + label + ": reached stage 2")
+      c1[0] = t2
+      let got1 = pshr_finish(core1, 6)
+      pshr_must(got1 == warm_t1, tag + "/" + label + ": same minute without eviction keeps t1")
+      core1.stop()
+
+      // Same minute, after 1100 `made_now` keys evict `self.made`: stage 2 restarts and matches cold t2.
+      let rt2 = effect::Runtime::new()
+      let c2 = [t1]
+      let (core2, _) = pshr_open(rt2, kept, count=1, now_cell=Some(c2), logins_n=17, login_checked=lc, login_scoped_reset=sr)
+      let _ = pshr_answer(core2, 5, 6)
+      let mut paused2 = false
+      for turn in 0..<10 {
+        pshr_must(pshr_turn(core2, 6, turn > 0) is None, tag + "/" + label + ": evict paused")
+        if core2.profiles_resume.said.contains(login_key) { paused2 = true; break }
+      }
+      pshr_must(paused2, tag + "/" + label + ": evict reached stage 2")
+      c2[0] = t2
+      for k in 0..<1100 { let _ = core2.made_now("evict", k.to_string(), "v", t2) }
+      pshr_must(pshr_turn(core2, 6, true) is None, tag + "/" + label + ": restarted after eviction")
+      pshr_must(match core2.profiles_resume.said.get(login_key) { Some(s) => s.next == 16 && s.made_gen == core2.made.clear_gen; None => false }, tag + "/" + label + ": stage 2 rebuilt")
+      let got2 = pshr_finish(core2, 6)
+      pshr_must(got2 == cold_t2, tag + "/" + label + ": eviction matches cold t2")
+      core2.stop()
+    }
+    // Cross-minute boundary without eviction: stage 2 restarts and matches cold at t1 + 60s.
+    let t3 = t1 + 60000L
+    let rt3 = effect::Runtime::new()
+    let c3 = [t1]
+    let (core3, _) = pshr_open(rt3, kept, count=1, now_cell=Some(c3), logins_n=17, login_checked=PSHR_BASE_NOW - 34000L)
+    let _ = pshr_answer(core3, 5, 6)
+    let mut paused3 = false
+    for turn in 0..<10 {
+      pshr_must(pshr_turn(core3, 6, turn > 0) is None, tag + "/minute: paused")
+      if core3.profiles_resume.said.contains(login_key) { paused3 = true; break }
+    }
+    pshr_must(paused3, tag + "/minute: reached stage 2")
+    c3[0] = t3
+    let mut paused3_next = false
+    for _ in 0..<10 {
+      pshr_must(pshr_turn(core3, 6, true) is None, tag + "/minute: restarted across minute")
+      if core3.profiles_resume.said.contains(login_key) { paused3_next = true; break }
+    }
+    pshr_must(paused3_next, tag + "/minute: re-entered stage 2")
+    pshr_must(match core3.profiles_resume.said.get(login_key) { Some(s) => s.next == 16 && s.clock.now == t3; None => false }, tag + "/minute: stage 2 rebuilt")
+    let got3 = pshr_finish(core3, 6)
+    pshr_must(got3 == pshr_cold_answer(kept, 1, t3, "en", 0, 6, logins_n=17, login_checked=PSHR_BASE_NOW - 34000L), tag + "/minute: matches cold t3")
+    core3.stop()
+  }
+}
+
+test "profiles shape resume: 201 unread stations fallback never counts restarts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<202 {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<202 {
+    let a = pcs_address(i)
+    if a != DL_ST { core.attach_station_transport(a, st.transport(), workspace=OPS_WS) }
+    core.note_station_link(a, ConnectionState::Connected)
+  }
+  core.set_viewer("alice@example.com", role="owner")
+  let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] })
+  for _ in 0..<(201 / PC_SETTLE_STATIONS + 10) {
+    rt.advance(10)
+    let _ = rt.run_ready()
+  }
+  pshr_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "201: pc_dirty empty")
+  pshr_must(pcs_int(core, "SELECT count(*) FROM pc_unread") == 201, "201: pc_unread=201")
+  pshr_must(match core.pc_roster(OPS_WS) { Some(r) => core.pc_standing(OPS_WS, r) == "fresh"; None => false }, "201: index fresh")
+  pshr_must(core.pw_profiles_whole(0L, OPS_WS) is None, "201: whole returns None")
+  pshr_must(pshr_turn(core, 6, false) is None, "201: paused after fallback")
+  pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0; None => false }, "201: turn 0 restarts=0")
+  let mut got : Option[String] = None
+  for turn in 1..<30 {
+    got = pshr_turn(core, 6, true)
+    if got is Some(_) { break }
+    pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0; None => false }, "201: turn " + turn.to_string() + " restarts=0")
+  }
+  pshr_must(got is Some(_) && core.profiles_resume.waiting.length() == 0 && core.profiles_resume.said.length() == 0, "201: finished cleanly")
+  core.stop()
 }
