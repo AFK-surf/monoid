@@ -305,6 +305,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       // `upkeep` runs `compact_due` at the same `now` right after `evict_round` sets `last_evict_at`;
       // avoid calling `yield_asks` after evictions in that round have started.
       let allow_yield = force || self.last_evict_at != Some(now)
+      let mut prelist_mod_aborts = 0
       for attempt in 0..<4 {
         if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
         if !force && catalog_is_write_locked(t, pair.0, pair.1) {
@@ -313,11 +314,12 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
         let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
-        let cursor0 = if force { "" } else {
-          if !cursor_col_checked { match ensure_sweep_cursor_column(db) { Ok(()) => cursor_col_checked = true; Err(e) => { failure = Some(e); break } } }
+        let skip_sweep = !force && prelist_mod_aborts >= 2
+        let cursor0 = if force || skip_sweep { "" } else {
+          if !cursor_col_checked { match ensure_sweep_cursor_column(db) { Ok(()) => cursor_col_checked = true; Err(e) => return Err(e) } }
           match read_sweep_cursor(db, t, pair.0, pair.1) { Ok(v) => v; Err(e) => { failure = Some(e); break } }
         }
-        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0) {
+        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0, skip_sweep=skip_sweep) {
           Ok(w) => w
           Err(e) => {
             if dcu_is_cancel(self, e) { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
@@ -330,8 +332,9 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           if let Some(wc) = warm.cat { wc.release_caches() }
           if let Some(sp) = warm.snap { sp.release_caches() }
           dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, warm.cat, warm.all_uploaded)
+          if warm.abort_reason == "prelist_mod_changed" { prelist_mod_aborts += 1 }
           if attempt < 3 { continue }
-          failure = Some(if warm.abort_err != "" { warm.abort_err } else { catalog_busy })
+          if !dcu_warm_abort_yields(force, warm) { failure = Some(if warm.abort_err != "" { warm.abort_err } else { catalog_busy }) }
           break
         }
         let adopted_uploads : Array[String] = []
@@ -385,8 +388,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             let domain = delete_target_scope(t)+"\n"+cat.base
             if pending && attempted.contains(domain) { return Ok(()) }
             let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
-            let sweep = !force && sweep_due(db,cat,now)?
-            let due_dirty = cat.due_dirty_keys(now,force)?
+            let sweep = !force && !skip_sweep && sweep_due(db,cat,now)?
+            let due_dirty = cat.due_dirty_batch(now, force, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES)?
             let compact_due = due_dirty.length() > 0
             if !sweep && !pending && !compact_due {
               if let Some(st) = cat.state {
@@ -397,12 +400,11 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               }
               return Ok(())
             }
+            let batch_keys : Map[String, Bool] = Map::new()
             let mut has_unwarmed_dirty = false
-            for k in due_dirty {
-              if !warm.warmed_due_dirty.contains(k) {
-                has_unwarmed_dirty = true
-                break
-              }
+            for row in due_dirty {
+              batch_keys.set(row.0, true)
+              if !warm.warmed_due_dirty.contains(row.0) { has_unwarmed_dirty = true }
             }
             let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
             let unwarmed_work = (!pending && warm.snap.is_none()) || prelist_miss || has_unwarmed_dirty
@@ -459,7 +461,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             cat.unpublished = Some([])
             let finish = fn() -> Result[Unit,String] {
               let t_cmp0 = clock_monotonic_us() / 1000L
-              let cmp_res = cat.compact_bundles(now,force)
+              let cmp_res = cat.compact_bundles(now,force,only_keys=if force { None } else { Some(batch_keys) })
               cmp_compact_ms = clock_monotonic_us() / 1000L - t_cmp0
               cmp_res?
               if cat.changed() {

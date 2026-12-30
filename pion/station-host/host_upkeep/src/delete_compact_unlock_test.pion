@@ -319,6 +319,8 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
   let mut side_log_path = ""
   let mut was_locked = false
   let mut lock_entries = 0
+  let mut unlocked_idx_lists = 0
+  let mut unlocked_obj_lists = 0
   let mut locked_idx_lists = 0
   let mut locked_obj_lists = 0
   let base_send = rig.bucket.send("kept")
@@ -328,9 +330,14 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
     let locked = catalog_write_locks_held() > 0
     if !in_side && locked && !was_locked { lock_entries += 1 }
     if !in_side { was_locked = locked }
-    if !in_side && locked && is_list {
-      if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
-      if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
+    if !in_side && is_list {
+      if locked {
+        if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
+        if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
+      } else {
+        if pfx.ends_with("/idx/") { unlocked_idx_lists += 1 }
+        if pfx.ends_with("/objects/") { unlocked_obj_lists += 1 }
+      }
     }
     let resp = base_send(method, url, headers, body)
     // Right after unlocked pre-LIST finishes objects/, inject a concurrent native live head + log commit.
@@ -376,8 +383,9 @@ test "wave6b: contended sweep retries unlocked instead of locked LIST after conc
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
   ca_round_must(injected, "concurrent live_publish fired after pre-LIST")
-  ca_round_must(lock_entries == 2 && locked_idx_lists == 0 && locked_obj_lists == 0,
-    "stale pre-LIST must retry unlocked with 0 locked LISTs (entries=" + lock_entries.to_string() +
+  ca_round_must(lock_entries == 1 && unlocked_idx_lists >= 2 && unlocked_obj_lists >= 2 && locked_idx_lists == 0 && locked_obj_lists == 0,
+    "stale pre-LIST must abort before lock and retry unlocked with 0 locked LISTs (entries=" + lock_entries.to_string() +
+    ", u_idx=" + unlocked_idx_lists.to_string() + ", u_obj=" + unlocked_obj_lists.to_string() +
     ", idx=" + locked_idx_lists.to_string() + ", obj=" + locked_obj_lists.to_string() + ")")
   ca_round_must(rig.bucket.objects.contains(side_head_path), "side native head preserved")
   ca_round_must(rig.bucket.objects.contains(side_log_path), "side native log preserved")

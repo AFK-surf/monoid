@@ -393,96 +393,6 @@ fn dcu_warm_delete_batch(
   })
 }
 
-fn dcu_prelist_sweep(
-  arch : CloudArchive,
-  cat : Catalog,
-  allow_yield : Bool = true,
-) -> Result[(Option[SweepPrelist],Bool),String] {
-  let ws_state = match cat.state { Some(s) => s; None => return Ok((None, false)) }
-  let warm_root = match ws_state.root { Some(r) => r; None => return Ok((None, false)) }
-  let idx_keys : Array[String] = []
-  let object_keys : Array[String] = []
-  for dir in ["idx", "objects"] {
-    if allow_yield { (arch.cfg.yield_asks)() }
-    if arch.is_stopping() { return Err("Backup cleanup stopped") }
-    let dest = if dir == "idx" { idx_keys } else { object_keys }
-    let listed = station_replica::sink_list_prefix_pages(cat.sink, cat.base + "/" + dir + "/", fn(keys) {
-      if allow_yield { (arch.cfg.yield_asks)() }
-      if arch.is_stopping() { return false }
-      for k in keys { dest.push(k) }
-      true
-    })
-    match listed {
-      Ok(true) => ()
-      Ok(false) => if arch.is_stopping() { return Err("Backup cleanup stopped") } else { return Ok((None, true)) }
-      Err(e) => if dcu_is_cancel(arch, s3_error_text(e)) { return Err("Backup cleanup stopped") } else { return Ok((None, true)) }
-    }
-  }
-  Ok((Some(SweepPrelist::{
-    base: cat.base,
-    rev: ws_state.pin.revision,
-    hash: ws_state.pin.hash,
-    root: warm_root,
-    idx_keys: idx_keys,
-    object_keys: object_keys,
-  }), false))
-}
-
-fn dcu_pre_compact_one(
-  arch : CloudArchive,
-  cat : Catalog,
-  d_key : String,
-  d_row : String,
-  now : Int64,
-  force : Bool,
-  all_uploaded : Array[String],
-) -> Result[Option[StagedCompact],String] {
-  let fields = d_row.split(" ")
-  if fields.length() != 6 || (fields[1] != "0" && fields[1] != "1") { return Ok(None) }
-  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
-  if at < 0L { return Ok(None) }
-  if !force && fields[1] != "1" && now - at < 72000000L { return Ok(None) }
-  let locator = d_row.slice(fields[0].length() + 3, d_row.length())
-  let pack = cat.open_pack(locator)?
-  let dir = pack.dir
-  if d_key != "d:" + dir.descriptor.id { return Ok(None) }
-  let live = cat.bundle_matches(dir, locator)?
-  let items : Array[station_replica::BundleItem] = []
-  for i in 0..<dir.entries.length() {
-    if live[i].to_int() == 0 { continue }
-    let e = dir.entries[i]
-    items.push(station_replica::BundleItem::{
-      hash: e.hash, stored: e.stored, raw_size: if e.stored { 0 } else { e.length },
-      tier: dir.tier, expiry: dir.expiry, session: "",
-      load: fn() { cat.read_entry(pack, e) },
-    })
-  }
-  let new_bundles : Array[StagedPackedBundle] = []
-  station_replica::pack_bundles(cat.key, cat.ctx("bundles/v1"), items, fn(b) {
-    if arch.is_stopping() { return Err("Backup cleanup stopped") }
-    let path = cat.allocate("bundle")
-    // Track before PUT so even an uncertain network error leaves no S3 orphan.
-    all_uploaded.push(path)
-    let proof = match cat.sink.kind {
-      station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((cat.sink.put_immutable)(path, b.bytes))?
-      station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(cat.client.put_tracked(path, b.bytes))?
-    }
-    let d = b.directory.descriptor
-    let next_loc = path.slice(path.length() - 68, path.length() - 4) + " " + d.id + " " +
-    d.size.to_string() + " " + d.toc_bytes.unwrap_or(0).to_string()
-    let logicals : Array[String] = []
-    for e in b.directory.entries { logicals.push(catalog_logical(e.hash, e.stored)) }
-    new_bundles.push(StagedPackedBundle::{ path: path, proof: proof, locator: next_loc, logicals: logicals })
-    for pfx in ["p:", "z:"] { let _ = cat.get(pfx + path)? }
-    Ok(())
-  }, ca_nonce, ca_zstd_all)?
-  let _ = cat.get("p:" + pack.path)?
-  Ok(Some(StagedCompact::{
-    d_key: d_key, d_row: d_row, old_locator: locator, old_pack_path: pack.path,
-    old_dir: dir, live_mask: live, new_bundles: new_bundles,
-  }))
-}
-
 fn dcu_staged_has_changed_due(
   cat : Catalog,
   staged : Array[StagedCompact],
@@ -599,6 +509,7 @@ fn dcu_warm_compact(
   mod_seq0 : Int,
   allow_yield : Bool = true,
   sweep_start_after : String = "",
+  skip_sweep : Bool = false,
 ) -> Result[CompactWarmup,String] {
   let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
   let cat = match open_cat {
@@ -624,7 +535,7 @@ fn dcu_warm_compact(
   }
   let mut prewrite_aborted = false
   let mut abort_reason = "none"
-  let sweep = if force { false } else {
+  let sweep = if force || skip_sweep { false } else {
     match sweep_due(db, cat, now) {
       Ok(v) => v
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
@@ -648,13 +559,19 @@ fn dcu_warm_compact(
     return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: prewrite_aborted, abort_reason: abort_reason })
   }
   // Pre-LIST before uploading any pre-compacted bundles so a clean snapshot stays 0-LIST under lock.
-  let (prelisted, prelist_aborted) = if sweep {
-    match dcu_prelist_sweep(arch, cat, allow_yield=allow_yield) {
+  let (prelisted, prelist_abort) = if sweep {
+    match dcu_prelist_sweep(arch, cat, allow_yield=allow_yield, should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 }) {
       Ok(pl) => pl
       Err(e) => { cat.release_caches(); return Err(e) }
     }
-  } else { (None, false) }
-  if prelist_aborted { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "prelist") }
+  } else { (None, "") }
+  if prelist_abort == "mod_changed" {
+    return Ok(CompactWarmup::{
+      ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true,
+      abort_reason: "prelist_mod_changed", abort_err: "",
+    })
+  }
+  if prelist_abort != "" { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, prelist_abort) }
   let (cached_heads, _, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, sweep, allow_yield=allow_yield) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
@@ -667,30 +584,44 @@ fn dcu_warm_compact(
   let all_uploaded : Array[String] = []
   let warmed_due_dirty : Map[String,Bool] = Map::new()
   if compact_due {
-    let dirty = match cat.entries("d:") {
+    let due_batch = match cat.due_dirty_batch(now, force, COMPACT_MAX_BUNDLES, COMPACT_MAX_BYTES) {
       Ok(rows) => rows
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
       Err(e) => return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "scan", abort_err: e })
     }
-    if dirty.length() > 0 { cat.ensure_warm_opened_capacity(dirty.length(), force=true) }
-    for pair in dirty {
+    if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+      return Ok(CompactWarmup::{
+        ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true,
+        abort_reason: "compact_mod_changed", abort_err: "", all_uploaded: all_uploaded,
+      })
+    }
+    if due_batch.length() > 0 { cat.ensure_warm_opened_capacity(due_batch.length(), force=true) }
+    for pair in due_batch {
       if allow_yield { (arch.cfg.yield_asks)() }
       if arch.is_stopping() {
         cat.release_caches()
         dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
         return Err("Backup cleanup stopped")
       }
-      let row_due = match catalog_dirty_row_due(pair.1, now, force) {
-        Ok(v) => v
-        Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact"); false }
+      if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+        return Ok(CompactWarmup::{
+          ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true,
+          abort_reason: "compact_mod_changed", abort_err: "", all_uploaded: all_uploaded,
+        })
       }
-      match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded) {
-        Ok(Some(item)) => { staged.push(item); if row_due { warmed_due_dirty.set(pair.0, true) } }
-        Ok(None) => if row_due { warmed_due_dirty.set(pair.0, true) }
+      match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded, should_abort=fn() { catalog_mod_seq(t, ws, origin) != mod_seq0 }) {
+        Ok(Some(item)) => { staged.push(item); warmed_due_dirty.set(pair.0, true) }
+        Ok(None) => warmed_due_dirty.set(pair.0, true)
         Err(e) if dcu_is_cancel(arch, e) => {
           cat.release_caches()
           dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
           return Err(e)
+        }
+        Err(e) if e == archive_prewrite_skip => {
+          return Ok(CompactWarmup::{
+            ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true,
+            abort_reason: "compact_mod_changed", abort_err: "", all_uploaded: all_uploaded,
+          })
         }
         Err(e) if e == catalog_bad => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "compact") }
         Err(e) => return Ok(CompactWarmup::{
