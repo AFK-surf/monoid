@@ -22,6 +22,15 @@ import "view"
 // arrows + ⌫ + ⏎); when the keyboard is up, the single-row accessory strip above the soft keyboard.
 
 ///|
+struct TermMount {
+  id : Int
+  wid : Int
+  src : sfbase::Source
+  mut parked : Bool
+  mut order : Int
+}
+
+///|
 struct TermSess {
   mut view : String
   kept : signals::Ref[Option[hostapi::Terminal]]
@@ -36,10 +45,60 @@ struct TermSess {
   station : String
   mut terminal_id : String
   mut session_key : String
-  mounts : Array[(Int, sfbase::Source)]
+  mounts : Array[TermMount]
   active_mount : signals::Signal[Int]
   mut next_mount_id : Int
+  mut next_mount_order : Int
+  mut input_wid : Option[Int]
   mut mounted : Int
+}
+
+///|
+fn TermSess::elect_mount(self : TermSess) -> Unit {
+  let mut best : Option[TermMount] = Option::None
+  let mut best_rank = 0
+  let mut best_order = -1
+  let mut input_wid_seen = false
+  for m in self.mounts {
+    if m.parked {
+      continue
+    }
+    let (vis, foc) = signals::untracked(fn() {
+      (ui::window_visible_of(m.wid), ui::window_focused_of(m.wid))
+    })
+    if !vis {
+      continue
+    }
+    let rank = if self.input_wid == Some(m.wid) {
+      input_wid_seen = true
+      3
+    } else if foc {
+      2
+    } else {
+      1
+    }
+    if rank > best_rank || (rank == best_rank && m.order > best_order) {
+      best = Some(m)
+      best_rank = rank
+      best_order = m.order
+    }
+  }
+  if !input_wid_seen {
+    self.input_wid = Option::None
+  }
+  match best {
+    Some(b) => {
+      self.src = b.src
+      self.active_mount.set(b.id)
+    }
+    Option::None => {
+      self.input_wid = Option::None
+      if !self.mounts.is_empty() {
+        self.src = self.mounts[self.mounts.length() - 1].src
+      }
+      self.active_mount.set(0)
+    }
+  }
 }
 
 ///|
@@ -446,18 +505,33 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         mounts: [],
         active_mount: signals::signal(0, same=fn(a, b) { a == b }),
         next_mount_id: 0,
+        next_mount_order: 0,
+        input_wid: Option::None,
         mounted: 0,
       }
       terminal_sessions.set(sess_key, fresh)
       fresh
     }
   }
+  let wid = ui::reactive_window_id()
+  let init_vis = signals::untracked(ui::this_window_visible)
+  let init_foc = signals::untracked(ui::this_window_focused)
   sess.next_mount_id += 1
+  sess.next_mount_order += 1
   let mount_id = sess.next_mount_id
-  sess.mounts.push((mount_id, src))
+  if init_foc {
+    sess.input_wid = Option::None
+  }
+  let me : TermMount = TermMount::{
+    id: mount_id,
+    wid,
+    src,
+    parked: false,
+    order: sess.next_mount_order,
+  }
+  sess.mounts.push(me)
   sess.mounted = sess.mounts.length()
-  sess.src = src
-  sess.active_mount.set(mount_id)
+  sess.elect_mount()
   let state = sess.state
   let drawn = sess.drawn
   let modes_sig = sess.modes_sig
@@ -603,6 +677,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   let in_open : signals::Ref[Bool] = signals::ref_new(false)
   let cur_watch : signals::Ref[Bool] = signals::ref_new(at.watch)
   let reopen_ref : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let sync_size_ref : signals::Ref[(Bool, Bool) -> Unit] = signals::ref_new(fn(_, _) { })
   let open_stream = fn(term_id : String, watch_mode : Bool, init_cwd : String) {
     in_open.v = true
     cur_watch.v = watch_mode
@@ -747,9 +822,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     pending_resize.v = false
     (fling_cancel.v)()
     fling_cancel.v = fn() { }
-    let keep_mounts : Array[(Int, sfbase::Source)] = []
+    let keep_mounts : Array[TermMount] = []
     for m in sess.mounts {
-      if m.0 != mount_id {
+      if m.id != mount_id {
         keep_mounts.push(m)
       }
     }
@@ -759,10 +834,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     sess.mounted = sess.mounts.length()
     if sess.mounts.length() > 0 {
-      let top = sess.mounts[sess.mounts.length() - 1]
-      sess.src = top.1
-      sess.active_mount.set(top.0)
+      sess.elect_mount()
     } else {
+      sess.input_wid = Option::None
       sess.active_mount.set(0)
       let tid = sess.terminal_id
       let still_on_top = match sfbase::app.nav.top() {
@@ -780,42 +854,84 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   })
   |> ignore
   let woke : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let mount_goes = fn(on_top : Bool) {
-    guard alive.v else { return }
-    let mut found : Option[(Int, sfbase::Source)] = Option::None
-    let next_mounts : Array[(Int, sfbase::Source)] = []
-    for m in sess.mounts {
-      if m.0 == mount_id {
-        found = Some(m)
-      } else {
-        next_mounts.push(m)
+  let prev_vis : signals::Ref[Bool] = signals::ref_new(init_vis)
+  let prev_foc : signals::Ref[Bool] = signals::ref_new(init_foc)
+  let bump_if_top_in_window = fn() {
+    let mut has_higher_in_window = false
+    for other in sess.mounts {
+      if other.id != me.id && !other.parked && other.wid == me.wid && other.order > me.order {
+        has_higher_in_window = true
+        break
       }
     }
-    guard found is Some(me) else { return }
-    sess.mounts.clear()
-    if !on_top {
-      sess.mounts.push(me)
-    }
-    for m in next_mounts {
-      sess.mounts.push(m)
-    }
-    if on_top {
-      sess.mounts.push(me)
-    }
-    sess.mounted = sess.mounts.length()
-    if sess.mounts.length() > 0 {
-      let top = sess.mounts[sess.mounts.length() - 1]
-      sess.src = top.1
-      sess.active_mount.set(top.0)
+    if !has_higher_in_window {
+      sess.next_mount_order += 1
+      me.order = sess.next_mount_order
     }
   }
+  let claim_mount = fn(from_input : Bool) {
+    guard alive.v && !me.parked else { return }
+    let (vis, foc) = signals::untracked(fn() {
+      (ui::window_visible_of(me.wid), ui::window_focused_of(me.wid))
+    })
+    guard vis else { return }
+    if from_input {
+      sess.input_wid = Some(me.wid)
+      sess.next_mount_order += 1
+      me.order = sess.next_mount_order
+    } else {
+      guard foc else { return }
+      sess.input_wid = Option::None
+      sess.next_mount_order += 1
+      me.order = sess.next_mount_order
+    }
+    sess.elect_mount()
+  }
+  v.reacts(fn() {
+    (ui::this_window_visible(), ui::this_window_focused())
+  }, fn(st) {
+    guard alive.v else { return }
+    let (vis, foc) = st
+    let vis_gained = vis && !prev_vis.v
+    let foc_gained = foc && !prev_foc.v
+    let foc_lost = !foc && prev_foc.v
+    prev_vis.v = vis
+    prev_foc.v = foc
+    if !vis {
+      (resize_cancel.v)()
+      resize_cancel.v = fn() { }
+      pending_resize.v = false
+      if sess.input_wid == Some(me.wid) {
+        sess.input_wid = Option::None
+      }
+    } else if !me.parked {
+      if foc_gained {
+        sess.input_wid = Option::None
+        bump_if_top_in_window()
+      } else if vis_gained {
+        bump_if_top_in_window()
+      } else if foc_lost && sess.input_wid is Option::None {
+        bump_if_top_in_window()
+      }
+    }
+    sess.elect_mount()
+  })
   v.on_rest(fn() {
     (resize_cancel.v)()
     resize_cancel.v = fn() { }
     pending_resize.v = false
-    mount_goes(false)
+    guard alive.v else { return }
+    me.parked = true
+    sess.elect_mount()
   }, wake=fn() {
-    mount_goes(true)
+    guard alive.v else { return }
+    me.parked = false
+    if signals::untracked(fn() { ui::window_focused_of(me.wid) }) {
+      sess.input_wid = Option::None
+    }
+    sess.next_mount_order += 1
+    me.order = sess.next_mount_order
+    sess.elect_mount()
     woke.set(woke.untracked() + 1)
   })
   |> ignore
@@ -911,6 +1027,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     guard signals::untracked(types) && !signals::untracked(ended) && said != "" else { return }
+    claim_mount(true)
+    if sess.active_mount.untracked() == mount_id {
+      (sync_size_ref.v)(false, true)
+    }
     (src.call)("terminal.input", settings::obj([("view", settings::str(sess.view)), ("text", settings::str(said))]), sfbase::answer_unread)
   }
   let scroll_to_bottom = fn() {
@@ -1396,12 +1516,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))
-  v.reacts(fn() {
-    (dims_now(), types(), settings::text(state.get(), "phase") == "live", v.keyboard_inset(), sess.active_mount.get(), woke.get())
-  }, fn(said) {
-    let (q, is_typing, _live, kb_now, active_id, _w) = said; let (c, r, px_cw, px_ch) = q
-    let kb_moving = kb_now != last_kb.v
-    last_kb.v = kb_now
+  let sync_size_now = fn(kb_moving : Bool, flush_pending : Bool) {
+    let (c, r, px_cw, px_ch) = signals::untracked(dims_now)
+    let is_typing = signals::untracked(types)
+    let active_id = sess.active_mount.untracked()
     guard alive.v && active_id == mount_id else {
       (resize_cancel.v)()
       resize_cancel.v = fn() { }
@@ -1415,7 +1533,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       return
     }
     guard (c, r) != cur_size.v || sess.sent_size.v != Some((c, r)) || kept_size.v is Some(_) else { return }
-    if kept_size.v == Some((c, r)) && cur_size.v == (c, r) && (sess.sent_size.v == Some((c, r)) || pending_resize.v) {
+    if kept_size.v == Some((c, r)) && cur_size.v == (c, r) && (sess.sent_size.v == Some((c, r)) || (!flush_pending && pending_resize.v)) {
       return
     }
     kept_size.v = Some((c, r))
@@ -1441,11 +1559,23 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     } else {
       send_resize()
     }
+  }
+  sync_size_ref.v = sync_size_now
+  v.reacts(fn() {
+    (dims_now(), types(), settings::text(state.get(), "phase") == "live", v.keyboard_inset(), sess.active_mount.get(), woke.get())
+  }, fn(said) {
+    let kb_now = said.3
+    let kb_moving = kb_now != last_kb.v
+    last_kb.v = kb_now
+    sync_size_now(kb_moving, false)
   })
   ui::key_catcher_node(v, sf::t("web-pages.terminal.title"), send, paste=finish_paste, on=.By(fn() { typing_here.get() }), fn(k) {
     catcher_ref.v = Some(k)
     let was_focused : signals::Ref[Bool] = signals::ref_new(false)
     k.reacts(fn() { ui::key_catcher_focused(k) }, fn(foc) {
+      if foc {
+        claim_mount(false)
+      }
       if was_focused.v && !foc && signals::untracked(fn() { kb_up.get() }) {
         kb_up.set(false)
       }
@@ -1498,6 +1628,10 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }
     let send_mouse = fn(action : Int, button : Int, lx : Double, ly : Double, mods : Int) {
       guard signals::untracked(types) && !signals::untracked(ended) else { return }
+      claim_mount(true)
+      if sess.active_mount.untracked() == mount_id {
+        (sync_size_ref.v)(false, true)
+      }
       match kept.v {
         Some(t) => {
           let (_, _, px, py, surf_w, surf_h, px_cw, px_ch) = cell_at(lx, ly)
@@ -1677,8 +1811,22 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       pan_rem_y.v = 0.0
     }, fn(first_at, vy0) {
       terminal_pane_node_glide(fling_cancel, pan_rem_y, scroll_by_px, sync_modes, v, first_at, vy0)
-    }, bump_drawn, clear_selection, fn() { ui::key_catcher_focus_set(k, true) }, fn() {
+    }, bump_drawn, clear_selection, fn() {
+      if signals::untracked(types) && !me.parked && signals::untracked(fn() { ui::window_visible_of(me.wid) }) {
+        claim_mount(true)
+        if sess.active_mount.untracked() == mount_id {
+          (sync_size_ref.v)(false, true)
+        }
+      }
+      ui::key_catcher_focus_set(k, true)
+    }, fn() {
       if sf::soft_keyboard() && signals::untracked(fn() { typing_here.get() }) {
+        if !me.parked && signals::untracked(fn() { ui::window_visible_of(me.wid) }) {
+          claim_mount(true)
+          if sess.active_mount.untracked() == mount_id {
+            (sync_size_ref.v)(false, true)
+          }
+        }
         keys_open.set(false)
         kb_up.set(true)
         ui::key_catcher_focus_set(k, true)

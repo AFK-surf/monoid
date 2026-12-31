@@ -3311,3 +3311,137 @@ test "parked_side_terminal_roundtrip: parked chat A restores size from remote, a
   t.dispose()
   sf::set_comma_look(prev_comma)
 }
+
+///|
+test "multi_window_minimize_focus: minimizing main window yields term-2 resize to focused chat window and restoring main reclaims it" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let inputs : Array[String] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      } else if name == "terminal.input" {
+        inputs.push(settings::text(Some(params), "text"))
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" }
+  let term_at = sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }
+  let term_tab = "terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"
+  sfbase::open_chat(other)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=944.0, platform=0, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+  beside_windows(t, w=721.0, h=769.0)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::chat_window_open(src, chat) {
+    fail(t, "failed to open detached chat window")
+  }
+  t.run_for(ui::move_most_ms)
+  let wid = match sfbase::chat_window_of(chat.station, chat.session) {
+    Some(id) => id
+    Option::None => {
+      fail(t, "chat_window_of returned None")
+      0
+    }
+  }
+  t.set_window_beside_size(wid, 721.0, 769.0)
+  t.set_window_state(0, true, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    sfdesk::side_tab_open(src, chat, term_tab) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  if sizes.is_empty() {
+    fail(t, "detached chat window term-2 did not send initial terminal.view")
+  }
+  let (cw_cols, cw_rows) = (sizes[sizes.length() - 1].1, sizes[sizes.length() - 1].2)
+  // Main window opens the same terminal full-window and takes over with larger size.
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  sfbase::app.nav.push(.Terminal(term_at))
+  t.run_for(ui::move_most_ms)
+  let main_last = sizes[sizes.length() - 1]
+  if main_last.1 <= cw_cols || main_last.2 <= cw_rows {
+    fail(t, "main 1440x944 did not take over larger size: chat=\{cw_cols}x\{cw_rows} main=\{main_last.0}:\{main_last.1}x\{main_last.2}")
+  }
+  let (main_cols, main_rows) = (main_last.1, main_last.2)
+  // Minimize main window and focus the detached chat window, then shrink height to 580.
+  t.set_window_state(0, false, false)
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  t.set_window_beside_size(wid, 721.0, 580.0)
+  t.run_for(ui::move_most_ms)
+  let before_input = inputs.length()
+  let mut bx = 0.0
+  let mut by = 0.0
+  let mut bw = 0.0
+  let mut bh = 0.0
+  t.in_window(wid, fn() {
+    t.draw()
+    let near = fn(a : Double, b : Int) { (a - b.to_double() / 255.0).abs() < 0.005 }
+    for d in t.drawn_instances() {
+      if d[2] > 100.0 && d[3] > bh && near(d[8], 0x16) && near(d[9], 0x17) && near(d[10], 0x1A) && near(d[11], 0xFF) {
+        bx = d[0]
+        by = d[1]
+        bw = d[2]
+        bh = d[3]
+      }
+    }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.type_text("echo hi")
+  })
+  t.run_for(ui::move_most_ms)
+  let box_h = bh
+  if inputs.length() <= before_input {
+    fail(t, "typing in detached chat window did not emit terminal.input")
+  }
+  if box_h < 300.0 {
+    fail(t, "detached chat window 721x580 terminal box missing or collapsed: h=\{box_h}")
+  }
+  let want_rows = ((box_h - 20.0) / 19.0).to_int()
+  let last_after_min = sizes[sizes.length() - 1]
+  if last_after_min.0 != "resize" || last_after_min.2 != want_rows || last_after_min.2 == main_rows {
+    fail(t, "after minimizing main, detached window resize stayed \{last_after_min.0}:\{last_after_min.1}x\{last_after_min.2} (want rows=\{want_rows}, box_h=\{box_h}, main=\{main_cols}x\{main_rows})")
+  }
+  // Restore and focus main window: main must reclaim control and restore (main_cols, main_rows).
+  let before_restore = sizes.length()
+  t.set_window_state(wid, true, false)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  let restored = sizes[sizes.length() - 1]
+  if sizes.length() <= before_restore || restored.0 != "resize" || restored.1 != main_cols || restored.2 != main_rows {
+    fail(t, "restoring main did not reclaim \{main_cols}x\{main_rows}: count \{before_restore}->\{sizes.length()} last=\{restored.0}:\{restored.1}x\{restored.2}")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+}

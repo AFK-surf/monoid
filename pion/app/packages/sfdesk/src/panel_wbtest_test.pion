@@ -457,8 +457,18 @@ test "window_side terminal switches cleanly across side-by-side 721x769 and draw
     t.resize(720.0, 769.0)
     t.run_for(ui::move_most_ms)
     let drawer = recorded[recorded.length() - 1]
-    if recorded.length() <= before_drawer || drawer.0 != "resize" || (drawer.1 == init.1 && drawer.2 == init.2) {
-      fail = "window_side 721->720 drawer did not send terminal.resize: count \{before_drawer}->\{recorded.length()} init=\{init.1}x\{init.2} last=\{drawer.0}:\{drawer.1}x\{drawer.2}"
+    let drawer_spec = sf::DrawerSpec::default()
+    let drawer_corner_room = if ui::window_keys_own_now() { 0.0 } else { drawer_key_room() }
+    let drawer_bar_down = if drawer_corner_room > 0.0 {
+      drawer_corner_room - (ui::Space::px(.S11) - sf::bar_key_side()) / 2.0
+    } else {
+      0.0
+    }
+    let drawer_term_h = sf::dmax(0.0, 769.0 - 2.0 * drawer_spec.inset - drawer_bar_down - side_bar_h(false))
+    let raw_drawer_rows = ((drawer_term_h - 42.0 - 20.0) / 19.0).to_int()
+    let want_drawer_rows = if raw_drawer_rows < 6 { 6 } else { raw_drawer_rows }
+    if recorded.length() <= before_drawer || drawer.0 != "resize" || (drawer.1 == init.1 && drawer.2 == init.2) || drawer.2 != want_drawer_rows {
+      fail = "window_side 721->720 drawer did not send expected terminal.resize: count \{before_drawer}->\{recorded.length()} init=\{init.1}x\{init.2} last=\{drawer.0}:\{drawer.1}x\{drawer.2} want_rows=\{want_drawer_rows} term_h=\{drawer_term_h}"
     } else {
       let before_back = recorded.length()
       t.resize(721.0, 769.0)
