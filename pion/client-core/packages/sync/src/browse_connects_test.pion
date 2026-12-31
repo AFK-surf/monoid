@@ -306,6 +306,36 @@ test "4H-16a client reports: a sampled window a finger moved in sends ui.hang_su
   ch_must(bad.length() == 1 && bc_s(bad[0]).contains("\"stillfail.sampled\":true") && bc_s(bad[0]).contains("\"stillfail.stalls\":1"), "a bad sampled drag: " + bad.length().to_string())
 }
 
+test "4H-16a client reports: nonframe >=200ms alone opens ui.hang_summary and passes nf_* and ts_* fields" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let quiet = "\"shown_s\":2,\"hangs\":0,\"stalls\":0,\"nf_over_200\":0"
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{" + quiet + "}}")
+  ch_must(core.take_client_spans().length() == 0, "quiet window with nf_over_200=0: none sent")
+  let nf_parts = "host/haptic=210,event/afters=25.3,event/app_afters=18.2,core/apply=12.4"
+  let ts_site = "each_of app/packages/stillfail/src/very_long_component_panel_view_node.pion:123"
+  let _ = ch_call(
+    core,
+    2,
+    "client.metric",
+    "{\"kind\":\"ui_hang_summary\",\"duration_ms\":2000,\"attrs\":{\"shown_s\":2,\"hangs\":0,\"stalls\":0,\"nf_over_200\":1,\"nf_kind\":\"touch-up\",\"nf_ms\":265.9,\"nf_parts\":\"" + nf_parts + "\",\"ts_site\":\"" + ts_site + "\",\"ts_ms\":12.5}}",
+  )
+  let got = core.take_client_spans()
+  ch_must(got.length() == 1, "nf_over_200=1 alone must send one span, got " + got.length().to_string())
+  let one = bc_s(got[0])
+  ch_must(
+    one.contains("ui.hang_summary") &&
+    one.contains("\"stillfail.nf_over_200\":1") &&
+    one.contains("\"stillfail.nf_kind\":\"touch-up\"") &&
+    one.contains("\"stillfail.nf_ms\":265.9") &&
+    one.contains("\"stillfail.nf_parts\":\"" + nf_parts + "\"") &&
+    one.contains("\"stillfail.ts_site\":\"" + ts_site + "\"") &&
+    one.contains("\"stillfail.ts_ms\":12.5"),
+    "nf_over_200 span missing fields: " + one,
+  )
+}
+
 test "4H-16a station.poster: of its station once, kept and answered of the device after; none where it has none; a refusal said; another account's answer dropped" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
