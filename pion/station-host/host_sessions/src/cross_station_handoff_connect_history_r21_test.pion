@@ -100,6 +100,7 @@ test "cross_station_handoff_connect_history: (r21-p0-2) 322-row staged delta bac
   let k_src = "hub-bot@hub:C_R212S:21.20"
   let t_b = chh_seed_rich_session(db_b, k_src, "hub-bot@hub", "feishu:feishu-1", "C_R212S", "21.20", 1)
   chh_must(db_b.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(t_b)]).is_ok(), "clear b")
+  chh_must(db_b.run("DELETE FROM letters WHERE thread=?1", [sql_db::int64_to_json(t_b)]).is_ok(), "clear b letters")
   chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-1','person','lin@example.com','orig',10),(?1,1000002,'message','m-early','person','lin@example.com','early',20)", [sql_db::int64_to_json(t_b)]).is_ok(), "seed b snap")
   let spec_b = HandoffThreadSpec::{ thread_id: t_b, surface: "feishu:feishu-1", channel: "C_R212S", thread_ts: "21.20", title: "", auto_title: "", connect: "hub-bot@hub" }
   let ex_b = match handoff_connect_export_ro(dir_b, k_src, ImmArray::from_array([spec_b]), ImmArray::from_array([])) { Ok(v) => v; Err(e) => panic(e) }

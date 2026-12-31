@@ -169,6 +169,9 @@ fn handoff_connect_flush_staged_inbound_in_tx(
       None => {
         let floor_n = handoff_json_i64(reserve_map, tid.to_string(), 0L)
         let (n, _) = ix(station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot~, floor_n~))?
+        if !record_only && quoted != "" && final_text != raw_text {
+          ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tid, n, quoted, final_text))?
+        }
         if msg_ts != "" { let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, n, at, data~))? }
         (n, "", final_files_json)
       }

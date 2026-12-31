@@ -181,12 +181,22 @@ fn apply_quoted_context_in_tx(
       if quoted_text != "" {
         let block = "> " + quoted_text.replace("\n", "\n> ")
         let block_prefix = block + "\n\n"
+        let tid_j = sql_db::int64_to_json(tid)
         let mut already_quoted = false
         for qr in t.all(
-          "SELECT text FROM entries WHERE thread=?1 AND quotes=?2 AND (?3<=0 OR (n<>?3 AND COALESCE(target,0)<>?3))",
-          [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts), sql_db::int64_to_json(exclude_n)],
+          "SELECT DISTINCT CASE WHEN kind='message' THEN n ELSE COALESCE(target,0) END AS msg_n FROM entries WHERE thread=?1 AND quotes=?2",
+          [tid_j, base_codec::json_str(quoted_ts)],
         )? {
-          let qt = text_column(qr, "text")
+          let mn = int_column(qr, "msg_n")
+          if mn <= 0L || (exclude_n > 0L && mn == exclude_n) { continue }
+          let mn_j = sql_db::int64_to_json(mn)
+          let qt = match last_edit(t, tid_j, mn_j)? {
+            Some(le) => text_column(le, "text")
+            None => match t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, mn_j])? {
+              Some(om) => text_column(om, "text")
+              None => ""
+            }
+          }
           if qt == block || qt.starts_with(block_prefix) { already_quoted = true; break }
         }
         if !already_quoted {
@@ -568,6 +578,7 @@ fn handle_group_inbound_message(
     }
     let targets : Array[String] = if wanted { [target_key] } else { [] }
     let (entry_n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
+    if quoted_ts != "" && final_text != text { handoff_connect_mark_qprefix_from_text_in_tx(t, tid, entry_n, quoted_ts, final_text)? }
     for k in targets { delivered.push(k) }
     insert_group_deferred_files_in_tx(t, tid, entry_n, final_files_json)?
     moved = tid

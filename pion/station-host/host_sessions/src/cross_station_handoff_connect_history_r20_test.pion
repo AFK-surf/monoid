@@ -30,6 +30,7 @@ test "cross_station_handoff_connect_history: (r20-p0-1) rowid backfill inline, p
   let tid_b = chh_seed_rich_session(db_b, key, "hub-bot@hub", "feishu:feishu-1", "C_R201", "20.1", 1)
   let tid_c = chh_seed_rich_session(db_c, key, "hub-bot@hub", "feishu:feishu-1", "C_R201", "20.1", 1)
   chh_must(db_b.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_b)]).is_ok(), "clear b")
+  chh_must(db_b.run("DELETE FROM letters WHERE thread=?1", [sql_db::int64_to_json(tid_b)]).is_ok(), "clear b letters")
   chh_must(db_c.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_c)]).is_ok(), "clear c")
   chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-1','person','lin@example.com','orig',10),(?1,1000002,'message','m-early','person','lin@example.com','early',20)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed b snap")
   chh_must(db_c.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-1','person','lin@example.com','orig',10),(?1,1000002,'message','m-early','person','lin@example.com','early',20)", [sql_db::int64_to_json(tid_c)]).is_ok(), "seed c snap")

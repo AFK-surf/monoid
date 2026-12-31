@@ -442,7 +442,8 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
-  let restoring_text = eff_win_n != max_ed_n && mt1 != max_text && !ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, mt1, merged_q_s, max_text, cur_q_s))?
+  let restoring_text = eff_win_n != max_ed_n && mt1 != max_text && !ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, mt1, merged_q_s, max_text, cur_q_s, tgt_n=tgt_n, row_sys_q=field(row, "_sysQuoteTs"), row_sys_pfx=field(row, "_sysQuotePrefix")))?
+  if merged_text != mt1 { ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tid, tgt_n, merged_q_s, merged_text))? }
   if restoring_text {
     let orig_ts = match orig { Some(r) => text_column(r, "ts"); None => "" }
     if orig_ts != "" && eff_at > 0L {
@@ -690,9 +691,13 @@ fn handoff_connect_inherit_edit_meta_in_tx(t : sql_db::Db, tid : Int64, row : ba
   if (row_q is Null || (row_q is Str(s) && s == "")) && cur_q_str != "" {
     out = with_key(out, "quotes", cur_q)
   }
+  ix(handoff_connect_note_row_qprefix_in_tx(t, tid, target_n, row))?
   let row_text = field(out, "text")
   let eff_text = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q_str, cur_text, row_text))?
-  if eff_text != row_text { out = with_key(out, "text", base_codec::json_str(eff_text)) }
+  if eff_text != row_text {
+    out = with_key(out, "text", base_codec::json_str(eff_text))
+    ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tid, target_n, cur_q_str, eff_text))?
+  }
   Ok(out)
 }
 

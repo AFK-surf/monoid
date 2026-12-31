@@ -404,6 +404,7 @@ fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n 
       }
     }
   }
+  ix(handoff_connect_note_row_qprefix_in_tx(t, tid, ex_n, row))?
   if !need_q_id && !att_changed && next_text == cur_text { return Ok(false) }
   let next_q = if need_q_id { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
   let ek = text_column(ex, "author_kind")
@@ -661,29 +662,28 @@ fn handoff_connect_verify_watermarks_in_tx(
     Some(_) => []
     None => tmap
   }
+  handoff_connect_check_tmap_bijection(expected_tmap)?
   let seen_src : Map[Int64, Bool] = Map::new()
+  let seen_dst : Map[Int64, Bool] = Map::new()
   for wm in delta_wms {
     let stid = handoff_json_i64(wm, "sourceThreadId", 0L)
     if stid > 0L { seen_src.set(stid, true) }
   }
   for pair in expected_tmap {
     let stid = handoff_json_i64(pair, "from", 0L)
-    if stid > 0L && !seen_src.contains(stid) {
-      return Err("connect handoff activate missing thread watermark")
-    }
+    if stid > 0L && !seen_src.contains(stid) { return Err("connect handoff activate missing thread watermark") }
   }
   for wm in delta_wms {
     let src_tid = handoff_json_i64(wm, "sourceThreadId", 0L)
     let dst_tid = match hop_opt {
-      Some(hop) => {
-        if values(prop(hop, "threadMap")).length() > 0 { handoff_connect_chain_tmap_lookup(hop, src_tid).0 }
-        else { handoff_connect_find_chain_thread_in_tx(t, session_key, field(wm, "channel"), field(wm, "threadTs"), prop(wm, "isNative") is Bool(true))?.unwrap_or(0L) }
-      }
+      Some(hop) => if values(prop(hop, "threadMap")).length() > 0 { handoff_connect_chain_tmap_lookup(hop, src_tid).0 } else { handoff_connect_find_chain_thread_in_tx(t, session_key, field(wm, "channel"), field(wm, "threadTs"), prop(wm, "isNative") is Bool(true))?.unwrap_or(0L) }
       None => handoff_connect_thread_map_lookup(tmap, src_tid)
     }
     if dst_tid <= 0L { return Err("missing staged thread id") }
-    let tid_s = dst_tid.to_string()
-    let tid_j = sql_db::int64_to_json(dst_tid)
+    if seen_dst.contains(dst_tid) { return Err("duplicate connect handoff target thread mapping") }
+    seen_dst.set(dst_tid, true)
+    handoff_connect_check_wm_snapshot_in_tx(t, dst_tid, wm, final_entry_map, final_letter_map, hop_opt.is_some())?
+    let (tid_s, tid_j) = (dst_tid.to_string(), sql_db::int64_to_json(dst_tid))
     let (exp_n, end_n) = (handoff_json_i64(wm, "exportedMaxN", 0L), handoff_json_i64(wm, "deltaEndN", 0L))
     if end_n > exp_n {
       if final_entry_map.get(tid_s + ":_src_max").unwrap_or(0L) < end_n {

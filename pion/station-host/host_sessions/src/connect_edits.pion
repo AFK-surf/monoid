@@ -397,6 +397,7 @@ fn complete_existing_entry_in_tx(
     )?
     handoff_connect_mark_qedit_in_tx(t, tid, existing_n, edit_n)?
     if completed_text != cur_text {
+      handoff_connect_mark_qprefix_from_text_in_tx(t, tid, existing_n, quoted, completed_text)?
       sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author, at=0L)?
     }
   }
@@ -457,8 +458,9 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
     let bs = tail.split("\\"); if bs.length() > 0 { bs[bs.length() - 1] } else { tail }
   }
   let base_matches = fn(base : String, want : String) -> Bool { want != "" && (base == want || (loc_pfx != "" && base == loc_pfx + want)) }
+  let att_id = fn(a : base_codec::Json) -> String { let x = field(a, "id").trim(); if x != "" { x } else { field(a, "file_id").trim() } }
   let att_id_url_ok = fn(a : base_codec::Json) -> Bool {
-    let (aid, aurl) = (field(a, "id").trim(), field(a, "url").trim())
+    let (aid, aurl) = (att_id(a), field(a, "url").trim())
     if aid != "" && !(if res_fid != "" { aid == res_fid } else { raw_url != "" && aid == "url:" + raw_url }) { return false }
     if aurl != "" && !(raw_url != "" && aurl == raw_url) { return false }
     true
@@ -470,12 +472,17 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
   let other_uploads : Map[String, Bool] = Map::new()
   let mut has_up = false
   for cr in t.all("PRAGMA table_info(deferred_files)", [])? { if text_column(cr, "name") == "upload_name" { has_up = true; break } }
-  if has_up {
-    for orow in t.all("SELECT file_id, url, upload_name FROM deferred_files WHERE thread=?1 AND n=?2 AND upload_name<>'' AND (url<>?3 OR (?4<>'' AND file_id<>?4))", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid)])? {
-      let (ofid, ourl, ou) = (text_column(orow, "file_id"), text_column(orow, "url"), text_column(orow, "upload_name"))
-      let opfx = remote_connect_plugin_loc_prefix(surface, ofid, ourl)
-      if ou != res_upload_name { other_uploads.set(ou, true) }
-      if opfx != "" && (opfx + ou) != (loc_pfx + res_upload_name) { other_uploads.set(opfx + ou, true) }
+  let up_sel = if has_up { "upload_name" } else { "'' AS upload_name" }
+  for orow in t.all("SELECT file_id, url, name, " + up_sel + " FROM deferred_files WHERE thread=?1 AND n=?2 AND (url<>?3 OR (resolved_at IS NOT NULL AND ?4<>'' AND file_id<>?4))", [tid_j, n_j, base_codec::json_str(raw_url), base_codec::json_str(res_fid)])? {
+    let (ofid, ourl, onm, ou) = (text_column(orow, "file_id"), text_column(orow, "url"), text_column(orow, "name"), text_column(orow, "upload_name"))
+    let opfx = remote_connect_plugin_loc_prefix(surface, ofid, ourl)
+    if ou != "" {
+      other_uploads.set(ou, true)
+      if opfx != "" { other_uploads.set(opfx + ou, true) }
+    } else if ofid != "" {
+      let osafe = host_connects::group_safe_upload_name(ofid, onm)
+      other_uploads.set(osafe, true)
+      if opfx != "" { other_uploads.set(opfx + osafe, true) }
     }
   }
   let (safe_nm, synth_nm) = if res_upload_name != "" { ("", "") } else {
@@ -488,11 +495,9 @@ fn handoff_connect_deferred_resolved_compat_in_tx(
   for a in atts {
     if !att_id_url_ok(a) { continue }
     let base = path_base(field(a, "path"))
-    let (aid, aurl) = (field(a, "id").trim(), field(a, "url").trim())
+    let (aid, aurl) = (att_id(a), field(a, "url").trim())
     let exact_id_url = (res_fid != "" && aid == res_fid) || (raw_url != "" && aurl == raw_url)
-    let hit = if base != "" {
-      !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) })
-    } else { exact_id_url }
+    let hit = exact_id_url || (base != "" && !other_uploads.contains(base) && (if res_upload_name != "" { base_matches(base, res_upload_name) } else { base_matches(base, safe_nm) || base_matches(base, synth_nm) }))
     if hit {
       any = true; let a_sz = handoff_json_i64(a, "size", 0L)
       if unres_size > 0L && a_sz > 0L && a_sz != unres_size { conflict = true }

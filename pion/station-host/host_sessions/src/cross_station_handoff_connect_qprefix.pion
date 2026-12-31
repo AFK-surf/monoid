@@ -1,0 +1,178 @@
+// Zero-file Cross-Station Session Handoff (R34):
+// - Persistent `connect_qprefix` provenance for system-added missing-parent quote prefixes.
+// - Unified `handoff_connect_missing_quote_equiv_in_tx` using explicit provenance before fallback.
+// - Bijective `threadMap` and snapshot watermark verification helpers.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let HANDOFF_CONNECT_QPREFIX_STATE : String = "connect_qprefix"
+
+fn handoff_connect_qprefix_key(tid : Int64, tgt_n : Int64) -> String {
+  "connect_qprefix:" + tid.to_string() + ":" + tgt_n.to_string()
+}
+
+fn handoff_connect_mark_qprefix_in_tx(
+  t : sql_db::Db, tid : Int64, tgt_n : Int64, quote_ts : String, prefix : String,
+) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || tgt_n <= 0L || quote_ts == "" || prefix == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let rec = base_codec::json_obj([
+    ("tid", sql_db::int64_to_json(tid)),
+    ("target", sql_db::int64_to_json(tgt_n)),
+    ("quote", base_codec::json_str(quote_ts)),
+    ("prefix", base_codec::json_str(prefix)),
+  ])
+  station_store::handed_in_keep(t, handoff_connect_qprefix_key(tid, tgt_n), "", HANDOFF_CONNECT_QPREFIX_STATE, record=rec)
+}
+
+fn handoff_connect_mark_qprefix_from_text_in_tx(
+  t : sql_db::Db, tid : Int64, tgt_n : Int64, quote_ts : String, text : String,
+) -> Result[Unit, sql_db::SqlError] {
+  if quote_ts == "" { return Ok(()) }
+  let lead = handoff_connect_leading_quote_prefix(text)
+  if lead == "" { return Ok(()) }
+  handoff_connect_mark_qprefix_in_tx(t, tid, tgt_n, quote_ts, lead)
+}
+
+fn handoff_connect_load_qprefix_in_tx(
+  t : sql_db::Db, tid : Int64, tgt_n : Int64,
+) -> Result[Option[(String, String)], sql_db::SqlError] {
+  if tid <= 0L || tgt_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(None) }
+  match station_store::handed_in(t, handoff_connect_qprefix_key(tid, tgt_n))? {
+    Some(h) if h.state == HANDOFF_CONNECT_QPREFIX_STATE => {
+      let (q, p) = (field(h.record, "quote"), field(h.record, "prefix"))
+      if p != "" { Ok(Some((q, p))) } else { Ok(None) }
+    }
+    _ => Ok(None)
+  }
+}
+
+fn handoff_connect_load_qprefix_map_in_tx(
+  t : sql_db::Db, tid : Int64,
+) -> Result[Map[Int64, (String, String)], sql_db::SqlError] {
+  let out : Map[Int64, (String, String)] = Map::new()
+  if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(out) }
+  let prefix = "connect_qprefix:" + tid.to_string()
+  for r in t.all(
+    "SELECT record FROM handed_in WHERE handoff>=?1 AND handoff<?2 AND state='connect_qprefix'",
+    [base_codec::json_str(prefix + ":"), base_codec::json_str(prefix + ";")],
+  )? {
+    match base_codec::json_parse(text_column(r, "record")) {
+      Ok(j) => {
+        let tn = handoff_json_i64(j, "target", 0L)
+        let (q, p) = (field(j, "quote"), field(j, "prefix"))
+        if tn > 0L && p != "" { out.set(tn, (q, p)) }
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(out)
+}
+
+fn handoff_connect_note_row_qprefix_in_tx(
+  t : sql_db::Db, tid : Int64, tgt_n : Int64, row : base_codec::Json,
+) -> Result[Unit, sql_db::SqlError] {
+  let spfx = field(row, "_sysQuotePrefix")
+  if spfx == "" { return Ok(()) }
+  let sq = { let x = field(row, "_sysQuoteTs"); if x != "" { x } else { field(row, "quotes") } }
+  handoff_connect_mark_qprefix_in_tx(t, tid, tgt_n, sq, spfx)
+}
+
+fn handoff_connect_quote_lead_matches_parent_in_tx(
+  t : sql_db::Db, tid : Int64, quote_ts : String, lead : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if quote_ts == "" || lead == "" { return Ok(false) }
+  match station_store::message_number_at(t, tid, quote_ts)? {
+    None => Ok(true)
+    Some(pn) => {
+      let tid_j = sql_db::int64_to_json(tid)
+      let pn_j = sql_db::int64_to_json(pn)
+      if let Some(orig) = t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, pn_j])? {
+        if lead == "> " + text_column(orig, "text").replace("\n", "\n> ") { return Ok(true) }
+      }
+      if let Some(le) = last_edit(t, tid_j, pn_j)? {
+        if lead == "> " + text_column(le, "text").replace("\n", "\n> ") { return Ok(true) }
+      }
+      Ok(false)
+    }
+  }
+}
+
+fn handoff_connect_missing_quote_equiv_in_tx(
+  t : sql_db::Db, tid : Int64, a_text : String, a_q : String, b_text : String, b_q : String,
+  tgt_n~ : Int64 = 0L, row_sys_q~ : String = "", row_sys_pfx~ : String = "",
+) -> Result[Bool, sql_db::SqlError] {
+  if a_text == b_text { return Ok(true) }
+  let dir_ok = fn(wrapped : String, wq : String, bare : String) -> Result[Bool, sql_db::SqlError] {
+    if bare.starts_with("> ") || !wrapped.starts_with("> ") || handoff_connect_strip_quote_prefix(wrapped) != bare {
+      return Ok(false)
+    }
+    let lead = handoff_connect_leading_quote_prefix(wrapped)
+    if lead == "" { return Ok(false) }
+    if row_sys_pfx != "" && lead == row_sys_pfx && (row_sys_q == "" || wq == "" || wq == row_sys_q) {
+      let prov_q = if row_sys_q != "" { row_sys_q } else { wq }
+      if prov_q != "" { return handoff_connect_quote_lead_matches_parent_in_tx(t, tid, prov_q, lead) }
+    }
+    if tgt_n > 0L {
+      if let Some((rec_q, rec_pfx)) = handoff_connect_load_qprefix_in_tx(t, tid, tgt_n)? {
+        if lead == rec_pfx && (rec_q == "" || wq == "" || wq == rec_q) {
+          let prov_q = if rec_q != "" { rec_q } else { wq }
+          if prov_q != "" { return handoff_connect_quote_lead_matches_parent_in_tx(t, tid, prov_q, lead) }
+        }
+      }
+    }
+    if wq != "" { return Ok(station_store::message_number_at(t, tid, wq)?.is_none()) }
+    Ok(false)
+  }
+  if dir_ok(a_text, a_q, b_text)? { return Ok(true) }
+  dir_ok(b_text, b_q, a_text)
+}
+
+fn handoff_connect_check_tmap_bijection(pairs : Array[base_codec::Json]) -> Result[Unit, String] {
+  let seen_from : Map[Int64, Bool] = Map::new()
+  let seen_to : Map[Int64, Bool] = Map::new()
+  for pair in pairs {
+    let f = handoff_json_i64(pair, "from", 0L)
+    let to = handoff_json_i64(pair, "to", 0L)
+    if f > 0L {
+      if seen_from.contains(f) { return Err("duplicate connect handoff source thread mapping") }
+      seen_from.set(f, true)
+    }
+    if to > 0L {
+      if seen_to.contains(to) { return Err("duplicate connect handoff target thread mapping") }
+      seen_to.set(to, true)
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_check_wm_snapshot_in_tx(
+  t : sql_db::Db, dst_tid : Int64, wm : base_codec::Json,
+  final_entry_map : Map[String, Int64], final_letter_map : Map[String, Int64],
+  is_chain : Bool,
+) -> Result[Unit, String] {
+  if is_chain { return Ok(()) }
+  let tid_s = dst_tid.to_string()
+  let tid_j = sql_db::int64_to_json(dst_tid)
+  let exp_n = handoff_json_i64(wm, "exportedMaxN", 0L)
+  if exp_n > 0L {
+    if final_entry_map.get(tid_s + ":_src_max").unwrap_or(0L) < exp_n {
+      return Err("missing connect handoff snapshot entry watermark")
+    }
+    let mn = final_entry_map.get(tid_s + ":" + exp_n.to_string()).unwrap_or(exp_n)
+    if ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(mn)]))?.is_none() {
+      return Err("missing connect handoff snapshot entry watermark")
+    }
+  }
+  let exp_ln = handoff_json_i64(wm, "exportedMaxLetterN", 0L)
+  if exp_ln > 0L {
+    if final_letter_map.get(tid_s + ":_src_max").unwrap_or(0L) < exp_ln {
+      return Err("missing connect handoff snapshot letter watermark")
+    }
+    let mln = final_letter_map.get(tid_s + ":" + exp_ln.to_string()).unwrap_or(exp_ln)
+    if ix(t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(mln)]))?.is_none() {
+      return Err("missing connect handoff snapshot letter watermark")
+    }
+  }
+  Ok(())
+}

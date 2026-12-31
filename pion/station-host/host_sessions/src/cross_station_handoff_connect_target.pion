@@ -334,6 +334,7 @@ fn handoff_connect_prepare_threads_in_tx(
   let thread_map : Array[base_codec::Json] = []
   let created_tids : Array[Int64] = []
   let rebound : Array[base_codec::Json] = []
+  let used_ext : Map[Int64, Bool] = Map::new()
   let used_native : Map[Int64, Bool] = Map::new()
   let mut primary_src_tid = 0L
   let mut primary_dst_tid = 0L
@@ -396,13 +397,12 @@ fn handoff_connect_prepare_threads_in_tx(
     let src_tid = handoff_json_i64(th, "sourceThreadId", 0L)
     let mut reused_tid = 0L
     if was_handed {
-      match t.first(
-        "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel=?2 AND t.thread_ts=?3 AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY m.rowid DESC LIMIT 1",
+      for r in ix(t.all(
+        "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND t.channel=?2 AND t.thread_ts=?3 AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY m.rowid DESC",
         [sk_j, base_codec::json_str(ch), base_codec::json_str(tts)],
-      ) {
-        Ok(Some(r)) => { reused_tid = int_column(r, "id") }
-        Ok(None) => ()
-        Err(e) => return Err(e.message)
+      ))? {
+        let id = int_column(r, "id")
+        if !used_ext.contains(id) { reused_tid = id; break }
       }
     }
     let (tid, is_new) = if reused_tid > 0L {
@@ -420,6 +420,8 @@ fn handoff_connect_prepare_threads_in_tx(
         }
       }
     }
+    if used_ext.contains(tid) { return Err("duplicate connect handoff target thread mapping") }
+    used_ext.set(tid, true)
     let mut has_other_on_tid = false
     for r in ix(t.all("SELECT session FROM thread_sessions WHERE thread=?1 AND left_at IS NULL", [sql_db::int64_to_json(tid)]))? {
       let other = text_column(r, "session")
@@ -454,7 +456,10 @@ fn handoff_connect_prepare_threads_in_tx(
     }
   }
   let mut set_native_primary = false
+  let mut nat_idx = 0
   for th in native_threads {
+    let cur_nat_idx = nat_idx
+    nat_idx = nat_idx + 1
     let ch = { let c = field(th, "channel"); if c != "" { c } else { "CHAT" } }
     let tts = { let a = field(th, "threadTs"); if a != "" { a } else { field(th, "thread_ts") } }
     if tts == "" { continue }
@@ -464,29 +469,32 @@ fn handoff_connect_prepare_threads_in_tx(
     let created_at = handoff_json_i64(th, "created_at", now_ms)
     let mut existing_tid = 0L
     if was_handed {
-      match t.first(
-        "SELECT id FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') AND channel=?2 AND thread_ts=?3 ORDER BY id ASC LIMIT 1",
+      for r in ix(t.all(
+        "SELECT id FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') AND channel=?2 AND thread_ts=?3 ORDER BY id ASC",
         [sk_j, base_codec::json_str(ch), base_codec::json_str(tts)],
-      ) {
-        Ok(Some(r)) => {
-          let id = int_column(r, "id")
-          if !used_native.contains(id) { existing_tid = id }
-        }
-        Ok(None) => ()
-        Err(e) => return Err(e.message)
+      ))? {
+        let id = int_column(r, "id")
+        if !used_native.contains(id) { existing_tid = id; break }
       }
       if existing_tid == 0L {
-        match t.all(
-          "SELECT id FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC",
-          [sk_j],
-        ) {
-          Ok(rs) => {
-            for r in rs {
-              let id = int_column(r, "id")
-              if !used_native.contains(id) { existing_tid = id; break }
-            }
+        let reserved_later : Map[String, Int] = Map::new()
+        let mut j = cur_nat_idx + 1
+        while j < native_threads.length() {
+          let lch = { let c = field(native_threads[j], "channel"); if c != "" { c } else { "CHAT" } }
+          let lts = { let a = field(native_threads[j], "threadTs"); if a != "" { a } else { field(native_threads[j], "thread_ts") } }
+          if lts != "" {
+            let lk = lch + "\u{0}" + lts
+            reserved_later.set(lk, reserved_later.get(lk).unwrap_or(0) + 1)
           }
-          Err(e) => return Err(e.message)
+          j = j + 1
+        }
+        for r in ix(t.all("SELECT id, channel, thread_ts FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC", [sk_j]))? {
+          let id = int_column(r, "id")
+          if used_native.contains(id) { continue }
+          let rk = text_column(r, "channel") + "\u{0}" + text_column(r, "thread_ts")
+          let rem = reserved_later.get(rk).unwrap_or(0)
+          if rem > 0 { reserved_later.set(rk, rem - 1); continue }
+          existing_tid = id; break
         }
       }
     }
@@ -494,7 +502,7 @@ fn handoff_connect_prepare_threads_in_tx(
       (existing_tid, false)
     } else {
       match t.first("SELECT id, home FROM threads WHERE surface='chat' AND channel=?1 AND thread_ts=?2 LIMIT 1", [base_codec::json_str(ch), base_codec::json_str(tts)]) {
-        Ok(Some(r)) if text_column(r, "home") == session_key => (int_column(r, "id"), false)
+        Ok(Some(r)) if text_column(r, "home") == session_key && !used_native.contains(int_column(r, "id")) => (int_column(r, "id"), false)
         Ok(Some(_)) => {
           let mut use_tts = tts + "-" + now_ms.to_string()
           let mut suffix = 0
@@ -543,6 +551,7 @@ fn handoff_connect_prepare_threads_in_tx(
       Err(e) => return Err(e.message)
     }
   }
+  handoff_connect_check_tmap_bijection(thread_map)?
   Ok((bound_tids, thread_map, primary_src_tid, primary_dst_tid, created_tids, rebound))
 }
 

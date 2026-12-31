@@ -628,19 +628,6 @@ fn handoff_connect_capture_pre_win_in_tx(
   Ok(())
 }
 
-fn handoff_connect_missing_quote_equiv_in_tx(
-  t : sql_db::Db, tid : Int64, a_text : String, a_q : String, b_text : String, b_q : String,
-) -> Result[Bool, sql_db::SqlError] {
-  if a_text == b_text { return Ok(true) }
-  if a_q != "" && !b_text.starts_with("> ") && a_text.starts_with("> ") && handoff_connect_strip_quote_prefix(a_text) == b_text {
-    return Ok(station_store::message_number_at(t, tid, a_q)?.is_none())
-  }
-  if b_q != "" && !a_text.starts_with("> ") && b_text.starts_with("> ") && handoff_connect_strip_quote_prefix(b_text) == a_text {
-    return Ok(station_store::message_number_at(t, tid, b_q)?.is_none())
-  }
-  Ok(false)
-}
-
 fn handoff_connect_match_pre_win_in_tx(
   t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, row : base_codec::Json,
   entry_n_map : Map[String, Int64], tid_s : String,
@@ -651,7 +638,7 @@ fn handoff_connect_match_pre_win_in_tx(
   if anchor_n <= 0L { return Ok(None) }
   if let Some(wr) = ix(t.first("SELECT text, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(anchor_n)]))? {
     let win_at = int_column(wr, "at")
-    if handoff_json_i64(row, "at", 0L) == win_at && ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, field(row, "text"), field(row, "quotes"), text_column(wr, "text"), text_column(wr, "quotes")))? {
+    if handoff_json_i64(row, "at", 0L) == win_at && ix(handoff_connect_missing_quote_equiv_in_tx(t, tid, field(row, "text"), field(row, "quotes"), text_column(wr, "text"), text_column(wr, "quotes"), tgt_n=tgt_n, row_sys_q=field(row, "_sysQuoteTs"), row_sys_pfx=field(row, "_sysQuotePrefix")))? {
       return Ok(Some((anchor_n, win_at)))
     }
   }

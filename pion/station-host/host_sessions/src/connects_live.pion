@@ -884,6 +884,9 @@ fn handle_connect_inbound_in_db(
           let res_n = handoff_connect_unconfirmed_reserve_in_tx(t, tid)?
           if res_n > floor_n { floor_n = res_n }
           let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot, floor_n~)?
+          if !record_only && quoted != "" && final_text != ev.text {
+            handoff_connect_mark_qprefix_from_text_in_tx(t, tid, n, quoted, final_text)?
+          }
           if ev.message_ts != "" {
             let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now, data~)?
           }
