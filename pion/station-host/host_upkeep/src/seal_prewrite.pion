@@ -4,19 +4,64 @@
 // adopts unchanged leaves with zero CPU compression or S3 PUT under the catalog write lock.
 import "station_replica"
 
-fn prewrite_ensure_bucket(
-  cat : Catalog,
-  skipped : Map[String, Bool],
-  p : String,
-) -> Bool {
-  if skipped.contains(p) { return false }
-  if cat.loaded.contains(p) || !cat.pages.contains(p) { return true }
-  skipped.set(p, true)
-  false
+struct SealPreparedCommit {
+  base_pin_hash : String
+  base_root_id : Option[String]
+  dirty_edits : Map[String, Map[String, Option[String]]]
+  non_empty_dirty : Map[String, Bool]
+  empty_dirty : Map[String, PrewrittenEmptyLeaf]
+  retired : Array[String]
+  adopted_paths : Array[String]
+  archive_mutated : Bool
 }
 
 fn prewrite_is_cancel(arch : CloudArchive, e : String) -> Bool {
   arch.is_stopping() || e == "Archive cancelled" || e == s3_error_text(station_replica::S3ErrorKind::Cancelled)
+}
+
+fn seal_staged_paths_fresh(stager : SealStagedPass, prev_set : Map[String, Bool], now_ms : Int64) -> Bool {
+  for c in stager.cas_order {
+    if prev_set.contains(c.path) || now_ms < c.uploaded_at_ms || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  for b in stager.bundles {
+    if prev_set.contains(b.path) || now_ms < b.uploaded_at_ms || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  for ch in stager.chats {
+    if prev_set.contains(ch.path) || now_ms < ch.uploaded_at_ms || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS { return false }
+  }
+  true
+}
+
+/// Validates and applies `SealPreparedCommit` sparsely with zero leaf loads.
+/// Returns `Ok(Some((valid_pw, valid_root, empty_dirty)))` on hit, or `Ok(None)` to fall back.
+fn seal_try_apply_prepared(
+  cat : Catalog,
+  stager : SealStagedPass,
+  contended : Bool,
+  swept : Bool,
+  round_swept : Bool,
+  now_ms : Int64,
+  adopted_paths : Map[String, Bool],
+) -> Result[Option[(Map[String, PrewrittenLeaf], Option[PrewrittenRoot], Map[String, PrewrittenEmptyLeaf])], String] {
+  if contended || swept || round_swept || stager.prewrite_aborted { return Ok(None) }
+  let pc = match stager.prepared { Some(v) => v; None => return Ok(None) }
+  let bs = match cat.state { Some(s) => s; None => return Ok(None) }
+  if bs.pin.hash != pc.base_pin_hash || bs.root != pc.base_root_id { return Ok(None) }
+  let prev_set : Map[String, Bool] = Map::new()
+  for p in cat.previous { prev_set.set(p, true) }
+  if !seal_staged_paths_fresh(stager, prev_set, now_ms) { return Ok(None) }
+  let valid_pw = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=false)
+  let valid_root = catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=false)
+  let needs_root = pc.dirty_edits.length() > 0 || pc.retired.length() > 0
+  if needs_root && valid_root.is_none() { return Ok(None) }
+  for p in pc.non_empty_dirty.keys() { if !valid_pw.contains(p) { return Ok(None) } }
+  if catalog_stale_prewritten_count(cat, valid_pw) != 0 { return Ok(None) }
+  if catalog_stale_prewritten_empty_count(cat, pc.empty_dirty) != 0 { return Ok(None) }
+  cat.apply_dirty_edits_sparse(pc.dirty_edits)
+  for r in pc.retired { cat.retired.set(r, true) }
+  for p in pc.adopted_paths { adopted_paths.set(p, true) }
+  if pc.archive_mutated { cat.archive_mutated = true }
+  Ok(Some((valid_pw, valid_root, pc.empty_dirty)))
 }
 
 fn SealStagedPass::prewrite_dirty_leaves(
@@ -27,240 +72,240 @@ fn SealStagedPass::prewrite_dirty_leaves(
   let sim_edits : Map[String, Map[String, Option[String]]] = Map::new()
   let sim_dirty : Map[String, Bool] = Map::new()
   let sim_retired : Map[String, Bool] = Map::new()
+  let sim_adopted : Array[String] = []
   let mut saw_broken_pack = false
-  let skipped : Map[String, Bool] = Map::new()
-  let snap = self.cat_snapshot
-
-  let base_get = fn(p : String, k : String) -> Option[String] {
-    match snap.loaded.get(p) {
-      Some(base) => snap.snap_row_get(p, base, k)
-      None => None
+  let snap = self.cat_snapshot.clone_readonly_snapshot(bound_loaded_limit=Some(LIVE_INVENTORY_LOADED_LIMIT))
+  let work_res = fn() -> Result[Unit, String] {
+    let base_get = fn(p : String, k : String) -> Result[Option[String], String] {
+      if !snap.pages.contains(p) { return Ok(None) }
+      let base = snap.page(p)?
+      Ok(snap.snap_row_get(p, base, k))
     }
-  }
-  let sim_get = fn(k : String) -> (Bool, Option[String]) {
-    let p = snap.bucket(k)
-    if !prewrite_ensure_bucket(snap, skipped, p) { return (false, None) }
-    if let Some(ed) = sim_edits.get(p) {
-      if let Some(ov) = ed.get(k) { return (true, ov) }
-    }
-    (true, base_get(p, k))
-  }
-  let sim_set = fn(k : String, v : Option[String]) -> Unit {
-    if catalog_root_key(k) { return }
-    let p = snap.bucket(k)
-    if !prewrite_ensure_bucket(snap, skipped, p) { return }
-    let base_v = base_get(p, k)
-    let cur = match sim_edits.get(p) {
-      Some(ed) => match ed.get(k) { Some(ov) => ov; None => base_v }
-      None => base_v
-    }
-    if cur == v { return }
-    if base_v == v {
+    let sim_get = fn(k : String) -> Result[Option[String], String] {
+      let p = snap.bucket(k)
       if let Some(ed) = sim_edits.get(p) {
-        let _ = ed.remove(k)
-        if ed.length() == 0 { let _ = sim_edits.remove(p) }
+        if let Some(ov) = ed.get(k) { return Ok(ov) }
       }
-    } else {
-      let ed = match sim_edits.get(p) {
-        Some(m) => m
-        None => {
-          let m : Map[String, Option[String]] = Map::new()
-          sim_edits.set(p, m)
-          m
-        }
-      }
-      ed.set(k, v)
+      base_get(p, k)
     }
-    sim_dirty.set(p, true)
-  }
-
-  for c in self.cas_order {
-    if snap.previous.contains(c.path) { continue }
-    let id = "c:" + c.stored
-    let (ok, prior_opt) = sim_get(id)
-    if !ok { continue }
-    match prior_opt {
-      Some(prior) => match self.broken_priors.get(id) {
-        Some(bp) if bp.expected_val == prior => {
-          if bp.is_small_cas && prior == "b:s:" + c.stored {
-            saw_broken_pack = true
-            sim_set(id, None)
-            sim_set("b:s:" + c.stored, None)
-          } else if !bp.is_small_cas && !bp.is_pack_item {
-            sim_set("p:" + prior, None)
-            sim_set(id, None)
-            sim_retired.set(prior, true)
-          } else {
-            continue
+    let sim_set = fn(k : String, v : Option[String]) -> Result[Unit, String] {
+      if catalog_root_key(k) { return Ok(()) }
+      let p = snap.bucket(k)
+      let base_v = base_get(p, k)?
+      let cur = match sim_edits.get(p) {
+        Some(ed) => match ed.get(k) { Some(ov) => ov; None => base_v }
+        None => base_v
+      }
+      if cur == v { return Ok(()) }
+      if base_v == v {
+        if let Some(ed) = sim_edits.get(p) {
+          let _ = ed.remove(k)
+          if ed.length() == 0 { let _ = sim_edits.remove(p) }
+        }
+      } else {
+        let ed = match sim_edits.get(p) {
+          Some(m) => m
+          None => {
+            let m : Map[String, Option[String]] = Map::new()
+            sim_edits.set(p, m)
+            m
           }
         }
-        _ => continue
+        ed.set(k, v)
       }
-      None => ()
+      sim_dirty.set(p, true)
+      Ok(())
     }
-    sim_set("p:" + c.path, Some(encode_proof(c.proof)))
-    sim_set(id, Some(c.path))
-  }
 
-  for b in self.bundles {
-    if snap.previous.contains(b.path) { continue }
-    let mut all_loaded = true
-    for e in b.entries {
-      let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
-      if !prewrite_ensure_bucket(snap, skipped, snap.bucket(id)) {
-        all_loaded = false
-        break
-      }
-    }
-    if !all_loaded { continue }
-    let adopt : Array[SealStagedBundleEntry] = []
-    for e in b.entries {
-      let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
-      let (_, prior_opt) = sim_get(id)
-      match prior_opt {
+    for c in self.cas_order {
+      if snap.previous.contains(c.path) { continue }
+      let id = "c:" + c.stored
+      match sim_get(id)? {
         Some(prior) => match self.broken_priors.get(id) {
           Some(bp) if bp.expected_val == prior => {
-            if e.stored && bp.is_small_cas && prior == "b:s:" + e.hash {
+            if bp.is_small_cas && prior == "b:s:" + c.stored {
               saw_broken_pack = true
-              sim_set(id, None)
-              sim_set("b:s:" + e.hash, None)
-              adopt.push(e)
-            } else if e.stored && !bp.is_small_cas && !bp.is_pack_item {
-              sim_set("p:" + prior, None)
-              sim_set(id, None)
+              sim_set(id, None)?
+              sim_set("b:s:" + c.stored, None)?
+            } else if !bp.is_small_cas && !bp.is_pack_item {
+              sim_set("p:" + prior, None)?
+              sim_set(id, None)?
               sim_retired.set(prior, true)
-              adopt.push(e)
-            } else if !e.stored && bp.is_pack_item {
-              saw_broken_pack = true
-              sim_set(id, None)
-              adopt.push(e)
+            } else {
+              continue
             }
           }
           _ => continue
         }
-        None => adopt.push(e)
+        None => ()
+      }
+      sim_set("p:" + c.path, Some(encode_proof(c.proof)))?
+      sim_set(id, Some(c.path))?
+      sim_adopted.push(c.path)
+    }
+
+    for b in self.bundles {
+      if snap.previous.contains(b.path) { continue }
+      let adopt : Array[SealStagedBundleEntry] = []
+      for e in b.entries {
+        let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
+        match sim_get(id)? {
+          Some(prior) => match self.broken_priors.get(id) {
+            Some(bp) if bp.expected_val == prior => {
+              if e.stored && bp.is_small_cas && prior == "b:s:" + e.hash {
+                saw_broken_pack = true
+                sim_set(id, None)?
+                sim_set("b:s:" + e.hash, None)?
+                adopt.push(e)
+              } else if e.stored && !bp.is_small_cas && !bp.is_pack_item {
+                sim_set("p:" + prior, None)?
+                sim_set(id, None)?
+                sim_retired.set(prior, true)
+                adopt.push(e)
+              } else if !e.stored && bp.is_pack_item {
+                saw_broken_pack = true
+                sim_set(id, None)?
+                adopt.push(e)
+              }
+            }
+            _ => continue
+          }
+          None => adopt.push(e)
+        }
+      }
+      if adopt.length() == 0 { continue }
+      sim_set("p:" + b.path, Some(encode_proof(b.proof)))?
+      sim_adopted.push(b.path)
+      for e in adopt {
+        let logical = catalog_logical(e.hash, e.stored)
+        sim_set(logical, Some(b.locator))?
+        if e.stored { sim_set("c:" + e.hash, Some(logical))? }
       }
     }
-    if adopt.length() == 0 { continue }
-    sim_set("p:" + b.path, Some(encode_proof(b.proof)))
-    for e in adopt {
-      let logical = catalog_logical(e.hash, e.stored)
-      sim_set(logical, Some(b.locator))
-      if e.stored { sim_set("c:" + e.hash, Some(logical)) }
+
+    for ch in self.chats {
+      if snap.previous.contains(ch.path) { continue }
+      sim_set("p:" + ch.path, Some(encode_proof(ch.proof)))?
+      sim_set(ch.q_id, Some(ch.path))?
+      sim_adopted.push(ch.path)
     }
-  }
 
-  for ch in self.chats {
-    if snap.previous.contains(ch.path) { continue }
-    sim_set("p:" + ch.path, Some(encode_proof(ch.proof)))
-    sim_set(ch.q_id, Some(ch.path))
-  }
-
-  for item in self.staged_archives {
-    sim_set(item.receipt.manifest_key, Some(item.manifest_json))
-    sim_set("m:" + item.receipt.archive_id, Some(item.tags_joined))
-  }
-
-  if skipped.length() > 0 { self.prewrite_aborted = true }
-  let dirty_prefixes = sim_dirty.keys()
-  dirty_prefixes.sort()
-  for p in dirty_prefixes {
-    (arch.cfg.yield_asks)()
-    if arch.is_stopping() { return Err("Archive cancelled") }
-    let rows = match snap.loaded.get(p) {
-      Some(base) => base.copy()
-      None => Map::new()
+    for item in self.staged_archives {
+      sim_set(item.receipt.manifest_key, Some(item.manifest_json))?
+      sim_set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
     }
-    if snap.snapshot {
-      if let Some(se) = snap.snap_edits.get(p) {
-        for k in se.keys() {
-          match se[k] { Some(v) => rows.set(k, v); None => { let _ = rows.remove(k) } }
+
+    let dirty_prefixes = sim_dirty.keys()
+    dirty_prefixes.sort()
+    let non_empty_dirty : Map[String, Bool] = Map::new()
+    let empty_dirty : Map[String, PrewrittenEmptyLeaf] = Map::new()
+    let dirty_edits_out : Map[String, Map[String, Option[String]]] = Map::new()
+    for p in dirty_prefixes {
+      (arch.cfg.yield_asks)()
+      if arch.is_stopping() { return Err("Archive cancelled") }
+      let edits = match sim_edits.get(p) { Some(m) => m.copy(); None => Map::new() }
+      dirty_edits_out.set(p, edits)
+      let edits_count = edits.length()
+      let edits_digest = catalog_edits_digest(edits)
+      let base_page_id = snap.pages.get(p)
+      let (base_rows, from_loaded) = match snap.snapshot_base_page(p)? {
+        Some(pair) => pair
+        None => return Err(SEAL_RETRY_SENTINEL)
+      }
+      let rows = if from_loaded { base_rows.copy() } else { base_rows }
+      catalog_apply_edits_into(rows, edits)
+      let rows_count = rows.length()
+      if rows_count == 0 {
+        empty_dirty.set(p, PrewrittenEmptyLeaf::{
+          base_page_id: base_page_id,
+          edits_count: edits_count,
+          edits_digest: edits_digest,
+        })
+        continue
+      }
+      let rows_digest = catalog_rows_digest(rows)
+      let uploaded_at_ms = self.client.catalog_time()
+      let children : Array[(String, String)] = []
+      let paths : Array[String] = []
+      let split_res = catalog_prewrite_split_page(
+        self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+        fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
+        fn() { arch.is_stopping() },
+        "Archive cancelled",
+        arch.cfg.yield_asks,
+        children, paths,
+        clear_on_split=true,
+      )
+      match split_res {
+        Ok(_) => {
+          if children.length() > 0 {
+            non_empty_dirty.set(p, true)
+            self.prewritten_leaves.set(p, PrewrittenLeaf::{
+              base_page_id: base_page_id,
+              rows_count: rows_count,
+              rows_digest: rows_digest,
+              edits_count: edits_count,
+              edits_digest: edits_digest,
+              children: children,
+              paths: paths,
+              uploaded_at_ms: uploaded_at_ms,
+            })
+          }
+        }
+        Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
+        Err(e) => {
+          if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+            return Err(e)
+          }
+          self.prewrite_aborted = true
+          return Ok(())
         }
       }
     }
-    if let Some(ed) = sim_edits.get(p) {
-      for k in ed.keys() {
-        match ed[k] { Some(v) => rows.set(k, v); None => { let _ = rows.remove(k) } }
+    if !self.prewrite_aborted && !saw_broken_pack &&
+    catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+      snap.apply_dirty_edits_sparse(dirty_edits_out)
+      for k in sim_retired.keys() { snap.retired.set(k, true) }
+      let mut root_put_err : Option[String] = None
+      let root_res = snap.prewrite_root(
+        self.prewritten_leaves,
+        fn(path : String) { carry.track_path(path); self.prewrite_paths.push(path) },
+        fn() { arch.is_stopping() },
+        stopped_err="Archive cancelled",
+        before_put=arch.cfg.yield_asks,
+        on_abort=fn() { self.prewrite_aborted = true },
+        on_abort_err=fn(e : String) { if root_put_err.is_none() { root_put_err = Some(e) } },
+      )
+      if let Some(pe) = root_put_err {
+        if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+          return Err(pe)
+        }
       }
-    }
-    let rows_count = rows.length()
-    if rows_count == 0 { continue }
-    let rows_digest = catalog_rows_digest(rows)
-    let base_page_id = snap.pages.get(p)
-    let uploaded_at_ms = self.client.catalog_time()
-    let children : Array[(String, String)] = []
-    let paths : Array[String] = []
-    let split_res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
-      fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
-      fn() { arch.is_stopping() },
-      "Archive cancelled",
-      arch.cfg.yield_asks,
-      children, paths,
-      clear_on_split=true,
-    )
-    match split_res {
-      Ok(_) => {
-        if children.length() > 0 {
-          self.prewritten_leaves.set(p, PrewrittenLeaf::{
-            base_page_id: base_page_id,
-            rows_count: rows_count,
-            rows_digest: rows_digest,
-            children: children,
-            paths: paths,
-            uploaded_at_ms: uploaded_at_ms,
+      self.prewritten_root = root_res?
+      if !self.prewrite_aborted && self.prewritten_root.is_some() &&
+      catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
+        if let Some(bs) = snap.state {
+          let retired_list : Array[String] = []
+          for k in sim_retired.keys() { retired_list.push(k) }
+          self.prepared = Some(SealPreparedCommit::{
+            base_pin_hash: bs.pin.hash,
+            base_root_id: bs.root,
+            dirty_edits: dirty_edits_out,
+            non_empty_dirty: non_empty_dirty,
+            empty_dirty: empty_dirty,
+            retired: retired_list,
+            adopted_paths: sim_adopted,
+            archive_mutated: snap.archive_mutated,
           })
         }
       }
-      Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
-      Err(e) => {
-        if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
-          return Err(e)
-        }
-        self.prewrite_aborted = true
-        return Ok(())
-      }
     }
-  }
-  if !self.prewrite_aborted && !saw_broken_pack &&
-  catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
-    let root_snap = snap.clone_readonly_snapshot()
-    for p in dirty_prefixes {
-      let base = match root_snap.loaded.get(p) {
-        Some(m) => m
-        None => {
-          let m : Map[String, String] = Map::new()
-          root_snap.loaded.set(p, m)
-          m
-        }
-      }
-      if let Some(ed) = sim_edits.get(p) {
-        for k in ed.keys() {
-          root_snap.snap_apply_edit(p, base, k, ed[k])
-        }
-      }
-      root_snap.dirty.set(p, true)
-    }
-    for k in sim_retired.keys() { root_snap.retired.set(k, true) }
-    let mut root_put_err : Option[String] = None
-    let root_res = root_snap.prewrite_root(
-      self.prewritten_leaves,
-      fn(path : String) { carry.track_path(path); self.prewrite_paths.push(path) },
-      fn() { arch.is_stopping() },
-      stopped_err="Archive cancelled",
-      before_put=arch.cfg.yield_asks,
-      on_abort=fn() { self.prewrite_aborted = true },
-      on_abort_err=fn(e : String) { if root_put_err.is_none() { root_put_err = Some(e) } },
-    )
-    root_snap.release_caches()
-    if let Some(pe) = root_put_err {
-      if catalog_mod_seq(self.t, self.ws, self.origin) == self.snapshot_mod_seq {
-        return Err(pe)
-      }
-    }
-    self.prewritten_root = root_res?
-  }
-  Ok(())
+    Ok(())
+  }()
+  self.cat_snapshot.seed_unchanged_leaves(snap, consume_snapshot=true)
+  snap.release_caches()
+  self.cat_snapshot.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
+  work_res
 }
 
 fn seal_sweep_check_or_defer(

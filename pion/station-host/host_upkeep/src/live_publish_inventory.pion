@@ -253,7 +253,6 @@ fn live_inventory_verified(
     init_mod_seq=init_mod_seq, init_sweep_retire_seq=init_sweep_retire_seq,
   )
   snap.cat.loaded_limit = saved_limit
-  snap.cat.ensure_warm_loaded_capacity()
   res
 }
 

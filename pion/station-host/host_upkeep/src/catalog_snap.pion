@@ -1,9 +1,64 @@
-// Sparse copy-on-write snapshot edit overlay helpers for `Catalog`.
+// Sparse copy-on-write snapshot edit overlay and zero-load prewritten commit helpers for `Catalog`.
 // Invariant: when `self.snapshot == true`, `self.loaded[p]` is strictly read-only,
-// never mutated in place, and never whole-page copied for writes.
+// never mutated in place, and may be evicted even when `self.dirty.contains(p)`.
+import "host_shim"
+
+struct PrewrittenEmptyLeaf {
+  base_page_id : Option[String]
+  edits_count : Int
+  edits_digest : String
+}
+
+struct PreparedDirtyState {
+  dirty_edits : Map[String, Map[String, Option[String]]]
+  non_empty_dirty : Map[String, Bool]
+  empty_dirty : Map[String, PrewrittenEmptyLeaf]
+}
+
+fn catalog_edits_digest(edits : Map[String, Option[String]]) -> String {
+  let keys = edits.keys()
+  keys.sort()
+  let sb = StringBuilder::new()
+  sb.write_string("E1\n")
+  sb.write_string(keys.length().to_string())
+  sb.write_string("\n")
+  for k in keys {
+    sb.write_string(k.length().to_string())
+    sb.write_string(":")
+    sb.write_string(k)
+    match edits.get(k) {
+      Some(Some(v)) => {
+        sb.write_string("=S:")
+        sb.write_string(v.length().to_string())
+        sb.write_string(":")
+        sb.write_string(v)
+        sb.write_string("\n")
+      }
+      _ => sb.write_string("=D\n")
+    }
+  }
+  host_shim::sha256_hex(sb.to_string().to_bytes())
+}
+
+fn catalog_stale_prewritten_empty_count(
+  cat : Catalog,
+  empty_dirty : Map[String, PrewrittenEmptyLeaf],
+) -> Int {
+  let mut stale = 0
+  for p in empty_dirty.keys() {
+    let base_id = empty_dirty[p].base_page_id
+    let cur_id = cat.pages.get(p)
+    if base_id != cur_id {
+      stale += 1
+    } else if cur_id.is_none() && base_id.is_none() && catalog_prewrite_prefix_shadowed(cat, p) {
+      stale += 1
+    }
+  }
+  stale
+}
 
 fn Catalog::snap_row_get(self : Catalog, p : String, base : Map[String, String], k : String) -> Option[String] {
-  if self.snapshot {
+  if self.snapshot || self.snap_edits.length() > 0 {
     if let Some(edits) = self.snap_edits.get(p) {
       if let Some(ov) = edits.get(k) { return ov }
     }
@@ -12,7 +67,7 @@ fn Catalog::snap_row_get(self : Catalog, p : String, base : Map[String, String],
 }
 
 fn Catalog::snap_row_contains(self : Catalog, p : String, base : Map[String, String], k : String) -> Bool {
-  if self.snapshot {
+  if self.snapshot || self.snap_edits.length() > 0 {
     if let Some(edits) = self.snap_edits.get(p) {
       if let Some(ov) = edits.get(k) { return ov.is_some() }
     }
@@ -56,7 +111,7 @@ fn Catalog::snap_scan_leaf(
   last : String,
   stop : () -> Bool,
 ) -> Result[Bool, String] {
-  let edits_opt = if self.snapshot { self.snap_edits.get(p) } else { None }
+  let edits_opt = if self.snapshot || self.snap_edits.length() > 0 { self.snap_edits.get(p) } else { None }
   let edits = match edits_opt {
     Some(e) if e.length() > 0 => e
     _ => {
@@ -112,48 +167,241 @@ fn Catalog::snap_scan_leaf(
   Ok(false)
 }
 
-/// Returns whether leaf `p` is empty under snapshot edits without copying `self.loaded[p]`.
-fn Catalog::snapshot_leaf_is_empty(self : Catalog, p : String) -> Option[Bool] {
-  let base = match self.loaded.get(p) {
-    Some(m) => m
-    None => return None
+/// Returns `(base_rows, from_loaded)` for leaf `p`. On a snapshot cache miss, transiently
+/// reloads from `self.load("P1", self.pages[p])` (hitting disk `idx-cache` with 0 S3 GETs)
+/// without inserting back into `self.loaded`.
+fn Catalog::snapshot_base_page(self : Catalog, p : String) -> Result[Option[(Map[String, String], Bool)], String] {
+  match self.loaded.get(p) {
+    Some(m) => return Ok(Some((m, true)))
+    None => ()
   }
-  if !self.snapshot { return Some(base.length() == 0) }
-  match self.snap_edits.get(p) {
-    Some(edits) if edits.length() > 0 => {
+  if !self.snapshot { return Ok(None) }
+  let page_id = match self.pages.get(p) {
+    Some(id) => id
+    None => return Ok(Some((Map::new(), false)))
+  }
+  let page = self.load("P1", page_id)?
+  for k in page.keys() {
+    if catalog_root_key(k) || !catalog_route(k).starts_with(p) { return Err(catalog_bad) }
+    self.check_legacy_row(k, page.get(k))?
+  }
+  Ok(Some((page, false)))
+}
+
+fn catalog_rows_empty_with_edits(base : Map[String, String], edits : Option[Map[String, Option[String]]]) -> Bool {
+  match edits {
+    Some(ed) if ed.length() > 0 => {
       let mut count = base.length()
-      for k in edits.keys() {
+      for k in ed.keys() {
         let in_base = base.contains(k)
-        match edits[k] {
+        match ed[k] {
           Some(_) => if !in_base { count += 1 }
           None => if in_base { count -= 1 }
         }
       }
-      Some(count == 0)
+      count == 0
     }
-    _ => Some(base.length() == 0)
+    _ => base.length() == 0
   }
 }
 
-/// Materializes leaf `p` for single-page upload. Returns a fresh map when `self.snapshot`
-/// has non-empty `snap_edits[p]`; otherwise returns `self.loaded[p]` directly.
-fn Catalog::materialize_snapshot_leaf(self : Catalog, p : String) -> Option[Map[String, String]] {
-  let base = match self.loaded.get(p) {
-    Some(m) => m
-    None => return None
+/// Returns whether leaf `p` is empty under snapshot edits without copying `self.loaded[p]`
+/// and without inserting evicted snapshot pages back into `self.loaded`.
+fn Catalog::snapshot_leaf_is_empty(self : Catalog, p : String) -> Result[Option[Bool], String] {
+  let (base, _) = match self.snapshot_base_page(p)? {
+    Some(pair) => pair
+    None => return Ok(None)
   }
-  if !self.snapshot { return Some(base) }
+  if !self.snapshot { return Ok(Some(base.length() == 0)) }
+  Ok(Some(catalog_rows_empty_with_edits(base, self.snap_edits.get(p))))
+}
+
+/// Materializes leaf `p` for single-page upload. Returns a fresh map when `from_loaded` is true
+/// with non-empty `snap_edits[p]`; applies edits in place when transiently reloaded (`!from_loaded`).
+fn Catalog::materialize_snapshot_leaf(self : Catalog, p : String) -> Result[Option[(Map[String, String], Bool)], String] {
+  let (base, from_loaded) = match self.snapshot_base_page(p)? {
+    Some(pair) => pair
+    None => return Ok(None)
+  }
+  if !self.snapshot { return Ok(Some((base, false))) }
   match self.snap_edits.get(p) {
     Some(edits) if edits.length() > 0 => {
-      let out = base.copy()
+      let out = if from_loaded { base.copy() } else { base }
       for k in edits.keys() {
         match edits[k] {
           Some(v) => out.set(k, v)
           None => { let _ = out.remove(k) }
         }
       }
-      Some(out)
+      Ok(Some((out, true)))
     }
-    _ => Some(base)
+    _ => Ok(Some((base, !from_loaded)))
   }
+}
+
+/// Captures sparse dirty edits, non-empty dirty buckets, and empty dirty leaf proofs from a snapshot.
+/// Passing `leaves` skips reloading any base page that already has a non-empty `PrewrittenLeaf`.
+fn Catalog::capture_prepared_dirty(
+  self : Catalog,
+  leaves : Option[Map[String, PrewrittenLeaf]] = None,
+) -> Result[Option[PreparedDirtyState], String] {
+  let dirty_edits : Map[String, Map[String, Option[String]]] = Map::new()
+  let non_empty_dirty : Map[String, Bool] = Map::new()
+  let empty_dirty : Map[String, PrewrittenEmptyLeaf] = Map::new()
+  for p in self.dirty.keys() {
+    let known_non_empty = match leaves {
+      Some(m) => match m.get(p) {
+        Some(pw) => pw.children.length() > 0
+        None => false
+      }
+      None => false
+    }
+    let is_empty = if known_non_empty {
+      false
+    } else {
+      match self.snapshot_leaf_is_empty(p)? {
+        Some(v) => v
+        None => return Ok(None)
+      }
+    }
+    let edits = match self.snap_edits.get(p) {
+      Some(m) => m.copy()
+      None => Map::new()
+    }
+    if is_empty {
+      empty_dirty.set(p, PrewrittenEmptyLeaf::{
+        base_page_id: self.pages.get(p),
+        edits_count: edits.length(),
+        edits_digest: catalog_edits_digest(edits),
+      })
+    } else {
+      non_empty_dirty.set(p, true)
+    }
+    dirty_edits.set(p, edits)
+  }
+  Ok(Some(PreparedDirtyState::{
+    dirty_edits: dirty_edits,
+    non_empty_dirty: non_empty_dirty,
+    empty_dirty: empty_dirty,
+  }))
+}
+
+/// Applies sparse dirty edits into `self.snap_edits` and `self.dirty` with zero leaf loads.
+fn Catalog::apply_dirty_edits_sparse(
+  self : Catalog,
+  dirty_edits : Map[String, Map[String, Option[String]]],
+) -> Unit {
+  for p in dirty_edits.keys() {
+    self.snap_edits.set(p, dirty_edits[p].copy())
+    self.dirty.set(p, true)
+  }
+}
+
+fn catalog_apply_edits_into(rows : Map[String, String], edits : Map[String, Option[String]]) -> Unit {
+  for k in edits.keys() {
+    match edits[k] {
+      Some(v) => rows.set(k, v)
+      None => { let _ = rows.remove(k) }
+    }
+  }
+}
+
+/// Commits one dirty leaf `p` (whose previous `cur_id` has already been retired/removed from `self.pages`).
+/// Fast path verifies `edits_digest` directly against `self.snap_edits[p]` with zero leaf load and
+/// zero full-page SHA-256; falls back to reloading `cur_id` (respecting `forbid_remote_leaf_reads`)
+/// and `rows_digest` / `split_page` on any miss.
+fn Catalog::commit_dirty_leaf(
+  self : Catalog,
+  p : String,
+  cur_id : Option[String],
+  prewritten : Option[Map[String, PrewrittenLeaf]],
+  prewritten_empty : Option[Map[String, PrewrittenEmptyLeaf]],
+  on_adopt_prewritten : (String) -> Unit,
+) -> Result[Unit, String] {
+  if let Some(edits) = self.snap_edits.get(p) {
+    let ec = edits.length()
+    let mut ed_computed = ""
+    let get_ed = fn() -> String {
+      if ed_computed == "" { ed_computed = catalog_edits_digest(edits) }
+      ed_computed
+    }
+    match prewritten {
+      Some(map) => match map.get(p) {
+        Some(pw) if pw.base_page_id == cur_id && pw.children.length() > 0 &&
+        pw.edits_count >= 0 && ec == pw.edits_count && get_ed() == pw.edits_digest => {
+          let _ = self.snap_edits.remove(p)
+          let _ = self.loaded.remove(p)
+          let _ = self.shared_leaves.remove(p)
+          for child in pw.children { self.set_page(child.0, child.1) }
+          for path in pw.paths { on_adopt_prewritten(path) }
+          self.last_stats.pw_hit += 1
+          return Ok(())
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    match prewritten_empty {
+      Some(emap) => match emap.get(p) {
+        Some(pe) if pe.base_page_id == cur_id &&
+        pe.edits_count >= 0 && ec == pe.edits_count && get_ed() == pe.edits_digest => {
+          let _ = self.snap_edits.remove(p)
+          let _ = self.loaded.remove(p)
+          let _ = self.shared_leaves.remove(p)
+          return Ok(())
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let rows = match self.loaded.get(p) {
+    Some(base) => match self.snap_edits.get(p) {
+      Some(edits) => {
+        let dst = if edits.length() > 0 { self.detach_leaf_for_write(p, base) } else { base }
+        if edits.length() > 0 { catalog_apply_edits_into(dst, edits) }
+        let _ = self.snap_edits.remove(p)
+        dst
+      }
+      None => base
+    }
+    None => match self.snap_edits.get(p) {
+      Some(edits) => {
+        let loaded = match cur_id {
+          Some(id) => {
+            let page = self.load("P1", id)?
+            for k in page.keys() {
+              if catalog_root_key(k) || !catalog_route(k).starts_with(p) { return Err(catalog_bad) }
+              self.check_legacy_row(k, page.get(k))?
+            }
+            page
+          }
+          None => Map::new()
+        }
+        catalog_apply_edits_into(loaded, edits)
+        let _ = self.snap_edits.remove(p)
+        loaded
+      }
+      None => return Err(catalog_bad)
+    }
+  }
+  let adopted = match prewritten {
+    Some(map) => match map.get(p) {
+      Some(pw) if pw.base_page_id == cur_id && (rows.length() == 0 || pw.children.length() > 0) &&
+      catalog_rows_match_digest(rows, pw.rows_count, pw.rows_digest) => {
+        let _ = self.loaded.remove(p)
+        let _ = self.shared_leaves.remove(p)
+        for child in pw.children { self.set_page(child.0, child.1) }
+        for path in pw.paths { on_adopt_prewritten(path) }
+        true
+      }
+      _ => false
+    }
+    None => false
+  }
+  if rows.length() > 0 {
+    if adopted { self.last_stats.pw_hit += 1 } else { self.last_stats.pw_miss += 1 }
+  }
+  if !adopted { self.split_page(p, rows)? }
+  Ok(())
 }
