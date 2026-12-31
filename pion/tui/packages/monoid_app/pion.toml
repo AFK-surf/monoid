@@ -6,8 +6,8 @@ version = "0.1.0"
 app_core = { path = "../app_core" }
 cellbuf = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "c0d083591233b644110a32d47e8d51d6008a9580", subdir = "packages/cellbuf" }
 input = { git = "https://github.com/AFK-surf/pion-tui.git", rev = "2c63cd3a9819a2d1fef2129e918462c5eedb2003", subdir = "packages/input" }
-codec = { git = "https://github.com/AFK-surf/invar.git", rev = "04d1d823c800a49b6dc95b742e73762a448621b4", subdir = "packages/codec" }
-collections = { git = "https://github.com/AFK-surf/invar.git", rev = "04d1d823c800a49b6dc95b742e73762a448621b4", subdir = "packages/collections" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "6c79570c5c26a30149ed890b86ebbef6199d3b49", subdir = "packages/codec" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "6c79570c5c26a30149ed890b86ebbef6199d3b49", subdir = "packages/collections" }
 core = { path = "../../../app/packages/core" }
 core_runtime = { path = "../../../client-core/packages/core_runtime" }
 tty = { git = "https://github.com/AFK-surf/pion-tui.git", rev = "2c63cd3a9819a2d1fef2129e918462c5eedb2003", subdir = "packages/tty" }
@@ -24,3 +24,6 @@ c_sources = ["native/platform_posix.c"]
 
 [native]
 allow_deps = ["halt", "hostapi", "tty"]
+
+[workspace.overrides]
+"https://github.com/AFK-surf/invar.git" = { rev = "6c79570c5c26a30149ed890b86ebbef6199d3b49" }

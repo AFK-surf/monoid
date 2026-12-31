@@ -87,7 +87,7 @@ fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> Str
 /// or never and 5+ frames whose true GPU work took over 8 ms; mirrored by both cores' `ui.hang_summary` gates.
 fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
   let hangs = s.stalls + s.late + s.blocking
-  if s.stalls > 0 || hangs >= 3 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5 {
+  if s.stalls > 0 || hangs >= 3 || s.nonframe_over_200() > 0 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5 {
     return true
   }
   let (late_vsync, _) = s.late_to_screen()
@@ -385,6 +385,8 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, peak_cause 
   hang_summary_atlas_reasons_params(attrs, s.atlas_reset_reasons())
   hang_summary_thermal_throttled_params(attrs, s.thermal_throttled_frames())
   hang_summary_thermal_throttled_causes_params(attrs, s.thermal_throttled_causes())
+  hang_summary_nonframe_params(attrs, s.nonframe_over_200(), s.nonframe_worst())
+  hang_summary_tree_struct_params(attrs, s.tree_structures_worst())
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
@@ -879,6 +881,68 @@ fn hang_summary_worst_gpu_params(attrs : collections::OrderedMap[String, codec::
   }
   if wg.compiling >= 0 {
     attrs.set("worst_gpu_compiling", codec::Json::Number(wg.compiling.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_nonframe_params(attrs : collections::OrderedMap[String, codec::Json], count : Int, worst : Option[ui::WorstNonFrame]) -> Unit {
+  if count > 0 {
+    attrs.set("nf_over_200", codec::Json::Number(count.to_double(), Option::None))
+  }
+  match worst {
+    Some(nf) if nf.ms >= 0.0 && nf.ms <= hang_outlier_ms => {
+      if nf.kind != "" {
+        attrs.set("nf_kind", codec::Json::String(nf.kind))
+      }
+      attrs.set("nf_ms", codec::Json::Number(bar_round2(nf.ms), Option::None))
+      if nf.cpu_ms >= 0.0 && nf.cpu_ms <= hang_outlier_ms {
+        attrs.set("nf_cpu_ms", codec::Json::Number(bar_round2(nf.cpu_ms), Option::None))
+      }
+      if nf.wait_ms >= 0.0 && nf.wait_ms <= hang_outlier_ms {
+        attrs.set("nf_wait_ms", codec::Json::Number(bar_round2(nf.wait_ms), Option::None))
+      }
+      if nf.note != "" {
+        attrs.set("nf_note", codec::Json::String(nf.note))
+        if nf.note_ms >= 0.0 && nf.note_ms <= hang_outlier_ms {
+          attrs.set("nf_note_ms", codec::Json::Number(bar_round2(nf.note_ms), Option::None))
+        }
+      }
+      if nf.parts.length() > 0 {
+        let mut parts = ""
+        for pt in nf.parts {
+          if pt.0 != "" && pt.1 >= 0.0 && pt.1 <= hang_outlier_ms {
+            let item = pt.0 + "=" + dmath::format_double_shortest(bar_round2(pt.1))
+            parts = if parts == "" { item } else { parts + "," + item }
+          }
+        }
+        if parts != "" {
+          attrs.set("nf_parts", codec::Json::String(parts))
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn hang_summary_tree_struct_params(attrs : collections::OrderedMap[String, codec::Json], worst : Option[ui::WorstTreeStruct]) -> Unit {
+  match worst {
+    Some(ts) if ts.ms >= 0.0 && ts.ms <= hang_outlier_ms => {
+      if ts.site != "" {
+        attrs.set("ts_site", codec::Json::String(ts.site))
+      }
+      attrs.set("ts_ms", codec::Json::Number(bar_round2(ts.ms), Option::None))
+      if ts.made > 0 {
+        attrs.set("ts_made", codec::Json::Number(ts.made.to_double(), Option::None))
+      }
+      if ts.let_go > 0 {
+        attrs.set("ts_let_go", codec::Json::Number(ts.let_go.to_double(), Option::None))
+      }
+      if ts.changes > 0 {
+        attrs.set("ts_changes", codec::Json::Number(ts.changes.to_double(), Option::None))
+      }
+    }
+    _ => ()
   }
 }
 

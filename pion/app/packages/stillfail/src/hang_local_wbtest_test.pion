@@ -2278,3 +2278,215 @@ test "an unsent hang summary drains the slow drag effects too" {
   core::set_drag_flush_scheduler(Option::None)
   core::serve_end()
 }
+
+///|
+test "hang summary omits nf and ts fields when empty and filters outliers, negatives, zeros, and blanks" {
+  let quiet = sealed_summary(0, 0.0, [])
+  if hang_summary_should_send(quiet) { panic("expected quiet window not to send") }
+  let empty_attrs = attrs_of(hang_summary_metric_params(quiet, 0.0))
+  for k in [
+    "nf_over_200", "nf_kind", "nf_ms", "nf_cpu_ms", "nf_wait_ms", "nf_note", "nf_note_ms", "nf_parts",
+    "ts_site", "ts_ms", "ts_made", "ts_let_go", "ts_changes",
+  ] {
+    if collections::ordered_map_contains_mapkey(empty_attrs, k) {
+      panic("empty summary must omit " + k)
+    }
+  }
+
+  // Outlier nf.ms omits all nf_* worst fields while preserving nf_over_200.
+  let outlier_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    outlier_nf,
+    1,
+    Some(ui::WorstNonFrame::{
+      kind: "messages",
+      ms: hang_outlier_ms + 1.0,
+      cpu_ms: 10.0,
+      wait_ms: 20.0,
+      note: "host/haptic",
+      note_ms: 15.0,
+      parts: [("host/haptic", 15.0)],
+    }),
+  )
+  attr_is(outlier_nf, "nf_over_200", 1.0)
+  for k in ["nf_kind", "nf_ms", "nf_cpu_ms", "nf_wait_ms", "nf_note", "nf_note_ms", "nf_parts"] {
+    if collections::ordered_map_contains_mapkey(outlier_nf, k) {
+      panic("outlier nf.ms must omit " + k)
+    }
+  }
+
+  // Valid nf.ms filters negative/outlier sub-fields and rounds parts to two decimals.
+  let partial_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    partial_nf,
+    2,
+    Some(ui::WorstNonFrame::{
+      kind: "touch-up",
+      ms: 215.346,
+      cpu_ms: -1.0,
+      wait_ms: hang_outlier_ms + 1.0,
+      note: "event/afters",
+      note_ms: hang_outlier_ms + 1.0,
+      parts: [
+        ("event/afters", 12.504),
+        ("bad/high", hang_outlier_ms + 1.0),
+        ("bad/neg", -2.0),
+        ("", 3.0),
+        ("host/haptic", 210.0),
+      ],
+    }),
+  )
+  attr_is(partial_nf, "nf_over_200", 2.0)
+  attr_is(partial_nf, "nf_ms", 215.35)
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_kind") == Some(codec::Json::String("touch-up")) else {
+    panic("missing nf_kind")
+  }
+  for k in ["nf_cpu_ms", "nf_wait_ms", "nf_note_ms"] {
+    if collections::ordered_map_contains_mapkey(partial_nf, k) {
+      panic("invalid nf field must be omitted: " + k)
+    }
+  }
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_note") == Some(codec::Json::String("event/afters")) else {
+    panic("missing nf_note")
+  }
+  guard collections::ordered_map_get_mapkey(partial_nf, "nf_parts") == Some(codec::Json::String("event/afters=12.5,host/haptic=210")) else {
+    panic("unexpected nf_parts formatting")
+  }
+
+  // Empty nf.note omits nf_note and nf_note_ms; all-filtered parts omits nf_parts.
+  let no_note_nf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_nonframe_params(
+    no_note_nf,
+    1,
+    Some(ui::WorstNonFrame::{
+      kind: "",
+      ms: 205.0,
+      cpu_ms: 12.344,
+      wait_ms: 192.656,
+      note: "",
+      note_ms: 10.0,
+      parts: [("bad/high", hang_outlier_ms + 5.0)],
+    }),
+  )
+  attr_is(no_note_nf, "nf_ms", 205.0)
+  attr_is(no_note_nf, "nf_cpu_ms", 12.34)
+  attr_is(no_note_nf, "nf_wait_ms", 192.66)
+  for k in ["nf_kind", "nf_note", "nf_note_ms", "nf_parts"] {
+    if collections::ordered_map_contains_mapkey(no_note_nf, k) {
+      panic("empty/filtered nf field must be omitted: " + k)
+    }
+  }
+
+  // tree_structures_worst outlier, zero, and blank omission.
+  let outlier_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    outlier_ts,
+    Some(ui::WorstTreeStruct::{ site: "show foo.pion:1", ms: hang_outlier_ms + 1.0, made: 1, let_go: 2, changes: 3 }),
+  )
+  if outlier_ts.length() != 0 { panic("outlier ts.ms must omit all ts_* fields") }
+
+  let sparse_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    sparse_ts,
+    Some(ui::WorstTreeStruct::{ site: "", ms: 8.126, made: 0, let_go: 0, changes: 0 }),
+  )
+  attr_is(sparse_ts, "ts_ms", 8.13)
+  if sparse_ts.length() != 1 { panic("blank/zero ts fields must be omitted") }
+
+  let full_ts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_tree_struct_params(
+    full_ts,
+    Some(ui::WorstTreeStruct::{ site: "show stillfail/src/reports.pion:10", ms: 4.5, made: 2, let_go: 1, changes: 3 }),
+  )
+  guard collections::ordered_map_get_mapkey(full_ts, "ts_site") == Some(codec::Json::String("show stillfail/src/reports.pion:10")) else {
+    panic("missing ts_site")
+  }
+  attr_is(full_ts, "ts_ms", 4.5)
+  attr_is(full_ts, "ts_made", 2.0)
+  attr_is(full_ts, "ts_let_go", 1.0)
+  attr_is(full_ts, "ts_changes", 3.0)
+}
+
+///|
+test "hang summary reports nonframe >=200ms and tree structures worst from real invar paths" {
+  let work_off_ms = signals::ref_new(0.0)
+  let cpu_ms = signals::ref_new(10.0)
+  let show_extra = signals::signal(false)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  ui::on_message_said("stillfail_nf_ts_real", fn(_, _) {
+    hostapi::work_part(fn() { "event/afters" }, fn() {
+      work_off_ms.v = work_off_ms.v + 25.256
+      cpu_ms.v = cpu_ms.v + 10.0
+    })
+    hostapi::work_part(fn() { "host/haptic" }, fn() {
+      work_off_ms.v = work_off_ms.v + 210.0
+      cpu_ms.v = cpu_ms.v + 20.0
+    })
+    show_extra.set(true)
+    true
+  })
+  ui::set_work_clock(Option::None)
+  let saved_host = hostapi::host()
+  let prev_now = saved_host.now
+  let prev_cpu = saved_host.thread_cpu_ms
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.show(
+          fn() { show_extra.get() },
+          fn(v) {
+            work_off_ms.v = work_off_ms.v + 12.5
+            v.words(view::Live::Is("extra")) |> ignore
+          },
+          loc="stillfail/src/reports.pion:10",
+        )
+        b.box(fn(c) { c.words(view::Live::Is("base")) |> ignore }) |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() {
+      let h = hostapi::host()
+      let base_now = h.now
+      h.now = fn() { base_now() + work_off_ms.v }
+      h.thread_cpu_ms = fn() { cpu_ms.v }
+      hostapi::set_host(h)
+      ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.post("stillfail_nf_ts_real", "")
+  t.frame(ms=16.0)
+  work_off_ms.v = work_off_ms.v + 50.0
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  ui::on_message_said("stillfail_nf_ts_real", fn(_, _) { false })
+  saved_host.now = prev_now
+  saved_host.thread_cpu_ms = prev_cpu
+  hostapi::set_host(saved_host)
+  t.dispose()
+  guard got.v is Some(s) else { panic("expected real HangSummary") }
+  if !hang_summary_should_send(s) { panic("expected should_send true") }
+  if s.nonframe_over_200() != 1 { panic("expected nonframe_over_200 == 1, got \{s.nonframe_over_200()}") }
+  let attrs = attrs_of(hang_summary_metric_params(s, 0.0))
+  attr_is(attrs, "nf_over_200", 1.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_kind") == Some(codec::Json::String("messages")) else {
+    panic("expected nf_kind=messages")
+  }
+  attr_is(attrs, "nf_cpu_ms", 30.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_note") == Some(codec::Json::String("host/haptic")) else {
+    panic("expected nf_note=host/haptic")
+  }
+  attr_is(attrs, "nf_note_ms", 210.0)
+  guard collections::ordered_map_get_mapkey(attrs, "nf_parts") is Some(codec::Json::String(parts)) && parts.contains("host/haptic=210") && parts.contains("event/afters=25.3") else {
+    panic("expected nf_parts to contain host/haptic=210 and event/afters=25.3")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_site") == Some(codec::Json::String("show stillfail/src/reports.pion:10")) else {
+    panic("expected ts_site=show stillfail/src/reports.pion:10")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_ms") is Some(codec::Json::Number(ts_ms, _)) && ts_ms >= 12.5 else {
+    panic("expected ts_ms >= 12.5")
+  }
+  guard collections::ordered_map_get_mapkey(attrs, "ts_made") is Some(codec::Json::Number(ts_made, _)) && ts_made >= 1.0 else {
+    panic("expected ts_made >= 1")
+  }
+}

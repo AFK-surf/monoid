@@ -191,3 +191,55 @@ test "externally supplied app_run is always dropped from client metrics" {
     uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == "{}", "external app_run must be dropped")
   }
 }
+
+///|
+test "non-frame and tree structures attribution attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("nf_over_200", base_codec::json_int(2)),
+    ("nf_kind", base_codec::json_str("messages")),
+    ("nf_ms", base_codec::json_num(235.26)),
+    ("nf_cpu_ms", base_codec::json_num(30.0)),
+    ("nf_wait_ms", base_codec::json_num(205.26)),
+    ("nf_note", base_codec::json_str("host/haptic")),
+    ("nf_note_ms", base_codec::json_num(210.0)),
+    ("nf_parts", base_codec::json_str("host/haptic=210,event/afters=25.26")),
+    ("ts_site", base_codec::json_str("show stillfail/src/reports.pion:10")),
+    ("ts_ms", base_codec::json_num(12.5)),
+    ("ts_made", base_codec::json_int(1)),
+    ("ts_let_go", base_codec::json_int(2)),
+    ("ts_changes", base_codec::json_int(3)),
+    ("nf_secret", base_codec::json_str("drop")),
+    ("ts_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  let want = "{\"nf_over_200\":2,\"nf_kind\":\"messages\",\"nf_ms\":235.26,\"nf_cpu_ms\":30,\"nf_wait_ms\":205.26,\"nf_note\":\"host/haptic\",\"nf_note_ms\":210,\"nf_parts\":\"host/haptic=210,event/afters=25.26\",\"ts_site\":\"show stillfail/src/reports.pion:10\",\"ts_ms\":12.5,\"ts_made\":1,\"ts_let_go\":2,\"ts_changes\":3}"
+  uft_must(got == want, "nf/ts allowlist mismatch: " + got)
+}
+
+///|
+test "nf_parts and ts_site allow up to 128 code points while other strings cap at 64" {
+  let parts_90 = "host/haptic=210.5,event/afters=25.3,event/app_afters=18.25,core/apply_topic_value=12.45"
+  let site_95 = "each_of app/packages/stillfail/src/very_long_nested_directory/component_panel_view_node.pion:42"
+  uft_must(parts_90.length() >= 80 && parts_90.length() <= 110, "parts_90 len=" + parts_90.length().to_string())
+  uft_must(site_95.length() >= 80 && site_95.length() <= 110, "site_95 len=" + site_95.length().to_string())
+  let kept = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(parts_90)),
+    ("ts_site", base_codec::json_str(site_95)),
+  ])))
+  uft_must(
+    kept == "{\"nf_parts\":\"" + parts_90 + "\",\"ts_site\":\"" + site_95 + "\"}",
+    "80-110 char nf_parts/ts_site must stay intact: " + kept,
+  )
+
+  let long_140 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m123456789n123456789"
+  let first_128 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m1234567"
+  let first_64 = "a123456789b123456789c123456789d123456789e123456789f123456789g123"
+  let cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("nf_parts", base_codec::json_str(long_140)),
+    ("ts_site", base_codec::json_str(long_140)),
+    ("nf_kind", base_codec::json_str(long_140)),
+    ("worst_note", base_codec::json_str(long_140)),
+  ])))
+  let want_cut = "{\"nf_parts\":\"" + first_128 + "\",\"ts_site\":\"" + first_128 + "\",\"nf_kind\":\"" + first_64 + "\",\"worst_note\":\"" + first_64 + "\"}"
+  uft_must(cut == want_cut, "cap mismatch: " + cut)
+}
