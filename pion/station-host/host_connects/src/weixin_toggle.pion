@@ -1,7 +1,7 @@
 // Built-in Weixin plugin toggle and verified Wasm loader.
-// Opt-in via `STILLFAIL_WEIXIN_PLUGIN=1` (default off). Optional override via
-// `STILLFAIL_WEIXIN_PLUGIN_WASM=<path>`; otherwise decodes the embedded bytes from
-// `builtin_weixin_wasm.pion` and verifies `BUILTIN_WX_WASM_SHA256`.
+// Enabled by default; set `STILLFAIL_WEIXIN_PLUGIN=0` or `false` to roll back to native
+// `weixin_worker`. Optional override via `STILLFAIL_WEIXIN_PLUGIN_WASM=<path>`; otherwise
+// decodes the embedded bytes from `builtin_weixin_wasm.pion` and verifies `BUILTIN_WX_WASM_SHA256`.
 
 import "base_codec"
 import "crypto"
@@ -25,9 +25,9 @@ pub fn weixin_plugin_enabled() -> Bool {
   match station_sys::env_get("STILLFAIL_WEIXIN_PLUGIN") {
     Some(v) => {
       let t = v.trim()
-      t == "1" || t == "true"
+      t != "0" && t != "false" && t != "FALSE"
     }
-    None => false
+    None => true
   }
 }
 

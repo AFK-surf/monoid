@@ -126,6 +126,7 @@ fn wx_header_value(hs : Array[proto::Header], name : String) -> String {
 pub fn builtin_wx_media_hook(
   cfg : host_connects::LiveConnectConfig,
   media_hooks : host_plugins::ConnectMediaHooks,
+  data~ : String = "",
 ) -> (Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult] {
   fn(id : Int64, creq : proto::ConnectHttpReq, max_media_bytes : Int64, deadline : Int64, stop : host_runtime::CancelToken) -> Option[proto::AsyncResult] {
     if host_runtime::cancelled(stop) {
@@ -180,9 +181,31 @@ pub fn builtin_wx_media_hook(
           let n = wx_header_value(creq.headers, "X-Weixin-Filename").trim()
           if n != "" { n } else { fname }
         }
+        if data != "" {
+          if let Err(e) = host_connects::weixin_config_still_current(data, cfg) {
+            return Some(proto::AsyncResult::Failed(id, "cancelled", e))
+          }
+        }
         match host_connects::weixin_upload_media_for_plugin(cfg, to_user, send_name, plain, deadline_ms=deadline, stop=Some(stop)) {
-          Ok(item_json) => Some(proto::AsyncResult::HttpResponse(id, 200, [], item_json))
-          Err(e) => Some(proto::AsyncResult::Failed(id, "weixin_upload", e))
+          Ok(item_json) => {
+            if data != "" {
+              if let Err(e) = host_connects::weixin_config_still_current(data, cfg) {
+                return Some(proto::AsyncResult::Failed(id, "cancelled", e))
+              }
+            }
+            if host_runtime::cancelled(stop) {
+              return Some(proto::AsyncResult::Failed(id, "cancelled", "weixin media transfer cancelled"))
+            }
+            Some(proto::AsyncResult::HttpResponse(id, 200, [], item_json))
+          }
+          Err(e) => {
+            if data != "" {
+              if let Err(be) = host_connects::weixin_config_still_current(data, cfg) {
+                return Some(proto::AsyncResult::Failed(id, "cancelled", be))
+              }
+            }
+            Some(proto::AsyncResult::Failed(id, "weixin_upload", e))
+          }
         }
       }
       None => None
@@ -214,12 +237,51 @@ fn builtin_wx_rewrite_url(url : String, target_origin : String) -> String {
   }
 }
 
+fn wx_guard_sendmessage(
+  url : String,
+  data : String,
+  cfg : Option[host_connects::LiveConnectConfig],
+  stop : Option[host_runtime::CancelToken],
+) -> Result[Unit, String] {
+  if !url.contains("/ilink/bot/sendmessage") {
+    return Ok(())
+  }
+  if data != "" {
+    if let Some(c) = cfg {
+      host_connects::weixin_config_still_current(data, c)?
+    }
+  }
+  if let Some(tok) = stop {
+    if host_runtime::cancelled(tok) {
+      return Err("weixin sendmessage cancelled")
+    }
+  }
+  Ok(())
+}
+
 /// Net adapter for built-in Weixin: standard `system_net` in production, or rewrites
 /// trusted iLink requests to validated loopback `STILLFAIL_WEIXIN_BASE_URL` in tests.
-pub fn builtin_wx_net(wake : Int, via : (String) -> String) -> Result[host_plugins::Net, String] {
+/// Re-checks live binding before any `/ilink/bot/sendmessage` leaves the host.
+pub fn builtin_wx_net(
+  wake : Int,
+  via : (String) -> String,
+  data~ : String = "",
+  cfg~ : Option[host_connects::LiveConnectConfig] = None,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> Result[host_plugins::Net, String] {
   let base_origin = match builtin_wx_api_override() {
     Some(u) => u
-    None => return host_plugins::system_net(wake, via)
+    None => {
+      let inner = host_plugins::system_net(wake, via)?
+      return Ok(host_plugins::Net::{
+        via: inner.via,
+        resolve: inner.resolve,
+        send: fn(ask, ms) {
+          wx_guard_sendmessage(ask.url, data, cfg, stop)?
+          (inner.send)(ask, ms)
+        },
+      })
+    }
   }
   if wake < 0 { return Err("the station cannot end this call's requests as it stops") }
   Ok(host_plugins::Net::{
@@ -234,6 +296,7 @@ pub fn builtin_wx_net(wake : Int, via : (String) -> String) -> Result[host_plugi
     send: fn(ask, _ms) {
       match proto::parse_url(ask.url) {
         Ok(u) if station_connects::is_trusted_ilink_host(u.host) => {
+          wx_guard_sendmessage(ask.url, data, cfg, stop)?
           let rewritten = builtin_wx_rewrite_url(ask.url, base_origin)
           host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: rewritten, ips: ["127.0.0.1"], proxy: "" }, "", wake)
         }
@@ -298,16 +361,30 @@ fn wx_plugin_partial_outcome(
 }
 
 /// Sends text chunks and up to `WEIXIN_MAX_OUTBOUND_FILES` files one-by-one through `builtin_wx_post`,
-/// reporting exact partial delivery so callers never re-send confirmed chunks or files.
+/// re-checking live binding before each chunk/file and on any post failure, and reporting exact
+/// partial delivery so callers never re-send confirmed chunks or files.
 pub fn weixin_plugin_post_outcome(
   connect_id : String,
   to_user_id : String,
   body : String,
   specs : Array[host_connects::WeixinSendFileSpec],
   copied_paths : Array[String],
+  data~ : String = "",
+  cfg~ : Option[host_connects::LiveConnectConfig] = None,
+  thread_ts~ : String = "",
 ) -> host_connects::WeixinSendOutcome {
   if specs.length() > host_connects::WEIXIN_MAX_OUTBOUND_FILES {
     return wx_plugin_partial_outcome("", [], false, [], [], [], "files", "at most 10 files per message")
+  }
+  let recheck = fn() -> Result[Unit, String] {
+    match cfg {
+      Some(c) if thread_ts != "" => host_connects::weixin_recheck_live_binding(data, c, to_user_id, thread_ts)
+      Some(c) => host_connects::weixin_config_still_current(data, c)
+      None => Ok(())
+    }
+  }
+  if let Err(e) = recheck() {
+    return wx_plugin_partial_outcome("", [], false, [], [], [], "text", e)
   }
   let mut last_id = ""
   let sent_chunks : Array[String] = []
@@ -319,19 +396,31 @@ pub fn weixin_plugin_post_outcome(
   if need_text {
     let chunks = station_connects::weixin_split_text(body)
     for chunk in chunks {
+      if let Err(e) = recheck() {
+        return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
+      }
       match builtin_wx_post(connect_id, to_user_id, chunk, None, []) {
         Some(Ok((mid, _))) => {
           last_id = mid
           sent_chunks.push(chunk)
         }
-        Some(Err(e)) => return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
-        None => return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", "weixin plugin connect not running")
+        Some(Err(e)) => {
+          let cause = match recheck() { Err(be) => be; Ok(_) => e }
+          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+        }
+        None => {
+          let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
+          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+        }
       }
     }
     all_text_delivered = true
   }
   for idx in 0..<specs.length() {
     let sp = specs[idx]
+    if let Err(e) = recheck() {
+      return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, e)
+    }
     match builtin_wx_post(connect_id, to_user_id, "", None, [sp]) {
       Some(Ok((mid, sizes))) => {
         last_id = mid
@@ -346,8 +435,14 @@ pub fn weixin_plugin_post_outcome(
           ("size", base_codec::json_int64(sz)),
         ]))
       }
-      Some(Err(e)) => return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, e)
-      None => return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, "weixin plugin connect not running")
+      Some(Err(e)) => {
+        let cause = match recheck() { Err(be) => be; Ok(_) => e }
+        return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
+      }
+      None => {
+        let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
+        return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
+      }
     }
   }
   let att_opt : Option[String] = if sent_atts.length() > 0 {
