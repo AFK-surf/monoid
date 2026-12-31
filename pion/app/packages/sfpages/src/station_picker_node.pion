@@ -491,7 +491,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   }
   let list_fn = fn() {
     let cur = live_view()
-    if restricted { settings::items(cur, "stations") } else { sp_picker_stations_of(src, w, cur) }
+    if sp_picker_uses_core_list(cur, restricted) { settings::items(cur, "stations") } else { sp_picker_stations_of(src, w, cur) }
   }
   let init_stations = signals::untracked(list_fn)
   let narrowed = fn() { restricted && settings::flag(live_view(), "presetNarrowed") }
@@ -603,12 +603,24 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     if !next_on && mode_sig.untracked() == "stations" {
       let cur = ids_sig.untracked()
       if cur.length() >= 2 {
-        let prev = snap_state()
-        let first = cur[0]
-        mode_sig.set("station")
-        labels_sig.set([])
-        ids_sig.set([first])
-        sp_pick_single(src, w.id, first, on_err=restore_state(prev))
+        let kept_ids = sp_filter_listed_ids(cur, signals::untracked(list_fn))
+        if kept_ids.is_empty() {
+          if restricted {
+            on_reset_preset(fn() { })()
+          } else {
+            mode_sig.set("all")
+            labels_sig.set([])
+            ids_sig.set([])
+            sp_pick_all(src, w.id)
+          }
+        } else {
+          let prev = snap_state()
+          let first = kept_ids[0]
+          mode_sig.set("station")
+          labels_sig.set([])
+          ids_sig.set([first])
+          sp_pick_single(src, w.id, first, on_err=restore_state(prev))
+        }
       }
     }
   }

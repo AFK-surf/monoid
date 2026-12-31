@@ -260,6 +260,29 @@ fn sp_view_mode(v : Option[codec::Json]) -> String {
   if settings::flag(v, "autoStation") { "all" } else { "station" }
 }
 
+/// Whether the station picker should use core-filtered `newChat.stations` rather than the raw workspace topic
+/// (restricted station presets and model-bound presets whose candidates core already filtered).
+fn sp_picker_uses_core_list(v : Option[codec::Json], restricted : Bool) -> Bool {
+  restricted || settings::flag(v, "presetModel")
+}
+
+/// Keep only selected station IDs that still exist in `listed` (retaining offline in-roster stations,
+/// dropping stations removed from the workspace) when collapsing multi-select back to a single station.
+fn sp_filter_listed_ids(ids : Array[String], listed : Array[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for id in ids {
+    let mut found = false
+    for row in listed {
+      if settings::text(Some(row), "id") == id {
+        found = true
+        break
+      }
+    }
+    if found && !out.contains(id) { out.push(id) }
+  }
+  out
+}
+
 /// Convert a strongly typed `TypedStationRow` to its full canonical JSON object,
 /// preserving `overview.counts.running`, `host.meters`, `labels`, `mode`, and all optional fields.
 fn sp_typed_station_to_json(r : core_bus::TypedStationRow) -> codec::Json {

@@ -187,3 +187,25 @@ test "sp_picker_stations_of follows live topic additions and removals without ke
   let ids = collections::arr_map(live, fn(x) { settings::text(Some(x), "id") })
   if !(ids == ["st1", "st3"]) { panic("expected live [st1, st3], got " + ids.join(",")) }
 }
+
+test "sp_picker_uses_core_list respects presetModel and sp_filter_listed_ids drops removed stations" {
+  let v_model = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("presetModel", codec::Json::True),
+    ("presetStations", codec::Json::False),
+  ])))
+  let v_plain = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("presetModel", codec::Json::False),
+    ("presetStations", codec::Json::False),
+  ])))
+  if !sp_picker_uses_core_list(v_model, false) { panic("model-bound All preset must keep core-filtered list") }
+  if sp_picker_uses_core_list(v_plain, false) { panic("plain picker must use live workspace list") }
+  let mk = fn(id : String, online : Bool) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("online", if online { codec::Json::True } else { codec::Json::False }),
+    ]))
+  }
+  // st1 removed, st2 offline (still in roster), st3 online -> keeps [st2, st3].
+  let kept = sp_filter_listed_ids(["st1", "st2", "st3"], [mk("st2", false), mk("st3", true)])
+  if !(kept == ["st2", "st3"]) { panic("expected [st2, st3], got " + kept.join(",")) }
+}

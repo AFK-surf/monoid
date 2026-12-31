@@ -277,6 +277,16 @@ fn ClientCore::choose_effective_target(
   }
 }
 
+/// Call `choose_online(scope_ws)` and retry once on transient `Err(None)` (e.g., single-shot SQLite
+/// read failure that `overview_fit` does not cache as `Waiting`). Normal `Ok` paths add zero SQL reads.
+fn ClientCore::choose_online_retry_once(self : ClientCore, scope_ws : String) -> Result[(Array[base_codec::Json], Bool), Option[String]] {
+  match self.choose_online(scope_ws) {
+    Ok(v) => Ok(v)
+    Err(None) => self.choose_online(scope_ws)
+    Err(e) => Err(e)
+  }
+}
+
 /// Whether `target` requires the workspace station list (`choose_online`) to be ready before
 /// placing or creating a chat. When `Waiting`, callers must refuse rather than admitting stale `B`.
 fn target_requires_online_list(
@@ -667,7 +677,7 @@ fn ClientCore::choose_assert_create_station(
     _ => self.choose_picked_one(scope_ws)
   }
   let sid = present::choose_station_id(station)
-  let online_res = self.choose_online(scope_ws)
+  let online_res = self.choose_online_retry_once(scope_ws)
   let online_opt : Option[Array[base_codec::Json]] = match online_res {
     Ok((up, _)) => Some(up)
     Err(_) => None

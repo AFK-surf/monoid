@@ -693,7 +693,7 @@ test "station target: true Waiting roster refuses stale B across restricted/All/
     ch_must(err_m, "Waiting: Stations([st1,st3]) place(B) refused (allPreset=" + with_all_preset.to_string() + ")")
     let _ = ch_refused(core, 11, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:wait-many\"}")
     ch_must(core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) is present::StationTarget::Stations(ids) && ids == ["st1", "st3"], "Waiting: Stations([st1,st3]) target unchanged")
-    ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0, "Waiting Labels/Many: 0 pending, 0 RPCs")
+    ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "Waiting Labels/Many: 0 pending, 0 RPCs")
   }
 
   // Case 3: Restore roster: All preset + manual single st1 online -> newChat.place(st2) resolves to st1.
@@ -742,4 +742,97 @@ test "station target: cold SQLite whitelist-only first call chooses Labels and p
   let patch_selects = pcs_asked(shell, after_patch, shell.ran.length(), "SELECT")
   ch_must(patch_selects == 0 && after_warm > 0, "post-patch read hits warm cache with 0 SELECT rescans, got " + patch_selects.to_string())
   shell.dispose()
+}
+
+test "station target: bound-model All preset lands on compatible A across off, shadow, and 404" {
+  for mode in ["off", "shadow", "404"] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let st2 = ChStation::new()
+    let core = ch_core(rt, st1)
+    core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+    ch_overview(core, "st1", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+    ch_overview(core, "st2", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+    let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"BoundAll\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"}}"), "id")
+    let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+    // Start async placement from online incompatible st2, then disconnect st2 before scheduler falls back.
+    let _ = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:bound-all-" + mode + "\",\"place\":true}")
+    let _ = rt.run_ready()
+    core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { 1000000L })
+    if mode == "404" {
+      st2.answer("POST", "/scheduling/place", 404, "{\"error\":\"not found\"}")
+    } else {
+      st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"" + mode + "\",\"epoch\":0,\"policyHash\":\"\"}")
+    }
+    let _ = rt.run_ready()
+    ch_must(st2.count("POST", "/sessions") == 0 && st1.count("POST", "/sessions") == 1, mode + ": bound-model All preset lands on compatible A")
+  }
+}
+
+test "station target: before() refuses stale B when station list turns persistently Waiting before reply" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}")
+  ch_overview(core, "st2", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"GpuWait\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:mid-wait\",\"place\":true}")
+  let _ = rt.run_ready()
+  // Flip roster persistently unreadable BEFORE scheduler replies off.
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{not-json"), base_codec::json_int64(2500L)])
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0, "persistent Waiting before off reply creates no session")
+  ch_must(!core.choose.placements.contains("new:mid-wait"), "persistent Waiting before off reply never caches stale placement")
+}
+
+test "station target: confirmed workspace with unreadable doc refuses restricted/Labels/Many at target guard" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  let pid_ab = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  let confirmed : Map[String, Bool] = Map::new()
+  confirmed.set("workspace:" + CH_WS, true)
+  confirmed.set("stations:" + CH_WS, true)
+  let _ = confirmed
+  let make_unreadable = fn(ts : Int64) {
+    // Keep permissions confirmed (no pending_auth_confirm) so write_refused passes and the target guard runs.
+    core.membership.pending_auth_confirm.remove(CH_WS)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{not-json"), base_codec::json_int64(ts)])
+    core.station_searches.workspace_docs.clear()
+    core.overview_cache.stations_answers.clear()
+    ch_must(core.write_refused(ch_st("st2")).is_none(), "write_refused must pass so target guard runs")
+    ch_must(core.choose_online_retry_once(CH_WS) is Err(None), "unreadable workspace doc stays Err(None) on retry")
+  }
+  let restore = fn(ts : Int64) {
+    core.membership.pending_auth_confirm.remove(CH_WS)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"), base_codec::json_int64(ts)])
+    core.station_searches.workspace_docs.clear()
+    core.overview_cache.stations_answers.clear()
+  }
+  // Restricted single A
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid_ab + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  make_unreadable(2000L)
+  let _ = ch_refused(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:unr-a\"}")
+  let _ = ch_refused(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:unr-b\"}")
+  // No-preset Labels
+  restore(2100L)
+  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\"}")
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  make_unreadable(2200L)
+  let _ = ch_refused(core, 8, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:unr-l\"}")
+  // No-preset Many
+  restore(2300L)
+  let _ = ch_ok(core, 9, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st3\"]}")
+  make_unreadable(2400L)
+  let _ = ch_refused(core, 10, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:unr-m\"}")
+  ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "unreadable workspace doc produces 0 pending ops and 0 RPCs")
 }

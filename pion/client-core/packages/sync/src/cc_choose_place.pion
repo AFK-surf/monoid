@@ -257,9 +257,27 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
         let eff = self.choose_effective_target(scope_ws, picked)
         let sid = present::choose_station_id(station)
         if target_requires_online_list(picked, eff, sid) {
-          if self.choose_online(scope_ws) is Err(msg) {
-            deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
-            return
+          match self.choose_online_retry_once(scope_ws) {
+            Err(msg) => {
+              deliver(Err(invalid_params(msg.unwrap_or(i18n::tr(self.lang, target_empty_error_key(eff))))))
+              return
+            }
+            Ok(_) => if self.choose_auto_mode(scope_ws) {
+              if ahead {
+                self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true)
+              } else {
+                self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
+                  match got {
+                    Ok(p) => {
+                      self.choose.placements.set(key, p)
+                      deliver(Ok(Some((p.station, self.choose_place_name(scope_ws, p.station)))))
+                    }
+                    Err(e) => deliver(Err(e))
+                  }
+                })
+              }
+              return
+            }
           }
         }
         match eff {
@@ -707,19 +725,12 @@ fn ClientCore::choose_place_decide_with_snapshot(
         }
       }
     }
-    // When an explicit target (`Labels`, `Stations`, or `All`) is active and the scheduler falls back
-    // (`off`/`shadow`/404), resolve against currently online dispatchable stations so a stale `shown=B`
-    // that lost its label or left the pool never causes a false empty error, while preserving `effective_target`.
-    let dispatchable_opt = if explicit_now {
-      match self.choose_online(scope_ws) {
-        Ok((up, _)) => Some((up, self.resolve_dispatchable(scope_ws, effective_target, up)))
-        Err(_) => None
-      }
-    } else {
-      None
-    }
-    let fallback_station = match dispatchable_opt {
-      Some((online_now, dispatchable)) => {
+    // Resolve live dispatchable stations for explicit targets and bound-model presets (even `All` presets),
+    // and refuse if the station list became persistently `Waiting` while a required target is active.
+    let online_res = self.choose_online_retry_once(scope_ws)
+    let fallback_station = match online_res {
+      Ok((online_now, _)) if explicit_now || bound_model.is_some() => {
+        let dispatchable = self.resolve_dispatchable(scope_ws, effective_target, online_now)
         if dispatchable.length() == 0 {
           let msg = match bound_model {
             Some(_) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(online_now, choose_allowlisted(online_now)), bound_model)
@@ -746,7 +757,10 @@ fn ClientCore::choose_place_decide_with_snapshot(
           }
         }
       }
-      None => station
+      Err(msg) if target_requires_online_list(choose_picked_of(picked), effective_target, present::choose_station_id(station)) => {
+        return Err(invalid_params(msg.unwrap_or(i18n::tr(lang, target_empty_error_key(effective_target)))))
+      }
+      _ => station
     }
     if fallback_station.length() > 0 {
       let bound_carry = if of_name == "new" {
