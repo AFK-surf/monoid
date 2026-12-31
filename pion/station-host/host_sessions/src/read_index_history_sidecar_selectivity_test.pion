@@ -97,7 +97,7 @@ test "history_sidecar_selectivity: single-gram, tail-16 0-FN, active-only, 10w m
     }
   })
 
-  let wall = host_shim::wall_ms() + 10000L
+  let wall = rhs_stable_wall(w, [sealed_f, active_f])
   let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) {
     Ok(x) => x
     Err(e) => panic("open writer: " + e)

@@ -93,7 +93,6 @@ test "history_sidecar_v3_segments: direct-seal exactness, bridge chunk parity, a
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   // 1) Multi-chunk direct-seal: 2048 blocks = 4 exact full chunks (chunks 0..3) + 100 tail blocks in chunk 4.
   let f1 = dir + "/multi1.jsonl"
@@ -112,6 +111,7 @@ test "history_sidecar_v3_segments: direct-seal exactness, bridge chunk parity, a
     else if b == 599 { "DS_F2_END" }
     else { "" }
   })
+  let wall = rhs_stable_wall(w, [f1, f2])
 
   let ds_before = builders_search::history_sidecar_direct_seal_count()
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, wall_ms=wall) {
@@ -190,7 +190,6 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   let f_upd = dir + "/upd.jsonl"
   let f_del = dir + "/del.jsonl"
@@ -198,6 +197,7 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
   rhs_write(f_upd, rhs_make_line("2026-10-18T08:00:00Z", "UPD_OLD_ONLY SHARED_UPD_TOK"))
   rhs_write(f_del, rhs_make_line("2026-10-18T08:00:00Z", "DEL_VICTIM_TOK"))
   rhs_write(f_keep, rhs_make_line("2026-10-18T08:00:00Z", "KEEP_COLD_TOK"))
+  let mut wall = rhs_stable_wall(w, [f_upd, f_del, f_keep])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, wall_ms=wall) {
     Ok(x) => x
@@ -212,6 +212,7 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
 
   // (a) Update f_upd in hot segment 2 -> shadows cold segment 1.
   rhs_write(f_upd, rhs_make_line("2026-10-18T09:00:00Z", "UPD_NEW_ONLY SHARED_UPD_TOK"))
+  wall = rhs_stable_wall(w, [f_upd], prior=wall)
   debug_assert(wr.index_file(f_upd, "claude", now_ms=wall + 1000L, world=Some(w), wall_ms=wall + 1000L).is_ok(), "update f_upd in hot seg2")
 
   // (b) Delete f_del in hot segment 2 -> writes status=2 tombstone shadowing cold segment 1.
@@ -222,6 +223,7 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
   let seg2_seal = builders_search::history_v3_seg_seal_path(dir, 2L)
   debug_assert(hsv3_file_status_in_db(seg2_db, f_del) == Some(2), "tombstone row status=2 written in hot seg2")
   wr.close()
+  wall = rhs_stable_wall(w, [seg1_db, seg2_db], prior=wall)
 
   // Remove f_del from disk as well (realistic delete).
   let _ = sql_db::unlink_file(f_del)
@@ -289,6 +291,7 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
   let seg2_fid_old = sql_db::file_id_of(seg2_db).unwrap_or("")
   debug_assert(seg2_fid_old != "", "seg2_fid_old")
   rhss_replace_with_fresh_inode(w, seg2_db)
+  wall = rhs_stable_wall(w, [seg2_db], prior=wall)
   let seg2_fid_new = sql_db::file_id_of(seg2_db).unwrap_or("")
   debug_assert(seg2_fid_new != "" && seg2_fid_new != seg2_fid_old, "seg2_fid_new")
   let man_p_r = builders_search::history_v3_manifest_path(dir)
@@ -316,8 +319,10 @@ test "history_sidecar_v3_segments: cross-segment update shadowing, delete tombst
     Err(_) => panic("backup seg1 failed")
   }
   rhs_write(seg1_db, "CORRUPTED_COLD_SEGMENT")
+  wall = rhs_stable_wall(w, [seg1_db], prior=wall)
   debug_assert(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall + 1000L).is_err(), "corrupt cold seg1 must fail closed")
   debug_assert(station_sys::write_file_atomic(seg1_db, seg1_bak), "restore seg1")
+  wall = rhs_stable_wall(w, [seg1_db], prior=wall)
 
   let man_p = builders_search::history_v3_manifest_path(dir)
   rhs_write(man_p, "{not valid json")
@@ -336,7 +341,6 @@ test "history_sidecar_v3_segments: bounded compaction merges cold segments with 
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let _ = fs::create_dir_all(w, dir + "/search-index")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   let f0 = dir + "/f0.jsonl"
   let f1 = dir + "/f1.jsonl"
@@ -344,6 +348,7 @@ test "history_sidecar_v3_segments: bounded compaction merges cold segments with 
   rhs_write(f0, rhs_make_line("2026-10-18T08:00:00Z", "CMP_F0_VICTIM CMP_F0_LIVE"))
   rhs_write(f1, rhs_make_line("2026-10-18T08:01:00Z", "CMP_F1_OLD"))
   rhs_write(f2, rhs_make_line("2026-10-18T08:02:00Z", "CMP_F2_KEEP"))
+  let mut wall = rhs_stable_wall(w, [f0, f1, f2])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, wall_ms=wall) {
     Ok(x) => x
@@ -358,6 +363,7 @@ test "history_sidecar_v3_segments: bounded compaction merges cold segments with 
   debug_assert(wr.roll_hot_to_cold(wall_ms=wall) == Ok(true), "roll seg2")
   // Cold seg 3: updated f1 + f2
   rhs_write(f1, rhs_make_line("2026-10-18T08:03:00Z", "CMP_F1_NEW"))
+  wall = rhs_stable_wall(w, [f1], prior=wall)
   debug_assert(wr.index_file(f1, "claude", now_ms=wall + 1000L, world=Some(w), wall_ms=wall + 1000L).is_ok(), "update f1 in seg3")
   debug_assert(wr.index_file(f2, "claude", now_ms=wall + 1000L, world=Some(w), wall_ms=wall + 1000L).is_ok(), "idx f2 in seg3")
   debug_assert(wr.roll_hot_to_cold(wall_ms=wall + 1000L) == Ok(true), "roll seg3")
@@ -417,6 +423,7 @@ test "history_sidecar_v3_segments: bounded compaction merges cold segments with 
 
   // Check true cold start: clear in-proc seal cache; sealed cold seg 1 incurs 0 full verifies!
   builders_search::clear_verified_sidecars_for_test()
+  wall = rhs_segment_wall(w, dir, wall)
   let fv_cold0 = builders_search::history_sidecar_full_verify_count()
   debug_assert(builders_search::find_unhealthy_v3_cold_segment(dir, wall_ms=wall + 1000L).is_none(), "cold restart find_unhealthy returns None")
   match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall + 1000L) {
@@ -447,7 +454,6 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   debug_assert(station_sys::mkdir_p(sidx), "mkdir sidx")
   rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
   let (main_p, main_db) = rhs_open_db(dir)
-  let wall = host_shim::wall_ms() + 10000L
 
   // 1) Real index_file deletion/truncation tombstones (missing plain, 0-byte plain).
   let f_miss = prof + "/projects/-w-s/miss.jsonl"
@@ -456,6 +462,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   rhs_write(f_miss, rhs_make_line("2026-10-18T08:00:00Z", "TOMB_MISS_NEEDLE"))
   rhs_write(f_zero, rhs_make_line("2026-10-18T08:00:00Z", "TOMB_ZERO_NEEDLE"))
   rhs_write(f_keep, rhs_make_line("2026-10-18T08:00:00Z", "KEEP_EDGE_NEEDLE"))
+  let mut wall = rhs_stable_wall(w, [f_miss, f_zero, f_keep])
 
   let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, max_bytes=1024L * 1024L, wall_ms=wall) {
     Ok(x) => x
@@ -469,6 +476,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   // Delete f_miss and truncate f_zero to 0 bytes; call real index_file() (not delete_file()!).
   debug_assert(station_sys::unlink(f_miss), "unlink f_miss")
   rhs_write(f_zero, "")
+  wall = rhs_stable_wall(w, [f_zero], prior=wall)
   match wr.index_file(f_miss, "claude", now_ms=wall + 1000L, world=Some(w), wall_ms=wall + 1000L) {
     Ok(builders_search::HistoryIndexFileOutcome::Deleted) => ()
     _ => panic("missing cold-live plain file via index_file must return Deleted and write tombstone")
@@ -502,6 +510,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   // 2) Delete last hot file -> empty hot segment dropped cleanly (manifest shrinks back to 1 cold seg).
   let f_tmp = prof + "/projects/-w-s/hot_only.jsonl"
   rhs_write(f_tmp, rhs_make_line("2026-10-18T08:05:00Z", "HOT_ONLY_TEMP"))
+  wall = rhs_stable_wall(w, [f_tmp], prior=wall)
   let wr_drop = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, max_bytes=1024L * 1024L, wall_ms=wall + 2000L) {
     Ok(x) => x
     Err(e) => panic("open wr_drop: " + e)
@@ -536,8 +545,8 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   for i in 0..<4 {
     let fp = dir_r + "/r" + i.to_string() + ".jsonl"
     rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "ROLL_TOK_" + i.to_string()))
-    let wi = host_shim::wall_ms() + 10000L
-    match wr_r.index_file(fp, "claude", now_ms=wi, world=Some(w), wall_ms=wi) {
+    wall = rhs_stable_wall(w, [fp], prior=wall)
+    match wr_r.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
       _ => panic("idx roll " + i.to_string() + " unexpected")
     }
@@ -556,14 +565,14 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   }
   let same_p = dir_rs + "/same.jsonl"
   rhs_write(same_p, rhs_make_line("2026-10-18T08:00:00Z", "ROLL_SAME_V1"))
-  let ws1 = host_shim::wall_ms() + 10000L
-  match wr_rs.index_file(same_p, "claude", now_ms=ws1, world=Some(w), wall_ms=ws1) {
+  wall = rhs_stable_wall(w, [same_p], prior=wall)
+  match wr_rs.index_file(same_p, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
     _ => panic("idx same v1 unexpected")
   }
   rhs_write(same_p, rhs_make_line("2026-10-18T08:00:01Z", "ROLL_SAME_V2"))
-  let ws2 = host_shim::wall_ms() + 10000L
-  match wr_rs.index_file(same_p, "claude", now_ms=ws2, world=Some(w), wall_ms=ws2, force_rebuild=true) {
+  wall = rhs_stable_wall(w, [same_p], prior=wall)
+  match wr_rs.index_file(same_p, "claude", now_ms=wall, world=Some(w), wall_ms=wall, force_rebuild=true) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) | Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => ()
     _ => panic("idx same v2 unexpected")
   }
@@ -574,7 +583,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   mdb_rs.close()
   rhs_cleanup(dir_rs)
   // Reopen with default 64 MiB max_bytes to exercise compaction + deferred cleanup on those cold segs.
-  let w_rc = host_shim::wall_ms() + 10000L
+  let w_rc = rhs_segment_wall(w, dir_r, wall)
   let wr_rc = match builders_search::HistorySegmentWriter::open(dir_r, mp_r, max_chunks=16L, wall_ms=w_rc) {
     Ok(x) => x
     Err(e) => panic("open wr_rc: " + e)
@@ -603,6 +612,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   rhs_write(fa, rhs_make_line("2026-10-18T08:00:00Z", "OFF_A0") + rhs_make_line("2026-10-18T08:00:01Z", "OFF_SHARED"))
   rhs_write(fb_p, rhs_make_line("2026-10-18T08:00:02Z", "OFF_B0_SHARED OFF_SHARED"))
   rhs_write(fc, rhs_make_line("2026-10-18T08:00:03Z", "OFF_C0_SHARED OFF_SHARED"))
+  wall = rhs_stable_wall(w, [fa, fb_p, fc], prior=wall)
   let wr_x = match builders_search::HistorySegmentWriter::open(dir_x, mp_x, max_chunks=16L, wall_ms=wall) {
     Ok(x) => x
     Err(e) => panic("open wr_x: " + e)
@@ -654,7 +664,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
     ).is_ok(),
     "insert rc sessions",
   )
-  let rc_wall = host_shim::wall_ms() + 10000L
+  let rc_wall = rhs_stable_wall(w, [rcf1])
   let wr_rc = match builders_search::HistorySegmentWriter::open(dir_rc, mp_rc, max_chunks=16L, wall_ms=rc_wall) {
     Ok(x) => x
     Err(e) => panic("open wr_rc: " + e)
@@ -675,7 +685,7 @@ test "history_sidecar_v3_segments: index_file delete/truncate tombstones, empty 
   debug_assert(st_rc1 == "ok", "initial SearchReadConn ok on cold seg")
   // Now write rcf2 into a new hot tail segment while SearchReadConn is already open and cached!
   rhs_write(rcf2, rhs_make_line("2026-10-18T08:05:00Z", "RC_HOT_TAIL_NEW"))
-  let rc_wall2 = host_shim::wall_ms() + 10000L
+  let rc_wall2 = rhs_stable_wall(w, [rcf2], prior=rc_wall)
   let wr_rc2 = match builders_search::HistorySegmentWriter::open(dir_rc, mp_rc, max_chunks=16L, wall_ms=rc_wall2) {
     Ok(x) => x
     Err(e) => panic("open wr_rc2: " + e)

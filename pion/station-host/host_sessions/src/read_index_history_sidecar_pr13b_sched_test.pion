@@ -74,7 +74,6 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   let got_shell = host_native::acquire_shell(data + "/shell")
   pr13b_assert(got_shell, "acquire_shell")
   let db = pr13b_make_session_db(db_path)
-  let wall_stable = host_shim::wall_ms() + 600000L
 
   let parent_stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
@@ -110,6 +109,7 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   pr13b_write(w, claude_logical, rhs_make_line("2026-10-18T08:10:00Z", "claude message " + claude_tok).to_bytes())
   pr13b_write(w, claude_sub_phys, rhs_make_line("2026-10-18T08:10:05Z", "uncarried subagent text").to_bytes())
   pr13b_write(w, codex_logical, pr13b_codex_line("2026-10-18T08:11:00Z", "codex message " + codex_tok).to_bytes())
+  let mut wall_stable = rhs_stable_wall(w, [claude_logical, codex_logical])
 
   let ins_ok = db.exec(
     "INSERT INTO sessions VALUES('s-mix','codex','claude','p_codex','" + ws + "',NULL,'" + codex_sid + "',1000,0,1000);" +
@@ -151,6 +151,7 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   pr13b_assert(packed == 3, "expected 3 packed files (claude + subagent + codex), got " + packed.to_string())
   pr13b_assert(station_sys::lstat_raw(claude_sub_phys).is_none() && station_sys::lstat_raw(claude_sub_phys + ".zst").is_some(), "subagent packed on disk")
   pr13b_assert(builders_search::history_sidecar_urgent_pending() == 2, "only 2 searchable main files enqueued, subagent excluded")
+  wall_stable = rhs_stable_wall(w, [claude_logical + ".zst", codex_logical + ".zst"], prior=wall_stable)
 
   let mut saw_claude = false
   let mut saw_codex = false
@@ -242,6 +243,7 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   let rel_fb_logical = z_alias_home + "/projects/" + rel_slug + "/" + rel_fb_sid + ".jsonl"
   pr13b_write(w, rel_logical, rhs_make_line("2026-10-18T08:12:00Z", "relative home finder tok").to_bytes())
   pr13b_write(w, rel_fb_logical, rhs_make_line("2026-10-18T08:12:05Z", "relative home fallback tok").to_bytes())
+  wall_stable = rhs_stable_wall(w, [rel_logical, rel_fb_logical], prior=wall_stable)
   let rel_fid0 = match wr.index_file(rel_logical, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=25L, world=Some(w), wall_ms=wall_stable) {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => fid
     _ => panic("index rel_logical")
@@ -259,6 +261,7 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   pr13b_assert(ins_rel, "insert s-rel-main and s-rel-fb")
   builders_search::clear_history_sidecar_urgent_queue()
   pr13b_assert(pack_session_history_in(tok, db, data, "s-rel-main").unwrap_or(-1) == 1, "pack s-rel-main")
+  wall_stable = rhs_stable_wall(w, [rel_logical + ".zst"], prior=wall_stable)
   match builders_search::pop_history_sidecar_urgent_item() {
     Some((p, rt, force)) => {
       pr13b_assert(p == rel_logical && rt == "claude" && !force, "relative config.home Finder preserves z_alias")
@@ -271,6 +274,7 @@ test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and s
   }
   // Empty workspace forces fallback `pack_session_history_targets` through real `pack_session_history_in`!
   pr13b_assert(pack_session_history_in(tok, db, data, "s-rel-fb").unwrap_or(-1) == 1, "pack s-rel-fb via fallback")
+  wall_stable = rhs_stable_wall(w, [rel_fb_logical + ".zst"], prior=wall_stable)
   match builders_search::pop_history_sidecar_urgent_item() {
     Some((p, rt, force)) => {
       pr13b_assert(p == rel_fb_logical && rt == "claude" && !force, "relative config.home fallback resolves z_alias over a_real")
@@ -323,7 +327,6 @@ test "read_index_history_sidecar_pr13b: steady-state <1s wake, full asks wake, b
   let got_shell = host_native::acquire_shell(data + "/shell")
   pr13b_assert(got_shell, "acquire_shell")
   let db = pr13b_make_session_db(db_path)
-  let wall_stable = host_shim::wall_ms() + 600000L
 
   let parent_stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
@@ -350,6 +353,7 @@ test "read_index_history_sidecar_pr13b: steady-state <1s wake, full asks wake, b
   pr13b_write(w, f2, rhs_make_line("2026-10-18T09:01:00Z", "sched two token pr13bsched2").to_bytes())
   pr13b_write(w, f3, rhs_make_line("2026-10-18T09:02:00Z", "sched three token pr13bsched3").to_bytes())
   pr13b_write(w, f4, rhs_make_line("2026-10-18T09:03:00Z", "sched four token pr13bsched4").to_bytes())
+  let mut wall_stable = rhs_stable_wall(w, [f1, f2, f3, f4])
   let ins_ok = db.exec(
     "INSERT INTO sessions VALUES('s-ov','claude','claude','p','" + ws + "',NULL,'" + sid4 + "',1000,0,1000);" +
     "INSERT INTO runtime_sessions VALUES('s-ov','" + sid1 + "','claude','p',100);" +
@@ -380,10 +384,10 @@ test "read_index_history_sidecar_pr13b: steady-state <1s wake, full asks wake, b
 
   // Pack all 4 plain files into seekable .zst.
   let client = builders_core::ShellClient::new()
-  let _ = pr13b_pack_seekable_zst(client, f1, f1 + ".zst", 128, true)
-  let _ = pr13b_pack_seekable_zst(client, f2, f2 + ".zst", 128, true)
-  let _ = pr13b_pack_seekable_zst(client, f3, f3 + ".zst", 128, true)
-  let _ = pr13b_pack_seekable_zst(client, f4, f4 + ".zst", 128, true)
+  for path in [f1, f2, f3, f4] {
+    let _ = pr13b_pack_seekable_zst(client, path, path + ".zst", 128, true)
+    wall_stable = rhs_stable_wall(w, [path + ".zst"], prior=wall_stable)
+  }
 
   // (a) Archive f1 -> worker schedules HistorySidecar, consumes f1, clears KEY_HISTORY_SIDECAR.
   //     Then archive f2 IMMEDIATELY (< 1s) -> MUST still schedule & consume f2!
@@ -547,8 +551,7 @@ test "read_index_history_sidecar_pr13b: racy_retry cap-64 eviction schedules del
   ).is_ok()
   pr13b_assert(ins_s, "insert s-r65 with 65 sources")
 
-  // Initial scan finishes to steady-state `scan_done = true` with wall far ahead of file mtime.
-  let wall_stable = host_shim::wall_ms() + 600000L
+  let mut wall_stable = rhs_stable_wall(w, paths)
   let st = HistorySidecarWorkerState::new()
   let mut clk = 10000L
   let mut init_steps = 0
@@ -570,16 +573,16 @@ test "read_index_history_sidecar_pr13b: racy_retry cap-64 eviction schedules del
     orig_fids.push(row.fid)
   }
 
-  // Pack all 65 files to seekable .zst; capture `wall_racy` BEFORE packing so every file's mtime/ctime
-  // is guaranteed inside the 2s stability window regardless of how long packing takes under CPU load!
-  let wall_racy = host_shim::wall_ms()
+  // Keep every archive inside the guard until the retry phase.
+  let mut wall_racy = wall_stable
   let client = builders_core::ShellClient::new()
   for i in 0..<65 {
     let _ = pr13b_pack_seekable_zst(client, paths[i], paths[i] + ".zst", 128, true)
+    let ready = rhs_stable_wall(w, [paths[i] + ".zst"])
+    if i == 0 || ready <= wall_racy { wall_racy = ready - 1L }
+    if ready > wall_stable { wall_stable = ready }
   }
-  for i in 0..<65 {
-    builders_search::enqueue_history_sidecar_path(paths[i], runtime="claude")
-  }
+  for path in paths { builders_search::enqueue_history_sidecar_path(path, runtime="claude") }
   pr13b_assert(builders_search::history_sidecar_urgent_pending() == 65, "65 urgent items queued (< 256)")
   pr13b_assert(!builders_search::has_history_sidecar_urgent_overflow(), "urgent queue never overflowed")
 
@@ -683,7 +686,7 @@ test "read_index_history_sidecar_pr13b: perpetual 65-racy bounds rescan retries,
   ).is_ok()
   pr13b_assert(ins_s, "insert head+tail sessions")
 
-  let wall_stable = host_shim::wall_ms() + 600000L
+  let wall_stable = rhs_stable_wall(w, [tail_f], prior=rhs_stable_wall(w, paths))
   let st = HistorySidecarWorkerState::new()
   let mut clk = 10000L
   let mut init_steps = 0
@@ -701,19 +704,19 @@ test "read_index_history_sidecar_pr13b: perpetual 65-racy bounds rescan retries,
   let tail_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, tail_f), "tail_fid0").fid
   let head0_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[0]), "head0_fid0").fid
 
-  // Pack 66th tail file (stable under `wall_racy`), then pack all 65 head files with future mtime
-  // (+10 min) so the 65 head files stay perpetually racy under `wall_racy` (+10s) while tail stays stable!
+  // Keep the tail stable and set each head mtime to the next whole second.
   let client = builders_core::ShellClient::new()
   let _ = pr13b_pack_seekable_zst(client, tail_f, tail_f + ".zst", 128, true)
-  let future_sec = ((host_shim::wall_ms() + 600000L) / 1000L).to_double()
+  let wall_racy = rhs_stable_wall(w, [tail_f + ".zst"], prior=wall_stable)
+  let future_sec = (wall_racy / 1000L + 1L).to_double()
+  let mut wall_recover = wall_racy
   for i in 0..<65 {
     let _ = pr13b_pack_seekable_zst(client, paths[i], paths[i] + ".zst", 128, true)
     let u_head = builders_replica::c_utimes(paths[i] + ".zst", future_sec)
     pr13b_assert(u_head == 0, "future mtime for head " + i.to_string())
+    wall_recover = rhs_stable_wall(w, [paths[i] + ".zst"], prior=wall_recover)
     builders_search::enqueue_history_sidecar_path(paths[i], runtime="claude")
   }
-  let wall_racy = host_shim::wall_ms() + 10000L
-  let wall_recover = host_shim::wall_ms() + 1200000L
 
   // Advance virtual clock across all 5 backoff rounds (> 150s), counting scan resets (true -> false transitions).
   // Advance clk by +200ms per step during scans so scans exceed early 3s/6s due times and prove non-interruption!
@@ -748,7 +751,7 @@ test "read_index_history_sidecar_pr13b: perpetual 65-racy bounds rescan retries,
   let tail_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, tail_f), "tail after bound")
   pr13b_assert(tail_row.fid == tail_fid0 && tail_row.is_zst == 1L, "66th tail stable file migrated in place without starvation")
 
-  // Switch to `wall_stable` and inject a new external urgent notification -> resets attempts and migrates!
+  // A new urgent notification after the files stabilize resets the attempts.
   builders_search::enqueue_history_sidecar_path(paths[0], runtime="claude")
   let mut rec_steps = 0
   let mut rec_done = false
