@@ -490,7 +490,12 @@ pub fn record_of(raw : base_codec::Json, allow_over_cap : Bool = false) -> Resul
         }
       }
     }
-    _ => ()
+    _ => match base_codec::json_get(raw, "targetAt") {
+      Some(base_codec::Json::Num(a, _)) if a >= 0.0 && a.to_int64() != updated_at => {
+        out.push(("targetAt", base_codec::json_int64(a.to_int64())))
+      }
+      _ => ()
+    }
   }
   Ok(base_codec::json_obj(out))
 }
@@ -503,8 +508,11 @@ pub fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
   }
 }
 
-/// Effective new-target register `(nt_rev, nt_at, is_new_set)` for strict join-semilattice merging.
+/// Effective new-target register `(nt_rev, nt_at, nt_canon)` for strict join-semilattice merging.
 pub fn effective_new_target_reg_json(r : base_codec::Json, is_legacy_input : Bool = false) -> (Int64, Int64, String) {
+  if j_is_gone_pv(r) {
+    return (j_int64_pv(r, "rev"), j_int64_pv(r, "updatedAt"), "")
+  }
   let has_new = preset_has_station_targets(r)
   let nt_canon = if has_new {
     let parts : Array[(String, base_codec::Json)] = []
@@ -534,7 +542,11 @@ pub fn effective_new_target_reg_json(r : base_codec::Json, is_legacy_input : Boo
   if (is_legacy_input || preset_is_target_legacy(r)) && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
     return (0L, 0L, "")
   }
-  (j_int64_pv(r, "rev"), j_int64_pv(r, "updatedAt"), nt_canon)
+  let ta = match base_codec::json_get(r, "targetAt") {
+    Some(base_codec::Json::Num(a, _)) if a >= 0.0 => a.to_int64()
+    _ => j_int64_pv(r, "updatedAt")
+  }
+  (j_int64_pv(r, "rev"), ta, nt_canon)
 }
 
 fn canonical_doc_body_json(r : base_codec::Json) -> String {
@@ -565,12 +577,6 @@ fn strip_target_meta_json(r : base_codec::Json) -> base_codec::Json {
     }
     _ => r
   }
-}
-
-/// Remove the internal `targetLegacy` / `targetRev` / `targetAt` markers from a record.
-pub fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if !preset_is_target_legacy(r) && base_codec::json_get(r, "targetRev").is_none() && base_codec::json_get(r, "targetAt").is_none() { return r }
-  strip_target_meta_json(r)
 }
 
 /// Whether preset record `r` carries new station target fields (`allStations: true` or non-empty `stationLabels`).
@@ -609,7 +615,7 @@ pub fn preset_has_any_station_target(r : base_codec::Json) -> Bool {
 
 /// Mark a legacy-written record lacking any station target fields with `targetLegacy: true` and `targetRev: 0`.
 pub fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
+  if j_is_gone_pv(r) || preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
   match r {
     base_codec::Json::Obj(fs) => {
       let out = fs.copy()
@@ -651,6 +657,15 @@ pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_cod
       }
     }
   }
+  if j_is_gone_pv(win) {
+    return base_codec::json_obj([
+      ("id", base_codec::json_str(j_str_pv(win, "id").unwrap_or(""))),
+      ("owner", base_codec::json_str(j_str_pv(win, "owner").unwrap_or(""))),
+      ("rev", base_codec::json_int64(j_int64_pv(win, "rev"))),
+      ("gone", base_codec::json_bool(true)),
+      ("updatedAt", base_codec::json_int64(j_int64_pv(win, "updatedAt"))),
+    ])
+  }
   let a_nt_wins = if ra != rb {
     ra > rb
   } else if aa != ab {
@@ -685,6 +700,7 @@ pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_cod
         }
       }
       let win_rev = j_int64_pv(win, "rev")
+      let win_at = j_int64_pv(win, "updatedAt")
       if nt_rev < win_rev {
         base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(nt_rev))
         if nt_rev > 0L {
@@ -692,6 +708,8 @@ pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_cod
         } else if !preset_has_any_station_target(base_codec::json_obj(out)) {
           base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
         }
+      } else if nt_rev == win_rev && nt_at != win_at {
+        base_codec::json_obj_set(out, "targetAt", base_codec::json_int64(nt_at))
       }
       base_codec::json_obj(out)
     }

@@ -89,6 +89,9 @@ fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
 }
 
 fn effective_new_target_reg(r : base_codec::Json, is_legacy_input : Bool = false) -> (Int64, Int64, String) {
+  if is_gone_record(r) {
+    return (record_rev(r), record_at(r), "")
+  }
   let has_new = preset_has_station_targets(r)
   let nt_canon = if has_new {
     let parts : Array[(String, base_codec::Json)] = []
@@ -111,7 +114,8 @@ fn effective_new_target_reg(r : base_codec::Json, is_legacy_input : Bool = false
   if (is_legacy_input || preset_is_target_legacy(r)) && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
     return (0L, 0L, "")
   }
-  (record_rev(r), record_at(r), nt_canon)
+  let ta = json_count(prop(r, "targetAt"), 0L).unwrap_or(record_at(r))
+  (record_rev(r), ta, nt_canon)
 }
 
 fn canonical_doc_body(r : base_codec::Json) -> String {
@@ -155,7 +159,7 @@ fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
 }
 
 fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
+  if is_gone_record(r) || preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
   match r {
     Obj(fs) => {
       let out = fs.copy()
@@ -184,6 +188,15 @@ fn merge_preset_record(existing : base_codec::Json, incoming : base_codec::Json,
     } else {
       existing
     }
+  }
+  if is_gone_record(win) {
+    return base_codec::json_obj([
+      ("id", base_codec::json_str(field(win, "id"))),
+      ("owner", base_codec::json_str(field(win, "owner"))),
+      ("rev", base_codec::json_int64(record_rev(win))),
+      ("gone", base_codec::json_bool(true)),
+      ("updatedAt", base_codec::json_int64(record_at(win))),
+    ])
   }
   let a_nt_wins = if ra != rb {
     ra > rb
@@ -219,6 +232,7 @@ fn merge_preset_record(existing : base_codec::Json, incoming : base_codec::Json,
         }
       }
       let win_rev = record_rev(win)
+      let win_at = record_at(win)
       if nt_rev < win_rev {
         base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(nt_rev))
         if nt_rev > 0L {
@@ -226,6 +240,8 @@ fn merge_preset_record(existing : base_codec::Json, incoming : base_codec::Json,
         } else if !preset_has_any_station_target(base_codec::json_obj(out)) {
           base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
         }
+      } else if nt_rev == win_rev && nt_at != win_at {
+        base_codec::json_obj_set(out, "targetAt", base_codec::json_int64(nt_at))
       }
       base_codec::json_obj(out)
     }
@@ -518,7 +534,10 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
         }
       }
     }
-    _ => ()
+    _ => match json_count(prop(raw, "targetAt"), 0L) {
+      Some(ta) if ta != updated => out.push(("targetAt", base_codec::json_int64(ta)))
+      _ => ()
+    }
   }
   Ok(base_codec::json_obj(out))
 }

@@ -754,7 +754,11 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
         let met = preset_marks(held, "met", [id], true)
         let peer_supports_targets = present::cj_true(said, "presetStationTargets")
         let there = presets_records_of(present::cj_at(said, "records"))
-        let merged = self.presets_merged(met.unwrap_or(held), there, legacy_peer=!peer_supports_targets)
+        let there_norm : Array[base_codec::Json] = []
+        for r in there {
+          there_norm.push(if peer_supports_targets { r } else { views::preset_mark_target_legacy(r) })
+        }
+        let merged = self.presets_merged(met.unwrap_or(held), there_norm, legacy_peer=!peer_supports_targets)
         let current = match merged {
           Some(next) => {
             self.write_preset_state(ws, next)
@@ -766,14 +770,14 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
         }
         let by_id : Array[(String, base_codec::Json)] = []
         let by_id_idx : Map[String, Int] = Map::new()
-        for i in 0..<there.length() {
-          let rid = cj_string(there[i], "id").unwrap_or("")
+        for i in 0..<there_norm.length() {
+          let rid = cj_string(there_norm[i], "id").unwrap_or("")
           if rid.length() > 0 {
             match by_id_idx.get(rid) {
-              Some(pos) => by_id[pos] = (rid, there[i])
+              Some(pos) => by_id[pos] = (rid, there_norm[i])
               None => {
                 by_id_idx.set(rid, by_id.length())
-                by_id.push((rid, there[i]))
+                by_id.push((rid, there_norm[i]))
               }
             }
           }

@@ -144,8 +144,8 @@ test "station target regressions: model change keeps label pool, in-range preset
   // 3) P1 #5: Legacy preset carry cannot strip allStations/stationLabels via tie-break or old-station rename
   let full = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
   let stripped_same = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}")
-  ch_must(views::preset_has_station_targets(views::newer_record_json(full, stripped_same)), "equal rev/updatedAt keeps intact targets")
-  ch_must(views::preset_has_station_targets(views::newer_record_json(stripped_same, full)), "equal rev/updatedAt keeps intact targets reversed")
+  ch_must(views::preset_has_station_targets(views::merge_preset_record_json(full, stripped_same, incoming_legacy=true)), "equal rev/updatedAt keeps intact targets")
+  ch_must(views::preset_has_station_targets(views::merge_preset_record_json(stripped_same, full, incoming_legacy=true)), "equal rev/updatedAt keeps intact targets reversed")
   let renamed_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Renamed\",\"instructions\":\"\",\"dirs\":[]}")
   let kept_merged = views::merge_preset_record_json(full, renamed_legacy, incoming_legacy=true)
   ch_must(present::cj_text(kept_merged, "name") == Some("Renamed") && base_codec::json_stringify(present::cj_at(kept_merged, "stationLabels")) == "{\"gpu\":\"true\"}", "old-station rename preserves stationLabels: " + base_codec::json_stringify(kept_merged))
@@ -489,4 +489,122 @@ test "station target round8: frozen auto_mode survives autoChats off, retained s
   let r3_old_e = search_decode("{\"id\":\"pe\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Lbl-old\",\"instructions\":\"\",\"dirs\":[]}")
   let se = views::merge_preset_record_json(r2_lbl, r3_old_e, incoming_legacy=true)
   ch_must(base_codec::json_stringify(present::cj_at(se, "stationLabels")) == "{\"gpu\":\"true\"}", "Scenario C still preserves stationLabels across legacy rename")
+
+  // P2 #1: new_chat_stamp_of matches page target for ws:last=st1 + v:2 AutoWhitelist preset (single SQL read)
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"records\":{\"pa2\":{\"id\":\"pa2\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Auto2\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}},\"before\":[]}")
+  core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let stamp = core.new_chat_stamp_of(CH_WS, ch_st("st1"), "st1")
+  ch_must(stamp.is_some() && stamp.unwrap_or("").contains("\"auto\""), "new_chat_stamp_of reflects v:2 AutoWhitelist target: " + stamp.unwrap_or(""))
+}
+
+test "station target round9: targetAt 6-permutation merge, legacy carry owed, gone 5-field win, and legacy place_ask" {
+  // 1) P1 #1: same rev=2 (cpu@10, gpu@20, legacy rename@30) in all 6 permutations (through record_of!)
+  let c10 = search_decode("{\"id\":\"p9\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"cpu\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"cpu\":\"true\"}}")
+  let g20 = search_decode("{\"id\":\"p9\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"gpu\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let o30 = views::preset_mark_target_legacy(search_decode("{\"id\":\"p9\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v2-old\",\"instructions\":\"\",\"dirs\":[]}"))
+  let rec_step = fn(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
+    match views::record_of(views::merge_preset_record_json(a, b, incoming_legacy=false)) {
+      Ok(r) => r
+      Err(e) => panic("record_of failed: " + e)
+    }
+  }
+  let perms : Array[Array[base_codec::Json]] = [
+    [c10, g20, o30], [c10, o30, g20],
+    [g20, c10, o30], [g20, o30, c10],
+    [o30, c10, g20], [o30, g20, c10],
+  ]
+  for i in 0..<perms.length() {
+    let p = perms[i]
+    let m = rec_step(rec_step(p[0], p[1]), p[2])
+    ch_must(
+      present::cj_num(m, "rev") == Some(2.0) &&
+      present::cj_num(m, "updatedAt") == Some(30.0) &&
+      present::cj_text(m, "name") == Some("v2-old") &&
+      base_codec::json_stringify(present::cj_at(m, "stationLabels")) == "{\"gpu\":\"true\"}" &&
+      present::cj_num(m, "targetAt") == Some(20.0),
+      "perm " + i.to_string() + " mismatch: " + base_codec::json_stringify(m),
+    )
+  }
+
+  // 2) P1 #2: carry_presets from legacy station (no presetStationTargets) returning rev3 empty rename keeps GPU and owed=true
+  let rt_c = effect::Runtime::new()
+  let st_old = ChStation::new()
+  let core_c = ch_core(rt_c, st_old)
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core_c.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let _ = store::put_workspace_pref(core_c.db, CH_WS, "presetRecords", "{\"records\":{\"pg\":{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":20,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"owed\":[],\"met\":[]}")
+  core_c.carry_presets(ch_st("st1"))
+  let _ = rt_c.run_ready()
+  st_old.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"updatedAt\":30,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU-old\",\"instructions\":\"\",\"dirs\":[]}]}")
+  let _ = rt_c.run_ready()
+  let st_after = core_c.preset_state(CH_WS).unwrap_or(base_codec::Json::Null)
+  let pg_after = present::cj_at(present::cj_at(st_after, "records"), "pg")
+  ch_must(base_codec::json_stringify(present::cj_at(pg_after, "stationLabels")) == "{\"gpu\":\"true\"}" && present::cj_text(pg_after, "name") == Some("GPU-old"), "carry kept GPU across legacy rev3: " + base_codec::json_stringify(pg_after))
+  ch_must(present::ch_has(present::ch_strings(present::cj_arr(st_after, "owed")), "st1"), "legacy station stays owed=true when GPU cannot be pushed: " + base_codec::json_stringify(st_after))
+
+  // 3) P1 #3: gone:true win returns exact 5 canonical fields (no stationLabels, no targetLegacy/targetRev/targetAt)
+  let g_r3 = search_decode("{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":3,\"gone\":true,\"updatedAt\":30}")
+  ch_must(views::preset_is_target_legacy(views::preset_mark_target_legacy(g_r3)) == false, "gone record never marked targetLegacy")
+  let gm = views::merge_preset_record_json(pg_after, g_r3, incoming_legacy=true)
+  ch_must(
+    present::cj_true(gm, "gone") &&
+    present::cj_get(gm, "stationLabels").is_none() &&
+    present::cj_get(gm, "targetLegacy").is_none() &&
+    present::cj_get(gm, "targetRev").is_none() &&
+    present::cj_get(gm, "targetAt").is_none(),
+    "gone win must keep only 5 canonical fields: " + base_codec::json_stringify(gm),
+  )
+  // Legacy station B holding rev1 receives the rev3 gone record via carry_presets
+  let rt_b = effect::Runtime::new()
+  let st_b = ChStation::new()
+  let core_b = ch_core(rt_b, st_b)
+  let _ = core_b.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let _ = store::put_workspace_pref(core_b.db, CH_WS, "presetRecords", "{\"records\":{\"pg\":" + base_codec::json_stringify(gm) + "},\"owed\":[],\"met\":[]}")
+  core_b.carry_presets(ch_st("st1"))
+  let _ = rt_b.run_ready()
+  st_b.answer("GET", "/presets/kept", 200, "{\"records\":[{\"id\":\"pg\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":10,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}]}")
+  let _ = rt_b.run_ready()
+  let mut put_gone = ""
+  for item in st_b.asked {
+    let (m, p, b, _) = item
+    if m == "PUT" && p == "/presets/kept" { put_gone = b.to_string() }
+  }
+  ch_must(put_gone.contains("\"gone\":true") && !put_gone.contains("stationLabels") && !put_gone.contains("targetLegacy"), "carry_presets sends 5-field gone to legacy station B: " + put_gone)
+
+  // 4) P1 #4: legacy SQLite place_ask lacking `target` field (picked:null, autoMode:true) ignores later ws:last GPU labels
+  let rt_p = effect::Runtime::new()
+  let st_p = ChStation::new()
+  let core_p = ch_core(rt_p, st_p)
+  let _ = core_p.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_auto = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{\"zone\":\"plain\"}}}}"
+  ch_overview(core_p, "st1", ov_auto)
+  ch_overview(core_p, "st2", ov_auto)
+  let legacy_row = "{\"station\":\"" + ch_st("st1") + "\",\"title\":\"hi\",\"createdAt\":100,\"ask\":null,\"place\":{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"shown\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"key\":\"new:leg\",\"picked\":null,\"preview\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"},\"autoMode\":true},\"made\":null,\"listed\":false,\"making\":true,\"queue\":[]}"
+  let _ = core_p.db.run(sql_pending_put(), params=[base_codec::json_str("new:leg"), base_codec::json_str(ch_st("st1")), base_codec::json_str(legacy_row)])
+  core_p.local_outbox.load_pending_and_changing()
+  // User switches live workspace target to stationLabels: {gpu: "true"} before retrying legacy queued row
+  let _ = ch_ok(core_p, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  let op = match core_p.local_outbox.pending_of("new:leg") { Some(x) => x; None => panic("legacy pending row not loaded from SQLite") }
+  core_p.local_outbox.online = true
+  core_p.local_outbox.dispatch_pending_chat(rt_p, op)
+  let _ = rt_p.run_ready()
+  let mut place_body = ""
+  for item in st_p.asked {
+    let (m, p, b, _) = item
+    if m == "POST" && p == "/scheduling/place" { place_body = b.to_string() }
+  }
+  ch_must(place_body.length() > 0 && !place_body.contains("\"gpu\""), "legacy place_ask never reads live gpu label: " + place_body)
+  st_p.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"enforce\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}}")
+  let _ = rt_p.run_ready()
+  let mut sess_body = ""
+  for item in st_p.asked {
+    let (m, p, b, _) = item
+    if m == "POST" && p == "/sessions" { sess_body = b.to_string() }
+  }
+  let leg_state = match core_p.local_outbox.pending_of("new:leg") {
+    Some(x) => "failed=" + x.failed.unwrap_or("") + " ask=" + match x.ask { Some(a) => base_codec::json_stringify(a); None => "none" }
+    None => "missing"
+  }
+  ch_must(sess_body.length() > 0 && !sess_body.contains("\"gpu\"") && sess_body.contains("\"autoStation\":true"), "legacy place_ask POST /sessions keeps autoStation without live gpu: sess=" + sess_body + " state=" + leg_state)
 }

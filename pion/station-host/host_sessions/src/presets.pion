@@ -73,7 +73,12 @@ fn preset_of(v : base_codec::Json, me : String) -> Option[base_codec::Json] {
         }
       }
     }
-    _ => ()
+    _ => match json_count(prop(v, "targetAt"), 0L) {
+      Some(ta) if ta != json_count(prop(v, "updatedAt"), 0L).unwrap_or(0L) => {
+        out.push(("targetAt", base_codec::json_int64(ta)))
+      }
+      _ => ()
+    }
   }
   Some(base_codec::json_obj(out))
 }
@@ -89,8 +94,14 @@ fn preset_gone_of(v : base_codec::Json) -> Option[base_codec::Json] {
 fn read_presets(at : PresetsAt) -> (Array[base_codec::Json],Array[base_codec::Json]) {
   let raw = match station_sys::read_file_strict(presets_file_path(at)) { Ok(b) => b.to_string(); Err(_) => return ([],[]) }
   let doc = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return ([],[]) }
+  let legacy_file = !(prop(doc, "presetStationTargets") is Bool(true))
   let presets : Array[base_codec::Json] = []
-  for p in match prop(doc,"presets") { Arr(xs) => xs; _ => [] } { match preset_of(p,at.me) { Some(x) => presets.push(x); None => () } }
+  for p in match prop(doc,"presets") { Arr(xs) => xs; _ => [] } {
+    match preset_of(p,at.me) {
+      Some(x) => presets.push(if legacy_file { preset_mark_target_legacy(x) } else { x })
+      None => ()
+    }
+  }
   let gone : Array[base_codec::Json] = []
   for g in match prop(doc,"gone") { Arr(xs) => xs; _ => [] } { match preset_gone_of(g) { Some(x) => gone.push(x); None => () } }
   (presets,gone)
@@ -99,7 +110,7 @@ fn read_presets(at : PresetsAt) -> (Array[base_codec::Json],Array[base_codec::Js
 // Written whole beside it and put in its place, the deletions a keeper keeps (`writePresets`).
 fn write_presets(at : PresetsAt, presets : Array[base_codec::Json], gone : Array[base_codec::Json]) -> Result[Unit,String] {
   if !station_sys::mkdir_p(at.home) { return Err("cannot make the agent home") }
-  let doc = base_codec::json_obj([("presets",base_codec::json_arr(presets)),("gone",base_codec::json_arr(gone_kept(gone)))])
+  let doc = base_codec::json_obj([("presets",base_codec::json_arr(presets)),("presetStationTargets",base_codec::json_bool(true)),("gone",base_codec::json_arr(gone_kept(gone)))])
   if station_sys::write_file_atomic(presets_file_path(at),(js_json::stringify_pretty(js_json::jval_from_json(doc)) + "\n").to_bytes(),mode=420) { Ok(()) } else { Err("cannot save the presets") }
 }
 

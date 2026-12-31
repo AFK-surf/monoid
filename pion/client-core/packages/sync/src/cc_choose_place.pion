@@ -1006,9 +1006,17 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   let of_name = match present::cj_text(pa, "of") { Some(s) if s.length() > 0 => s; _ => "new" }
   let preview = present::cj_at(pa, "preview")
   let picked = present::cj_at(pa, "picked")
+  let auto_mode = present::cj_true(pa, "autoMode")
   let frozen_target : Option[present::StationTarget] = match present::cj_get(pa, "target") {
     Some(base_codec::Json::Obj(_)) => present::station_target_from_pref_json(present::cj_at(pa, "target"))
-    _ => None
+    _ => match choose_picked_of(picked) {
+      Some((p, _)) if !(present::preset_station_target(p) is present::StationTarget::Unrestricted) => Some(present::preset_station_target(p))
+      _ => if auto_mode {
+        Some(present::StationTarget::Unrestricted)
+      } else {
+        Some(present::StationTarget::Single(present::choose_station_id(shown_st)))
+      }
+    }
   }
   let bound_model = match present::cj_get(pa, "boundModel") { Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs)); _ => None }
   let sticky = present::cj_text(pa, "stickyStation")
@@ -1020,7 +1028,6 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   let project = present::cj_text(pa, "project")
   let folder = present::cj_text(pa, "folder")
   let cwd = present::cj_text(pa, "cwd")
-  let auto_mode = present::cj_true(pa, "autoMode")
   let still_current = fn() -> Bool {
     if self.local_outbox.station_epoch(old_st) != send_epoch { return false }
     match self.local_outbox.pending_of(op.client_key) {
