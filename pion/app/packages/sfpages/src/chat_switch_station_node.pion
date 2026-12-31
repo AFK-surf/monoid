@@ -569,33 +569,25 @@ fn chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, targe
   let marks = sfbase::station_marks(src, ws)
   let choices : Array[sf::Choice] = []
   let names : collections::OrderedMap[String, String] = collections::ordered_map_new()
-  match read.value {
-    Some(codec::Json::Array(list)) => {
-      for x in list {
-        let s = Some(x)
-        let st_addr = settings::text(s, "station")
-        let id = settings::text(s, "id")
-        let online = settings::flag(s, "online")
-        let mode = settings::text(s, "mode")
-        if online && mode != "tasks" && settings::station_switches_chats(s) && id != "" && st_addr != item.station && id != self_id {
-          let name = match settings::text(s, "name") {
-            "" => id
-            n => n
-          }
-          names.set(id, name)
-          let (emoji, icon) = sfbase::station_mark_in(marks, st_addr)
+  match sfbase::stations_view_of(read.value) {
+    Some(list) => {
+      for s in list {
+        if s.online && settings::station_row_is_work(s) && settings::station_row_has(s, "scheduling") && s.id != "" && s.station != item.station && s.id != self_id {
+          let name = if s.name != "" { s.name } else { s.id }
+          names.set(s.id, name)
+          let (emoji, icon) = sfbase::station_mark_in(marks, s.station)
           let mut why = ""
           for x in targets {
-            if x.station == id {
+            if x.station == s.id {
               why = x.light
               break
             }
           }
-          choices.push(sfbase::station_choice(id, name, emoji, icon, address=st_addr, note=why, disabled=why != ""))
+          choices.push(sfbase::station_choice(s.id, name, emoji, icon, address=s.station, note=why, disabled=why != ""))
         }
       }
     }
-    _ => ()
+    None => ()
   }
   if choices.length() == 0 {
     sfbase::toast_later(sf::t("web-main.station.batchChats.noTarget"))

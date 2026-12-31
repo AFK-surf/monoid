@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -95,6 +95,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Tags(v) => ("tags", strip_null_fields(json::to_string(v)))
     TypedView::Workspaces(v) => { let sb = StringBuilder::new(); v.accounts.write_json(sb); ("workspaces", strip_null_fields(sb.to_string())) }
     TypedView::Accounts(v) => { let sb = StringBuilder::new(); v.write_json(sb); ("accounts", sb.to_string()) }
+    TypedView::Composer(v) => ("composer", strip_null_fields(json::to_string(typed_composer_strip_pv(v))))
     TypedView::ChatGpus(v) => ("chatGpus", json::to_string(v))
     TypedView::PreviewLoad(v) => ("previewLoad", json::to_string(v))
     TypedView::Joinable(v) => ("joinable", strip_null_fields(json::to_string(v)))
@@ -139,6 +140,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Job(v) => ("job", strip_null_fields(json::to_string(v)))
     TypedView::ChatJobs(v) => ("chatJobs", strip_null_fields(json::to_string(v)))
     TypedView::LongJobs(v) => ("longJobs", strip_null_fields(json::to_string(v)))
+    TypedView::Stations(v) => { let sb = StringBuilder::new(); v.write_json(sb); ("stations", strip_null_fields(sb.to_string())) }
     TypedView::Rigs(v) => ("rigs", strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true)))
     TypedView::Devices(v) => ("devices", strip_null_fields(json::to_string(v)))
     TypedView::Passwords(v) => ("passwords", strip_null_fields(json::to_string(v)))
@@ -388,6 +390,11 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "job" => read_as_norm(text, fn(v : TypedJob) -> TypedView { TypedView::Job(v) }, unread)
     "chatJobs" => read_as_norm(text, fn(v : TypedChatJobsView) -> TypedView { TypedView::ChatJobs(v) }, unread)
     "longJobs" => read_as_norm(text, fn(v : TypedLongJobsView) -> TypedView { TypedView::LongJobs(v) }, unread)
+    "stations" => read_stations_view(text, unread)
+    "composer" => match read_as_norm(text, fn(v : TypedComposerView) -> TypedView { TypedView::Composer(v) }, unread) {
+      Some(TypedView::Composer(v)) => Some(TypedView::Composer(typed_composer_strip_pv(v)))
+      _ => None
+    }
     "rigs" => read_as_norm(text, fn(v : TypedRigsView) -> TypedView { TypedView::Rigs(v) }, unread)
     "devices" => read_as_norm(text, fn(v : TypedDevicesView) -> TypedView { TypedView::Devices(v) }, unread)
     "passwords" => read_as_norm(text, fn(v : TypedPasswordsView) -> TypedView { TypedView::Passwords(v) }, unread)
@@ -424,6 +431,46 @@ fn read_bool_view(text : String, view : (Bool) -> TypedView, unread : (String) -
 fn rows_as[T : json::FromJson](text : String, view : (Rows[T]) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
   let got : Result[Array[T], json::DecodeError] = json::array_from_str(text)
   read_said(got, fn(items : Array[T]) -> TypedView { view(Rows::of(items)) }, unread)
+}
+
+/// Decode one `"stations"` row JSON object (`None` on invalid JSON or empty `station`).
+pub fn station_row_read(text : String) -> Option[TypedStationRow] {
+  let row : Result[TypedStationRow, json::DecodeError] = json::from_str(normalize_exact_json_ints(text))
+  if row is Ok(r) && r.station != "" { Some(r) } else { None }
+}
+
+/// Decode `"stations"` array while isolating invalid/null rows so remaining valid rows stay readable.
+fn read_stations_view(text : String, unread : (String) -> Unit) -> Option[TypedView] {
+  let norm = normalize_exact_json_ints(text)
+  let got : Result[Array[TypedStationRow], json::DecodeError] = json::array_from_str(norm)
+  match got {
+    Ok(items) => return Some(TypedView::Stations(Rows::of(items)))
+    Err(e) => {
+      let n = norm.length()
+      let mut p = jc_ws(norm, 0, n)
+      if p < n && norm.code_unit_at(p) == 91 {
+        p = jc_ws(norm, p + 1, n)
+        let out : Array[TypedStationRow] = []
+        while p < n && norm.code_unit_at(p) != 93 {
+          let end = jc_skip(norm, p, n, 0)
+          if end < 0 { break }
+          if station_row_read(norm.slice(p, end)) is Some(r) { out.push(r) }
+          p = jc_ws(norm, end, n)
+          if p < n && norm.code_unit_at(p) == 44 {
+            p = jc_ws(norm, p + 1, n)
+            if p >= n || norm.code_unit_at(p) == 93 { p = -1; break }
+          } else {
+            break
+          }
+        }
+        if p >= 0 && p < n && norm.code_unit_at(p) == 93 && jc_ws(norm, p + 1, n) == n {
+          return Some(TypedView::Stations(Rows::of(out)))
+        }
+      }
+      unread(unread_field(e))
+      None
+    }
+  }
 }
 
 fn read_said[T](got : Result[T, json::DecodeError], view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {

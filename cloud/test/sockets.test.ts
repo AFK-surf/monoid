@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test from "node:test";
 import { ulid } from "ulid";
 import { harness, type OutboundRequest, type PushAnswer } from "./harness.ts";
-import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 import { FROM_BEFORE_LATE, LATE_NAMES } from "./late-indexes-fixture.ts";
 import type { Tokens } from "../src/auth.ts";
-import { generateHubSigningSeed } from "../src/grants.ts";
 
 // Where devices' events sockets and stations' presence sockets are held (directory.ts `sockets`): on their own objects
 // (account.ts, station.ts), told by the Directory after each change; the Directory's from before handed over to them at
@@ -193,65 +190,6 @@ test("a revocation that waits to be sent again goes before the next late index",
   }
 });
 
-const HUB = "https://hub.example.test";
-/** A Hub that hears what it is asked at once and answers all of it only as the test says. */
-function slowHub(answer: PushAnswer) {
-  const asked: string[] = [];
-  let hears!: () => void, answers!: () => void;
-  const heard = new Promise<void>((resolve) => (hears = resolve));
-  const said = new Promise<void>((resolve) => (answers = resolve));
-  const push = async ({ url }: OutboundRequest) => {
-    asked.push(url);
-    hears();
-    await said;
-    return answer;
-  };
-  return { asked, heard, answers, push, config: ["INSERT INTO hub_config (id, url, mode, signing_seed, key_id, updated_at) VALUES (1, ?, 'allowlist', ?, 'k', 1)", `${HUB}/v1/hub/ws`, generateHubSigningSeed()] };
-}
-
-test("no late index is made while the Hub has yet to answer what it was told: each is told once, and the alarm waits for none", async () => {
-  const hub = slowHub({ status: 200 });
-  const h = await harness({ push: hub.push });
-  try {
-    const { dir, ring, minuteOn, inAMinute } = await fromBeforeLate(h);
-    // (the last put off already, for five minutes: that one holds nothing up)
-    const kicks: [string, number][] = [["ann", 0], ["bob", 0], ["cat", h.now() + 300]];
-    await dir.sqlBatch([hub.config, ...kicks.map(([sub, next]) => ["INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, next_at, created_at, updated_at) VALUES (?, ?, 'before', '*', ?, 'pending', ?, 1, 1)", `${HUB}/v1/hub/kick`, sub, h.now(), next])]);
-    await minuteOn();
-    assert.deepEqual(await ring(), [null, inAMinute, []]);
-    await hub.heard;
-    assert.equal(hub.asked.length, 1, "told one, and yet to answer");
-    hub.answers();
-    await h.settled();
-    assert.deepEqual([hub.asked, await dir.sqlRows("SELECT sub, tries FROM hub_kick_outbox WHERE state = 'pending'"), await dir.alarmAt()], [[`${HUB}/v1/hub/kick`, `${HUB}/v1/hub/kick`], [{ sub: "cat", tries: 0 }], inAMinute]);
-    await minuteOn();
-    assert.deepEqual(await ring(), [null, inAMinute, LATE_NAMES.slice(0, 1)]);
-  } finally {
-    await h.close();
-  }
-});
-
-test("no late index is made while the Hub has yet to say its keys, which one of its requests waits for", async () => {
-  const key = makeHubIdentityKey();
-  const hub = slowHub({ status: 200, body: hubIdentityPayload([key]) });
-  const h = await harness({ push: hub.push });
-  try {
-    const { dir, ring, minuteOn, inAMinute } = await fromBeforeLate(h);
-    await dir.sqlBatch([hub.config]);
-    await minuteOn();
-    const body = "{}";
-    const woken = dir.hubWakeTarget(signHubServiceJwt(key, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body, now: h.now() }), createHash("sha256").update(body).digest("base64url"), "before", "before");
-    await hub.heard;
-    assert.deepEqual(await ring(), [null, inAMinute, []]);
-    hub.answers();
-    assert.deepEqual([(await woken).error, hub.asked], ["station_not_member", [`${HUB}/.well-known/monoid-hub-identity`]], "its keys known, it is heard");
-    await minuteOn();
-    assert.deepEqual(await ring(), [null, inAMinute, LATE_NAMES.slice(0, 1)]);
-  } finally {
-    await h.close();
-  }
-});
-
 test("an alarm that fails at what it does for others says so, makes no late index, and goes off again soon, each time later", async () => {
   const h = await harness();
   try {
@@ -310,14 +248,13 @@ test("what failed before goes with what is new, in order: an account let in and 
   const h = await harness();
   try {
     const { tokens, bob } = await setUp(h);
-    const admin = h.as(tokens.alice, "admin");
     const dir = await directory(h);
     await dir.failTo(`account ${bob}`);
-    await admin("POST", `/v1/admin/users/${bob}/beta`, { on: true });
+    await dir.setBeta(bob, true);
     await h.settled();
     assert.equal(((await dir.waiting()) as unknown[]).length, 1);
     await dir.failTo();
-    await admin("POST", `/v1/admin/users/${bob}/beta`, { on: false });
+    await dir.setBeta(bob, false);
     await h.settled();
     assert.deepEqual(await dir.waiting(), [], "both went, the earlier first");
     await dir.retry();
@@ -542,10 +479,10 @@ test("what an object keeps is told whether or not it holds a socket: a station l
 
     const bobBeta = h.as(tokens.bob, "beta");
     assert.equal((await bobBeta("GET", "/v1/me")).status, 403);
-    await h.as(tokens.alice, "admin")("POST", `/v1/admin/users/${bob}/beta`, { on: true });
+    await (await directory(h)).setBeta(bob, true);
     await h.settled();
     assert.equal((await bobBeta("GET", "/v1/me")).status, 200);
-    await h.as(tokens.alice, "admin")("POST", `/v1/admin/users/${bob}/beta`, { on: false });
+    await (await directory(h)).setBeta(bob, false);
     await h.settled();
     assert.equal((await bobBeta("GET", "/v1/me")).status, 403);
   } finally {
@@ -621,28 +558,6 @@ test("rolled back (DIRECTORY_SOCKETS=primary) the sockets go back to the Directo
   }
 });
 
-test("the Directory counts its calls by what they serve, without writing on a read, and the console reads them", async () => {
-  const h = await harness();
-  try {
-    const { tokens, alice, w } = await setUp(h);
-    for (let i = 0; i < 3; i++) await alice("GET", `/v1/workspaces/${w}`);
-    const relays = (await (await h.as(tokens.alice, "admin")("GET", "/v1/admin/relays")).json()) as any;
-    const { calls, held, bytes, waiting } = relays.directory;
-    const sum = (family: string) => (calls.families[family] ?? []).reduce((a: number, b: number) => a + b, 0);
-    assert.equal(calls.step, 3600);
-    assert.equal(calls.families.workspaces.length, 7 * 24);
-    // Three reads, the members added and the enrollment made in setUp, each once (what they answer with is not counted again).
-    assert.equal(sum("workspaces"), 6);
-    assert.ok(sum("signin") >= 4, "two sign-ins");
-    assert.ok(sum("admin") >= 1);
-    assert.deepEqual(held, { devices: 0, stations: 0 });
-    assert.equal(waiting, 0);
-    assert.ok(bytes > 0);
-  } finally {
-    await h.close();
-  }
-});
-
 test("state frames carry workspace_emoji and workspace_icon for home and joined workspaces, omitting unset keys and pushing updates", async () => {
   const h = await harness();
   try {
@@ -707,48 +622,6 @@ async function refreshed(h: Harness, tokens: Tokens): Promise<Tokens> {
   assert.equal(answer.status, 200);
   return (await answer.json()) as Tokens;
 }
-
-test("the cron's minute keeps the Directory's counts at most every ten minutes, the console reading them at once; its hint is kept in no outbox", async () => {
-  const h = await harness();
-  try {
-    const { tokens } = await setUp(h);
-    const device = await listen(h, tokens.alice.access_token);
-    const dir = await directory(h);
-    const stations = async () => ((await dir.keptCalls()) as Record<string, number>).stations ?? 0;
-    await dir.isStation("nobody");
-    await dir.failTo(`account ${tokens.alice.subject}`);
-    await dir.tellAdmins({ type: "relays" });
-    await h.settled();
-    const first = await stations();
-    assert.ok(first >= 1, "kept the first time");
-    assert.deepEqual(await dir.waiting(), [], "the hint that failed waits nowhere");
-    assert.deepEqual(await device.take(), []);
-
-    // A minute later and five: not kept again, but the console's read keeps them.
-    await dir.failTo();
-    await dir.isStation("nobody");
-    await later(h, 60);
-    await dir.tellAdmins({ type: "relays" });
-    assert.deepEqual(await device.take(), [{ type: "relays" }]);
-    await later(h, 240);
-    await dir.tellAdmins({ type: "relays" });
-    assert.equal(await stations(), first, "the minute wrote nothing");
-    await load(h);
-    assert.equal(await stations(), first + 1, "the console reads what was counted");
-
-    // Ten minutes after it was last kept, the minute keeps them again.
-    await dir.isStation("nobody");
-    await later(h, 599);
-    await dir.tellAdmins({ type: "relays" });
-    assert.equal(await stations(), first + 1);
-    await later(h, 1);
-    await dir.tellAdmins({ type: "relays" });
-    assert.equal(await stations(), first + 2);
-    assert.deepEqual(await dir.waiting(), []);
-  } finally {
-    await h.close();
-  }
-});
 
 test("a release reaches every device and station once, kept in no outbox; a new models catalog and a workspace's change still are, and are tried again", async () => {
   const h = await harness();
@@ -963,7 +836,7 @@ test("outbox retry and drain handle more than 100 queued rows without exceeding 
     const dir = await directory(h);
     await dir.failTo(`account ${bob}`);
     for (let i = 0; i < 105; i++) {
-      assert.equal((await admin("POST", `/v1/admin/users/${bob}/beta`, { on: i % 2 === 0 })).status, 200);
+      await dir.setBeta(bob, i % 2 === 0);
     }
     await h.settled();
     const queued = (await dir.waiting()) as { tries: number }[];

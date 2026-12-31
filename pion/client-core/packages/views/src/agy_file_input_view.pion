@@ -325,20 +325,3 @@ pub fn agy_words_of(raw : base_codec::Json, agents : Array[base_codec::Json], re
     }
   }
 }
-
-/// `views.ts` `wordsAsFile`: an outgoing message whose words go as a file (`inlineUpload`) drawn without that file.
-pub fn outgoing_files_shown(item : base_codec::Json, atts : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  match base_codec::json_get(item, "inlineUpload") {
-    Some(base_codec::Json::Str(_)) => ()
-    _ => return atts
-  }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<atts.length() {
-    match base_codec::json_get(atts[i], "name") {
-      Some(base_codec::Json::Str(n)) => if is_agy_file_input_name(n) { continue }
-      _ => ()
-    }
-    out.push(atts[i])
-  }
-  out
-}

@@ -543,6 +543,12 @@ fn Client::sub_set_value(self : Client, s : Sub, v : Option[codec::Json]) -> Uni
   self.held_replace(old, v)
 }
 
+fn Client::sub_set_delta(self : Client, s : Sub, base : codec::Json, ops : Array[codec::Json]) -> Unit {
+  let next = apply_delta(base, ops)
+  self.sub_set_value(s, Some(next))
+  if !json_reads.is_empty() && topic_name(s.topic) == "stations" { json_reads_stations_delta(base, next) }
+}
+
 ///|
 fn Client::sub_set_held(self : Client, s : Sub, v : Option[codec::Json]) -> Unit {
   let old = s.held
@@ -4249,7 +4255,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           self.keep_settled(id)
         }
         (Some(v), _, _, _) => self.sub_set_value(s, Some(v))
-        (_, Some(Array(ops)), _, Some(v)) => self.sub_set_value(s, Some(apply_delta(v, ops)))
+        (_, Some(Array(ops)), _, Some(v)) => self.sub_set_delta(s, v, ops)
         _ => if !(collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True)) { return }
       }
       self.sub_set_held(s, Option::None)
@@ -4344,14 +4350,14 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           (_, Some(Array(ops)), _) =>
           match (s.value, collections::ordered_map_get_mapkey(m, "from")) {
             (Some(v), _) if s.version >= 0 => {
-              self.sub_set_value(s, Some(apply_delta(v, ops)))
+              self.sub_set_delta(s, v, ops)
               s.told = Some(ops)
             }
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
             // (shown as kept: its first answer changes what it was asked with, or the whole of it comes)
             (Some(_), _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
-              Some(v) => self.sub_set_value(s, Some(apply_delta(v, ops)))
+              Some(v) => self.sub_set_delta(s, v, ops)
               Option::None => {
                 self.ask(s)
                 return
@@ -4362,7 +4368,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
             // its first value, as what changed from the value kept as it was let go of (asked with its version)
             (None, _) if collections::ordered_map_get_mapkey(m, "kept") is Some(codec::Json::True) =>
             match kept() {
-              Some(v) => self.sub_set_value(s, Some(apply_delta(v, ops)))
+              Some(v) => self.sub_set_delta(s, v, ops)
               Option::None => {
                 // (none kept by now, forgotten for more of its name let go of since: asked again, whole)
                 self.ask(s)
@@ -4376,7 +4382,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
               self.catch_up(o)
               o.value
             }) {
-              Some(v) => self.sub_set_value(s, Some(apply_delta(v, ops)))
+              Some(v) => self.sub_set_delta(s, v, ops)
               None => {
                 // (that one not had: asked again, whole)
                 self.sub_set_from(s, Option::None)

@@ -85,7 +85,7 @@ fn tmj_by(by : core_bus::TypedMessageBy) -> base_codec::Json {
   base_codec::json_obj(fs)
 }
 
-fn tmj_attachment(a : core_bus::TypedChatAttachment) -> base_codec::Json {
+pub fn tmj_attachment(a : core_bus::TypedChatAttachment) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = Array::with_capacity(16)
   fs.push(("name", base_codec::json_str(a.name)))
   fs.push(("path", base_codec::json_str(a.path)))

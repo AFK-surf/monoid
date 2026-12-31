@@ -1,0 +1,171 @@
+// `cc_maint` scheduling tests for `session.detailJobsNorm`:
+// enqueues after `session.detailMeta`, skips read-only and DBs without `session_job`,
+// runs via `maint_turn()` under budget, writes done marker, and does 0 rescan on reopen.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "cc_maint schedules session.detailJobsNorm after session.detailMeta and skips once done or guarded" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let acct = "acct-djn-sched"
+  seed_empty_account(s, acct)
+  let h = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("djn sched open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  let db = core.db
+  let st = "ws/a"
+
+  mt_run(db, "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 's1', 1, 0, '{}', NULL)", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail (station, key, detail) VALUES (?, 's1', '{\"jobs\":[{\"id\":\"j1\"}]}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 's1', '[{\"id\":\"j1\"}]')", params=[base_codec::json_str(st)])
+  mt_run(db, "DELETE FROM meta WHERE key = 'session_detail_meta_done'", [])
+  db.tasks_later.set("session.detailMeta", true)
+
+  core.maint_open()
+  mt_must(core.maint_has("session.detailMeta") && core.maint_has(store::DETAIL_JOBS_NORM_TASK), "both queued")
+  core.maint_begin()
+  let mut steps = 0
+  let mut saw_meta_first = false
+  let mut saw_norm = false
+  while steps < 50 && (core.maint_has("session.detailMeta") || core.maint_has(store::DETAIL_JOBS_NORM_TASK)) {
+    steps += 1
+    let _ = core.maint_turn(rt.now(), None, false)
+    let last = core.maint_last_step_name()
+    if last == "session.detailMeta" && !saw_norm { saw_meta_first = true }
+    if last == store::DETAIL_JOBS_NORM_TASK { saw_norm = true }
+  }
+  mt_must(saw_meta_first && saw_norm, "detailMeta ran before detailJobsNorm")
+  mt_must(!core.maint_has(store::DETAIL_JOBS_NORM_TASK), "detailJobsNorm completed")
+  mt_must(mt_rows(db, "SELECT jobs FROM session_detail_jobs WHERE station='ws/a' AND key='s1'").length() == 1 && sql::col_text(mt_rows(db, "SELECT jobs FROM session_detail_jobs WHERE station='ws/a' AND key='s1'")[0], 0) == "s", "normalized to 's'")
+  mt_must(mt_rows(db, "SELECT value FROM meta WHERE key = 'session_detail_jobs_norm_done'").length() == 1, "done marker written")
+
+  // Reopen: pending is false and not enqueued.
+  let h2 = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("djn sched reopen: " + e.message)
+  }
+  let core2 = ClientCore::new(OPS_WS, DL_ST, rt, h2.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core2.set_db_account_sub("u-alice")
+  core2.maint_open()
+  mt_must(!core2.maint_has(store::DETAIL_JOBS_NORM_TASK), "not re-enqueued after done")
+
+  // Read-only skip.
+  mt_run(core2.db, "DELETE FROM meta WHERE key = 'session_detail_jobs_norm_done'", [])
+  core2.db.set_read_only(true)
+  core2.maint_open()
+  mt_must(!core2.maint_has(store::DETAIL_JOBS_NORM_TASK), "not enqueued when read-only")
+  core2.db.set_read_only(false)
+
+  // Missing session_job skip.
+  match core2.db.exec("DROP TRIGGER session_job_drop; DROP TRIGGER session_job_legacy_upd; DROP TRIGGER session_job_legacy_ins; DROP TABLE session_job; DROP TABLE session_job_meta") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("djn sched drop session_job: " + e.message)
+  }
+  core2.db.verified_tables.remove("session_job")
+  core2.db.verified_tables.remove("session_job_meta")
+  core2.maint_open()
+  mt_must(!core2.maint_has(store::DETAIL_JOBS_NORM_TASK), "not enqueued without session_job")
+
+  s.dispose()
+}
+
+test "cc_maint maint_turn halves n 16->1, defers stalled key on ms=0 overruns, and finishes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let acct = "acct-djn-defer"
+  seed_empty_account(s, acct)
+  let seed = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("djn defer seed: " + e.message)
+  }
+  let st = "ws/a"
+  mt_run(seed, "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'a1-big', 1, 0, '{}', NULL)", params=[base_codec::json_str(st)])
+  mt_run(seed, "INSERT INTO session_detail (station, key, detail) VALUES (?, 'a1-big', '{}')", params=[base_codec::json_str(st)])
+  mt_run(seed, "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 'a1-big', '[{\"id\":\"big1\"}]')", params=[base_codec::json_str(st)])
+  mt_run(seed, "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'a2-small', 1, 1, '{}', NULL)", params=[base_codec::json_str(st)])
+  mt_run(seed, "INSERT INTO session_detail (station, key, detail) VALUES (?, 'a2-small', '{}')", params=[base_codec::json_str(st)])
+  mt_run(seed, "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 'a2-small', '[{\"id\":\"s1\"}]')", params=[base_codec::json_str(st)])
+  seed.close()
+
+  let saw_limits : Array[Int] = []
+  let hits = [0]
+  let end_preempt = [false]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.end" && end_preempt[0] {
+        end_preempt[0] = false
+        let _ = s.sh.ask(op, args)
+        return shell::AskResult::Ok(base_codec::json_obj([("preempted", base_codec::json_obj([
+          ("by", base_codec::json_str("ms")),
+          ("steps", base_codec::json_int(1000)),
+          ("ms", base_codec::json_int(0)),
+        ]))]))
+      }
+      if op == "sql.all" && q.contains("FROM session_detail_jobs WHERE station >= '' ORDER BY station, key LIMIT ?1") {
+        match base_codec::json_get(args, "params") {
+          Some(base_codec::Json::Arr(ps)) if ps.length() == 1 => {
+            match ps[0] {
+              base_codec::Json::Num(v, _) => saw_limits.push(v.to_int())
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      if op == "sql.run" && q.starts_with("INSERT INTO session_job ") {
+        let is_big = match base_codec::json_get(args, "params") {
+          Some(base_codec::Json::Arr(ps)) if ps.length() >= 2 => match ps[1] {
+            base_codec::Json::Str(k) => k == "a1-big"
+            _ => false
+          }
+          _ => false
+        }
+        if is_big {
+          hits[0] = hits[0] + 1
+          end_preempt[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":1000,\"ms\":0}" })
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = match store::open_account_db(wrapped, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("djn defer open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  let db = core.db
+  core.maint_open()
+  mt_must(core.maint_has(store::DETAIL_JOBS_NORM_TASK), "enqueued")
+  core.maint_begin()
+  let mut now = rt.now()
+  let mut turns = 0
+  while turns < 40 && core.maint_has(store::DETAIL_JOBS_NORM_TASK) {
+    turns += 1
+    match core.maint_turn(now, None, false) {
+      Some(wait_ms) if wait_ms > 0L => now = now + wait_ms
+      _ => ()
+    }
+  }
+  mt_must(!core.maint_has(store::DETAIL_JOBS_NORM_TASK), "converged via core.maint_turn")
+  // Halving 16 -> 8 -> 4 -> 2 -> 1 (plus 1 probe at 1, 1 strike-2 overrun, 1 probe at 1)
+  mt_must(saw_limits.contains(16) && saw_limits.contains(8) && saw_limits.contains(4) && saw_limits.contains(2) && saw_limits.contains(1), "saw halving 16..1")
+  mt_must(hits[0] == 6, "4 halving hits + 2 n=1 strikes, got " + hits[0].to_string())
+  mt_must(sql::col_text(mt_rows(db, "SELECT jobs FROM session_detail_jobs WHERE station='ws/a' AND key='a1-big'")[0], 0) == "[{\"id\":\"big1\"}]", "big row intact")
+  mt_must(sql::col_text(mt_rows(db, "SELECT jobs FROM session_detail_jobs WHERE station='ws/a' AND key='a2-small'")[0], 0) == "s", "small row normalized")
+  mt_must(sql::col_text(mt_rows(db, "SELECT value FROM meta WHERE key='session_detail_jobs_norm_deferred'")[0], 0) == "[[\"a\",\"ws/a\",\"a1-big\"]]", "big row deferred")
+  mt_must(sql::col_text(mt_rows(db, "SELECT value FROM meta WHERE key='session_detail_jobs_norm_done'")[0], 0) == "1", "done set")
+  s.dispose()
+}

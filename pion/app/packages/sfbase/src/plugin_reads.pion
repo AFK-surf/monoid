@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "utf16"
 
@@ -9,41 +10,34 @@ import "utf16"
 // page reads them of one station. The list's page and what it reads as it opens (route_reads) pick it the same way,
 // and a plugin's page names it in its route (`.Plugin("<station>#<id>")`), never picking again.
 
-fn plugin_row_full(r : codec::Json) -> Bool {
-  let mode = settings::text(Some(r), "mode")
-  mode != "tasks" && mode != "rig"
+fn plugin_row_full(r : core_bus::TypedStationRow) -> Bool {
+  r.mode != Some("tasks") && r.mode != Some("rig")
 }
 
-fn plugin_row_explicit(r : codec::Json) -> Bool {
-  settings::text(Some(r), "id") != "" && plugin_row_full(r) && settings::station_capability(Some(r), "plugins")
+fn plugin_row_explicit(r : core_bus::TypedStationRow) -> Bool {
+  r.id != "" && plugin_row_full(r) && settings::station_row_has(r, "plugins")
 }
 
 // 7-day rolling-upgrade compat fallback for pre-`"plugins"` Pion full stations (which already serve `/plugins` and
 // advertise `"scheduling"`, unlike legacy Node stations). Removable once `OLDEST_STATION` passes this release.
-fn plugin_row_compat(r : codec::Json) -> Bool {
-  settings::text(Some(r), "id") != "" && plugin_row_full(r) && settings::station_capability(Some(r), "scheduling")
+fn plugin_row_compat(r : core_bus::TypedStationRow) -> Bool {
+  r.id != "" && plugin_row_full(r) && settings::station_row_has(r, "scheduling")
 }
 
 ///|
 /// Every online full station of `rows` (the `stations` topic's) capable of serving plugins, ordered with stations
 /// explicitly advertising `"plugins"` ahead of pre-`"plugins"` Pion full stations advertising `"scheduling"`
 /// (deduplicated, preserving row order within each tier).
-pub fn plugins_stations(rows : Array[codec::Json]) -> Array[String] {
+pub fn plugins_stations(rows : Array[core_bus::TypedStationRow]) -> Array[String] {
   let out : Array[String] = []
   for r in rows {
-    if settings::flag(Some(r), "online") && plugin_row_explicit(r) {
-      let id = settings::text(Some(r), "id")
-      if !out.contains(id) {
-        out.push(id)
-      }
+    if r.online && plugin_row_explicit(r) && !out.contains(r.id) {
+      out.push(r.id)
     }
   }
   for r in rows {
-    if settings::flag(Some(r), "online") && plugin_row_compat(r) {
-      let id = settings::text(Some(r), "id")
-      if !out.contains(id) {
-        out.push(id)
-      }
+    if r.online && plugin_row_compat(r) && !out.contains(r.id) {
+      out.push(r.id)
     }
   }
   out
@@ -54,25 +48,24 @@ pub fn plugins_stations(rows : Array[codec::Json]) -> Array[String] {
 /// online full station advertising `"plugins"` (falling back to `"scheduling"`-only Pion full stations during rolling
 /// upgrades), else the first offline capable full station (or an offline full station whose `overview` is not yet
 /// known), else `""`. Its id (StationRow's `id`), as the plugin topics and calls name it.
-pub fn plugins_station(rows : Array[codec::Json]) -> String {
+pub fn plugins_station(rows : Array[core_bus::TypedStationRow]) -> String {
   let online = plugins_stations(rows)
   if online.length() > 0 {
     return online[0]
   }
   for r in rows {
-    if !settings::flag(Some(r), "online") && plugin_row_explicit(r) {
-      return settings::text(Some(r), "id")
+    if !r.online && plugin_row_explicit(r) {
+      return r.id
     }
   }
   for r in rows {
-    if !settings::flag(Some(r), "online") && plugin_row_compat(r) {
-      return settings::text(Some(r), "id")
+    if !r.online && plugin_row_compat(r) {
+      return r.id
     }
   }
   for r in rows {
-    let id = settings::text(Some(r), "id")
-    if id != "" && !settings::flag(Some(r), "online") && plugin_row_full(r) && !(settings::field(Some(r), "overview") is Some(codec::Json::Object(_))) {
-      return id
+    if r.id != "" && !r.online && plugin_row_full(r) && r.overview is None {
+      return r.id
     }
   }
   ""
@@ -82,7 +75,7 @@ pub fn plugins_station(rows : Array[codec::Json]) -> String {
 /// Picks the first online plugin-capable full station in `rows` for which `failed(id)` is false, evaluating `failed`
 /// lazily so healthy workspaces never touch backup stations. If every online capable station fails, returns the first
 /// online capable station so the caller surfaces the error; if none is online, falls back to `plugins_station(rows)`.
-pub fn plugins_station_for(rows : Array[codec::Json], failed : (String) -> Bool) -> String {
+pub fn plugins_station_for(rows : Array[core_bus::TypedStationRow], failed : (String) -> Bool) -> String {
   let online = plugins_stations(rows)
   if online.length() == 0 {
     return plugins_station(rows)
@@ -98,7 +91,7 @@ pub fn plugins_station_for(rows : Array[codec::Json], failed : (String) -> Bool)
 ///|
 /// Like `plugins_station_for`, checking each online candidate's `plugins` topic page 0 on `src` and falling back to
 /// the next online plugin-capable full station when a read returns an error.
-pub fn plugins_healthy_station(src : Source, ws : String, rows : Array[codec::Json]) -> String {
+pub fn plugins_healthy_station(src : Source, ws : String, rows : Array[core_bus::TypedStationRow]) -> String {
   guard ws != "" else { return "" }
   plugins_station_for(rows, fn(st) {
     let (name, params) = plugins_ask(ws, st, 0)

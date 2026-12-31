@@ -39,7 +39,7 @@ enum ShareMode {
 /// account's own list, what 指定 begins from each time it is chosen), the explicit policy `mode`, the selector of 按标签
 /// (`sel`), and whether the host station lends by one (`sel_ok`, its `shareSelector`).
 struct SharePick {
-  stations : Array[codec::Json]
+  stations : Array[ShareStation]
   own : String
   first : Array[String]
   ticked : sf::LiveMap[String, Bool]
@@ -57,9 +57,8 @@ fn SharePick::any(self : SharePick) -> Bool {
     ShareMode::Selector => self.sel_ok && self.sel.names_any()
     .Unset | .Adjust => false
     ShareMode::Picked => {
-      for let mut i = 0; i < self.stations.length(); i = i + 1 {
-        let xid = settings::text(Some(self.stations[i]), "id")
-        if xid != self.own && self.ticked.get(xid).unwrap_or(false) {
+      for x in self.stations {
+        if x.id != self.own && self.ticked.get(x.id).unwrap_or(false) {
           return true
         }
       }
@@ -76,11 +75,10 @@ fn SharePick::with_sel_ok(self : SharePick, sel_ok : Bool) -> SharePick {
 
 ///|
 /// Ticks every station other than `own` as `ticked` says of it.
-fn SharePick::tick_all(self : SharePick, ticked : (codec::Json) -> Bool) -> Unit {
+fn SharePick::tick_all(self : SharePick, ticked : (ShareStation) -> Bool) -> Unit {
   for x in self.stations {
-    let xid = settings::text(Some(x), "id")
-    if xid != self.own {
-      self.ticked.set(xid, ticked(x))
+    if x.id != self.own {
+      self.ticked.set(x.id, ticked(x))
     }
   }
 }
@@ -89,12 +87,7 @@ fn SharePick::tick_all(self : SharePick, ticked : (codec::Json) -> Bool) -> Unit
 /// The stations ticked besides `own`, as ids.
 fn SharePick::picked(self : SharePick) -> Array[String] {
   collections::arr_filter_map(self.stations, fn(x) {
-    let xid = settings::text(Some(x), "id")
-    if xid != self.own && self.ticked.get(xid).unwrap_or(false) {
-      Some(xid)
-    } else {
-      Option::None
-    }
+    if x.id != self.own && self.ticked.get(x.id).unwrap_or(false) { Some(x.id) } else { Option::None }
   })
 }
 
@@ -105,8 +98,8 @@ fn SharePick::picked(self : SharePick) -> Array[String] {
 /// labels and a station carries it, or `Unset` (and for a neutral multi-select); else every station (`allowed` None ->
 /// `All`); else explicit `Picked` with those `allowed` names (never upgraded to `All` even when every current station is
 /// in `allowed`). 指定's ticks are `own` and, where it is `Picked`, those `allowed`.
-fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial : Bool, selector : Option[codec::Json], follow : Bool, sel_ok : Bool) -> SharePick {
-  let stations = collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") == own || !settings::station_console_only(Some(x)) })
+fn share_pick_of(stations : Array[ShareStation], own : String, allowed : Option[Array[String]], initial : Bool, selector : Option[codec::Json], follow : Bool, sel_ok : Bool) -> SharePick {
+  let stations = collections::arr_filter(stations, fn(x) { x.id == own || !x.console_only })
   let chosen = match selector {
     Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
     // (a first share begins from the whitelist's label as it began from the whitelist: a rule even while it matches none)
@@ -127,18 +120,14 @@ fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[A
   match (mode, allowed) {
     (ShareMode::Picked, Some(a)) => {
       for x in stations {
-        let xid = settings::text(Some(x), "id")
-        if xid != own && a.contains(xid) {
-          first.push(xid)
-        }
+        if x.id != own && a.contains(x.id) { first.push(x.id) }
       }
     }
     _ => ()
   }
   let ticked : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   for x in stations {
-    let xid = settings::text(Some(x), "id")
-    ticked.put(xid, first.contains(xid))
+    ticked.put(x.id, first.contains(x.id))
   }
   SharePick::{ stations: stations, own: own, first: first, ticked: ticked, mode: signals::signal(mode), sel: share_sel_of(chosen), sel_ok }
 }
@@ -183,7 +172,7 @@ struct ShareAdjust {
 /// stations of 指定 station (`own` ticked, not to be unticked, 此 station; `own_note` said over them) and of 增减 (追加 / 移除, then
 /// the stations other than the accounts' own, `adjust_note` over them) each opening under its way while it is chosen.
 /// A way chosen begins from nothing of another's: 指定 from the accounts' own list, 增减 from none ticked.
-fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], sel_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[codec::Json])) -> Unit {
+fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], sel_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[ShareStation])) -> Unit {
   let core = match core { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
   let protected_ids = match protected_ids { Some(v2) => v2, None => Option::None }
@@ -194,7 +183,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
       return
     }
     match way {
-      ShareMode::Picked => pick.tick_all(fn(x) { pick.first.contains(settings::text(Some(x), "id")) })
+      ShareMode::Picked => pick.tick_all(fn(x) { pick.first.contains(x.id) })
       // (begun from nothing, it begins from the whitelist's label where a station carries it: what following the
       // whitelist was, one press away)
       ShareMode::Selector =>
@@ -253,8 +242,8 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
 
           b.box(fn(rows) {
             for station in stations {
-              let id = settings::text(Some(station), "id")
-              sf::switch_row_node(rows, fn() { settings::text(Some(station), "name") }, fn() { a.ids.get(id).unwrap_or(false) }, fn(on) {
+              let id = station.id
+              sf::switch_row_node(rows, fn() { station.name }, fn() { a.ids.get(id).unwrap_or(false) }, fn(on) {
                 if on {
                   a.ids.set(id, true)
                 } else {
@@ -275,11 +264,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
 /// Each station of `pick` in `v`, to be ticked for 指定 station (`own` ticked, not to be unticked, 此 station; 加入 at
 /// the end of one whose safe mode is not its host's, where `core` can say it joins).
 fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::Core], ws : String, protected_ids : Option[signals::Signal[Array[String]]]) -> Unit {
-  let host_initially_unprotected = pick.own != "" &&
-  collections::arr_iter(pick.stations).any(fn(s) {
-    let sv = Some(s)
-    settings::text(sv, "id") == pick.own && (settings::flag(sv, "unprotected") || settings::field(sv, "safeModeBlock") is Some(codec::Json::Object(_)))
-  })
+  let host_initially_unprotected = pick.own != "" && collections::arr_iter(pick.stations).any(fn(s) { s.id == pick.own && s.unprotected })
   let host_unprotected = fn() {
     if !host_initially_unprotected {
       false
@@ -292,9 +277,9 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
   }
   v.box(fn(g) {
     g.each(fn() { collections::arr_mapi(pick.stations, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
-      let xv = Some(x.untracked().1)
-      let xid = settings::text(xv, "id")
-      let xname = settings::text(xv, "name")
+      let xv = x.untracked().1
+      let xid = xv.id
+      let xname = xv.name
       let self = xid == pick.own
       let protected_now = fn() {
         match protected_ids {
@@ -302,10 +287,8 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
           Option::None => false
         }
       }
-      let is_unprotected = fn() {
-        !protected_now() && (settings::flag(xv, "unprotected") || settings::field(xv, "safeModeBlock") is Some(codec::Json::Object(_)))
-      }
-      let is_too_old = settings::flag(xv, "tooOld") || settings::text(settings::field(xv, "safeModeBlock"), "reason") == "tooOld"
+      let is_unprotected = fn() { !protected_now() && xv.unprotected }
+      let is_too_old = xv.too_old
       let mismatch = fn() {
         if pick.own != "" {
           is_unprotected() != host_unprotected()
@@ -314,12 +297,7 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
         }
       }
       let can_protect = fn() {
-        is_unprotected() &&
-        (self || mismatch()) &&
-        !is_too_old &&
-        ws != "" &&
-        core is Some(_) &&
-        (settings::flag(xv, "canProtect") || settings::flag(settings::field(xv, "safeModeBlock"), "canProtect"))
+        is_unprotected() && (self || mismatch()) && !is_too_old && ws != "" && core is Some(_) && xv.can_protect
       }
       let note = fn() {
         if self {
@@ -334,7 +312,7 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
           } else {
             sf::t("web-pages.profiles.share.stationHostUnprotected")
           }
-        } else if settings::flag(xv, "online") {
+        } else if xv.online {
           ""
         } else {
           sf::t("web-pages.stations.offline")
@@ -406,7 +384,7 @@ fn SharePick::params(self : SharePick, address : String, id : String, own : Stri
     }
   }
   if shared {
-    params.push(("among", codec::Json::Array(collections::arr_map(self.stations, fn(x) { settings::str(settings::text(Some(x), "id")) }))))
+    params.push(("among", codec::Json::Array(collections::arr_map(self.stations, fn(x) { settings::str(x.id) }))))
   }
   // (by a list or to every station: a selector it had is let go of, where the station lends by one)
   if clear_selector {
@@ -422,7 +400,7 @@ fn SharePick::params(self : SharePick, address : String, id : String, own : Stri
 /// words, a Claude subscription's warning with them. `stop`: when true and `!initial`, offers 停止分享 (wide at the
 /// foot's start apart from 取消 and 完成, narrow at the body's end) (批量管理 and an account's own page, whose one row
 /// opens this pick).
-pub fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, selector? : codec::Json, follow? : Bool, sel_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
+pub fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[ShareStation], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, selector? : codec::Json, follow? : Bool, sel_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
   let initial = match initial { Some(v2) => v2, None => false }
   let subscription = match subscription { Some(v2) => v2, None => false }
   let claude = match claude { Some(v2) => v2, None => false }
@@ -454,10 +432,7 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
   }
   let (ws, _) = safe_mode_addr_parts(address)
   let protected_ids : signals::Signal[Array[String]] = signals::signal([])
-  let host_initially_unprotected = collections::arr_iter(stations).any(fn(x) {
-    let xv = Some(x)
-    settings::text(xv, "id") == own && (settings::flag(xv, "unprotected") || settings::field(xv, "safeModeBlock") is Some(codec::Json::Object(_)))
-  })
+  let host_initially_unprotected = collections::arr_iter(stations).any(fn(x) { x.id == own && x.unprotected })
   let host_unprotected = fn() { host_initially_unprotected && !protected_ids.get().contains(own) }
   let stop_shown = stop && !initial
   let stop_one = fn() {
@@ -663,7 +638,7 @@ fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], 
 /// added to or taken from each such list alone, through `edit`'s plan (pb_make_plan, pb_share_delta), never the list
 /// written whole. What it asks runs in `batch`, as its 分享's. `skipped`: the accounts selected that cannot be shared,
 /// said in its description.
-pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], batch : ProfilesBatch, done : (Array[String]) -> Unit, edit? : ProfileEdit, skipped? : Int, still_here? : () -> Bool, watch? : ProfileWatch, opens_adjusting? : Bool) -> Unit {
+pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[ShareStation], batch : ProfilesBatch, done : (Array[String]) -> Unit, edit? : ProfileEdit, skipped? : Int, still_here? : () -> Bool, watch? : ProfileWatch, opens_adjusting? : Bool) -> Unit {
   let skipped = match skipped { Some(x) => x, None => 0 }
   let opens_adjusting = match opens_adjusting { Some(x) => x, None => false }
   let still_here = match still_here { Some(x) => x, None => fn() { true } }
@@ -750,7 +725,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
     Some(e) if collections::arr_iter(rows).any(fn(r) { r.share_stations is Some(_) }) => {
       let (_, changed, apply) = pb_make_plan(e, fn() { pick.mode.get() == Adjust && !adjusting.ids.is_empty() }, fn(r, d) {
         let list = adjusting.ids.copy().keys()
-        let current = collections::arr_map((e.stations)(), fn(st) { settings::text(Some(st), "id") })
+        let current = collections::arr_map((e.stations)(), fn(st) { st.id })
         if !collections::arr_iter(list).all(fn(id) { current.contains(id) }) {
           return ProfileChange::Unconfirmed
         }
@@ -761,8 +736,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
     _ => Option::None
   }
   let adjust_stations = collections::arr_filter(pick.stations, fn(st) {
-    let id = settings::text(Some(st), "id")
-    id != "" && collections::arr_iter(rows).any(fn(r) { share_station_id(r.station) != id })
+    st.id != "" && collections::arr_iter(rows).any(fn(r) { share_station_id(r.station) != st.id })
   })
   let adjust = match adjust_plan {
     Some(_) => Some((adjusting, adjust_stations))
@@ -831,7 +805,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
 /// 批量管理's 开启分享 for `rows` in workspace `ws` as sfapp's fixture modes show it: edited through a batch of its own
 /// (so 在现有基础上增减 is among the ways where some of them has its own list), that way chosen as it opens where
 /// `adjusting`.
-pub fn pick_stations_many_fixture(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], ws : String, adjusting : Bool) -> Unit {
+pub fn pick_stations_many_fixture(core : settings::Core, rows : Array[ProfileRow], stations : Array[ShareStation], ws : String, adjusting : Bool) -> Unit {
   let batch = ProfilesBatch::new()
   let here : settings::Here = settings::Here::{ workspace: ws, name: "", sub: "", email: "", person: "", picture: "" }
   let edit = ProfileEdit::{ core, here, rows, current: fn(_) { Option::None }, stations: fn() { stations }, valid: fn() { true }, batch, done: fn(_) { () } }
@@ -865,7 +839,7 @@ pub fn stop_sharing_many(core : settings::Core, rows : Array[ProfileRow], batch 
 ///|
 /// Batch 迁移到… (`profile.move`) for selected `rows`: picks a target station, explains skipped items (machine logins /
 /// unsupported stations / already on target), confirms, and runs `profile.move` concurrently.
-pub fn move_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn move_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[ShareStation], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v2) => v2, None => fn() { true } }
 
   let movable = collections::arr_filter(rows, fn(r) { can_move_row(r, stations=stations) })
@@ -883,11 +857,11 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[ProfileRow], stati
       sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/share_pick.pion@stillfail")
       sf::group_node(block, fn(g) {
         g.each(fn() { collections::arr_mapi(stations, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
-          let xv = Some(x.untracked().1)
-          let online = settings::flag(xv, "online")
-          let target_addr = settings::text(xv, "station")
-          let target_id = settings::text(xv, "id")
-          let target_name = settings::text(xv, "name")
+          let xv = x.untracked().1
+          let online = xv.online
+          let target_addr = xv.station
+          let target_id = xv.id
+          let target_name = xv.name
           let mut all_here = true
           for r in movable {
             if r.station != target_addr {
@@ -981,7 +955,7 @@ pub fn refresh_profiles_many(core : settings::Core, rows : Array[ProfileRow], bu
 ///|
 /// Batch 删除 (`profile.delete`) for selected online own `rows` with strong danger confirmation listing account &
 /// host names.
-pub fn delete_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
+pub fn delete_profiles_many(core : settings::Core, rows : Array[ProfileRow], stations : Array[ShareStation], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool, watch? : ProfileWatch) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let deletable = collections::arr_filter(rows, fn(r) { !r.machine })

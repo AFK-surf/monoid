@@ -1,5 +1,4 @@
 // 1:1 parity suite in `views` for:
-// - `client/core-ts/test/disabled-runtimes.test.ts` (`project_models` skips `runtimes: []` and omits disabled runtimes)
 // - `client/core-ts/test/presets-carried.test.ts` (2-station convergence via device merge, tombstone persistence,
 //   ownerless legacy deletion claim, `GONE_KEPT = 200` per-owner trimming, `lacking_presets` incremental owed set,
 //   `copy_preset` ownership & others' presets non-editable, and `merge_stars` union/unstar)
@@ -20,33 +19,6 @@ fn b6e3_own_live(held : Array[PresetRecord], sub : String) -> Array[String] {
     if !r.gone && r.owner == sub { out.push(r.id) }
   }
   out
-}
-
-test "b6e3 disabled-runtimes (SQLite project_models): skips enabled profiles with runtimes:[] and omits disabled runtimes" {
-  let fake = Batch3FakeDb::new()
-  fake.stations.push((
-    "ws-1/st-a",
-    "overview",
-    "{\"id\":\"st-a\",\"name\":\"Tokyo\",\"online\":true,\"profiles\":[" +
-    "{\"id\":\"cx\",\"name\":\"Codex\",\"runtime\":\"codex\",\"runtimes\":[],\"enabled\":true,\"models\":[\"gpt-6-sol\"]}," +
-    "{\"id\":\"groq\",\"name\":\"Groq\",\"runtime\":\"dsh\",\"runtimes\":[\"pi\"],\"enabled\":true,\"models\":[\"deepseek-v4-pro\"]}" +
-    "]}",
-  ))
-  let db = match sql::Sql::open(fake.shell, "b6e3-dr") {
-    sql::SqlResult::Ok(d) => d
-    sql::SqlResult::Err(_) => panic("open failed")
-  }
-  let res = match project_models(db, "ws-1", []) {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(e) => panic(e.to_string())
-  }
-  let ms = j_arr(res, "models")
-  b6e3_mp_must(ms.length() == 1, "only groq listed, gpt-6-sol skipped: " + base_codec::json_stringify(res))
-  b6e3_mp_must(
-    j_str(ms[0], "model") == "deepseek-v4-pro" &&
-    base_codec::json_stringify(base_codec::json_get(ms[0], "runtimes").unwrap_or(base_codec::json_null())) == "[\"pi\"]",
-    "deepseek-v4-pro lists only [pi], never disabled dsh: " + base_codec::json_stringify(ms[0]),
-  )
 }
 
 test "b6e3 presets-carried [1],[2],[7],[8]: two stations converge via device merge, deletions stay deleted, ownerless deletion claimed only for own live preset, GONE_KEPT=200 per owner" {

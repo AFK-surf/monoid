@@ -1,8 +1,18 @@
 // Write replies order snapshots. Old senders can still supply a revision after it has advanced.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
+
+/// Test helper: project a `TypedComposerView` to its wire JSON representation.
+fn cv_json(v : core_bus::TypedComposerView) -> base_codec::Json {
+  let text = core_bus::view_text(core_bus::TypedView::Composer(v)).1
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("cv_json: invalid json: " + e.to_string() + " in " + text)
+  }
+}
 
 /// The `(draftId, contentRev)` an answer (or a topic value) says.
 fn crv_of(what : String, j : base_codec::Json) -> (String, Int) {
@@ -18,7 +28,7 @@ fn crv_of(what : String, j : base_codec::Json) -> (String, Int) {
 /// Write `call` of draft `key`: its answer's `(draftId, contentRev)`, held to what the draft's topic says now and to
 /// `moves` (whether the write moved its content past `was`).
 fn crv_write(core : ClientCore, id : Int, key : String, call : String, params : String, was : (String, Int), moves : Bool) -> (String, Int) {
-  let before = crv_of(call + " before", core.composers.value(key))
+  let before = crv_of(call + " before", cv_json(core.composers.value(key)))
   let answer = ch_ok(core, id, call, params)
   let got = crv_of(call, answer)
   // (what it was before, said beside it: the page takes it as its own only where it follows on)
@@ -26,7 +36,7 @@ fn crv_write(core : ClientCore, id : Int, key : String, call : String, params : 
     ch_s(answer, "prevDraftId") == before.0 && crv_n(answer, "prevContentRev") == before.1,
     call + ": answered it was " + ch_s(answer, "prevDraftId") + "@" + crv_n(answer, "prevContentRev").to_string() + ", it was " + before.0 + "@" + before.1.to_string(),
   )
-  let now = crv_of(call + " topic", core.composers.value(key))
+  let now = crv_of(call + " topic", cv_json(core.composers.value(key)))
   ch_must(got.0 == now.0 && got.1 == now.1, call + ": answered " + got.0 + "@" + got.1.to_string() + ", the draft is at " + now.0 + "@" + now.1.to_string())
   if moves {
     ch_must(got.1 > was.1, call + ": content moved, rev " + was.1.to_string() + " -> " + got.1.to_string())
@@ -91,7 +101,7 @@ test "composer writes report revisions and a take accepts a previous revision" {
   match crv_take(core, 14, key, before) {
     Ok(v) => {
       ch_must(ch_s(v, "text") == "看看\n这个", "taken: " + base_codec::json_stringify(v))
-      let left = crv_of("taken topic", core.composers.value(key))
+      let left = crv_of("taken topic", cv_json(core.composers.value(key)))
       let said = crv_of("composer.take", v)
       ch_must(said.0 == left.0 && said.1 == left.1 && said.0 != rev.0, "take answered the draft it left empty: " + said.0 + "@" + said.1.to_string())
       ch_must(ch_s(v, "prevDraftId") == rev.0 && crv_n(v, "prevContentRev") == rev.1, "take answered what it took: " + base_codec::json_stringify(v))
@@ -99,11 +109,11 @@ test "composer writes report revisions and a take accepts a previous revision" {
     Err(code) => panic("a take armed with the last answer refused: " + code)
   }
   // (put back: the draft's id back as it was taken, answered so; the take after armed with it, taken)
-  let emptied = crv_of("emptied", core.composers.value(key))
+  let emptied = crv_of("emptied", cv_json(core.composers.value(key)))
   let back = ch_ok(core, 15, "composer.restore", k + ",\"error\":null,\"unlessWritten\":false}")
   ch_must(present::cj_true(back, "back"), "put back: " + base_codec::json_stringify(back))
   let restored = crv_of("composer.restore", back)
-  let now = crv_of("restored topic", core.composers.value(key))
+  let now = crv_of("restored topic", cv_json(core.composers.value(key)))
   ch_must(restored.0 == now.0 && restored.1 == now.1 && restored.0 == rev.0 && restored.0 != emptied.0, "restore answered the draft put back: " + restored.0 + "@" + restored.1.to_string())
   rev = crv_write(core, 16, key, "composer.text", k + ",\"text\":\"看看\\n这个，再改\",\"encoding\":1}", restored, true)
   match crv_take(core, 17, key, rev) {
@@ -123,14 +133,14 @@ test "composer writes answer draftId and contentRev: the unconditional text writ
   let again = crv_write(core, 2, from, "composer.text", "{\"key\":\"" + from + "\",\"text\":\"新对话\"}", typed, false)
   ch_must(again.1 == typed.1, "the same words: nothing moved")
   // (carried on to a chat: what the chat's draft is at, the one it now writes to)
-  let to_before = crv_of("to before", core.composers.value(to))
+  let to_before = crv_of("to before", cv_json(core.composers.value(to)))
   let carry = ch_ok(core, 3, "composer.carry", "{\"key\":\"" + from + "\",\"to\":\"" + to + "\"}")
   let carried = crv_of("composer.carry", carry)
-  let there = crv_of("carried topic", core.composers.value(to))
+  let there = crv_of("carried topic", cv_json(core.composers.value(to)))
   ch_must(carried.0 == there.0 && carried.1 == there.1, "carry answered the draft it went to: " + carried.0 + "@" + carried.1.to_string())
-  ch_must(crv_n(carry, "version") == crv_n(core.composers.value(to), "version"), "carry's version is the draft it went to")
+  ch_must(crv_n(carry, "version") == crv_n(cv_json(core.composers.value(to)), "version"), "carry's version is the draft it went to")
   // (and the one it left, apart: `from*`, never the other's)
-  let left = core.composers.value(from)
+  let left = cv_json(core.composers.value(from))
   ch_must(
     ch_s(carry, "fromDraftId") == ch_s(left, "draftId") && crv_n(carry, "fromContentRev") == crv_n(left, "contentRev") &&
     crv_n(carry, "fromVersion") == crv_n(left, "version") && ch_s(left, "text") == "" &&
@@ -162,12 +172,12 @@ test "composer.take accepts unchanged text after the draft leaves the cache" {
   let k = "{\"key\":\"" + key + "\""
   let first = crv_write(core, 1, key, "composer.text", k + ",\"text\":\"one\",\"encoding\":1}", ("", -1), true)
   let last = crv_write(core, 2, key, "composer.append", k + ",\"words\":\"two\"}", first, true)
-  let version = crv_n(core.composers.value(key), "version")
+  let version = crv_n(cv_json(core.composers.value(key)), "version")
   for i in 0..<COMPOSER_MAX_STATES {
     let _ = core.composers.value(ch_st("st1") + ":other-" + i.to_string())
   }
   ch_must(core.composers.held_rev_of(key).is_none(), "draft still cached")
-  let draft = core.composers.value(key)
+  let draft = cv_json(core.composers.value(key))
   ch_must(ch_s(draft, "text") == "one\ntwo" && ch_s(draft, "draftId") == last.0, "saved draft changed")
   match crv_take(core, 4, key, first) {
     Ok(taken) => ch_must(ch_s(taken, "text") == "one\ntwo", "wrong message")

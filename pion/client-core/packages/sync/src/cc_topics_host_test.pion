@@ -15,6 +15,7 @@ fn th_must(cond : Bool, msg : String) -> Unit {
 
 fn th_text(ev : Option[protocol::CoreEvent]) -> String {
   match ev {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     Some(e) => protocol::encode_core_event(e).0
     None => "none"
   }

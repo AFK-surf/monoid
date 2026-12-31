@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
@@ -17,14 +18,16 @@ import "ui"
 /// said (half or so left: none needs a person), and `down` more not up; rigs none.
 fn sob_fleet(n : Int, down? : Array[String]) -> (sfbase::Source) -> sfbase::Source {
   let down = down.unwrap_or([])
-  let stations : Array[codec::Json] = []
+  let stations : Array[core_bus::TypedStationRow] = []
   for i in 0..<n {
-    stations.push(so_st(sob_name(i), Some(true), Some(i % 7), Some(40 + (i * 13) % 50)))
+    stations.push(so_st(sob_name(i), true, Some(i % 7), Some(40 + (i * 13) % 50)))
   }
   for d in down {
-    stations.push(so_st(d, Some(false), Option::None, Option::None))
+    stations.push(so_st(d, false, Option::None, Option::None))
   }
-  let listed = so_topic_over("stations", fn(_) { Some(codec::Json::Array(stations)) })
+  let (_, text) = core_bus::view_text(core_bus::TypedView::Stations(core_bus::Rows::of(stations)))
+  let parsed = match codec::parse_json(text) { Ok(j) => j; Err(_) => panic("sob_fleet json") }
+  let listed = so_topic_over("stations", fn(_) { Some(parsed) })
   let no_rigs = so_topic_over("rigs", fn(_) { Some(so_obj([("rigs", codec::Json::Array([]))])) })
   let jobs = so_topic_over("longJobs", fn(_) { Some(so_jobs_view([sob_name(0), sob_name(0), sob_name(1)], [sob_name(2)], 1, 1)) })
   fn(s) { jobs(no_rigs(listed(s))) }

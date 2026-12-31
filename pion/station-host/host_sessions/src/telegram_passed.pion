@@ -31,9 +31,25 @@ fn is_telegram_inbound(ev : host_connects::ConnectInboundEvent) -> Bool {
   ev.kind == "telegram" || ev.kind == "telegram-edit" || ev.surface.starts_with("telegram:")
 }
 
-// The kind of an update as Node's counts it apart: a message (or a button) or a changed one.
+// Whether the event is a plugin connect's: a message, an edit, a card press, or any event whose `surface` names one.
+fn is_plugin_inbound(ev : host_connects::ConnectInboundEvent) -> Bool {
+  ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" || ev.surface.starts_with("plugin:")
+}
+
+// Whether the event's platform holds a cursor (offset/seq) until the sessions actor settles it.
+fn is_cursor_held_inbound(ev : host_connects::ConnectInboundEvent) -> Bool {
+  is_telegram_inbound(ev) || is_plugin_inbound(ev)
+}
+
+// The kind of an update as Node's counts it apart: a message (or a button) or a changed one; plugin kinds stay distinct.
 fn tg_failing_kind(ev : host_connects::ConnectInboundEvent) -> String {
-  if ev.kind == "telegram" { "telegram" } else { "telegram-edit" }
+  if is_plugin_inbound(ev) {
+    ev.kind
+  } else if ev.kind == "telegram" {
+    "telegram"
+  } else {
+    "telegram-edit"
+  }
 }
 
 fn tg_failing_key(ws : String, ev : host_connects::ConnectInboundEvent) -> String {
@@ -120,19 +136,20 @@ fn tg_pass_rate_take(connect : String, now : Int64) -> Bool {
 fn telegram_passed_told(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
   let home_ws = home.unwrap_or("")
   let ws = if ev.workspace != "" { ev.workspace } else { home_ws }
+  let notice_kind = if is_telegram_inbound(ev) { "telegram" } else { ev.kind }
   let job = ConnectRefusedJob::{
-    data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: "telegram",
+    data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: notice_kind, surface: ev.surface,
     channel: ev.channel, thread_ts: ev.thread_ts, groups: Some(owner.group_bridge), hub: None, error, passed: true, said: "",
     ack: None, away: "",
   }
   let _ = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
 }
 
-// A Telegram message the actor failed to take (`error`) as its settlement takes it: true when it is passed (its update
-// acked true, its thread told), false when it is held as before (the caller acks false). `now`: the actor's wall clock.
+// A Telegram or plugin message the actor failed to take (`error`) as its settlement takes it: true when it is passed
+// (its update acked true, its thread told), false when it is held as before (the caller acks false). `now`: the actor's wall clock.
 fn telegram_pass_settled(w : Option[World], db : sql_db::Db, owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String, now : Int64) -> Bool {
   // (a stop, and a refusal of the station's routing or accounts, are never the message's: held, not counted)
-  if !is_telegram_inbound(ev) || ev.ack.is_none() || host_runtime::cancelled(owner.stop) || error.starts_with(CONNECT_REFUSED) { return false }
+  if !is_cursor_held_inbound(ev) || ev.ack.is_none() || host_runtime::cancelled(owner.stop) || error.starts_with(CONNECT_REFUSED) { return false }
   if inbound_refused_for_good(error) || station_connects::tg_failure_transient(error) { return false }
   let ws = if ev.workspace != "" { ev.workspace } else { home.unwrap_or("") }
   let key = tg_failing_key(ws, ev)
@@ -146,13 +163,19 @@ fn telegram_pass_settled(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
   if host_runtime::cancelled(owner.stop) { return false }
   if !tg_pass_rate_take(ev.connect_id, now) { return false }
   // (a button's card is not shown answered: its reader answers the press and leaves the card as it was)
-  if ev.message_ts.starts_with("cb-") { host_connects::telegram_mark_passed(ev.connect_id, ev.message_ts) }
+  if is_telegram_inbound(ev) && ev.message_ts.starts_with("cb-") { host_connects::telegram_mark_passed(ev.connect_id, ev.message_ts) }
   tg_failing_clear(key)
   match w {
-    Some(world) => io_eprintln(world, "connect inbound: a Telegram message passed after " + failures.to_string() + " failures (" + ev.connect_id + " " + ev.message_ts + "): " + error)
+    Some(world) => io_eprintln(world, "connect inbound: a " + ev.kind + " message passed after " + failures.to_string() + " failures (" + ev.connect_id + " " + ev.message_ts + "): " + error)
     None => ()
   }
-  telegram_passed_told(owner, home, ev, error)
-  match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+  // Release plugin driver thread before enqueueing the notice to avoid callback deadlock.
+  if is_plugin_inbound(ev) {
+    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+    telegram_passed_told(owner, home, ev, error)
+  } else {
+    telegram_passed_told(owner, home, ev, error)
+    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+  }
   true
 }

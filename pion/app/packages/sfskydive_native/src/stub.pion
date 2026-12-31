@@ -14,13 +14,10 @@ pub fn skydive_exclude_bundles() -> Array[String] {
   ]
 }
 
+// Only exclude the floating QCC companion capsule, never the main desktop app window
+// (excluding the main window makes QCC see through it and click into it blindly).
 pub fn skydive_exclude_windows() -> Array[String] {
   [
-    "still.fail preview",
-    "still.fail",
-    "youdid.wtf",
-    "monoid",
-    "monoid.zone",
     "Skydive",
     "Quick control computer",
     "QCC",

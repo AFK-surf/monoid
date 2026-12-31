@@ -378,7 +378,7 @@ test "still.fail's notices are its own, said as a line, its profile named, an ac
   let ms = nc_messages(nc_chat(ents, "[]", "{\"feedback\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Gemini-Pro\"}]}"))
   nc_must(j_opt_str(nc_get(ms[0], "by"), "name") == Some("still.fail"), "said by still.fail")
   let n0 = nc_notice(ms[0])
-  nc_must(j_str(n0, "words") == "账号「Gemini-Pro」的登录失效了" && j_str(n0, "profileAction") == "重新登录" && j_bool(n0, "failed"), "a profile's sign-in")
+  nc_must(j_str(n0, "words") == "账号「Gemini-Pro」的登录失效了" && j_str(n0, "profileAction") == "查看 Profile" && j_bool(n0, "failed"), "a profile's sign-in")
   nc_must(j_opt_str(ms[0], "profile") == Some("p1") && !j_bool(ms[0], "reportable"), "its profile, never reported")
   nc_must(base_codec::json_get(n0, "md").is_some(), "its words read as Markdown")
   let n1 = nc_notice(ms[1])
@@ -1013,13 +1013,13 @@ fn nc_session(key : String, fields : String) -> session_state::RawSession {
   session_state::raw_session(parse_json_or_null("{\"key\":\"" + key + "\"" + fields + "}"))
 }
 
-/// A failure notice about the profile `profile`, offering to sign it in again.
+/// A sign-in failure notice with a button that opens the profile.
 fn nc_auth(seq : Int, profile : String, detail : String = "") -> base_codec::Json {
   let fields = [
     ("failed", base_codec::json_bool(true)),
     ("words", base_codec::json_str("账号「lin@example.com」的登录失效了")),
     ("note", base_codec::json_str("重新登录后，再发一条消息就会接着做")),
-    ("profileAction", base_codec::json_str("重新登录")),
+    ("profileAction", base_codec::json_str("查看 Profile")),
     ("linkAt", base_codec::json_int(1)),
   ]
   if detail != "" { fields.push(("detail", base_codec::json_str(detail))) }

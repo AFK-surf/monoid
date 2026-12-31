@@ -347,3 +347,38 @@ test "parity(mb-agents-leave): live stillfail-runner ack deferral, leave detach,
   debug_assert(match left_runners_sys(runners) { Ok(xs) => xs.length() == 0; Err(e) => panic(e) }, "zero live runners left")
   rl_rm_tree(data)
 }
+
+test "a new turn skips a runner whose agent has exited" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let data = rl_temp_dir("mb-exited")
+  let runners = station_drivers::runners_dir(data, "/")
+  let owner = mbw_make_owner(data)
+  let key = "exited"
+  let spec = bgw_spec(data, "claude-opus-5-5")
+  let row = bgw_row("claude-opus-5-5", "high")
+  let (id, ready) = mbw_spawn_runner_script(bin, data, spec.runtime, key, "exit 0\n", 940017L)
+  debug_assert(write_who(runners, id, ready.runner, spec, warm_signature(spec.runtime, row), profile_id="cc").is_ok(), "same launch settings")
+  let fd = unsafe { host_runner_connect(ready.socket.as_cstr(), ready.runner) }
+  debug_assert(fd >= 0, "connect to the runner")
+  rl_send(fd, RunnerCommand::{ op: "attach", signal: None, group: None }.to_json() + "\n")
+  debug_assert(wait_runner_socket_exit_frame(fd, pieces::Pieces::new(), 5000L) is GotExit, "the agent exited")
+  rl_send(fd, RunnerCommand::{ op: "leave", signal: None, group: None }.to_json() + "\n")
+  rl_drain_leave_eof(fd, host_shim::now_ms() + 5000L)
+
+  debug_assert(read_left_runner(runners, id, true) == Ok(Some((ready.socket, ready.runner))), "an unfinished turn can still read the exit")
+  let turn = bgw_turn(owner, key, "t2", "go on")
+  scope(w, fn(s : Scope) -> Unit {
+    match warm_start(w, s, owner, row, bin, spec, false, turn) { Err(e) => panic(e); Ok(_) => () }
+    bgw_pump(owner, owner.box, false)
+    bgw_end(owner, key)
+  })
+  debug_assert(host_upkeep::process_over(ready.runner), "the station retired the old runner")
+  let prompts = bgw_file(data, "in")
+  debug_assert(prompts.length() == 1 && prompts[0].contains("go on"), "the new agent got the prompt once")
+  turn.input.inbox.release(w)
+  owner.events.release(w)
+  owner.box.release(w)
+  rl_rm_tree(data)
+}

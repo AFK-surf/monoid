@@ -356,7 +356,9 @@ test "connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and str
   hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
   let v = hh.call(proto::OP_CONNECT_VERIFY, proto::obj([("locale", proto::js("en"))]))
   ck(v.is_done() && proto::jbool(v.data(), "ok") == Some(true), "verify ok")
-  ck(proto::jstr_or(proto::jget(v.data(), "account").unwrap_or(proto::Json::Null), "name", "") == "@monoid_test_bot", "verify account name")
+  ck(proto::jstr_or(v.data(), "botName", "") == "@monoid_test_bot", "verify botName")
+  ck(proto::jstr_or(v.data(), "botId", "") == "123456", "verify botId")
+  ck(proto::jstr_or(v.data(), "fingerprint", "") == "telegram:123456", "verify fingerprint")
   ck(hh.sent[0].url == tg_url("getMe"), "url_path injected for getMe")
   // Return 1 message, 1 edit, and 1 callback query on first getUpdates; then 401 on second poll to halt cleanly.
   hh.kv.set("tg:offset", "50")

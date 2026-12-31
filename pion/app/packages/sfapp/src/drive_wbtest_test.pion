@@ -229,7 +229,7 @@ test "＋'s Station 文件: a file ticked in a folder lent goes into the chat's 
   t.draw()
   let files = sfbase::writing(src, "ws1/st1:s-c1").files.get()
   if !(files.length() == 1) { panic("assert_eq failed at drive_wbtest.mbt:212") }
-  if !(settings::text(settings::field(Some(files[0]), "ref"), "path") == "/Users/lin/文档/发布清单.md") { panic("assert_eq failed at drive_wbtest.mbt:213") }
+  if !((match files[0].file_ref { Some(r) => r.path; Option::None => "" }) == "/Users/lin/文档/发布清单.md") { panic("assert_eq failed at drive_wbtest.mbt:213") }
   if !(t.find("发布清单") is Some(_)) { panic("assertion failed at drive_wbtest.mbt:214: expected true") }
   // its sheet sunk away
   sheet_rested(t, "sf-present")

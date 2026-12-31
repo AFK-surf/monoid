@@ -394,7 +394,9 @@ fn auth_failure_outcome(
   let failed_count = count_tried(tried, failed_profile)
   let force_recheck = failed_count >= 2
   let recheck_state = recheck_profile_state(db, owner, failed_profile, force_recheck, error_msg, now_ms)
-  if pinned { return AuthStop }
+  let can_retry = recheck_state == "checking" && !force_recheck
+  // Only agy retries a pinned login. Claude can pass the check with the same rejected setup token.
+  if pinned { return if can_retry && runtime == "agy" { AuthAwaitCheck } else { AuthStop } }
   let all_tried : Array[String] = []
   for t in tried { all_tried.push(t) }
   if !has_name(all_tried, failed_profile) { all_tried.push(failed_profile) }
@@ -410,7 +412,7 @@ fn auth_failure_outcome(
     }
     Err(_) => ()
   }
-  if recheck_state == "checking" && failed_count < 2 && all_tried.length() == 1 {
+  if can_retry && all_tried.length() == 1 {
     return AuthAwaitCheck
   }
   if sub_first {

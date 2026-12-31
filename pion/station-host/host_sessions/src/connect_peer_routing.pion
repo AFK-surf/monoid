@@ -533,9 +533,10 @@ fn post_connect_route_notice(
   text : String,
   groups : Option[host_connects::GroupBridge],
   refused~ : Bool = false,
+  surface~ : String = "",
 ) -> Unit {
   if kind == "plugin" && thread_ts == station_store::WORKSPACE_THREAD && !away_told_should_post(away_key_of(ws, connect_id, channel, thread_ts), false) { return }
-  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups, refused~)
+  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups, refused~, surface~)
 }
 
 // `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
@@ -552,6 +553,7 @@ fn post_connect_route_notice_told(
   text : String,
   groups : Option[host_connects::GroupBridge],
   refused~ : Bool = false,
+  surface~ : String = "",
 ) -> Result[Unit, RouteNoticeFail] {
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
@@ -566,6 +568,15 @@ fn post_connect_route_notice_told(
       Err(e) => {
         away_told_clear(away)
         io_eprintln(w, "connect.notice: failed to notify plugin " + id + ": " + e)
+      }
+    }
+  } else if kind == "plugin" || kind == "plugin-edit" || kind == "plugin-card" || surface.starts_with("plugin:") {
+    let away = away_key_of(ws, connect_id, channel, thread_ts)
+    match plugin_connect_notice_enqueue(ws, connect_id, channel, thread_ts, marked, data~, surface~) {
+      Ok(_) => ()
+      Err(e) => {
+        away_told_clear(away)
+        io_eprintln(w, "connect.notice: failed to enqueue plugin route notice for " + connect_id + ": " + e)
       }
     }
   } else if kind == "slack" {

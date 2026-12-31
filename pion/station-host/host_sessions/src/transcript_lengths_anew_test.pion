@@ -75,7 +75,7 @@ fn TlaProcess::begin(self : TlaProcess) -> Unit {
 fn TlaProcess::answers(self : TlaProcess, w : World) -> Array[Request] {
   let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(16) { Ok(b) => b; Err(e) => panic(e) }
   let _ = self.g.reader.wake.try_recv()
-  self.g.reader.read_asked(self.db, self.state, self.dir, self.g.reader.drain_pending(clear_wake=true), host_runtime::CancelToken::new(), box)
+  self.g.reader.read_asked(self.db, self.state, self.dir, self.g.reader.take_pending(clear_wake=true).0, host_runtime::CancelToken::new(), box)
   let out : Array[Request] = []
   while true {
     match box.receive() {

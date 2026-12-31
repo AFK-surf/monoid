@@ -21,9 +21,9 @@ import "view"
 /// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
   guard plugins_on(ws) else { return "" }
-  match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
-    _ => ""
+  match stations_view_of(station_rows(src, ws).value) {
+    Some(rows) => plugins_healthy_station(src, ws, rows.to_array())
+    None => ""
   }
 }
 
@@ -70,16 +70,16 @@ pub fn plugin_place_status(src : Source, ws : String, of? : String, plugin_id? :
         Some(e) => return PluginPlaceStatus::Error("", pv_topic_err_text(e))
         Option::None => ()
       }
-      let rows = match st_topic.value {
-        Some(codec::Json::Array(rs)) => rs
+      let rows = match stations_view_of(st_topic.value) {
+        Some(rs) => rs
         _ => return PluginPlaceStatus::Loading
       }
       let mut found = false
       let mut online = false
       for r in rows {
-        if settings::text(Some(r), "id") == s {
+        if r.id == s {
           found = true
-          online = settings::flag(Some(r), "online")
+          online = r.online
           break
         }
       }
@@ -107,8 +107,8 @@ pub fn plugin_place_status(src : Source, ws : String, of? : String, plugin_id? :
     Some(e) => return PluginPlaceStatus::Error("", pv_topic_err_text(e))
     Option::None => ()
   }
-  let rows = match st_topic.value {
-    Some(codec::Json::Array(rs)) => rs
+  let rows = match stations_view_of(st_topic.value) {
+    Some(rs) => rs.to_array()
     _ => return PluginPlaceStatus::Loading
   }
   let online = plugins_stations(rows)
@@ -162,14 +162,11 @@ pub fn plugin_place_retry(src : Source, ws : String, station : String, plugin_id
 ///|
 /// Display name of station `id` in workspace `ws` (falls back to `id` when absent).
 pub fn plugin_station_display_name(src : Source, ws : String, id : String) -> String {
-  match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => {
+  match stations_view_of(station_rows(src, ws).value) {
+    Some(rows) => {
       for r in rows {
-        if settings::text(Some(r), "id") == id {
-          let name = settings::text(Some(r), "name")
-          if name != "" {
-            return name
-          }
+        if r.id == id && r.name != "" {
+          return r.name
         }
       }
     }
@@ -868,8 +865,8 @@ pub fn plugin_views_catalog_watch_node(parent : view::View, src : Source) -> Uni
       if st_topic.error is Some(_) {
         continue
       }
-      let rows = match st_topic.value {
-        Some(codec::Json::Array(rs)) => rs
+      let rows = match stations_view_of(st_topic.value) {
+        Some(rs) => rs.to_array()
         _ => continue
       }
       let active_st = if plugins_stations(rows).length() > 0 {

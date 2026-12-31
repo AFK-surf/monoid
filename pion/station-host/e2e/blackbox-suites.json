@@ -3430,13 +3430,13 @@
           ]
         },
         {
-          "assertion": "more than 20 attachments taken, more than 20 quotes refused",
+          "assertion": "more than 20 attachments and more than 20 quotes taken",
           "why": "the request is made by the test",
           "node_tests": [
             "POST /threads/:id/messages accepts more than 20 attachments, accepts 20 quotes and rejects >20 quotes with 400"
           ],
           "pion_refs": [
-            "pion/station-host/host_sessions/src/route_attachments_quotes_cap_test.pion::message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20"
+            "pion/station-host/host_sessions/src/route_attachments_quotes_cap_test.pion::message_attachments and quotes_of take more than 20; card-prep runs for >20"
           ]
         },
         {

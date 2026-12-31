@@ -358,20 +358,20 @@ test "#10051 composer.take with words: the draft's quotes and files go with them
   let _ = core.composers.link(key, "https://example.com/a", None, None)
   let taken = ch_ok(core, 2, "composer.take", "{\"key\":\"" + key + "\",\"text\":\"改过的 B'\"}")
   ch_must(ch_s(taken, "text") == "改过的 B'\nhttps://example.com/a" && present::cj_arr(taken, "quotes").length() == 1, "taken: " + cr_s(taken))
-  let now = core.composers.value(key)
+  let now = cv_json(core.composers.value(key))
   ch_must(ch_s(now, "text") == "草稿 D" && present::cj_arr(now, "quotes").length() == 0 && present::cj_arr(now, "files").length() == 0, "the draft's words stay: " + cr_s(now))
   // written meanwhile, then refused: its quotes and files back after what is there, the words as written now
   let _ = ch_ok(core, 3, "composer.text", "{\"key\":\"" + key + "\",\"text\":\"草稿 D，又写了\"}")
   let back = ch_ok(core, 4, "composer.restore", "{\"key\":\"" + key + "\",\"error\":\"没发出去\",\"unlessWritten\":true}")
   ch_must(present::cj_true(back, "back"), "put back: " + cr_s(back))
-  let after = core.composers.value(key)
+  let after = cv_json(core.composers.value(key))
   ch_must(ch_s(after, "text") == "草稿 D，又写了" && present::cj_arr(after, "quotes").length() == 1 && present::cj_arr(after, "files").length() == 1 && ch_s(after, "error") == "没发出去", "after: " + cr_s(after))
   // once only
   let again = ch_ok(core, 5, "composer.restore", "{\"key\":\"" + key + "\"}")
-  ch_must(!present::cj_true(again, "back") && present::cj_arr(core.composers.value(key), "quotes").length() == 1, "once: " + cr_s(again))
+  ch_must(!present::cj_true(again, "back") && present::cj_arr(cv_json(core.composers.value(key)), "quotes").length() == 1, "once: " + cr_s(again))
   // taken without words of its own: as before, the draft emptied
   let plain = ch_ok(core, 6, "composer.take", "{\"key\":\"" + key + "\"}")
-  ch_must(ch_s(plain, "text").starts_with("草稿 D，又写了") && ch_s(core.composers.value(key), "text") == "", "taken whole: " + cr_s(plain))
+  ch_must(ch_s(plain, "text").starts_with("草稿 D，又写了") && ch_s(cv_json(core.composers.value(key)), "text") == "", "taken whole: " + cr_s(plain))
 }
 
 test "#10051 composer.recall: what the history changed kept with the draft on the device, its words empty or not; let go of, the draft with it" {

@@ -40,18 +40,15 @@ fn runtime_cap_words(cap : String) -> String {
 }
 
 fn runtime_station_address(core : settings::Core, here : settings::Here, station : String) -> String {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => {
+  match settings::stations_rows_of(core, here) {
+    Some(rows) => {
       for r in rows {
-        if settings::text(Some(r), "id") == station {
-          let addr = settings::text(Some(r), "station")
-          if addr != "" {
-            return addr
-          }
+        if r.id == station && r.station != "" {
+          return r.station
         }
       }
     }
-    _ => ()
+    None => ()
   }
   if here.workspace != "" { here.workspace + "/" + station } else { station }
 }

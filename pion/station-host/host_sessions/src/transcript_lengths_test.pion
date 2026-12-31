@@ -13,7 +13,7 @@ import "station_sys"
 
 fn take_length_read(g : TranscriptLengthsGatherer, key~ : String = "s") -> Int64 {
   mtw_assert(g.reader.wake.try_recv() is Ok(Some(true)), "one reader wake")
-  let batch = g.reader.drain_pending(clear_wake=true)
+  let batch = g.reader.take_pending(clear_wake=true).0
   mtw_assert(batch.length() == 1 && batch[0].0 == key, "one read for " + key)
   mtw_assert(g.reader.wake.try_recv() is Err(_), "no extra wake")
   batch[0].1

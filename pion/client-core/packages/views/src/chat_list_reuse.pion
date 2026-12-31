@@ -226,7 +226,7 @@ fn ListReads::advance_committed_span(
   rows_complete : Bool,
   touched_station : Option[String],
 ) -> Unit {
-  if self.db_id != d.id { return }
+  if !self.same_db(d) { return }
   let advance_made = if rows_complete {
     true
   } else {

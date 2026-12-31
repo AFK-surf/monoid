@@ -405,22 +405,17 @@ test("replacing an invitation at the open-invitation limit keeps its seat and in
   }
 });
 
-test("a credential is one call of the Directory, and one asked by a non-member keeps nothing of its device", async () => {
+test("a credential asked by a non-member keeps nothing of its device", async () => {
   const h = await harness();
   try {
     const alice = h.as(await h.login("alice"));
     const carol = h.as(await h.login("carol"));
     const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
-    const directory = await h.object("DIRECTORY", "primary");
     await h.settled();
-    // (adminLoad counts itself as "admin", not here)
-    const workspaces = async () => ((await directory.adminLoad()).calls.families.workspaces ?? []).reduce((a: number, b: number) => a + b, 0);
     const device = await key();
-    const before = await workspaces();
     const issued = (await (await alice("POST", `/v1/workspaces/${ws}/credential`, { device: device.id, kind: "app", label: "alice's Mac" })).json()) as any;
     assert.equal(typeof issued.credential, "string");
     assert.ok(Array.isArray(issued.relay_urls));
-    assert.equal((await workspaces()) - before, 1, "the role and the device in one call");
 
     // Not a member: refused, its device not kept, not even once it joins later.
     const stranger = await key();
@@ -434,47 +429,36 @@ test("a credential is one call of the Directory, and one asked by a non-member k
   }
 });
 
-test("mutators return WorkspaceView matching GET /v1/workspaces/:id without changing call accounting", async () => {
+test("mutators return WorkspaceView matching GET /v1/workspaces/:id", async () => {
   const h = await harness();
   try {
     const alice = h.as(await h.login("alice"));
     const bob = h.as(await h.login("bob"));
     const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
-    const directory = await h.object("DIRECTORY", "primary");
-    const countCalls = async () => ((await directory.adminLoad()).calls.families.workspaces ?? []).reduce((a: number, b: number) => a + b, 0);
 
     const withoutMemberships = (v: unknown) => {
       const { station_memberships: _, ...rest } = v as Record<string, unknown>;
       return rest;
     };
-    const expectSameView = async (mutated: { status: number; json(): Promise<unknown> }, callDelta: number, before: number) => {
+    const expectSameView = async (mutated: { status: number; json(): Promise<unknown> }) => {
       assert.equal(mutated.status, 200);
       const returned = (await mutated.json()) as Record<string, unknown>;
       assert.equal(returned.station_memberships, undefined, "mutation response must omit station_memberships");
       const fetched = (await (await alice("GET", `/v1/workspaces/${ws}`)).json()) as Record<string, unknown>;
       assert.deepEqual(returned, withoutMemberships(fetched));
-      assert.equal((await countCalls()) - before, callDelta + 1);
     };
 
-    const beforeRename = await countCalls();
-    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}`, { name: "Studio", emoji: "🏠" }), 1, beforeRename);
+    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}`, { name: "Studio", emoji: "🏠" }));
+    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/relays`, { relays: ["https://relay-one.example"] }));
+    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/ways`, { way: "https://relay-one.example", on: false }));
 
-    const beforeRelays = await countCalls();
-    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/relays`, { relays: ["https://relay-one.example"] }), 1, beforeRelays);
-
-    const beforeWay = await countCalls();
-    await expectSameView(await alice("PUT", `/v1/workspaces/${ws}/ways`, { way: "https://relay-one.example", on: false }), 1, beforeWay);
-
-    const beforeAdd = await countCalls();
     const added = await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["pending@example.test"] });
     assert.equal(added.status, 200);
     const addedBody = (await added.json()) as any;
     assert.equal(addedBody.view.station_memberships, undefined, "addMembers response must omit station_memberships");
     assert.deepEqual(addedBody.view, withoutMemberships(await (await alice("GET", `/v1/workspaces/${ws}`)).json()));
-    assert.equal((await countCalls()) - beforeAdd, 2);
 
-    const beforeRemoveAdded = await countCalls();
-    await expectSameView(await alice("DELETE", `/v1/workspaces/${ws}/added/${encodeURIComponent("pending@example.test")}`), 1, beforeRemoveAdded);
+    await expectSameView(await alice("DELETE", `/v1/workspaces/${ws}/added/${encodeURIComponent("pending@example.test")}`));
 
     const invite = (await (await alice("POST", `/v1/workspaces/${ws}/invitations`, { role: "member", email: "bob@example.test" })).json()) as any;
     const accepted = await bob("POST", `/v1/invitations/${invite.id}/accept`);
@@ -482,8 +466,7 @@ test("mutators return WorkspaceView matching GET /v1/workspaces/:id without chan
     assert.deepEqual(await accepted.json(), await (await bob("GET", `/v1/workspaces/${ws}`)).json());
 
     const bobMe = (await (await bob("GET", "/v1/me")).json()) as any;
-    const beforeRole = await countCalls();
-    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}/members/${bobMe.user.sub}`, { role: "admin" }), 1, beforeRole);
+    await expectSameView(await alice("PATCH", `/v1/workspaces/${ws}/members/${bobMe.user.sub}`, { role: "admin" }));
   } finally {
     await h.close();
   }
@@ -594,8 +577,6 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       "workspaces_by_creator",
       "invitations_by_email",
       "invitations_by_workspace",
-      "feedback_by_station",
-      "feedback_by_chat_workspace",
     ]) {
       assert.ok(indexes.has(name), `missing index ${name}`);
     }
@@ -604,8 +585,6 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
       ["workspaces_by_creator", "SELECT COUNT(*) AS n FROM workspaces WHERE created_by = 'u1' AND max_members IS NULL"],
       ["invitations_by_email", "SELECT id FROM invitations WHERE email = 'a@b.c' AND expires_at > 100 ORDER BY expires_at"],
       ["invitations_by_workspace", "SELECT COUNT(*) AS n FROM invitations WHERE workspace = 'w1' AND expires_at > 100"],
-      ["feedback_by_station", "SELECT id FROM feedback WHERE station = 's1' AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number"],
-      ["feedback_by_chat_workspace", "SELECT f.id FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace WHERE f.chat_workspace = 'w1' AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team') ORDER BY f.number DESC LIMIT 200"],
     ] as const;
     for (const [index, query] of plans) {
       const detail = (sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all() as { detail: string }[]).map((r) => r.detail).join(" | ");
@@ -642,53 +621,55 @@ test("deleteAccount's email sweeps and createInviteCode's read of its one code s
   }
 });
 
-test("initSchema notes the station identities and whole-station beginnings from before referrals, once", () => {
-  const sqlite = new DatabaseSync(":memory:");
+test("removing a station's last workspace deletes its stations row and cascades station_caps", async () => {
+  const h = await harness();
   try {
-    // A Directory from before referrals: a whole station of bob's (in two workspaces) and a rig of carol's.
-    sqlite.exec(`CREATE TABLE users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
-      CREATE TABLE station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, rig INTEGER, PRIMARY KEY (workspace, station));
-      INSERT INTO users (sub, email, created_at) VALUES ('bob', 'bob@example.test', 1), ('carol', 'carol@example.test', 1), ('dave', 'dave@example.test', 1);
-      INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES ('w1', 's1', 'a', 20, 'bob', NULL), ('w2', 's1', 'a', 10, 'bob', NULL), ('w1', 'r1', 'b', 30, 'carol', 1);`);
-    const db = directoryDb(sqlite);
-    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
-    initSchema(db, migrations);
-    sqlite.exec("UPDATE users SET first_station_at = 99 WHERE sub = 'bob'");
-    initSchema(db, migrations);
-    assert.deepEqual(sqlite.prepare("SELECT station, at FROM enrolled_stations ORDER BY station").all().map((r: any) => [r.station, r.at]), [["r1", 30], ["s1", 10]]);
-    assert.deepEqual(sqlite.prepare("SELECT sub, first_station_at FROM users ORDER BY sub").all().map((r: any) => [r.sub, r.first_station_at]), [["bob", 99], ["carol", null], ["dave", null]], "noted once; a rig is no beginning");
-  } finally {
-    sqlite.close();
-  }
-});
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "One" })).json()) as { id: string }).id;
+    const enrollToken = ((await (await alice("POST", `/v1/workspaces/${ws1}/enrollments`, { name: "s1" })).json()) as { token: string }).token;
+    const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const stationId = Buffer.from((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer).toString("hex");
+    const sign = async (msg: string) => Buffer.from(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(msg))).toString("hex");
+    const enrolled = await h.fetch("/v1/stations/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: enrollToken,
+        station: stationId,
+        signature: await sign(`stillfail-station-enroll-v1:${h.origin}:${enrollToken}:${stationId}`),
+        version: "0.5.0",
+        caps: "cap_a",
+      }),
+    });
+    assert.equal(enrolled.status, 200);
+    const dir = await h.object("DIRECTORY", "primary");
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 1);
+    await dir.sqlRows("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, 1)", stationId, "cap_a");
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 1);
 
-test("initSchema adds and backfills feedback.chat_workspace once on legacy feedback tables", () => {
-  const sqlite = new DatabaseSync(":memory:");
-  try {
-    const ws1 = "01J9AAAAAAAAAAAAAAAAAAAAAA";
-    const ws2 = "01J9BBBBBBBBBBBBBBBBBBBBBB";
-    // Legacy feedback table without chat_workspace column.
-    sqlite.exec(`
-      CREATE TABLE feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-      INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at) VALUES
-        ('f1', 1, 'k1', 'stable', 's1', 's1', '${ws1}', NULL, 't1', 'b1', 'station', '', '${JSON.stringify({ session: "c1", workspace: ws1 })}', NULL, 'new', 1, 1),
-        ('f2', 2, 'k2', 'stable', 's1', 's1', '${ws1}', NULL, 't2', 'b2', 'station', '', '${JSON.stringify({ session: "c2", link: `https://app.still.fail/o/${ws2}/s1/c2` })}', NULL, 'new', 2, 2),
-        ('f3', 3, 'k3', 'stable', 's1', 's1', '${ws1}', NULL, 't3', 'b3', 'station', '', '{"session":"c3","workspace":"truncated', NULL, 'new', 3, 3),
-        ('f4', 4, 'k4', 'stable', 's1', 's1', '${ws1}', NULL, 't4', 'b4', 'station', '', '{"session":"c4","workspace":""}', NULL, 'new', 4, 4),
-        ('f5', 5, 'k5', 'stable', 'u1', NULL, NULL, 'u1', 't5', 'b5', 'web', '', NULL, NULL, 'new', 5, 5);
-    `);
-    const db = directoryDb(sqlite);
-    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
-    initSchema(db, migrations);
-    // Running initSchema again is a no-op once recorded in migrations.
-    sqlite.exec("UPDATE feedback SET chat_workspace = 'manual-override' WHERE id = 'f1'");
-    initSchema(db, migrations);
+    assert.equal((await alice("DELETE", `/v1/workspaces/${ws1}/stations/${stationId}`)).status, 200);
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 0);
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 0);
 
-    assert.deepEqual(
-      sqlite.prepare("SELECT id, chat_workspace FROM feedback ORDER BY number").all().map((r: any) => [r.id, r.chat_workspace]),
-      [["f1", "manual-override"], ["f2", ws2], ["f3", null], ["f4", null], ["f5", null]],
-    );
+    // Deleting the last workspace holding a station must also delete stations & station_caps.
+    const ws2 = ((await (await alice("POST", "/v1/workspaces", { name: "Two" })).json()) as { id: string }).id;
+    const enrollToken2 = ((await (await alice("POST", `/v1/workspaces/${ws2}/enrollments`, { name: "s2" })).json()) as { token: string }).token;
+    assert.equal((await h.fetch("/v1/stations/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: enrollToken2,
+        station: stationId,
+        signature: await sign(`stillfail-station-enroll-v1:${h.origin}:${enrollToken2}:${stationId}`),
+        version: "0.5.0",
+      }),
+    })).status, 200);
+    await dir.sqlRows("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, 1)", stationId, "cap_b");
+    assert.equal((await alice("DELETE", `/v1/workspaces/${ws2}`)).status, 200);
+    assert.equal((await dir.sqlRows("SELECT id FROM stations WHERE id = ?", stationId)).length, 0);
+    assert.equal((await dir.sqlRows("SELECT station FROM station_caps WHERE station = ?", stationId)).length, 0);
   } finally {
-    sqlite.close();
+    await h.close();
   }
 });

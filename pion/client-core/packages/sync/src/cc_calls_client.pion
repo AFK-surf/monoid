@@ -537,10 +537,7 @@ fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : bas
     return none
   }
   let station = match draft_at_key(key) { Some((st, _)) => st; None => "" }
-  let path = match f.done {
-    Some(d) => match base_codec::json_get(d, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    None => ""
-  }
+  let path = match f.done { Some(d) => d.path; None => "" }
   // (each step taken only while the account it was asked under, and the draft's station's reading, stand)
   let epoch = self.account_epoch
   let of_station = station != "" && !key.starts_with("new:")

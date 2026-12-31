@@ -641,9 +641,10 @@ pub fn project_chats(
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
   memo.making(list)
-  if list.db_id != db.id {
+  if !list.same_db(db) {
     list.drop_reads()
     list.db_id = db.id
+    list.db_ref = Some(db)
   }
   let gen = db.table_generation("chat")
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
@@ -660,10 +661,13 @@ pub fn project_chats(
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // (its filed chats made whole and those listed by their columns alone, chosen again below with what is changing: `filed_rows.pion`)
-  let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  let can_reuse = tag_changes.length() == 0 && list.body.is_some() && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed
+  let mut pick = if can_reuse {
+    match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  } else { None }
   if memo.stops() { return memo.stopped() }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
-  if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() && list.shared_mark_holds(db, marks, station_addrs) &&
+  if can_reuse && list.filed_holds(pick) && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.shared_mark_holds(db, marks, station_addrs) &&
   (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(if list.open_extra { reader } else { open_reader }, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
@@ -1242,18 +1246,12 @@ pub fn project_chats(
       })
     }
   }
-  if apart_group_rows.length() > 0 {
-    let flags = if apart_group_rows.length() == 1 { [chat_asks(db, apart_group_rows[0].0)] } else { batch_chat_asks(db, apart_group_rows) }
-    for i in 0..<apart_group_rows.length() {
-      let (wr, row, last_active) = apart_group_rows[i]
-      let (asks, stored) = flags[i]
-      // A row read apart already checked the viewer's exact turn when projecting its tone.
-      let toned = if stored == Some("alert") && row.state == Some("failed") &&
-      list.dismissals is Some(d) && d.ids.contains(memo_key(wr.station, wr.id)) { row.tone } else { stored }
-      if filter.group_by_project { group_totals_add_row(totals, row, last_active, Some(asks), toned=Some(toned)) }
-      if loose_sum is Some(s) { s.extra.set(wr.station + "/" + wr.id, (Some(asks), Some(toned))) }
+  let asks_ok = if apart_group_rows.length() > 0 {
+    match apply_apart_group_asks(memo, db, list, trusted, gen, known_losses, apart_group_rows, filter.group_by_project, totals, loose_sum) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ok) => ok
     }
-  }
+  } else { true }
   memo.whole = whole_sig
   memo.scope_wholes.set(workspace, whole_sig)
 
@@ -1467,11 +1465,11 @@ pub fn project_chats(
   list.has_moved_apart = sides.apart.length() > 0
   list.arc_threads = arc_apart.0.copy()
   list.arc_sessions = arc_apart.1.copy()
-  list.body = if tag_changes.length() == 0 { Some(body) } else { None }
+  list.body = if tag_changes.length() == 0 && asks_ok { Some(body) } else { None }
   list.slim = match pick { Some(p) => p.slim; None => Map::new() }
   list.slim_aliases = match pick { Some(p) => p.slim_aliases_map(); None => Map::new() }
   list.adv_gen_from = -1L
-  list.made = if trusted && known.proved && made_ok && made_guard.is_current(db) {
+  list.made = if trusted && known.proved && made_ok && asks_ok && made_guard.is_current(db) {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
     let eff_sm_guard = list_sm_guard_for(sm_guard, made_rows, force=has_null_unread)
     let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(marks, station_addrs) } else { "" }

@@ -1,0 +1,637 @@
+// C5 R2 & R3 head-of-line blocking, reconnect storm, and notice deadlock regression tests
+// driving real compiled `connect_discord.wasm` and `connect_telegram.wasm` and real `host_sessions` paths.
+
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_connects"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn hol_disc_wire(sent : Mutex[Array[String]], closed : Mutex[Array[Int64]], next_conn : Mutex[Array[Int64]]) -> host_plugins::Wire {
+  host_plugins::Wire::{
+    open: fn(_m, _url, _secret_ref, _given, _d) {
+      Ok(next_conn.with_lock(fn(xs) { xs[0] = xs[0] + 1L; xs[0] }))
+    },
+    send: fn(_c, text, _binary) {
+      sent.with_lock(fn(xs) { xs.push(text) })
+      Ok(())
+    },
+    close: fn(c) {
+      closed.with_lock(fn(xs) { xs.push(c) })
+    },
+  }
+}
+
+fn hol_msg(inst : String, ws : String, uid : String, mid : String, text : String) -> host_connects::ConnectInboundEvent {
+  let ev = host_plugins::ConnectEvent::{
+    plugin: C5_TG_ID, instance_id: inst, ws, event_type: "message", author: "plugin:" + C5_TG_ID + ":" + uid,
+    payload: proto::obj([("type", proto::js("message")), ("channel", proto::js(uid)), ("externalUid", proto::js(uid)), ("messageId", proto::js(mid)), ("text", proto::js(text))]),
+    ts: "p-" + mid,
+  }
+  match plugin_event_to_inbound(ev, connect_id=inst, now_ms=1700004000000L) { Some(e) => e; None => panic("no inbound event") }
+}
+
+// R2 P1 (Discord): MESSAGE_CREATE holds ST.seq on delivery_failed, closes socket for RESUME replay,
+// and advances ST.seq only after host returns Ack.
+test "C5 R2 P1: real discord wasm holds seq on MESSAGE_CREATE delivery_failed and advances after ack" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let data = c5_mkdata("r2-disc-msg")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let allow_ack : Mutex[Array[Bool]] = Mutex::new([false])
+  let saw_degraded : Mutex[Array[Bool]] = Mutex::new([false])
+  let clock_ms : Mutex[Array[Int64]] = Mutex::new([10000L])
+  let stop = host_runtime::CancelToken::new()
+  let net = host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) }, send: fn(_a, _ms) { Ok(c5_http_resp(204, "")) } }
+  let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 10000L, clock: fn() { clock_ms.with_lock(fn(xs) { xs[0] }) } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+    "ws_c5_r2_msg", C5_DISC_ID, m, sha, wasm,
+    hol_disc_wire(ws_sent, ws_closed, next_conn), env, fn(_msg) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" {
+        if proto::jstr_or(ev.payload, "state", "") == "degraded" { saw_degraded.with_lock(fn(xs) { xs[0] = true }) }
+        return Ok(())
+      }
+      if ev.event_type == "message" {
+        return if allow_ack.with_lock(fn(xs) { xs[0] }) { Ok(()) } else { Err(("delivery_failed", "sqlite write failed")) }
+      }
+      Ok(())
+    }),
+  )
+  c5_ck(d.start() is Ok(_), "discord start")
+  let c1 = d.conns()[0]
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello 1")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-r2-msg\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "ready s=1")
+
+  let msg2 = "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"5550002\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333444555\",\"bot\":false},\"content\":\"retry me\"}}"
+  c5_ck(d.frame(c1, msg2) is Ok(_), "msg s=2 failed delivery")
+  c5_ck(saw_degraded.with_lock(fn(xs) { xs[0] }), "degraded status emitted")
+  c5_ck(ws_closed.with_lock(fn(xs) { xs.contains(c1) }), "socket closed for RESUME replay")
+
+  c5_ck(d.next_due() > 0L, "redial timer scheduled")
+  clock_ms.with_lock(fn(xs) { xs[0] = 15010L })
+  d.fire_due()
+  let c2 = d.conns()[0]
+  c5_ck(c2 != c1, "new connection opened after redial")
+  c5_ck(d.frame(c2, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 1")
+  let s1 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s1.contains("\"op\":6") && s1.contains("\"seq\":1") && !s1.contains("\"seq\":2"), "expected RESUME seq=1, got " + s1)
+
+  allow_ack.with_lock(fn(xs) { xs[0] = true })
+  c5_ck(d.frame(c2, msg2) is Ok(_), "msg s=2 acked")
+  c5_ck(d.frame(c2, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 2")
+  let s2 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s2.contains("\"op\":6") && s2.contains("\"seq\":2"), "expected RESUME seq=2, got " + s2)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// R2 P1 (Discord): INTERACTION_CREATE withholds checkmark callback on delivery_failed and commits after ack.
+test "C5 R2 P1: real discord wasm withholds checkmark and holds seq on INTERACTION_CREATE delivery_failed" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let data = c5_mkdata("r2-disc-ix")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let cb_bodies : Mutex[Array[String]] = Mutex::new([])
+  let allow_ack : Mutex[Array[Bool]] = Mutex::new([false])
+  let saw_degraded : Mutex[Array[Bool]] = Mutex::new([false])
+  let stop = host_runtime::CancelToken::new()
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/callback") {
+        let b = match ask.body { Some(x) => x.to_string(); None => "" }
+        cb_bodies.with_lock(fn(xs) { xs.push(b) })
+      }
+      Ok(c5_http_resp(204, ""))
+    },
+  }
+  let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 10000L, clock: fn() { 10000L } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+    "ws_c5_r2_ix", C5_DISC_ID, m, sha, wasm,
+    hol_disc_wire(ws_sent, ws_closed, next_conn), env, fn(_msg) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" {
+        if proto::jstr_or(ev.payload, "state", "") == "degraded" { saw_degraded.with_lock(fn(xs) { xs[0] = true }) }
+        return Ok(())
+      }
+      if ev.event_type == "card.answered" {
+        return if allow_ack.with_lock(fn(xs) { xs[0] }) { Ok(()) } else { Err(("delivery_failed", "db locked")) }
+      }
+      Ok(())
+    }),
+  )
+  c5_ck(d.start() is Ok(_), "discord start")
+  let c1 = d.conns()[0]
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello 1")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-r2-ix\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "ready s=1")
+
+  let ix2 = "{\"op\":0,\"s\":2,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888902\",\"token\":\"tok_r2.xyz\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"555444\"},\"member\":{\"user\":{\"id\":\"333444555\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
+  c5_ck(d.frame(c1, ix2) is Ok(_), "ix s=2 failed delivery")
+  c5_ck(saw_degraded.with_lock(fn(xs) { xs[0] }), "degraded status emitted on ix failure")
+  let cbs1 = cb_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(cbs1.length() == 1 && !cbs1[0].contains("✓ ") && cbs1[0].contains("delivery_failed"), "expected error callback, got " + cbs1.join(","))
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 1")
+  let s1 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s1.contains("\"op\":6") && s1.contains("\"seq\":1") && !s1.contains("\"seq\":2"), "expected RESUME seq=1, got " + s1)
+
+  allow_ack.with_lock(fn(xs) { xs[0] = true })
+  c5_ck(d.frame(c1, ix2) is Ok(_), "ix s=2 acked")
+  let cbs2 = cb_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(cbs2.length() == 2 && cbs2[1].contains("✓ Approve"), "expected checkmark callback, got " + cbs2.join(","))
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello resume 2")
+  let s2 = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(s2.contains("\"op\":6") && s2.contains("\"seq\":2"), "expected RESUME seq=2, got " + s2)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// C5 R3 P1-1: plugin permanent refusal acks true FIRST + notifies once; transient refusal acks false + 0 notices;
+// self-failing plugin event passes at minute 10 matching native Telegram; say_session_failed suppresses non-@workspace.
+test "C5 R3 P1-1: plugin refusal/transient/pass settlement matches Telegram without spam or deadlock" (w : World) {
+  station_sys::set_world(w)
+  let ev_msg = hol_msg("hol-tg", "w1", "9001", "700", "hi")
+  let ev_edit = host_connects::ConnectInboundEvent::{ ..ev_msg, kind: "plugin-edit", card_choices: [] }
+  let ev_card = host_connects::ConnectInboundEvent::{ ..ev_msg, kind: "plugin-card", card_choices: ["Yes"] }
+  c5_ck(is_plugin_inbound(ev_msg) && is_cursor_held_inbound(ev_msg), "plugin msg cursor-held")
+  c5_ck(tg_failing_kind(ev_msg) == "plugin" && tg_failing_kind(ev_edit) == "plugin-edit" && tg_failing_kind(ev_card) == "plugin-card", "distinct plugin failing kinds")
+
+  // Permanent refusal: acked true immediately (before worker runs) & only 1 notice enqueued across 10 repeats.
+  let cfg = "{\"id\":\"hol-tg\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"},\"plugin\":{\"pluginId\":\"" + C5_TG_ID + "\",\"config\":{},\"secretRef\":\"\"}}"
+  let (db, o) = tgi_station("hol1", cfg, CAS_WEST_ONLY)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..o, box }
+  let pool = WaitPool::new(1, 32)
+  owner.cmft.pool = Some(pool)
+  cas_enforce(db, 2L)
+  away_told_clear(away_key_of("w1", "hol-tg", "9001", "9001"))
+  for _ in 0..<10 {
+    let ack : Channel[Bool] = Channel::new(1)
+    let _ = handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev_msg, ack: Some(ack), card_choices: [] })
+    c5_ck(ack.try_recv() is Ok(Some(true)), "permanent refusal acked true immediately")
+  }
+  c5_ck(pool.held.load() == 1, "exactly 1 refusal notice queued across 10 repeats")
+  let q_job = tgi_job(pool)
+  c5_ck(q_job.surface == "plugin:" + C5_TG_ID && q_job.kind == "plugin" && q_job.ack.is_none(), "refusal job carries surface and ack=None")
+
+  // Transient DB failure: acked false + 0 notices + 0 say_session_failed spam (even across 10 tries).
+  let (db_err, o_err) = tgi_station("hol1e", cfg, CAS_WEST_FIRST)
+  let box_e : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+  let owner_e = TurnOwner::{ ..o_err, box: box_e }
+  let pool_e = WaitPool::new(1, 32)
+  owner_e.cmft.pool = Some(pool_e)
+  c5_ck(db_err.exec("CREATE TRIGGER hol_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END") is Ok(_), "boom trigger")
+  for _ in 0..<10 {
+    let ack : Channel[Bool] = Channel::new(1)
+    let _ = handle_connect_inbound(Some(w), db_err, owner_e, host_connects::ConnectInboundEvent::{ ..ev_msg, ack: Some(ack), card_choices: [] })
+    c5_ck(ack.try_recv() is Ok(Some(false)), "transient DB error acked false")
+  }
+  c5_ck(pool_e.held.load() == 0 && slk_drain(owner_e.box).length() == 0, "0 spam notices on transient DB error")
+
+  // Self-failing message passes at minute 10 and acks true immediately.
+  let err = "UNIQUE constraint failed: entries.ts"
+  let mut passed_at = -1
+  let pool_p = WaitPool::new(1, 8)
+  owner.cmft.pool = Some(pool_p)
+  for i in 0..<20 {
+    let a : Channel[Bool] = Channel::new(1)
+    let now = 1700004000000L + i.to_int64() * 60000L
+    if telegram_pass_settled(Some(w), db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..ev_msg, message_ts: "p-701", ack: Some(a), card_choices: [] }, err, now) {
+      c5_ck(a.try_recv() is Ok(Some(true)), "passed plugin event acked true immediately")
+      passed_at = i
+      break
+    }
+  }
+  c5_ck(passed_at == 10, "plugin self-failing message passed at minute 10, got " + passed_at.to_string())
+  let p_job = tgi_job(pool_p)
+  c5_ck(p_job.kind == "plugin" && p_job.surface == "plugin:" + C5_TG_ID, "passed job preserves ev.kind & surface")
+
+  // @workspace channel still emits say_session_failed when granted.
+  let _ = station_store::open_plugin_identities("w1", [], ["owner@example.com"], trusted=[C5_TG_ID])
+  let ws_ev = host_connects::ConnectInboundEvent::{ ..ev_msg, thread_ts: station_store::WORKSPACE_THREAD, card_choices: [] }
+  say_session_failed(w, db, owner_e, ws_ev, "boom")
+  c5_ck(slk_drain(owner_e.box).length() == 1, "@workspace plugin failure still notified")
+  let _ = station_store::open_plugin_identities("w1", [], [])
+
+  db.close()
+  db_err.close()
+}
+
+// C5 R3 P1-2: offline station releases plugin ack=true FIRST and enqueues 1 non-blocking notice without config.json.
+test "C5 R3 P1-2: PeerConnectRouteJob::passed_on acks plugin true first and enqueues 1 non-blocking notice" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("hol-p1-2")
+  let plane = host_mesh::PlaneInbox::new()
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let inbox = host_plugins::ConnectInbox::new()
+  let key = plugin_connect_key("ws1", C5_TG_ID, "sha-hol", instance_id="hol-p1-2")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "hol-p1-2", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
+  away_told_clear(away_key_of("ws1", "hol-p1-2", "9001", "9001"))
+  for _ in 0..<5 {
+    let ack : Channel[Bool] = Channel::new(1)
+    let ev = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "800", "hi"), ack: Some(ack), card_choices: [] }
+    let job = crr_job(plane, box, dir, ev, "station-a", [], "claude")
+    job.passed_on(w, cri_reply(Err("station-a is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
+    c5_ck(ack.try_recv() is Ok(Some(true)), "offline station acked plugin true immediately")
+  }
+  c5_ck(inbox.waiting().length() == 1, "exactly 1 non-blocking notice enqueued across 5 retries without config.json")
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
+}
+
+// C5 R3 P1-3: Discord rate_limited keeps socket open (0 redials) & delivery_failed caps retries at 3 then drops.
+test "C5 R3 P1-3: discord rate_limited keeps socket open and delivery_failed caps retries cleanly" (w : World) {
+  station_sys::set_world(w)
+  let (wasm, sha, _m_text, m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let data = c5_mkdata("hol-dc-rl")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let rl_posts : Mutex[Array[String]] = Mutex::new([])
+  let clock_ms : Mutex[Array[Int64]] = Mutex::new([10000L])
+  let taken : Mutex[Array[String]] = Mutex::new([])
+  let stop = host_runtime::CancelToken::new()
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/messages") { rl_posts.with_lock(fn(xs) { xs.push(ask.url) }) }
+      Ok(c5_http_resp(200, "{\"id\":\"1\"}"))
+    },
+  }
+  let env = host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net, stop, now_ms: 10000L, clock: fn() { clock_ms.with_lock(fn(xs) { xs[0] }) } }
+  let d = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()),
+    "ws_hol_dc_rl", C5_DISC_ID, m, sha, wasm,
+    hol_disc_wire(ws_sent, ws_closed, next_conn), env, fn(_msg) { () },
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" { return Ok(()) }
+      let txt = proto::jstr_or(ev.payload, "text", "")
+      if txt == "poison" { return Err(("delivery_failed", "bad row")) }
+      taken.with_lock(fn(xs) { xs.push(txt) })
+      Ok(())
+    }),
+  )
+  c5_ck(d.start() is Ok(_), "discord start")
+  let c1 = d.conns()[0]
+  c5_ck(d.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "hello")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"s-rl\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "ready")
+
+  // 1. Noisy user hits rate_limited (msgs 21..24): socket stays OPEN (0 closes, 1 dial), cooldown sends at most 1 notice,
+  //    and another user's message succeeds immediately on the same connection.
+  for i in 0..<24 {
+    let mid = (1000 + i).to_string()
+    let f = "{\"op\":0,\"s\":" + (2 + i).to_string() + ",\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"" + mid + "\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"333444555\",\"bot\":false},\"content\":\"spam " + i.to_string() + "\"}}"
+    match d.frame(c1, f) {
+      Ok(_) => ()
+      Err(e) => panic("spam frame " + i.to_string() + ": " + e)
+    }
+  }
+  c5_ck(next_conn.with_lock(fn(xs) { xs[0] }) == 1L && ws_closed.with_lock(fn(xs) { xs.length() }) == 0, "rate_limited must never close or redial WS")
+  c5_ck(rl_posts.with_lock(fn(xs) { xs.length() }) == 1, "60s cooldown emits at most 1 rate-limit notice")
+  c5_ck(d.frame(c1, "{\"op\":0,\"s\":26,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"9001\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"999888777\",\"bot\":false},\"content\":\"other ok\"}}") is Ok(_), "other user msg")
+  c5_ck(taken.with_lock(fn(xs) { xs.contains("other ok") }), "other user message delivered immediately")
+
+  // 2. Poison message failing delivery_failed retries at most 2 redials (3 attempts total), does NOT burn rate quota,
+  //    then drops poison without closing socket so the next user message succeeds.
+  let poison = "{\"op\":0,\"s\":27,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"9002\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"888777666\",\"bot\":false},\"content\":\"poison\"}}"
+  c5_ck(d.frame(c1, poison) is Ok(_), "poison 1")
+  clock_ms.with_lock(fn(xs) { xs[0] = 20000L }); d.fire_due()
+  let c2 = d.conns()[0]
+  c5_ck(d.frame(c2, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "h2")
+  c5_ck(d.frame(c2, "{\"op\":0,\"s\":26,\"t\":\"RESUMED\",\"d\":{}}") is Ok(_), "resumed 2")
+  c5_ck(d.frame(c2, poison) is Ok(_), "poison 2")
+  clock_ms.with_lock(fn(xs) { xs[0] = 40000L }); d.fire_due()
+  let c3 = d.conns()[0]
+  c5_ck(d.frame(c3, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "h3")
+  c5_ck(d.frame(c3, "{\"op\":0,\"s\":26,\"t\":\"RESUMED\",\"d\":{}}") is Ok(_), "resumed 3")
+  c5_ck(d.frame(c3, poison) is Ok(_), "poison 3 -> dropped")
+  c5_ck(d.conns().length() == 1 && d.conns()[0] == c3, "poison dropped without closing socket on 3rd failure")
+  c5_ck(next_conn.with_lock(fn(xs) { xs[0] }) == 3L, "at most 2 redials (3 total sockets), got " + next_conn.with_lock(fn(xs) { xs[0] }).to_string())
+  c5_ck(d.frame(c3, "{\"op\":0,\"s\":28,\"t\":\"MESSAGE_CREATE\",\"d\":{\"id\":\"9003\",\"channel_id\":\"222333444\",\"author\":{\"id\":\"888777666\",\"bot\":false},\"content\":\"after poison\"}}") is Ok(_), "after poison")
+  c5_ck(taken.with_lock(fn(xs) { xs.contains("after poison") }), "message after dropped poison delivered")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+// C5 R4 P1-A: offline station card press marks delivery_dropped -> Discord shows X (no redial, seq advances),
+// Telegram advances offset with 0 extra rate-limit notices, and host enqueues 1 offline notice.
+test "C5 R4 P1-A: plugin-card offline station emits delivery_dropped for Discord and Telegram" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("r4-p1a")
+  let plane = host_mesh::PlaneInbox::new()
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let inbox = host_plugins::ConnectInbox::new()
+  let key = plugin_connect_key("ws1", C5_DISC_ID, "sha-r4-p1a", instance_id="r4-p1a")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_DISC_ID, instance_id: "r4-p1a", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
+  let actor_in : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let stop = host_runtime::CancelToken::new()
+  let card_ev = host_plugins::ConnectEvent::{
+    plugin: C5_DISC_ID, instance_id: "r4-p1a", ws: "ws1", event_type: "card.answered", author: "plugin:" + C5_DISC_ID + ":333",
+    payload: proto::obj([("type", proto::js("card.answered")), ("channel", proto::js("222")), ("externalUid", proto::js("333")), ("cardId", proto::js("555")), ("choices", proto::Json::Arr([proto::js("Approve")]))]),
+    ts: "p-555",
+  }
+  away_told_clear(away_key_of("ws1", "r4-p1a", "222", "222"))
+  let res_ch : Channel[Result[Unit, (String, String)]] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let _ = res_ch.send(plugin_v2_deliver_event(move card_ev, false, "", "r4-p1a", 1700004000000L, serial, actor_in, stop, stop))
+    })
+    let asked = match actor_in.recv() { Some(e) => e; None => panic("missing card event") }
+    let base = crr_job(plane, box, dir, asked, "station-b", [], "claude")
+    let job = PeerConnectRouteJob::{ ..base, kind: "plugin", is_message: false, is_mention: false }
+    job.passed_on(w, cri_reply(Err("station-b is not connected"), true, false), forwards, host_plugins::CompiledSchedCache::new())
+  })
+  match res_ch.try_recv() {
+    Ok(Some(Err((code, _)))) => c5_ck(code == "delivery_dropped", "expected delivery_dropped, got " + code)
+    other => panic("expected Err(delivery_dropped), got " + (if other is Ok(Some(Ok(_))) { "Ok" } else { "other" }))
+  }
+  c5_ck(inbox.waiting().length() == 1, "1 offline notice enqueued for card press")
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
+
+  // Real Discord wasm handles delivery_dropped with X callback, 0 redials, and seq commit.
+  let (dc_wasm, dc_sha, _dc_mt, dc_m) = c5_load_wasm("dc", "host_plugins/testdata/connect_discord.wasm", "../plugin_sdk/examples/connect_discord/manifest.json")
+  let dc_data = c5_mkdata("r4-p1a-dc")
+  let ws_sent : Mutex[Array[String]] = Mutex::new([])
+  let ws_closed : Mutex[Array[Int64]] = Mutex::new([])
+  let next_conn : Mutex[Array[Int64]] = Mutex::new([0L])
+  let cb_bodies : Mutex[Array[String]] = Mutex::new([])
+  let net_dc = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["162.159.135.232"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/callback") { cb_bodies.with_lock(fn(xs) { xs.push(match ask.body { Some(b) => b.to_string(); None => "" }) }) }
+      Ok(c5_http_resp(204, ""))
+    },
+  }
+  let d_dc = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dc_data, host_plugins::SyncBox::new()),
+    "ws1", C5_DISC_ID, dc_m, dc_sha, dc_wasm,
+    hol_disc_wire(ws_sent, ws_closed, next_conn),
+    host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_DISC_TOK_A), net: net_dc, stop: host_runtime::CancelToken::new(), now_ms: 10000L, clock: fn() { 10000L } },
+    fn(_m) { () },
+    on_event=Some(fn(ev) { if ev.event_type == "card.answered" { Err(("delivery_dropped", "target station unavailable")) } else { Ok(()) } }),
+  )
+  c5_ck(d_dc.start() is Ok(_), "dc start")
+  let c1 = d_dc.conns()[0]
+  c5_ck(d_dc.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "dc hello")
+  c5_ck(d_dc.frame(c1, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"s-dd\",\"resume_gateway_url\":\"wss://gateway.discord.gg\",\"user\":{\"id\":\"111000111\"}}}") is Ok(_), "dc ready")
+  c5_ck(d_dc.frame(c1, "{\"op\":0,\"s\":2,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888902\",\"token\":\"tok_dd.xyz\",\"type\":3,\"channel_id\":\"222333444\",\"message\":{\"id\":\"555444\"},\"member\":{\"user\":{\"id\":\"333444555\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}") is Ok(_), "dc ix delivery_dropped")
+  let cbs = cb_bodies.with_lock(fn(xs) { xs.to_imm().to_array() })
+  c5_ck(cbs.length() == 1 && !cbs[0].contains("✓ ") && cbs[0].contains("delivery_dropped"), "expected X delivery_dropped callback, got " + cbs.join(","))
+  c5_ck(ws_closed.with_lock(fn(xs) { xs.length() }) == 0 && next_conn.with_lock(fn(xs) { xs[0] }) == 1L, "no redial on delivery_dropped")
+  c5_ck(d_dc.frame(c1, "{\"op\":10,\"d\":{\"heartbeat_interval\":4000}}") is Ok(_), "dc resume check")
+  let resume_f = ws_sent.with_lock(fn(xs) { xs[xs.length() - 1] })
+  c5_ck(resume_f.contains("\"op\":6") && resume_f.contains("\"seq\":2"), "seq advanced to 2 on delivery_dropped, got " + resume_f)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dc_data)
+
+  // Real Telegram wasm advances offset on delivery_dropped with 0 extra sendMessage notices.
+  let (tg_wasm, tg_sha, tg_mt, _tg_m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let tg_wasm_imm = tg_wasm.to_imm()
+  let tg_data = c5_mkdata("r4-p1a-tg")
+  let tg_stop = host_runtime::CancelToken::new()
+  let tg_inbox = host_plugins::ConnectInbox::new()
+  let tg_drained : Channel[String] = Channel::new(1)
+  let tg_async : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let tg_posts : Mutex[Array[String]] = Mutex::new([])
+  let mut tg_off = 0L
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(tg_mt) { Ok(v) => v; Err(_) => panic("tg manifest") }
+      let net_tg = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          if ask.url.ends_with("/sendMessage") { tg_posts.with_lock(fn(xs) { xs.push(ask.url) }) }
+          Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4204,\"username\":\"r4_bot\",\"message_id\":9}}"))
+        },
+      }
+      let d_tg = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(tg_data, host_plugins::SyncBox::new()),
+        "ws1", C5_TG_ID, m_t, tg_sha, tg_wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_TG_TOK_A), net: net_tg, stop: tg_stop, now_ms: 10000L, clock: fn() { 10000L } },
+        fn(_m) { () },
+        instance_id="r4-tg-dd",
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")]))]),
+        on_event=Some(fn(ev) { if ev.event_type == "card.answered" { Err(("delivery_dropped", "target station unavailable")) } else { Ok(()) } }),
+        async_transport=Some(tg_async),
+      )
+      d_tg.run(tg_inbox, tg_stop, tg_drained)
+    })
+    let j1 = match tg_async.recv() { Some(j) => j; None => panic("missing tg poll 1") }
+    let cb_upd = "{\"ok\":true,\"result\":[{\"update_id\":100,\"callback_query\":{\"id\":\"cbq1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"L\"},\"data\":\"sf:0\",\"message\":{\"message_id\":55,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":111,\"is_bot\":true,\"first_name\":\"b\"},\"text\":\"Go?\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}]}"
+    host_plugins::finish_async_http_job(j1, [proto::AsyncResult::HttpResponse(j1.requests[0].id, 200, [], cb_upd)], [].to_imm())
+    for _ in 0..<4 {
+      match tg_async.recv_timeout(2000L) {
+        Ok(Some(j)) => {
+          if j.requests[0].url.contains("getUpdates") {
+            let b = match j.requests[0].body { Some(x) => x.to_bytes().to_string(); None => "" }
+            tg_off = match proto::parse_json(b) { Ok(v) => proto::jint_or(v, "offset", 0L); Err(_) => 0L }
+            break
+          }
+          if j.requests[0].url.ends_with("/sendMessage") { tg_posts.with_lock(fn(xs) { xs.push(j.requests[0].url) }) }
+          host_plugins::finish_async_http_job(j, [proto::AsyncResult::HttpResponse(j.requests[0].id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":9}}")], [].to_imm())
+        }
+        _ => break
+      }
+    }
+    host_runtime::cancel(tg_stop)
+    tg_inbox.nudge()
+    let _ = tg_drained.recv()
+  })
+  c5_ck(tg_off == 101L, "telegram offset advanced to 101 on delivery_dropped, got " + tg_off.to_string())
+  c5_ck(tg_posts.with_lock(fn(xs) { xs.length() }) == 0, "telegram emits 0 extra sendMessage notices on delivery_dropped")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tg_data)
+}
+
+// C5 R4 P1-B: rank_on, Single refused, place_by_policy, and @workspace all release ev.ack first + notify once (0 deadlock).
+test "C5 R4 P1-B: all PeerConnectRouteJob plugin undelivered exits ack true first and notify once" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("r4-p1b")
+  let plane = host_mesh::PlaneInbox::new()
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(64) { Ok(b) => b; Err(e) => panic(e) }
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let inbox = host_plugins::ConnectInbox::new()
+  let key = plugin_connect_key("ws1", C5_TG_ID, "sha-r4-p1b", instance_id="r4-p1b")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial, true, ["threads", "reply_to"])
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key, PluginConnectRun::{ serial, ws: "ws1", plugin_id: C5_TG_ID, instance_id: "r4-p1b", media_dir: "", inbox, stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
+  // 1. rank_on
+  away_told_clear(away_key_of("ws1", "r4-p1b", "9001", "9001"))
+  let a1 : Channel[Bool] = Channel::new(1)
+  let j1 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9001", "1", "hi"), ack: Some(a1), card_choices: [] }, "", ["station-b", "station-c"], "claude"), kind: "plugin" }
+  j1.rank_on(w, [], ["station-b", "station-c"], ["station-b", "station-c"], false, false, "")
+  c5_ck(a1.try_recv() is Ok(Some(true)), "rank_on acked true")
+  // 2. Single refused
+  away_told_clear(away_key_of("ws1", "r4-p1b", "9002", "9002"))
+  let a2 : Channel[Bool] = Channel::new(1)
+  let j2 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9002", "2", "hi"), ack: Some(a2), card_choices: [] }, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
+  j2.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
+  c5_ck(a2.try_recv() is Ok(Some(true)), "Single refused acked true")
+  // 3. place_by_policy (no remaining untried candidates)
+  away_told_clear(away_key_of("ws1", "r4-p1b", "9003", "9003"))
+  let a3 : Channel[Bool] = Channel::new(1)
+  let j3 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9003", "3", "hi"), ack: Some(a3), card_choices: [] }, "", ["station-b"], "claude"), kind: "plugin" }
+  j3.place_among(w, base_codec::json_obj([]), ["station-b"], [], ["station-b"], None)
+  c5_ck(a3.try_recv() is Ok(Some(true)), "place_by_policy acked true")
+  c5_ck(inbox.waiting().length() == 3, "exactly 1 non-blocking notice per exit, got " + inbox.waiting().length().to_string())
+
+  // 4. @workspace channel releases ack BEFORE calling post_v2 so driver responds immediately with 0 deadlock.
+  let _ = station_store::open_plugin_identities("ws1", [], ["owner@example.com"], trusted=[C5_TG_ID])
+  let ws_ev = host_connects::ConnectInboundEvent::{ ..hol_msg("r4-p1b", "ws1", "9004", "4", "hi"), thread_ts: station_store::WORKSPACE_THREAD, card_choices: [] }
+  away_told_clear(away_key_of("ws1", "r4-p1b", "9004", station_store::WORKSPACE_THREAD))
+  let ack_ws : Channel[Bool] = Channel::new(1)
+  let ws_ev_a = host_connects::ConnectInboundEvent::{ ..ws_ev, ack: Some(ack_ws), card_choices: [] }
+  let j4 = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, ws_ev_a, "", ["station-b"], "claude", hand_to="station-b", next=RouteNext::Single, attempt=1), kind: "plugin" }
+  let started_ms = clock_monotonic_us() / 1000L
+  let ws_notices = AtomicInt::new(0)
+  let ws_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      // Simulates the driver blocked on ev.ack before it can serve run.inbox.post_v2!
+      c5_ck(ack_ws.recv_timeout(5000L) is Ok(Some(true)), "@workspace ack released first")
+      let deadline = clock_monotonic_us() / 1000L + 5000L
+      let mut got = false
+      while !got && clock_monotonic_us() / 1000L < deadline {
+        for it in inbox.waiting() {
+          match it {
+            host_plugins::InboxItem::PostV2(_, reply) => {
+              let _ = ws_notices.fetch_add(1)
+              let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-ws-1", thread_id: "" }))
+              got = true
+            }
+            _ => ()
+          }
+        }
+        if !got { inbox.rest(20L) }
+      }
+      let _ = ws_done.send(got)
+    })
+    j4.handed(w, cri_reply(Err(CONNECT_REFUSED + "no profile"), false, false), host_plugins::CompiledSchedCache::new())
+    c5_ck(ws_done.recv_timeout(5000L) is Ok(Some(true)), "driver answered post_v2 without deadlock")
+  })
+  let elapsed = clock_monotonic_us() / 1000L - started_ms
+  c5_ck(elapsed < 3000L, "@workspace notice finished fast without 30s deadlock, elapsed=" + elapsed.to_string())
+  c5_ck(ws_notices.load() == 1, "exactly 1 @workspace notice posted, got " + ws_notices.load().to_string())
+  let _ = station_store::open_plugin_identities("ws1", [], [])
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
+}
+
+// C5 R4 P1-C: real Telegram wasm sends 1 rate-limit notice per chat per 60s when rate_limited skips updates.
+test "C5 R4 P1-C: real telegram wasm sends 1 rate-limit notice per chat per 60s" (w : World) {
+  station_sys::set_world(w)
+  let (tg_wasm, tg_sha, tg_mt, _tg_m) = c5_load_wasm("tg", "host_plugins/testdata/connect_telegram.wasm", "../plugin_sdk/examples/connect_telegram/manifest.json")
+  let tg_wasm_imm = tg_wasm.to_imm()
+  let tg_data = c5_mkdata("r4-p1c-tg")
+  let tg_stop = host_runtime::CancelToken::new()
+  let tg_inbox = host_plugins::ConnectInbox::new()
+  let tg_drained : Channel[String] = Channel::new(1)
+  let tg_async : Channel[host_plugins::AsyncHttpJob] = Channel::new(8)
+  let tg_posts : Mutex[Array[String]] = Mutex::new([])
+  let clock_ms : Mutex[Array[Int64]] = Mutex::new([10000L])
+  let mut saw_poll2 = false
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let m_t = match proto::parse_manifest(tg_mt) { Ok(v) => v; Err(_) => panic("tg manifest") }
+      let net_tg = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+        send: fn(ask, _ms) {
+          if ask.url.ends_with("/sendMessage") {
+            tg_posts.with_lock(fn(xs) { xs.push(match ask.body { Some(b) => b.to_string(); None => "" }) })
+          }
+          Ok(c5_http_resp(200, "{\"ok\":true,\"result\":{\"id\":4204,\"username\":\"r4_rl_bot\",\"message_id\":9}}"))
+        },
+      }
+      let d_tg = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(tg_data, host_plugins::SyncBox::new()),
+        "ws1", C5_TG_ID, m_t, tg_sha, tg_wasm_imm.to_bytes(),
+        host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+        host_plugins::CallEnv::{ secret: c5_secret("bot_token", C5_TG_TOK_A), net: net_tg, stop: tg_stop, now_ms: 10000L, clock: fn() { clock_ms.with_lock(fn(xs) { xs[0] }) } },
+        fn(_m) { () },
+        instance_id="r4-tg-rl",
+        config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")]))]),
+        on_event=Some(fn(ev) { if ev.event_type == "message" { Err(("rate_limited", "too many")) } else { Ok(()) } }),
+        async_transport=Some(tg_async),
+      )
+      d_tg.run(tg_inbox, tg_stop, tg_drained)
+    })
+    let j1 = match tg_async.recv() { Some(j) => j; None => panic("missing poll 1") }
+    let batch1 = "{\"ok\":true,\"result\":[{\"update_id\":1,\"message\":{\"message_id\":1,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"L\"},\"text\":\"a\"}},{\"update_id\":2,\"message\":{\"message_id\":2,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"L\"},\"text\":\"b\"}}]}"
+    host_plugins::finish_async_http_job(j1, [proto::AsyncResult::HttpResponse(j1.requests[0].id, 200, [], batch1)], [].to_imm())
+    let mut saw_poll3 = false
+    for _ in 0..<8 {
+      match tg_async.recv_timeout(2000L) {
+        Ok(Some(j)) => {
+          if j.requests[0].url.ends_with("/sendMessage") {
+            tg_posts.with_lock(fn(xs) { xs.push(match j.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }) })
+            host_plugins::finish_async_http_job(j, [proto::AsyncResult::HttpResponse(j.requests[0].id, 200, [], "{\"ok\":true,\"result\":{\"message_id\":9}}")], [].to_imm())
+          } else if j.requests[0].url.contains("getUpdates") {
+            if !saw_poll2 {
+              saw_poll2 = true
+              clock_ms.with_lock(fn(xs) { xs[0] = 20000L })
+              let batch2 = "{\"ok\":true,\"result\":[{\"update_id\":3,\"message\":{\"message_id\":3,\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"L\"},\"text\":\"c\"}}]}"
+              host_plugins::finish_async_http_job(j, [proto::AsyncResult::HttpResponse(j.requests[0].id, 200, [], batch2)], [].to_imm())
+            } else {
+              saw_poll3 = true
+              break
+            }
+          }
+        }
+        _ => break
+      }
+    }
+    c5_ck(saw_poll3, "poll 3 issued after second rate_limited batch")
+    host_runtime::cancel(tg_stop)
+    tg_inbox.nudge()
+    let _ = tg_drained.recv()
+  })
+  c5_ck(saw_poll2, "poll 2 issued after rate_limited skip")
+  c5_ck(tg_posts.with_lock(fn(xs) { xs.length() }) == 1, "expected exactly 1 RL notice across 2 batches in 60s, got " + tg_posts.with_lock(fn(xs) { xs.length() }).to_string())
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tg_data)
+}
+
+// C5 R4 P2-2: v1alpha1 plugin events (ack: None) still emit say_session_failed notice on session start failure.
+test "C5 R4 P2-2: v1alpha1 plugin event without ack keeps say_session_failed notice" (w : World) {
+  station_sys::set_world(w)
+  let cfg = "{\"id\":\"p22-tg\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"},\"plugin\":{\"pluginId\":\"" + C5_TG_ID + "\",\"config\":{},\"secretRef\":\"\"}}"
+  let (db, o) = tgi_station("p22", cfg, CAS_WEST_FIRST)
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(16) { Ok(b) => b; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..o, box }
+  let msg = host_plugins::ConnectMessage::{ plugin: C5_TG_ID, ws: "w1", author: "plugin:" + C5_TG_ID + ":9001", channel: "9001", text: "hi", ts: "1700004000.000100" }
+  let ev = host_connects::ConnectInboundEvent::{ ..plugin_inbound_event(msg), connect_id: "p22-tg", card_choices: [] }
+  c5_ck(ev.ack.is_none(), "v1alpha1 event has no ack")
+  say_session_failed(w, db, owner, ev, "boom")
+  c5_ck(slk_drain(owner.box).length() == 1, "v1alpha1 failure notice preserved")
+  db.close()
+}

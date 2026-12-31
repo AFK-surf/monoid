@@ -64,6 +64,7 @@ jobs:
       parts: ${{ steps.plan.outputs.parts }}
       api: ${{ steps.plan.outputs.api }}
       bundle: ${{ steps.plan.outputs.bundle }}
+      bundle_deploy: ${{ steps.plan.outputs.bundle_deploy }}
       static: ${{ steps.plan.outputs.static }}
       web_beta: ${{ steps.plan.outputs.web_beta }}
       web_split_changed: ${{ steps.plan.outputs.web_split_changed }}
@@ -2818,7 +2819,32 @@ jobs:
           key: ${{ steps.native-keys.outputs.key }}
       # (without the app's page: the pure-Pion web app is pion-ui.yml's pion-app-web-build's on a branch)
       - name: deploy.py --dry-run
-        run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
+        run: |
+          public_parts=""
+          for part in ${{ needs.plan.outputs.parts }}; do
+            case "$part" in
+              api|admin) continue ;;
+              *) public_parts="$public_parts $part" ;;
+            esac
+          done
+          if [ '${{ needs.plan.outputs.relay }}' = true ]; then
+            case " $public_parts " in
+              *" relay "*) ;;
+              *) public_parts="$public_parts relay" ;;
+            esac
+          fi
+          public_parts="${public_parts# }"
+          if [ -z "$public_parts" ]; then
+            if [ '${{ needs.plan.outputs.bundle_deploy }}' = true ]; then
+              public_parts="preview status"
+            elif [ '${{ needs.plan.outputs.api }}' = true ] || printf ' %s ' '${{ needs.plan.outputs.parts }}' | grep -q ' admin '; then
+              echo "only enterprise api/admin selected (deployed via deploy-enterprise)"
+              exit 0
+            else
+              public_parts="preview status"
+            fi
+          fi
+          sh .github/deploy.sh --dry-run $public_parts
 
   # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
@@ -5330,6 +5356,9 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
@@ -5873,8 +5902,10 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
-          L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
           L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
+          REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
+          L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}

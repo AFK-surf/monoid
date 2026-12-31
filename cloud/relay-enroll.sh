@@ -6,7 +6,7 @@
 #   sh relay-enroll.sh <cloud> <token> [<this relay's URL>]     (the URL where the token names none)
 #   ssh root@<relay-host> sh -s <cloud> <token> [<url>] < cloud/relay-enroll.sh
 # The relay is on the list at once, every station and device told; the secret it is given goes into
-# /etc/iroh-relay/load.env, where relay-load.sh sends its counters with it. Enrolling again (a new token) gives it a new one.
+# /etc/iroh-relay/load.env. Enrolling again (a new token) gives it a new one.
 set -eu
 cloud=${1:?the cloud, https://app.still.fail}
 token=${2:?the token the operator made}
@@ -27,4 +27,4 @@ mkdir -p "$(dirname "$env")"
 touch "$env" && chmod 600 "$env"
 kept=$(grep -v '^RELAY_URL=\|^RELAY_SECRET=\|^CLOUD=' "$env" || true)
 printf '%s\nRELAY_URL=%s\nRELAY_SECRET=%s\nCLOUD=%s\n' "$kept" "$url" "$secret" "$cloud" | sed '/^$/d' > "$env"
-echo "on $cloud's list as $url ($(field name)); its counters go with the secret in $env (relay-load.sh)"
+echo "on $cloud's list as $url ($(field name)); its secret is in $env"

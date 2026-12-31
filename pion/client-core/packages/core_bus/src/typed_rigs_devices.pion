@@ -45,8 +45,11 @@ pub struct TypedRigRequestRow {
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedHostRow {
+  #json(default = "")
   pub identity : String
+  #json(default = "")
   pub os : String
+  #json(default = Rows::of([]))
   pub meters : Rows[TypedMeter]
   #json(default = "")
   pub egress_text : String

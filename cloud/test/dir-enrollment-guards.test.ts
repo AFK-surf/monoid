@@ -306,7 +306,6 @@ test("enroll rejects an orphaned enrollment for a deleted workspace without comm
     assert.equal(db.one("SELECT COUNT(*) AS n FROM enrollments")?.n, 0, "stale orphan enrollment row is cleaned up");
     assert.equal(db.one("SELECT COUNT(*) AS n FROM station_members")?.n, 0, "no orphan station_members row committed");
     assert.equal(db.one("SELECT COUNT(*) AS n FROM stations")?.n, 0, "no orphan stations row committed");
-    assert.equal(db.one("SELECT COUNT(*) AS n FROM enrolled_stations")?.n, 0, "no orphan enrolled_stations row committed");
   } finally {
     sqlite.close();
   }

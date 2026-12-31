@@ -1,5 +1,6 @@
 import "codec"
 import "core_bus"
+import "settings"
 
 test "station folders preserve scope, drop stale members and return orphans in join order" {
   let item = fn(id : String, station : String) { core_bus::TypedStationItem::{ realm: "team", id, rank: id, folder: "f", station } }
@@ -15,15 +16,15 @@ test "station folders preserve scope, drop stale members and return orphans in j
   chats_typed_lookup.v = was
   if !physical_equal(fs, snap.folders.items) || !physical_equal(items, snap.items.items) { panic("copied") }
   if none.0.length() != 0 || none.1.length() != 0 || station_records_of(Option::None).0.length() != 0 { panic("none") }
-  let a = tt_codec("{\"address\":\"ws1/a\"}")
-  let b = tt_codec("{\"id\":\"b\",\"online\":true}")
+  let a = settings::station_row_sample("ws1/a", "a", online=false)
+  let b = core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/b", "b", online=true), id: "b" }
   let c = core_bus::TypedRigRow::{
     id: "c", name: "c", owner: "", owner_email: "", owner_name: "",
     managed: Option::None, pool_id: Option::None, pool_name: Option::None, isolation_mode: Option::None, vault_allow: Option::None,
     mine: false, code: "", vouched: false, reached: Some(false), known: false, open: false, offline: Option::None,
     grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]), host: Option::None, software: Option::None, network: Option::None,
   }
-  let g = station_folder_groups(fs, items, [a,b], [c])
+  let g = station_folder_groups(fs, items, [a, b], [c])
   if g.stations != [a] || g.rigs != [] || g.team[0].online != 1 || g.team[0].members.length() != 2 || !g.team[0].members[0].rig { panic("membership") }
   station_folder_fold("team", "f", true)
   if !station_folder_folded("team", "f") || station_folder_folded("personal", "f") { panic("realm") }

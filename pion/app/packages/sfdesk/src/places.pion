@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "collections"
 import "core_bus"
 import "settings"
@@ -80,7 +81,7 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     Option::Some(.Station(a)) => {
       let mut has_station = false
       for s in stations_listed(src, w) {
-        if settings::text(Some(s), "station") == a {
+        if s.station == a {
           has_station = true
           break
         }
@@ -138,7 +139,7 @@ fn place_route_first(src : sfbase::Source, w : sfbase::Workspace, place : String
   match place {
     "stations" =>
     match collections::arr_get(stations_listed(src, w), 0) {
-      Some(s) => Some(settings::Route::Station(settings::text(Some(s), "station")))
+      Some(s) => Some(settings::Route::Station(s.station))
       Option::None => Option::None
     }
     // (the overview by default once any profile is in the list; once a profile is shown, it stays while the list still
@@ -177,9 +178,9 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
       // (the workspace's devices under the stations in the list, as they come: not waited for)
       let side = [rows, ("workspace", ({ let pairs = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))]
       sfbase::reads_then(sfbase::OpenReads::{ asks: side, then: Option::None }, fn(read) {
-        let listed = match read(rows) {
-          Some(codec::Json::Array(a)) => collections::arr_map(a, fn(s) { settings::text(Some(s), "station") })
-          _ => return Option::None
+        let listed = match sfbase::stations_view_of(read(rows)) {
+          Some(a) => collections::arr_map(a.to_array(), fn(s) { s.station })
+          None => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
           Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) | Option::Some(.CloudSlot(_)) | Option::Some(.CloudPending(_)) => return Option::None
@@ -227,10 +228,10 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
 
 ///|
 /// The workspace's stations, their rows as the core lists them.
-fn stations_listed(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
-  match sfbase::station_rows(src, w.id).value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
+fn stations_listed(src : sfbase::Source, w : sfbase::Workspace) -> Array[core_bus::TypedStationRow] {
+  match sfbase::stations_view_of(sfbase::station_rows(src, w.id).value) {
+    Some(a) => a.to_array()
+    None => []
   }
 }
 

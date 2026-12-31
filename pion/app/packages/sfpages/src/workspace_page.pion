@@ -741,22 +741,22 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
     }
     let ws = fn() { settings::text(view(), "id") }
     let stations = fn() {
-      let list = match (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value {
-        Some(Array(a)) => a
-        _ => []
+      let list = match settings::stations_rows((core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value) {
+        Some(a) => a.to_array()
+        None => []
       }
       let n = list.length()
       collections::arr_mapi(list, fn(i, s) { (i, i + 1 == n, s) })
     }
     v.box(fn(body) {
       sf::style_node(body, fn() { ws_way_body() }, loc="src/sfpages/workspace_page.pion@stillfail")
-      body.each(stations, fn(x) { settings::text(Some(x.2), "station") }, fn(row, item) {
-        let st = fn() { Some(item.get().2) }
-        let addr = fn() { settings::text(st(), "station") }
-        let title = fn() { settings::text(st(), "name") }
-        let tasks_only = fn() { settings::text(st(), "mode") == "tasks" }
-        let online = fn() { settings::flag(st(), "online") }
-        let on = fn() { !tasks_only() && settings::flag(st(), "acceptAutoChats") }
+      body.each(stations, fn(x) { x.2.station }, fn(row, item) {
+        let st = fn() { item.get().2 }
+        let addr = fn() { st().station }
+        let title = fn() { st().name }
+        let tasks_only = fn() { st().mode == Some("tasks") }
+        let online = fn() { st().online }
+        let on = fn() { !tasks_only() && st().accept_auto_chats }
         let busy = fn() { settings::is_doing(core, ["autoChats.save"], [("station", addr())]) }
         let note = fn() {
           if tasks_only() {

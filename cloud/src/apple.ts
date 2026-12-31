@@ -3,10 +3,15 @@
 // Apple returns `name` only on the first authorization (in the form_post `user` field, never in id_token).
 // `refresh_token` is sealed with AUTH_SIGNING_KEY and stored in Directory `apple_identities` solely so
 // DELETE /v1/me can revoke the user's Sign in with Apple authorization per App Store Guideline 5.1.1(v).
-import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, EncryptJWT, importPKCS8, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { clock, nowSeconds } from "./auth";
 import type { Env } from "./env";
-import { seal, unseal } from "./sealed";
+
+const encoder = new TextEncoder();
+
+async function appleSealKey(env: Pick<Env, "AUTH_SIGNING_KEY">): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`stillfail-apple-refresh\0${env.AUTH_SIGNING_KEY}`)));
+}
 
 const APPLE_ISSUER = "https://appleid.apple.com";
 const APPLE_AUTHORIZE_URL = `${APPLE_ISSUER}/auth/authorize`;
@@ -152,10 +157,15 @@ export async function revokeAppleToken(env: Env, token: string): Promise<void> {
 
 /** Encrypts an Apple refresh token for storage in Directory SQLite. */
 export async function sealAppleToken(env: Env, token: string): Promise<string> {
-  return seal(env, "stillfail-apple-refresh", token);
+  return new EncryptJWT({ token }).setProtectedHeader({ alg: "dir", enc: "A256GCM" }).encrypt(await appleSealKey(env));
 }
 
 /** Decrypts a stored Apple refresh token; returns null if unreadable. */
 export async function unsealAppleToken(env: Env, sealed: string): Promise<string | null> {
-  return unseal(env, "stillfail-apple-refresh", sealed);
+  try {
+    const { payload } = await jwtDecrypt(sealed, await appleSealKey(env), { keyManagementAlgorithms: ["dir"], contentEncryptionAlgorithms: ["A256GCM"] });
+    return typeof payload.token === "string" && payload.token ? payload.token : null;
+  } catch {
+    return null;
+  }
 }

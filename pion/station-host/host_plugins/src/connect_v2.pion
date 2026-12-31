@@ -557,7 +557,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
       self.restart_at = -1L
     }
     match self.on_event {
-      Some(cb) => cb(ConnectEvent::{ plugin: self.id, instance_id: self.instance_id, ws: self.ws, event_type, author: "", payload: ev, ts: "" })
+      Some(cb) => { let _ = cb(ConnectEvent::{ plugin: self.id, instance_id: self.instance_id, ws: self.ws, event_type, author: "", payload: ev, ts: "" }) }
       None => ()
     }
     return proto::AsyncResult::Ack(id)
@@ -575,7 +575,8 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
     }
     _ => ""
   }
-  if !self.within_rate(author) {
+  let rate_now = self.now()
+  if !self.can_emit_rate(author, rate_now) {
     (self.said)("a connect's users posted more than they may a minute (" + MAX_EMITS_PER_USER.to_string() + " each, " + MAX_EMITS_PER_CONNECT.to_string() + " in all): refused")
     return failed("rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user, " + MAX_EMITS_PER_CONNECT.to_string() + " from all")
   }
@@ -590,13 +591,22 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
     "p-" + self.now().to_string() + "-" + self.seq.to_string()
   }
   match self.on_event {
-    Some(cb) => cb(ConnectEvent::{ plugin: self.id, instance_id: self.instance_id, ws: self.ws, event_type, author, payload: ev, ts })
-    None =>
-    if event_type == "message" {
-      (self.emit)(ConnectMessage::{ plugin: self.id, ws: self.ws, author, channel, text: proto::jstr_or(ev, "text", ""), ts })
+    Some(cb) =>
+    match cb(ConnectEvent::{ plugin: self.id, instance_id: self.instance_id, ws: self.ws, event_type, author, payload: ev, ts }) {
+      Ok(_) => {
+        self.note_emit_rate(author, rate_now)
+        proto::AsyncResult::Ack(id)
+      }
+      Err((code, msg)) => failed(code, msg)
+    }
+    None => {
+      self.note_emit_rate(author, rate_now)
+      if event_type == "message" {
+        (self.emit)(ConnectMessage::{ plugin: self.id, ws: self.ws, author, channel, text: proto::jstr_or(ev, "text", ""), ts })
+      }
+      proto::AsyncResult::Ack(id)
     }
   }
-  proto::AsyncResult::Ack(id)
 }
 
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.

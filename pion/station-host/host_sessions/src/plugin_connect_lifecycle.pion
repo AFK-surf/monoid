@@ -656,7 +656,7 @@ fn plugin_connect_may_run(data : String, here : String, ws : String, id : String
     if host_upkeep::connect_move_pending(data, instance_id) { return false }
     return host_upkeep::connect_local_activation_blocked(data, here, home, instance_id).is_none()
   }
-  !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
+  !paused.contains(plugin_connect_key(ws, id, "")) && !host_upkeep::plugin_has_explicit_instance(data, ws, id) && host_upkeep::plugin_connect_holder(data, ws, id) == here
 }
 
 fn plugin_connects_running() -> Array[String] {

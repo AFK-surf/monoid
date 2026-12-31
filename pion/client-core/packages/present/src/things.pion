@@ -754,13 +754,14 @@ fn image_att_opt_bool(f : base_codec::Json, k : String) -> Option[Option[Bool]] 
   }
 }
 
-fn image_att_of_json(f : base_codec::Json, upload_override : Option[String]) -> Option[core_bus::TypedChatAttachment] {
+pub fn image_att_of_json(f : base_codec::Json, upload_override : Option[String] = None, fallback : Option[(String, Int64)] = None) -> Option[core_bus::TypedChatAttachment] {
   match f { base_codec::Json::Obj(_) => (); _ => return None }
-  let name = match cj_string(f, "name") { Some(s) => s; None => return None }
+  let name = match (cj_string(f, "name"), fallback) { (Some(s), _) => s; (None, Some((n, _))) => n; _ => return None }
   let path = match cj_string(f, "path") { Some(s) => s; None => return None }
-  let size = match base_codec::json_get(f, "size") {
-    Some(v) => match json_i64_of(v) { Some(i) => i; None => return None }
-    None => return None
+  let size = match (base_codec::json_get(f, "size"), fallback) {
+    (Some(v), _) => match json_i64_of(v) { Some(i) => i; None => return None }
+    (None, Some((_, s))) => s
+    _ => return None
   }
   let width = match image_att_opt_i64(f, "width") { Some(v) => v; None => return None }
   let height = match image_att_opt_i64(f, "height") { Some(v) => v; None => return None }

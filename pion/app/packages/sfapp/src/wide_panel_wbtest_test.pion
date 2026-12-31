@@ -192,8 +192,8 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   t.frame()
   let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(refs.length() == 1) { panic("assert_eq failed at wide_panel_wbtest.mbt:192") }
-  if !(settings::text(settings::field(Some(refs[0]), "ref"), "path") == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:193") }
-  if !(settings::text(settings::field(Some(refs[0]), "ref"), "stationName") == "Willow") { panic("assert_eq failed at wide_panel_wbtest.mbt:194") }
+  if !((match refs[0].file_ref { Some(r) => r.path; Option::None => "" }) == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:193") }
+  if !((match refs[0].file_ref { Some(r) => r.station_name; Option::None => "" }) == "Willow") { panic("assert_eq failed at wide_panel_wbtest.mbt:194") }
   // another row dragged off the tab onto the chat: let go there, into its draft too
   let (x, y) = match t.find("长篇小说.txt") {
     Some(at) => at
@@ -204,7 +204,7 @@ test "wide: Station 文件 from the chat's \"…\" beside it (kept by the core: 
   t.frame()
   let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, draft_key(r)), fn(d) { d.files.get() }).unwrap_or([])
   if !(refs.length() == 2) { panic("assert_eq failed at wide_panel_wbtest.mbt:204") }
-  if !(settings::text(settings::field(collections::arr_get(refs, 1), "ref"), "path") == (sffixture::fix_docs + "/长篇小说.txt")) { panic("assert_eq failed at wide_panel_wbtest.mbt:205") }
+  if !((match collections::arr_get(refs, 1) { Some(f) => (match f.file_ref { Some(r) => r.path; Option::None => "" }); Option::None => "" }) == (sffixture::fix_docs + "/长篇小说.txt")) { panic("assert_eq failed at wide_panel_wbtest.mbt:205") }
 }
 
 ///|
@@ -245,7 +245,7 @@ test "wide: a new chat's Station 文件 beside it (NewChat.tsx): kept open, clos
     t.frame()
     let refs = collections::opt_map(collections::ordered_map_get_mapkey(sfbase::writings, "new:ws1"), fn(d) { d.files.get() }).unwrap_or([])
     if !(refs.length() == 1) { panic("assert_eq failed at wide_panel_wbtest.mbt:248") }
-    if !(settings::text(settings::field(Some(refs[0]), "ref"), "path") == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:249") }
+    if !((match refs[0].file_ref { Some(r) => r.path; Option::None => "" }) == (sffixture::fix_docs + "/发布清单.md")) { panic("assert_eq failed at wide_panel_wbtest.mbt:249") }
   })
 }
 
