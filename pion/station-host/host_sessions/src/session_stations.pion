@@ -1,5 +1,5 @@
 // Which stations a native chat (`chat`, `stillfail`, `ember`) may be handed to by itself, as its opener chose it in the
-// new chat's control: all online stations (empty target), dynamic label selector (`stationLabels`, with legacy `autoStation` mapped to `工作区白名单: "true"`), two or more stations (`stations`, a preset's
+// new chat's control or as a member later updated it via `POST /sessions/:key/stations`: all online stations (empty target), dynamic label selector (`stationLabels`, with legacy `autoStation` mapped to `工作区白名单: "true"`), two or more stations (`stations`, a preset's
 // or multi-select), or a dynamic label selector (`stationLabels`, stored as `{"labels":{...}}` inside the existing
 // `session_stations.stations` TEXT column with zero SQLite DDL change). Kept in `session_stations` (station_store
 // core_ddl), carried to every station it is handed to (`stationScope` of `session.handoff.chat.prepare`), so a chat

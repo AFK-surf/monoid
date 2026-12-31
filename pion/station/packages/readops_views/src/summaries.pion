@@ -214,6 +214,7 @@ pub struct Lists {
   pub anew : Map[String, base_codec::Json]
   pub usages : Map[String, base_codec::Json]
   pub station_auto : Map[String, Bool]
+  pub station_scope : Map[String, base_codec::Json]
 }
 
 fn str_array_to_json(xs : Array[String]) -> Array[base_codec::Json] {
@@ -481,20 +482,35 @@ fn station_auto_bare(s : String) -> String {
   t.slice(at, t.length())
 }
 
-fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> Map[String, Bool] {
+fn station_scope_json(auto_on : Bool, stations : Array[base_codec::Json], labels : Option[Array[(String, base_codec::Json)]]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("auto", base_codec::json_bool(auto_on)),
+    ("stations", base_codec::json_arr(stations)),
+  ]
+  match labels {
+    Some(ls) => fs.push(("stationLabels", base_codec::json_obj(ls)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> (Map[String, Bool], Map[String, base_codec::Json]) {
   let out : Map[String, Bool] = Map::new()
+  let scopes : Map[String, base_codec::Json] = Map::new()
   if keys.length() == 0 {
-    return out
+    return (out, scopes)
   }
   let has_table = match db.has_schema("table", "session_stations") {
     Ok(b) => b
     Err(_) => false
   }
   if !has_table {
-    return out
+    return (out, scopes)
   }
+  let locked = station_scope_json(false, [], None)
   for i in 0..<keys.length() {
     out.set(keys[i], false)
+    scopes.set(keys[i], locked)
   }
   match db.all(SESSION_STATIONS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rows) => {
@@ -509,38 +525,86 @@ fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> Map[String, Bool] 
         }
         if auto_on {
           out.set(sk, true)
+          scopes.set(sk, station_scope_json(true, [], None))
           continue
         }
-        let mut distinct = 0
-        let seen : Map[String, Bool] = Map::new()
         match readops_core::field(r, "stations") {
           base_codec::Json::Str(raw) if raw != "" => {
             match js_json::parse(raw) {
+              Ok(js_json::JValue::Obj(kvs)) => {
+                let mut labels : Option[Array[(String, base_codec::Json)]] = None
+                for j in 0..<kvs.length() {
+                  let (ku, kv) = kvs[j]
+                  if js_json::sanitize_str(ku) == "labels" {
+                    match kv {
+                      js_json::JValue::Obj(lkvs) => {
+                        let pairs : Array[(String, base_codec::Json)] = []
+                        for m in 0..<lkvs.length() {
+                          let (lku, lkv) = lkvs[m]
+                          let lk = js_json::sanitize_str(lku).trim()
+                          if lk == "" { continue }
+                          match lkv {
+                            js_json::JValue::Str(lv) => pairs.push((lk, base_codec::json_str(js_json::sanitize_str(lv))))
+                            _ => ()
+                          }
+                        }
+                        if pairs.length() > 0 { labels = Some(pairs) }
+                      }
+                      _ => ()
+                    }
+                    break
+                  }
+                }
+                match labels {
+                  Some(ls) => {
+                    out.set(sk, true)
+                    scopes.set(sk, station_scope_json(false, [], Some(ls)))
+                  }
+                  None => {
+                    out.set(sk, false)
+                    scopes.set(sk, locked)
+                  }
+                }
+              }
               Ok(js_json::JValue::Arr(xs)) => {
+                let seen : Map[String, Bool] = Map::new()
+                let ids : Array[base_codec::Json] = []
                 for j in 0..<xs.length() {
                   match xs[j] {
                     js_json::JValue::Str(s) => {
                       let id = station_auto_bare(js_json::sanitize_str(s))
                       if id != "" && !seen.contains(id) {
                         seen.set(id, true)
-                        distinct = distinct + 1
+                        ids.push(base_codec::json_str(id))
                       }
                     }
                     _ => ()
                   }
                 }
+                if ids.length() >= 2 {
+                  out.set(sk, true)
+                  scopes.set(sk, station_scope_json(false, ids, None))
+                } else {
+                  out.set(sk, false)
+                  scopes.set(sk, locked)
+                }
               }
-              _ => ()
+              _ => {
+                out.set(sk, false)
+                scopes.set(sk, locked)
+              }
             }
           }
-          _ => ()
+          _ => {
+            out.set(sk, false)
+            scopes.set(sk, locked)
+          }
         }
-        out.set(sk, distinct >= 2)
       }
     }
     Err(_) => ()
   }
-  out
+  (out, scopes)
 }
 
 pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_core::ReadError] {
@@ -567,7 +631,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     Err(e) => return Err(e)
   }
   let (lengths, anew, usages) = lengths_and_usages(db, keys)
-  let station_auto = station_autos_of(db, keys)
+  let (station_auto, station_scope) = station_autos_of(db, keys)
   Ok(Lists::{
     stats: stats,
     waits: waits,
@@ -578,6 +642,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     anew: anew,
     usages: usages,
     station_auto: station_auto,
+    station_scope: station_scope,
   })
 }
 
@@ -694,6 +759,10 @@ fn summary_with_row(
       let conn = readops_core::js_text(readops_core::field(row, "connect"))
       if conn == "chat" || conn == "stillfail" || conn == "ember" {
         readops_chats::obj_set(v, "stationAuto", base_codec::json_bool(auto_ok))
+        match l.station_scope.get(key) {
+          Some(sc) => readops_chats::obj_set(v, "stationScope", sc)
+          None => ()
+        }
       }
     }
     None => ()

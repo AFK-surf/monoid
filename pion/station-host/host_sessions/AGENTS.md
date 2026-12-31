@@ -25,7 +25,7 @@
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
-  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  left it to automatic assignment or to several stations (or a member later updated it via `POST /sessions/:key/stations`), and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
   (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
   several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one

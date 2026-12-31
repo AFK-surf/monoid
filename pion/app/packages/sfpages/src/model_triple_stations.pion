@@ -1,0 +1,584 @@
+import "codec"
+import "collections"
+import "motion"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// Station scope selector & manual station switcher inside an existing native chat's model panel (`model_triple.pion`).
+// Reuses the unified 3-state Station target model (All / Labels / Stations>=2 / Locked current) backed by `session.stations`
+// and manual handoff via `session.handoff` with `unlockAuto: false, includeTarget: true`.
+// Never shown for New Chat (`of == "new"`), presets, or Hub connects (`station.ends_with("/hub")`).
+
+#derive(Eq)
+struct TripleStationScope {
+  auto : Bool
+  stations : Array[String]
+  labels : Array[(String, String)]
+}
+
+fn triple_station_scope_eq(a : TripleStationScope, b : TripleStationScope) -> Bool {
+  a.auto == b.auto && a.stations == b.stations && a.labels == b.labels
+}
+
+fn triple_station_scope_of(v : Option[codec::Json]) -> TripleStationScope {
+  let sc = settings::field(v, "stationScope")
+  let auto_on = settings::flag(sc, "auto")
+  let labels = sp_labels_from_json(settings::field(sc, "stationLabels"))
+  let ids : Array[String] = []
+  match settings::field(sc, "stations") {
+    Some(codec::Json::Array(xs)) => {
+      for x in xs {
+        match x {
+          codec::Json::String(s) => {
+            let bare = sfbase::remote_bare_station(s)
+            if bare != "" && !ids.contains(bare) { ids.push(bare) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if auto_on {
+    TripleStationScope::{ auto: true, stations: [], labels: [] }
+  } else if !labels.is_empty() {
+    TripleStationScope::{ auto: false, stations: [], labels }
+  } else if ids.length() >= 2 {
+    TripleStationScope::{ auto: false, stations: ids, labels: [] }
+  } else {
+    TripleStationScope::{ auto: false, stations: [], labels: [] }
+  }
+}
+
+fn triple_station_scope_is_locked(sc : TripleStationScope) -> Bool {
+  !sc.auto && sc.labels.is_empty() && sc.stations.length() < 2
+}
+
+fn triple_station_scope_writable(v : Option[codec::Json]) -> Bool {
+  match settings::field(v, "stationScopeWritable") {
+    Some(codec::Json::False) => false
+    _ => true
+  }
+}
+
+fn triple_station_current_id(station : String) -> String {
+  sfbase::remote_bare_station(station)
+}
+
+/// Workspace chat stations (non-`tasks`), ordered with current station first, then online, then offline.
+/// Attaches `canSwitch` once per topic update from typed `TypedStationRow` capabilities (`scheduling`).
+fn triple_chat_stations_of(src : sfbase::Source, station : String) -> Array[codec::Json] {
+  let ws = settings::workspace_of(station)
+  if ws == "" { return [] }
+  let raw_rows = match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value) {
+    Some(xs) => xs.to_array()
+    None => []
+  }
+  let cur_id = triple_station_current_id(station)
+  let cur : Array[codec::Json] = []
+  let on : Array[codec::Json] = []
+  let off : Array[codec::Json] = []
+  for r in raw_rows {
+    if !settings::station_row_is_work(r) { continue }
+    let j = match sp_typed_station_to_json(r) {
+      codec::Json::Object(m) => {
+        let next = m.copy()
+        let can_switch = r.online && settings::station_row_has(r, "scheduling")
+        next.set("canSwitch", if can_switch { codec::Json::True } else { codec::Json::False })
+        codec::Json::Object(next)
+      }
+      other => other
+    }
+    if r.id != "" && r.id == cur_id {
+      cur.push(j)
+    } else if r.online {
+      on.push(j)
+    } else {
+      off.push(j)
+    }
+  }
+  collections::arr_concat(cur, collections::arr_concat(on, off))
+}
+
+fn triple_station_name_of(stations : Array[codec::Json], id : String) -> String {
+  for s in stations {
+    if settings::text(Some(s), "id") == id {
+      let name = settings::text(Some(s), "name")
+      if name != "" { return name }
+    }
+  }
+  id
+}
+
+/// Only shown for existing native chats with `stationScope` and either >=2 online chat stations or a non-locked scope.
+fn triple_show_station_chip(src : sfbase::Source, station : String, of : String, v : Option[codec::Json]) -> Bool {
+  if !of.starts_with("session:") || station.ends_with("/hub") { return false }
+  if settings::field(v, "stationScope").is_none() { return false }
+  let sc = triple_station_scope_of(v)
+  if !triple_station_scope_is_locked(sc) { return true }
+  let stations = triple_chat_stations_of(src, station)
+  sp_online_chat_count(stations) >= 2
+}
+
+fn triple_station_scope_text(src : sfbase::Source, station : String, v : Option[codec::Json]) -> String {
+  if !triple_station_scope_writable(v) {
+    let cur_id = triple_station_current_id(station)
+    return triple_station_name_of(triple_chat_stations_of(src, station), cur_id)
+  }
+  let sc = triple_station_scope_of(v)
+  if sc.auto {
+    sf::t("web-main.newChat.allStationsShort")
+  } else if !sc.labels.is_empty() {
+    sp_labels_summary(sc.labels)
+  } else if sc.stations.length() >= 2 {
+    let n = triple_station_scope_members(sc, triple_station_current_id(station), []).length()
+    sf::t("web-main.model.stationPoolCount", args=[("n", n.to_string())])
+  } else {
+    let cur_id = triple_station_current_id(station)
+    triple_station_name_of(triple_chat_stations_of(src, station), cur_id)
+  }
+}
+
+fn triple_station_session_key(of : String) -> String {
+  if of.starts_with("session:") { utf16::substr(of, start=utf16::len("session:"), end=utf16::len(of)) } else { "" }
+}
+
+/// Exact member station IDs represented by `sc` over `rows` — single source of truth shared between
+/// checkbox display (`triple_station_row_checked`) and toggle edits (`on_toggle_station`).
+fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows : Array[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  let push_id = fn(id : String) {
+    let bare = sfbase::remote_bare_station(id)
+    if bare != "" && !out.contains(bare) { out.push(bare) }
+  }
+  if sc.auto {
+    for row in rows {
+      if settings::flag(Some(row), "online") {
+        push_id(settings::text(Some(row), "id"))
+      }
+    }
+    push_id(cur_id)
+  } else if !sc.labels.is_empty() {
+    for row in rows {
+      if sp_labels_match_station(sc.labels, Some(row)) {
+        push_id(settings::text(Some(row), "id"))
+      }
+    }
+    push_id(cur_id)
+  } else if sc.stations.length() >= 2 {
+    for id in sc.stations { push_id(id) }
+    push_id(cur_id)
+  } else {
+    push_id(cur_id)
+  }
+  out
+}
+
+/// True only when `selected` contains every online chat station and NO offline station.
+fn triple_station_matches_all_online(selected : Array[String], online_ids : Array[String]) -> Bool {
+  if online_ids.length() < 2 || selected.length() != online_ids.length() { return false }
+  for oid in online_ids {
+    if !selected.contains(oid) { return false }
+  }
+  true
+}
+
+fn triple_station_send_scope(
+  src : sfbase::Source,
+  station : String,
+  key : String,
+  next : TripleStationScope,
+  on_result : (Bool) -> Unit,
+) -> Unit {
+  let pairs : Array[(String, codec::Json)] = [
+    ("station", codec::Json::String(station)),
+    ("key", codec::Json::String(key)),
+  ]
+  if next.auto {
+    pairs.push(("allStations", codec::Json::True))
+  } else if !next.labels.is_empty() {
+    pairs.push(("stationLabels", sp_labels_json(next.labels)))
+  } else {
+    pairs.push(("stations", codec::Json::Array(collections::arr_map(next.stations, fn(id) { codec::Json::String(id) }))))
+  }
+  (src.call)("session.stations", codec::Json::Object(collections::ordered_map_from_array(pairs)), fn(res) {
+    match res {
+      Ok(_) => on_result(true)
+      Err(e) => {
+        sfbase::toast_later(sfbase::error_words(e))
+        on_result(false)
+      }
+    }
+  })
+}
+
+struct TripleStationWriteState {
+  pending_scope : signals::Signal[Option[TripleStationScope]]
+  in_flight : signals::Ref[Bool]
+  queued_next : signals::Ref[Option[TripleStationScope]]
+}
+
+fn triple_station_write_state_new() -> TripleStationWriteState {
+  TripleStationWriteState::{
+    pending_scope: signals::signal(Option::None, same=fn(a, b) {
+      match (a, b) {
+        (Option::None, Option::None) => true
+        (Some(x), Some(y)) => triple_station_scope_eq(x, y)
+        _ => false
+      }
+    }),
+    in_flight: signals::ref_new(false),
+    queued_next: signals::ref_new(Option::None),
+  }
+}
+
+/// Single-flight writer: never dispatches overlapping `session.stations` RPCs for the same session.
+/// Top-level named function avoids self-referential closure cycles under reference counting.
+fn triple_station_flush_write(
+  ws_state : TripleStationWriteState,
+  src : sfbase::Source,
+  station : String,
+  key : String,
+  live_scope : () -> TripleStationScope,
+  next : TripleStationScope,
+) -> Unit {
+  ws_state.in_flight.v = true
+  ws_state.pending_scope.set(Some(next))
+  triple_station_send_scope(src, station, key, next, fn(ok) {
+    match ws_state.queued_next.v {
+      Some(q) => {
+        ws_state.queued_next.v = Option::None
+        triple_station_flush_write(ws_state, src, station, key, live_scope, q)
+      }
+      Option::None => {
+        ws_state.in_flight.v = false
+        if !ok {
+          ws_state.pending_scope.set(Option::None)
+        } else if triple_station_scope_eq(signals::untracked(live_scope), next) {
+          ws_state.pending_scope.set(Option::None)
+        }
+      }
+    }
+  })
+}
+
+fn triple_station_sides_at(v : view::View) -> Double {
+  if sf::in_small_panel_node(v) { sf::panel_sides_at_node(v) } else { 0.0 }
+}
+
+/// Anchored popover on desktop (matching `triple_accounts_open`), bottom sheet on mobile.
+fn triple_stations_open(src : sfbase::Source, station : String, of : String, contents : TriplePanel, from : sf::Anchor) -> Unit {
+  let serial = if contents.serial > 0 { contents.serial } else { sf::last_presented() }
+  sf::panel_nodes(sf::t("web-main.model.station"), fn(n, close) {
+    triple_stations_node(n, src, station, of, contents, close)
+  }, from=from, w=380.0, focus=false, match_panel=serial)
+}
+
+fn triple_stations_node(
+  n : view::View,
+  src : sfbase::Source,
+  station : String,
+  of : String,
+  contents : TriplePanel,
+  close : () -> Unit,
+) -> Unit {
+  let loc = "src/sfpages/model_triple_stations.pion@stillfail"
+  let v = fn() { contents.pick_now(src, station, of) }
+  let key = triple_station_session_key(of)
+  let ws = settings::workspace_of(station)
+  let cur_id = triple_station_current_id(station)
+  let stations_c = signals::computed(fn(_) { triple_chat_stations_of(src, station) }, loc=loc)
+  let writable = fn() { triple_station_scope_writable(v()) }
+  let ws_state = contents.station_write
+  let live_scope = fn() { triple_station_scope_of(v()) }
+  let pending_scope = ws_state.pending_scope
+  let scope_now = fn() {
+    match pending_scope.get() {
+      Some(p) => p
+      Option::None => live_scope()
+    }
+  }
+  let scope_now_untracked = fn() {
+    match pending_scope.untracked() {
+      Some(p) => p
+      Option::None => signals::untracked(live_scope)
+    }
+  }
+  let switching_id = signals::signal("", same=fn(a, b) { a == b })
+  let query_field = ui::Field::new()
+
+  // Clear optimistic overlay only after in-flight write settles and server pushes the new state.
+  n.reacts(live_scope, at_start=false, fn(_) {
+    if !ws_state.in_flight.v {
+      match pending_scope.untracked() {
+        Some(_) => pending_scope.set(Option::None)
+        Option::None => ()
+      }
+    }
+  })
+
+  let apply_scope = fn(next : TripleStationScope) {
+    if !signals::untracked(writable) {
+      sfbase::toast_later(sf::t("web-main.model.stationReadOnlyHint"))
+      return
+    }
+    if key == "" || pick_move_refused(src, station, of, contents.chat) { return }
+    if triple_station_scope_eq(scope_now_untracked(), next) { return }
+    pending_scope.set(Some(next))
+    if ws_state.in_flight.v {
+      ws_state.queued_next.v = Some(next)
+    } else {
+      triple_station_flush_write(ws_state, src, station, key, live_scope, next)
+    }
+  }
+
+  let on_all = fn() { apply_scope(TripleStationScope::{ auto: true, stations: [], labels: [] }) }
+  let on_toggle_tag = fn(kv : (String, String)) {
+    let next_labels = sp_labels_toggle(scope_now_untracked().labels, kv)
+    if next_labels.is_empty() {
+      on_all()
+    } else {
+      apply_scope(TripleStationScope::{ auto: false, stations: [], labels: next_labels })
+    }
+  }
+  let on_toggle_station = fn(st : codec::Json) {
+    if !signals::untracked(writable) {
+      sfbase::toast_later(sf::t("web-main.model.stationReadOnlyHint"))
+      return
+    }
+    let sid = settings::text(Some(st), "id")
+    if sid == "" { return }
+    if sid == cur_id {
+      sfbase::toast_later(sf::t("web-main.model.stationCurrentPinned"))
+      return
+    }
+    let all_rows = stations_c.untracked()
+    let online_ids : Array[String] = []
+    for row in all_rows {
+      if settings::flag(Some(row), "online") {
+        let rid = settings::text(Some(row), "id")
+        if rid != "" && !online_ids.contains(rid) { online_ids.push(rid) }
+      }
+    }
+    let cur_ids = triple_station_scope_members(scope_now_untracked(), cur_id, all_rows)
+    let next_ids = if cur_ids.contains(sid) {
+      collections::arr_filter(cur_ids, fn(x) { x != sid })
+    } else if cur_ids.length() >= sp_stations_max {
+      sfbase::toast_later(sf::t("web-main.newChat.stationsLimit"))
+      return
+    } else {
+      collections::arr_concat(cur_ids, [sid])
+    }
+    if triple_station_matches_all_online(next_ids, online_ids) {
+      apply_scope(TripleStationScope::{ auto: true, stations: [], labels: [] })
+    } else if next_ids.length() >= 2 {
+      apply_scope(TripleStationScope::{ auto: false, stations: next_ids, labels: [] })
+    } else {
+      apply_scope(TripleStationScope::{ auto: false, stations: [], labels: [] })
+    }
+  }
+
+  let on_manual_switch = fn(sid : String, sname : String) {
+    if key == "" || sid == "" || sid == cur_id { return }
+    if switching_id.untracked() != "" {
+      sfbase::toast_later(sf::t("web-main.model.stationSwitching"))
+      return
+    }
+    if pick_move_refused(src, station, of, contents.chat) { return }
+    switching_id.set(sid)
+    let params = settings::obj([
+      ("station", settings::str(station)),
+      ("key", settings::str(key)),
+      ("to", settings::str(sid)),
+      ("unlockAuto", codec::Json::False),
+      ("includeTarget", codec::Json::True),
+      ("resumeUnanswered", codec::Json::True),
+    ])
+    (src.call)("session.handoff", params, fn(res) {
+      switching_id.set("")
+      match res {
+        Ok(res_val) => {
+          ui::haptic(.Confirm)
+          let msg_key = if settings::flag(Some(res_val), "activating") {
+            "web-main.chat.switchStation.activating"
+          } else {
+            "web-main.chat.switchStation.switched"
+          }
+          // Close the parent model panel (which cascades to this child popover/sheet).
+          if contents.serial > 0 {
+            sf::close_presented_of(contents.serial)
+          } else {
+            close()
+          }
+          triple_close_left(station, of, contents)
+          sfbase::toast_later(sf::t(msg_key, args=[("station", sname)]))
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(sfbase::error_words(e))
+        }
+      }
+    })
+  }
+
+  let filtered_c = signals::computed(fn(_) {
+    let rows = stations_c.get()
+    let q = utf16::to_lower(query_field.text().trim())
+    if q == "" { return rows }
+    collections::arr_filter(rows, fn(r) {
+      let name = utf16::to_lower(settings::text(Some(r), "name"))
+      let id = utf16::to_lower(settings::text(Some(r), "id"))
+      name.contains(q) || id.contains(q)
+    })
+  }, loc=loc)
+
+  n.show(fn() { !writable() }, fn(note_box) {
+    sf::style_node(note_box, fn() { sf::panel_words_in_node(note_box).then(ui::css("pb=S2")) }, loc=loc)
+    sf::words_node(note_box, fn() { sf::t("web-main.model.stationReadOnlyHint") }, fn() { triple_amber_sm }, loc=loc) |> ignore
+  }, loc=loc)
+
+  // Only show auto-switch tag selector when the station supports writable `stationScope`.
+  n.show(writable, fn(tag_box) {
+    sp_tag_selector_node(
+      tag_box,
+      fn() { stations_c.get() },
+      fn() { scope_now().labels },
+      on_toggle_tag,
+      sides=triple_station_sides_at(tag_box),
+      all_count=fn() { sp_online_chat_count(stations_c.get()) },
+      is_all=fn() { scope_now().auto },
+      on_all=on_all,
+      divider=false,
+    )
+  }, loc=loc)
+
+  n.show(fn() { writable() && triple_station_scope_is_locked(scope_now()) }, fn(hint_box) {
+    sf::style_node(hint_box, fn() { sf::panel_words_in_node(hint_box).then(ui::css("pt=S0_5 pb=S1")) }, loc=loc)
+    sf::words_node(hint_box, fn() { sf::t("web-main.model.stationLockedHint") }, fn() { triple_muted }, loc=loc) |> ignore
+  }, loc=loc)
+
+  n.show(fn() { stations_c.get().length() >= 6 }, fn(sbox) {
+    sbox.padding(.By(fn() { let px = triple_station_sides_at(sbox); (px, 4.0, px, 4.0) }), loc=loc) |> ignore
+    sf::panel_search_input_node(sbox, query_field, fn() { sf::t("web-main.newChat.stationSearch") }, loc=loc) |> ignore
+  }, loc=loc)
+
+  n.show(fn() { !stations_c.get().is_empty() }, fn(d) {
+    sf::style_node(d, fn() { triple_accounts_rule() }, loc=loc)
+    d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc=loc) }, loc=loc) |> ignore
+  }, loc=loc)
+
+  // Scrollable station list: transparent rows + hairline dividers; full-row concentric hover highlight.
+  let members_c = signals::computed(fn(_) {
+    triple_station_scope_members(scope_now(), cur_id, stations_c.get())
+  }, loc=loc)
+  let scroll = view::Scroll::new()
+  n.box(fn(scroller) {
+    sf::style_node(scroller, fn() { ui::css("w=Full") }, loc=loc)
+    scroller.shrink(.Is(1.0), loc=loc)
+    .min_height(.Is(Some(0.0)), loc=loc)
+    .max_height(.By(fn() { Some(if sf::in_dialog_node(scroller) { 320.0 } else { 360.0 }) }), loc=loc)
+    |> ignore
+    scroller.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list_box) {
+      sf::style_node(list_box, fn() { ui::css("w=Full") }, loc=loc)
+      let marks = fn() { sfbase::station_marks(src, ws) }
+      list_box.each(fn() { filtered_c.get() }, fn(r) { settings::text(Some(r), "id") }, fn(row_wrap, item) {
+        let sid = settings::text(Some(item.untracked()), "id")
+        let addr = settings::text(Some(item.untracked()), "station")
+        let row_st = fn() { item.get() }
+        let sname = fn() {
+          let nm = settings::text(Some(row_st()), "name")
+          if nm != "" { nm } else { sid }
+        }
+        let online = fn() { settings::flag(Some(row_st()), "online") }
+        let can_switch = fn() { settings::flag(Some(row_st()), "canSwitch") }
+        let is_cur = sid != "" && sid == cur_id
+        let checked = fn() { sid != "" && members_c.get().contains(sid) }
+        let is_first = fn() {
+          let list = filtered_c.get()
+          !list.is_empty() && settings::text(Some(list[0]), "id") == sid
+        }
+        let row_min_h = fn() { sf::theme().items.least }
+        // Hairline divider between rows (zero double divider, zero leading/trailing dangling rule).
+        row_wrap.show(at_once=true, fn() { !is_first() }, fn(div) {
+          div.padding(.By(fn() {
+            if sf::in_small_panel_node(div) {
+              let px = sf::panel_sides_at_node(div)
+              (px + 2.0, 0.0, px + 2.0, 0.0)
+            } else {
+              (0.0, 0.0, 0.0, 0.0)
+            }
+          }), loc=loc) |> ignore
+          div.box(fn(line) { sf::style_node(line, fn() { triple_panel_rule_h() }, loc=loc) }, loc=loc) |> ignore
+        }, loc=loc)
+        // Outer row sits at panel's 6pt inset (concentric 18pt inside 24pt panel) and owns the full-row hover ground.
+        row_wrap.box(fn(line) {
+          sf::style_node(line, fn() { ui::css("row w=Full align=ACenter").then(ui::style(radius=sf::menu_item_radius())) }, loc=loc)
+          let hit_sig : signals::Signal[Option[view::View]] = signals::signal(Option::None)
+          line.ground(.By(fn() {
+            let t = sf::theme()
+            let focus_hit = match hit_sig.get() { Some(h) => h.focus_shown(); Option::None => false }
+            if sf::lit_in_node(line) || focus_hit { t.p.hover } else { 0L }
+          }), loc=loc) |> ignore
+          // Left hit target toggles checkbox membership when writable, or shows read-only hint without a misleading checkbox role.
+          let fill_hit = fn(hit : view::View, is_w : Bool) {
+            sf::style_node(hit, fn() { ui::css("row align=ACenter gap=S2 pl=S2_5 pr=S2").then(ui::style(min_h=.Fixed(row_min_h()))) }, in_row=true, loc=loc)
+            hit.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+            if is_w { sp_neutral_check_mark_node(hit, checked) }
+            hit.pick(fn() { sfbase::station_mark_in(marks(), addr) }, fn(m, mark) {
+              sf::choice_mark_node(m, sfbase::station_choice_mark(mark.0, mark.1, address=addr, disabled=!online()), 16.0, loc=loc)
+            }, loc=loc)
+            sf::words_node(hit, sname, fn() {
+              if online() || is_cur { triple_cell_name } else { triple_muted }
+            }, loc=loc).cuts(.Is(true), loc=loc).allow_ellipsis(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+          }
+          line.pick(writable, fn(hw, is_w) {
+            sf::style_node(hw, fn() { ui::css("row align=ACenter") }, in_row=true, loc=loc)
+            hw.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+            let hit_made = if is_w {
+              sf::action_box_node(hw, sname, fn(_) { on_toggle_station(item.untracked()) }, check=fn() {
+                if checked() { view::Check::On } else { .Off }
+              }, fn(hit) { fill_hit(hit, true) }, loc=loc)
+            } else {
+              sf::action_box_node(hw, sname, fn(_) { on_toggle_station(item.untracked()) }, fn(hit) { fill_hit(hit, false) }, loc=loc)
+            }
+            hit_sig.set(Some(hit_made))
+          }, loc=loc)
+          // Right trailing slot sits OUTSIDE hit so manual switch never toggles checkboxes.
+          // 6pt right padding keeps the `切换` hover/press pill concentric inside the 36pt row (6pt top/bottom/right);
+          // static labels add `S2_5` (10pt) so every right text edge aligns at 16pt from `line` (matching `panel_button_box` `px=S2_5`).
+          line.box(fn(end) {
+            sf::style_node(end, fn() { ui::css("row align=ACenter justify=JEnd") }, in_row=true, loc=loc)
+            end.shrink(.Is(0.0), loc=loc) |> ignore
+            if is_cur {
+              end.padding(.Is((0.0, 0.0, 6.0 + ui::Space::S2_5.px(), 0.0)), loc=loc) |> ignore
+              sf::words_node(end, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc=loc) |> ignore
+            } else {
+              end.padding(.Is((0.0, 0.0, 6.0, 0.0)), loc=loc) |> ignore
+              end.pick(fn() { if !online() { 0 } else if !can_switch() { 1 } else { 2 } }, fn(slot, state) {
+                if state == 2 {
+                  let busy_here = fn() { switching_id.get() == sid }
+                  let other_busy = fn() { let s = switching_id.get(); s != "" && s != sid }
+                  slot.box(fn(b) {
+                    b.alpha(.By(fn() { if other_busy() { 0.5 } else { 1.0 } }), loc=loc) |> ignore
+                    sf::panel_button_node(b, fn() { sf::t("web-main.model.stationSwitch") }, fn() {
+                      on_manual_switch(sid, signals::untracked(sname))
+                    }, busy=busy_here, loc=loc) |> ignore
+                  }, loc=loc) |> ignore
+                } else {
+                  slot.padding(.Is((0.0, 0.0, ui::Space::S2_5.px(), 0.0)), loc=loc) |> ignore
+                  let txt = fn() { if state == 0 { sf::t("web-main.model.stationOffline") } else { sf::t("web-main.model.stationUnavailable") } }
+                  sf::words_node(slot, txt, fn() { triple_muted }, loc=loc) |> ignore
+                }
+              }, loc=loc)
+            }
+          }, loc=loc) |> ignore
+        }, loc=loc) |> ignore
+      })
+    })
+  }, loc=loc)
+}

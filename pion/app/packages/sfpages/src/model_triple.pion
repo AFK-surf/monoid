@@ -126,6 +126,7 @@ struct TriplePanel {
   search_at : signals::Signal[Int]
   // the row last pressed in a sheet's first list, by its key, and its model: the one lit while that model is picked
   pressed : signals::Signal[(String, String)]
+  station_write : TripleStationWriteState
   // (what goes on as a model is picked in it and it closes (a new chat's composer taking the focus back), never as it
   // closes unpicked nor as a pick asks more first: a borrow's ask, the settings a safe mode sends to)
   on_commit : () -> Unit
@@ -1038,6 +1039,7 @@ fn open_triple_panel_inner(src : sfbase::Source, station : String, of : String, 
     sheet: signals::signal(Option::None),
     search_at: signals::signal(0),
     pressed: signals::signal(("", "")),
+    station_write: triple_station_write_state_new(),
     on_commit: on_commit,
   }
   if triple.unsaved.contains(me) {
@@ -3469,6 +3471,16 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   if !sheet && !column { who_part() }
+  let station_part = fn() {
+    row.show(fn() { triple_show_station_chip(src, station, of, v()) }, fn(x) {
+      if sheet { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+      let chip = triple_chip_node(line=sheet, column=false, x, sf::t("web-main.model.station"), fn() {
+        triple_station_scope_text(src, station, v())
+      }, fn(c) { triple_stations_open(src, station, of, contents, .Node(c)) })
+      if !sheet { chip.max_width(.Is(Some(sf::dmin(168.0, triple_who_most))), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+  }
+  if !sheet && !column { station_part() }
   row.show(fn() { !sheet && !column && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
   // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
   // 位置吧」): its name and the one picked; pressed, the runtimes in a pick
@@ -3589,6 +3601,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     mode_part()
     agy_file_part()
     who_part()
+    station_part()
   }
 }
 
@@ -3645,6 +3658,7 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
     let out = [("runtime", sf::t("web-main.model.runtime"), settings::runtime_label(settings::text(draft, "runtime"))), ("speed", sf::t("web-main.model.speed"), triple_speed_said(v()))]
     let whole = named("contexts", settings::text(v(), "contextNow"))
     if !hub { out.push(("who", sf::t("web-main.model.account"), triple_who_said(v()))) }
+    if triple_show_station_chip(src, station, of, v()) { out.push(("station", sf::t("web-main.model.station"), triple_station_scope_text(src, station, v()))) }
     out.push(("context", sf::t("web-main.model.context"), if whole == "" { sf::t("core-logic.choose.context.whole") } else { triple_spaced(whole) }))
     if !settings::items(v(), "sidekicks").is_empty() {
       let side = named("sidekicks", settings::text(v(), "sidekickNow"))
@@ -3674,7 +3688,7 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
     // whether the adjacent field fits. The account is shown in full in Run settings.
     let widths = collections::arr_mapi(xs, fn(i, x) {
       let width = field_w(i, x.2)
-      if x.0 == "who" { sf::dmin(width, labels[0] + ui::Space::px(.S1_5) + 4.0 * size) } else { width }
+      if x.0 == "who" || x.0 == "station" { sf::dmin(width, labels[i % 2] + ui::Space::px(.S1_5) + 4.0 * size) } else { width }
     })
     // Use the same short runtime name as the models if that keeps both pairs together.
     // The full name is always in Run settings.

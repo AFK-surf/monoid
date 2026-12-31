@@ -69,7 +69,7 @@ fn is_coming_in(coming : Option[Mutex[host_upkeep::HandInIndex]], key : String) 
 
 fn session_action(method : String, action : String) -> Bool {
   match method {
-    "POST" => ["archive","stop","cancel-retry","reassign","warm","clear","evict","compact","retry","settings","title","handoff"].contains(action)
+    "POST" => ["archive","stop","cancel-retry","reassign","warm","clear","evict","compact","retry","settings","title","handoff","stations"].contains(action)
     "DELETE" => ["archive","jobs","pin"].contains(action)
     "PUT" => ["pin","widget-state","xshare"].contains(action)
     _ => false
