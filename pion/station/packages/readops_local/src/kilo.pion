@@ -1,0 +1,144 @@
+// Kilo CLI's sessions, kept in one SQLite database (~/.local/share/kilo/kilo.db). Only SELECTs: the database is Kilo's,
+// opened beside a Kilo that may be running. A session still.fail can go on with is a root one (no parent), not archived,
+// with something a person said; its parts marked synthetic or ignored are not anyone's words.
+
+import "base_codec"
+import "nodepath"
+import "readops_core"
+import "sql_db"
+
+let KILO_SAID : String = "SELECT json_extract(m.data,'$.role') AS role, json_extract(p.data,'$.text') AS text, m.time_created AS at " +
+  "FROM message m JOIN part p ON p.message_id = m.id " +
+  "WHERE m.session_id = ?1 AND json_extract(p.data,'$.type') = 'text' " +
+  "AND COALESCE(json_extract(p.data,'$.synthetic'),0) = 0 AND COALESCE(json_extract(p.data,'$.ignored'),0) = 0 "
+
+let KILO_ORDER : String = "ORDER BY m.time_created, m.id, p.id"
+
+let KILO_SESSION : String = "SELECT id, directory, title, model, time_updated FROM session WHERE parent_id IS NULL AND time_archived IS NULL "
+
+/// Kilo's ids are `ses_` and letters and digits.
+pub fn valid_kilo_id(id : String) -> Bool {
+  let b = id.to_bytes()
+  if b.length() <= 4 || b.length() > 128 || !id.starts_with("ses_") { return false }
+  for i in 4..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)) { return false }
+  }
+  true
+}
+
+fn kilo_text(row : Map[String, base_codec::Json], key : String) -> Option[String] {
+  match row.get(key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn kilo_time(row : Map[String, base_codec::Json], key : String) -> Option[Double] {
+  match row.get(key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n)
+    _ => None
+  }
+}
+
+// `provider/model`, as Kilo's ACP server names its models.
+fn kilo_model(text : Option[String]) -> Option[String] {
+  match text {
+    Some(t) => match base_codec::json_parse(t) {
+      Ok(v) => match (readops_core::json_val(v, "providerID"), readops_core::json_val(v, "id")) {
+        (Some(base_codec::Json::Str(p)), Some(base_codec::Json::Str(m))) => Some(p + "/" + m)
+        _ => None
+      }
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn kilo_entry(db : sql_db::Db, row : Map[String, base_codec::Json], path : String) -> Result[Option[MachineSession], sql_db::SqlError] {
+  let id = match kilo_text(row, "id") { Some(v) => v; None => return Ok(None) }
+  if !valid_kilo_id(id) { return Ok(None) }
+  let said = db.all(KILO_SAID + "AND json_extract(m.data,'$.role') = 'user' " + KILO_ORDER + " LIMIT 1", [base_codec::json_str(id)])?
+  if said.length() == 0 { return Ok(None) }
+  let first = match kilo_text(said[0], "text") { Some(v) => v; None => return Ok(None) }
+  // (the title Kilo gives before it has named the session says nothing)
+  let title = match kilo_text(row, "title") {
+    Some(t) if t != "" && !t.starts_with("New session - ") => Some(t)
+    _ => None
+  }
+  Ok(Some(MachineSession::{
+    runtime: "kilo", id: id, raw_id: id,
+    cwd: match kilo_text(row, "directory") { Some(v) => v; None => "" },
+    title: title, first: clip_to(first, FIRST), model: kilo_model(kilo_text(row, "model")),
+    updated_at: match kilo_time(row, "time_updated") { Some(v) => v; None => 0.0 },
+    size: 0.0, session: None, path: path,
+  }))
+}
+
+// The newest `limit` of them; `wanted`: that one alone. No database there: none.
+fn kilo_sessions(path : Option[String], wanted : Option[String], limit : Int) -> Result[Array[MachineSession], readops_core::ReadError] {
+  let path = match path { Some(p) => p; None => return Ok([]) }
+  let db = match sql_db::Db::attach_isolated(path) { Ok(d) => d; Err(_) => return Ok([]) }
+  let read = fn() -> Result[Array[MachineSession], sql_db::SqlError] {
+    let rows = match wanted {
+      Some(id) => db.all(KILO_SESSION + "AND id = ?1", [base_codec::json_str(id)])?
+      None => db.all(KILO_SESSION + "ORDER BY time_updated DESC LIMIT " + limit.to_string(), [])?
+    }
+    let out : Array[MachineSession] = []
+    for row in rows {
+      match kilo_entry(db, row, path)? {
+        Some(s) => out.push(s)
+        None => ()
+      }
+    }
+    Ok(out)
+  }
+  let answer = read()
+  db.close()
+  match answer {
+    Ok(v) => Ok(v)
+    // A database of a shape this station does not know must not take the other runtimes' list with it.
+    Err(_) => Ok([])
+  }
+}
+
+// The session gone on with (or begun through `kilo acp`) as Kilo's `id`: the station keeps ACP's, which ends in the
+// base64url of Kilo's own (`acp1:<uuid>:<profile>:b64:<id>`).
+fn kilo_chat_of(db : sql_db::Db, id : String) -> Result[Option[String], readops_core::ReadError] {
+  if !valid_kilo_id(id) { return Ok(None) }
+  let tail = ":b64:" + base_codec::base64url_encode(id.to_bytes())
+  let params = [base_codec::json_str(tail)]
+  let sql = "SELECT key FROM (SELECT key, last_active_at FROM sessions WHERE substr(runtime_session_id, -length(?1)) = ?1 " +
+    "UNION ALL SELECT s.key, s.last_active_at FROM runtime_sessions r JOIN sessions s ON s.key = r.session_key WHERE substr(r.id, -length(?1)) = ?1) " +
+    "ORDER BY last_active_at DESC LIMIT 1"
+  match readops_core::one(db, sql, params) {
+    Ok(Some(row)) => match readops_core::field(row, "key") {
+      base_codec::Json::Str(k) => Ok(Some(k))
+      _ => Ok(None)
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+fn kilo_conversation(path : String, id : String) -> Result[Array[SaidEntry], readops_core::ReadError] {
+  let db = match sql_db::Db::attach_isolated(path) {
+    Ok(d) => d
+    Err(e) => return Err(readops_core::ReadError::App(e.message))
+  }
+  let rows = db.all(KILO_SAID + KILO_ORDER, [base_codec::json_str(id)])
+  db.close()
+  let rows = match rows { Ok(r) => r; Err(e) => return Err(readops_core::ReadError::App(e.message)) }
+  let out : Array[SaidEntry] = []
+  for row in rows {
+    let text = match kilo_text(row, "text") { Some(v) => v; None => continue }
+    let person = kilo_text(row, "role") == Some("user")
+    if out.length() > 0 && !person && !out[out.length() - 1].person {
+      let last = out[out.length() - 1]
+      out[out.length() - 1] = SaidEntry::{ person: false, text: last.text + "\n\n" + text, at: last.at }
+    } else {
+      out.push(SaidEntry::{ person: person, text: text, at: kilo_time(row, "at") })
+    }
+  }
+  Ok(out)
+}

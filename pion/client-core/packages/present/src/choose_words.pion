@@ -1280,6 +1280,7 @@ pub fn busy_weight(agents : Double, cpu : Option[Double], cores : Option[Double]
 /// `format.ts` `runtimeLabel`.
 pub fn runtime_label(runtime : String) -> String {
   match runtime {
+    "kilo" => "Kilo CLI"
     "codex" => "Codex"
     "dsh" => "DeepSeek Harness"
     "grok" => "Grok Build"

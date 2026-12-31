@@ -38,6 +38,7 @@ struct Roots {
   claude : String
   codex : String
   agy : Option[String]
+  kilo : Option[String]
 }
 
 struct SaidEntry {
@@ -922,7 +923,20 @@ fn list_sessions(
     seen.set(key, true)
     out.push(named(s, names))
   }
-  Ok(out)
+  let kilo = match kilo_sessions(r.kilo, None, limit) { Ok(v) => v; Err(e) => return Err(e) }
+  if kilo.length() == 0 {
+    return Ok(out)
+  }
+  for s in kilo {
+    out.push(s)
+  }
+  let both = readops_core::stable_sort(out, fn(a : MachineSession, b : MachineSession) -> Int {
+    if a.updated_at > b.updated_at { -1 } else if a.updated_at < b.updated_at { 1 } else { 0 }
+  })
+  if both.length() > limit {
+    both.truncate(limit)
+  }
+  Ok(both)
 }
 
 fn valid_machine_id(id : String) -> Bool {
@@ -947,6 +961,15 @@ fn find_session(
   runtime : String,
   id : String,
 ) -> Result[Option[MachineSession], readops_core::ReadError] {
+  if runtime == "kilo" {
+    if !valid_kilo_id(id) {
+      return Ok(None)
+    }
+    return match kilo_sessions(r.kilo, Some(id), 1) {
+      Ok(found) => Ok(if found.length() > 0 { Some(found[0]) } else { None })
+      Err(e) => Err(e)
+    }
+  }
   if !valid_machine_id(id) {
     return Ok(None)
   }
@@ -1077,7 +1100,8 @@ fn roots_of(args : base_codec::Json) -> Result[Roots, readops_core::ReadError] {
       match (builders_core::json_get_last(r, "claude"), builders_core::json_get_last(r, "codex")) {
         (Some(base_codec::Json::Str(claude)), Some(base_codec::Json::Str(codex))) => {
           let agy = match readops_core::json_val(args, "agyRoot") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
-          Ok(Roots::{ claude: claude, codex: codex, agy: agy })
+          let kilo = match builders_core::json_get_last(r, "kilo") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+          Ok(Roots::{ claude: claude, codex: codex, agy: agy, kilo: kilo })
         }
         _ => Err(readops_core::ReadError::App("no roots for the machine's sessions"))
       }
@@ -1091,6 +1115,9 @@ pub fn session_of_runtime(
   runtime : String,
   id : String,
 ) -> Result[Option[String], readops_core::ReadError] {
+  if runtime == "kilo" {
+    return kilo_chat_of(db, id)
+  }
   let params = [base_codec::json_str(runtime), base_codec::json_str(id)]
   let sql = "SELECT key FROM (\n" +
   "    SELECT key, last_active_at FROM sessions s WHERE runtime_session_id = ?2 AND runtime = ?1\n" +
@@ -1233,7 +1260,7 @@ pub fn machine_session(
     Some(v) => sql_db::stringify_json(v)
     None => "undefined"
   }
-  if runtime != "claude" && runtime != "codex" && runtime != "agy" {
+  if runtime != "claude" && runtime != "codex" && runtime != "agy" && runtime != "kilo" {
     return Err(readops_core::refused(404, "no runtime " + runtime))
   }
   let id = match readops_core::json_val(args, "id") {
@@ -1265,7 +1292,12 @@ pub fn machine_session(
     }
     _ => ()
   }
-  let said = match conversation(client, runtime, if runtime == "agy" { agy_log(sep, found.path) } else { found.path }) {
+  let read = if runtime == "kilo" {
+    kilo_conversation(found.path, found.id)
+  } else {
+    conversation(client, runtime, if runtime == "agy" { agy_log(sep, found.path) } else { found.path })
+  }
+  let said = match read {
     Ok(s) => s
     Err(e) => return Err(e)
   }

@@ -101,7 +101,7 @@ fn MachineDoor::new() -> MachineDoor {
 fn machine_roots(w : World, viewer : host_mesh::Viewer) -> String {
   let home = match station_sys::env_homedir() { "" => "."; h => h }
   let codex = match env_get(w, "CODEX_HOME") { Some(c) if c != "" => c; _ => home + "/.codex" }
-  let out = [("roots", base_codec::json_obj([("claude", base_codec::json_str(home + "/.claude/projects")), ("codex", base_codec::json_str(codex + "/sessions"))]))]
+  let out = [("roots", base_codec::json_obj([("claude", base_codec::json_str(home + "/.claude/projects")), ("codex", base_codec::json_str(codex + "/sessions")), ("kilo", base_codec::json_str(home + "/.local/share/kilo/kilo.db"))]))]
   if viewer.manages() && viewer.role == "owner" && viewer.home {
     let agy = match env_get(w, "ANTIGRAVITY_GEMINI_DIR") { Some(d) if d != "" => d; _ => home + "/.gemini" }
     out.push(("agyRoot", base_codec::json_str(agy)))
@@ -267,6 +267,9 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
           Ok((copy, staged)) => Ok((copy, Some(staged)))
           Err(e) => Err(e)
         }
+      } else if found.runtime == "kilo" {
+        // Kilo keeps the conversation in its own database: nothing to copy.
+        Ok(("", None))
       } else {
         match copy_transcript(self.roots, found, self.data + "/transcripts/" + found.runtime, self.stop) {
           Ok(copy) => Ok((copy, None))
@@ -274,6 +277,7 @@ fn MemberMachine::step_on(self : MemberMachine, w : World, db : sql_db::Db) -> U
         }
       }
       match prepared {
+        Ok((_, staged)) if found.runtime == "kilo" => self.hand_on(t, BroughtHere(found, profile, profile_home, model, None, staged))
         Err((status, body)) => self.hand_on(t, NotGoneOn(status, body))
         Ok((copy, staged)) => {
           let state = base_codec::json_obj([("path", base_codec::json_str(copy)), ("runtime", base_codec::json_str(found.runtime)), ("entries", base_codec::json_bool(false))])
@@ -299,7 +303,7 @@ fn MemberMachine::sought(self : MemberMachine, w : World, db : sql_db::Db, runti
   let missing = NotGoneOn(404, said_coded(words, 404, "station.admin.noLocalSession", args=[("id", id)]).body)
   let mut agy_root = false
   for f in roots_fields(self.roots) { if f.0 == "agyRoot" { agy_root = true } }
-  if runtime != "claude" && runtime != "codex" && !(runtime == "agy" && agy_root) { return missing }
+  if runtime != "claude" && runtime != "codex" && runtime != "kilo" && !(runtime == "agy" && agy_root) { return missing }
   let read = answer_read(w, pool_read_conn(db), self.data, Map::new(), self.lang, "machineSession", self.fields([("lang", base_codec::json_str(self.lang)), ("runtime", base_codec::json_str(runtime)), ("id", base_codec::json_str(id)), ("found", base_codec::json_bool(true))]))
   if read.status == 404 { return missing }
   if read.status != 200 { return NotGoneOn(read.status, read.body) }
@@ -652,20 +656,32 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
       let ws : Option[String] = if viewer.home { None } else { Some(viewer.workspace) }
       // (each as the pool reads it: lifecycle.ts' `hub.profilesIn`, its last check's models)
       let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_null() }
-      let profiles = workspace_runtime_candidates(Some(w), db, cfg, owner.data, found.runtime, ws, home_workspace(w, owner.data))
+      let kilo = found.runtime == "kilo"
+      let chat_runtime = if kilo { "acp" } else { found.runtime }
+      let mut profiles = workspace_runtime_candidates(Some(w), db, cfg, owner.data, chat_runtime, ws, home_workspace(w, owner.data))
+      if kilo {
+        let mine : Array[station_drivers::Profile] = []
+        for p in profiles { if kilo_acp_profile(p) { mine.push(p) } }
+        profiles = mine
+        // A custom ACP command runs only in the station's home workspace, as its account does.
+        if ws is Some(_) || profiles.length() == 0 {
+          finish(s, said_coded(words, 400, "station.session.noKiloProfile"), false)
+          return
+        }
+      }
       if profiles.length() == 0 {
         let title = match station_drivers::runtime_kind_from_str(found.runtime) { Some(k) => station_drivers::runtime_label(k); None => found.runtime }
         finish(s, said_coded(words, 400, "station.session.noProfile", args=[("runtime", title)]), false)
         return
       }
       let kept_model = machine_kept_model(profiles, found.model)
-      let profile = match kept_model {
+      let profile = if kilo { profiles[0] } else { match kept_model {
         Some(m) => match select_profile(w, db, owner, found.runtime, Some(m), ws, [], [], true) {
           Ok(p) => p
           Err(_) => match select_profile(w, db, owner, found.runtime, None, ws, [], [], false) { Ok(p) => p; Err(_) => profiles[0] }
         }
         None => match select_profile(w, db, owner, found.runtime, None, ws, [], [], false) { Ok(p) => p; Err(_) => profiles[0] }
-      }
+      } }
       let model = match kept_model {
         Some(m) => Some(m)
         None => match profile.model { Some(m) => Some(m); None => if profile.models.length() > 0 { Some(profile.models[0]) } else { None } }
@@ -673,7 +689,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
       let job = MachineAsked(MemberMachine::{ data: owner.data, lang: lang, roots: roots, step: Copied(ticket, BroughtHere(found, profile.id, profile.home, model, None, None)), box: owner.box, stop: owner.stop })
       if !pool.submit(job) { finish(s, said(503, "the station is busy; try again shortly"), false) }
     }
-    BroughtHere(_, profile, _, model, last, staged) => match continued(w, db, owner, viewer, lang, found, profile, model, last) {
+    BroughtHere(_, profile, profile_home, model, last, staged) => match continued(w, db, owner, viewer, lang, found, profile, profile_home, model, last) {
       Err(e) => finish_discard(s, said(500, e.message))
       Ok((key, thread, n)) => {
         match staged { Some(st) => { let _ = self.schedule_agy_cleanup(w, s, owner, ticket, st, false, false) }; None => () }
@@ -697,23 +713,60 @@ fn MachineDoor::stop(self : MachineDoor) -> Unit {
   self.cleanup_wake.close()
 }
 
+// A command that is Kilo CLI's ACP server (`kilo acp`): what goes on with a Kilo session of this machine's.
+fn kilo_acp_profile(p : station_drivers::Profile) -> Bool {
+  match p.acp { Some(s) => kilo_acp_command(s); None => false }
+}
+
+fn kilo_acp_command(spec : station_drivers::AcpSpec) -> Bool {
+  if spec.args.length() == 0 || spec.args[0] != "acp" { return false }
+  let parts = local_slashes(spec.command).split("/")
+  let mut name = parts[parts.length() - 1]
+  if name.ends_with(".exe") || name.ends_with(".cmd") { name = name.slice(0, name.length() - 4) }
+  name == "kilo" || name == "kilocode"
+}
+
+// The ACP transcript header of a chat going on with Kilo's session, and the id it is kept by.
+fn keep_kilo_header(w : World, data : String, profile : String, home : String, found : MachineFound) -> Result[String, String] {
+  let given = config_profile(w, data, profile).unwrap_or(base_codec::json_null())
+  let spec = match station_drivers::acp_spec(prop(given, "acp")) { Some(s) => s; None => return Err("the account's ACP command is gone") }
+  let env : Array[(String, String)] = []
+  match prop(given, "env") {
+    Obj(fields) => { for f in fields { match f.1 { Str(v) => env.push((f.0, v)); _ => () } } }
+    _ => ()
+  }
+  let id = match locate::encode_acp_session_id(fresh_id(), profile, found.id) { Some(id) => id; None => return Err("invalid ACP session identity") }
+  prepare_generic_acp(home)?
+  start_generic_transcript(KeptTranscript::new(home, "acp"), data, id, found.cwd, found.id, station_drivers::acp_spec_digest(spec.command, spec.args, env=env))?
+  Ok(id)
+}
+
 // Its chat made (lifecycle.ts `imported`): a session of the runtime's own conversation in its own folder, on the
 // profile chosen, not pinned to it, named as the machine named it; its chat told what it continues (a link to its
 // execution history at where it was as it came here) and read by who made it to there. Its key, chat and that entry.
-fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, lang : String, found : MachineFound, profile : String, model : Option[String], last : Option[Int64]) -> Result[(String, Int64, Int64), sql_db::SqlError] {
+fn continued(w : World, db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer, lang : String, found : MachineFound, profile : String, profile_home : String, model : Option[String], last : Option[Int64]) -> Result[(String, Int64, Int64), sql_db::SqlError] {
   let now = clock_now_ms(w)
   let title = match found.title { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }
   let label = match station_drivers::runtime_kind_from_str(found.runtime) { Some(k) => station_drivers::runtime_label(k); None => found.runtime }
   let at = match last { Some(n) => "&entry=" + n.to_string(); None => "" }
   let words = host_upkeep::config_lang(w, owner.data).in_lang(lang)
+  let kilo = found.runtime == "kilo"
+  // Kilo's goes on over ACP: the header `session/resume` is read from is kept before the chat names it.
+  let runtime_session = if kilo {
+    match keep_kilo_header(w, owner.data, profile, profile_home, found) { Ok(id) => id; Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e }) }
+  } else {
+    found.id
+  }
   let _ = fs_mkdir_p(w, owner.data + "/repos")
   db.tx(fn(t : sql_db::Db) -> Result[(String, Int64, Int64), sql_db::SqlError] {
-    let (key, thread) = new_chat(w, t, owner.data, "", base_codec::json_str(viewer.email), base_codec::json_str(found.runtime), base_codec::json_str(profile), match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }, base_codec::json_null(), if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }, now)?
-    let _ = t.run_opened_view_session("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(found.id)], key, false)?
+    let (key, thread) = new_chat(w, t, owner.data, "", base_codec::json_str(viewer.email), base_codec::json_str(if kilo { "acp" } else { found.runtime }), base_codec::json_str(profile), match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }, base_codec::json_null(), if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }, now)?
+    let _ = t.run_opened_view_session("UPDATE sessions SET title = ?2, cwd = ?3, runtime_session_id = ?4 WHERE key = ?1", [base_codec::json_str(key), title, if found.cwd == "" { base_codec::json_null() } else { base_codec::json_str(found.cwd) }, base_codec::json_str(runtime_session)], key, false)?
     let _ = t.run_outflow_thread("UPDATE threads SET title = ?2 WHERE id = ?1", [sql_db::int64_to_json(thread), title], thread)?
-    let notice_key = if found.runtime == "agy" { "station.session.imported" } else { "station.session.continued" }
+    let notice_key = if found.runtime == "agy" { "station.session.imported" } else if kilo { "station.session.continuedKilo" } else { "station.session.continued" }
     let args : Array[(String, String)] = if found.runtime == "agy" {
       [("runtime", label), ("link", "?history=" + key + at)]
+    } else if kilo {
+      [("cwd", found.cwd)]
     } else {
       [("runtime", label), ("link", "?history=" + key + at), ("cwd", found.cwd)]
     }

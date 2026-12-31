@@ -548,3 +548,62 @@ test "parity(machine-sessions): machine_sessions entry forbids token/star reads,
   host_native::release_shell()
   let _ = db3.close()
 }
+
+test "Kilo's root sessions with something said are listed and read, and marked by the chat that goes on with one" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("machine-kilo")
+  let kilo = dir + "/kilo.db"
+  let id = "ses_d3612f633ffecB247OZsZPboUd"
+  let kdb = match sql_db::Db::create(kilo) { Ok(d) => d; Err(e) => panic(e.message) }
+  // The columns of Kilo 7.9's tables that are read.
+  debug_assert(kdb.exec("CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text, title text, model text, time_updated integer, time_archived integer);" +
+    "CREATE TABLE message (id text PRIMARY KEY, session_id text, time_created integer, data text);" +
+    "CREATE TABLE part (id text PRIMARY KEY, message_id text, session_id text, data text);" +
+    "INSERT INTO session VALUES ('" + id + "', NULL, '/w/proj', 'New session - 2026-12-31', '{\"id\":\"m1\",\"providerID\":\"fake\"}', 2000, NULL);" +
+    "INSERT INTO session VALUES ('ses_child', '" + id + "', '/w/proj', 'a subagent', NULL, 3000, NULL);" +
+    "INSERT INTO session VALUES ('ses_empty', NULL, '/w/proj', 'nothing said', NULL, 4000, NULL);" +
+    "INSERT INTO message VALUES ('m1', '" + id + "', 1000, '{\"role\":\"user\"}');" +
+    "INSERT INTO message VALUES ('m2', '" + id + "', 1001, '{\"role\":\"assistant\"}');" +
+    "INSERT INTO message VALUES ('m3', 'ses_child', 1002, '{\"role\":\"user\"}');" +
+    "INSERT INTO part VALUES ('p0', 'm1', '" + id + "', '{\"type\":\"text\",\"text\":\"<env>\",\"synthetic\":true}');" +
+    "INSERT INTO part VALUES ('p1', 'm1', '" + id + "', '{\"type\":\"text\",\"text\":\"list the files\"}');" +
+    "INSERT INTO part VALUES ('p2', 'm2', '" + id + "', '{\"type\":\"text\",\"text\":\"Done.\"}');" +
+    "INSERT INTO part VALUES ('p3', 'm3', 'ses_child', '{\"type\":\"text\",\"text\":\"sub\"}');").is_ok(), "seed kilo.db")
+  kdb.close()
+  let db = machine_db()
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell kilo")
+  let client = builders_core::ShellClient::new()
+  let roots = base_codec::json_obj([("claude", base_codec::json_str(dir + "/claude")), ("codex", base_codec::json_str(dir + "/codex")), ("kilo", base_codec::json_str(kilo))])
+  let listed = match readops_local::machine_sessions(db, client, "/", base_codec::json_obj([("roots", roots)])) { Ok(v) => v; Err(e) => panic(readops_core::read_error_message(e)) }
+  match prop(listed, "sessions") {
+    Arr(xs) => {
+      debug_assert(xs.length() == 1, "one root session with something said")
+      debug_assert(field(xs[0], "runtime") == "kilo" && field(xs[0], "id") == id && field(xs[0], "first") == "list the files" && field(xs[0], "model") == "fake/m1", base_codec::json_stringify(xs[0]))
+    }
+    _ => panic("expected sessions array")
+  }
+  let ask = base_codec::json_obj([("runtime", base_codec::json_str("kilo")), ("id", base_codec::json_str(id)), ("roots", roots)])
+  match readops_local::machine_session(db, client, "/", ask) {
+    Ok(res) => match prop(res, "said") {
+      Arr(xs) => debug_assert(xs.length() == 2 && field(xs[0], "text") == "list the files" && field(xs[1], "text") == "Done.", base_codec::json_stringify(res))
+      _ => panic("expected said")
+    }
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  host_native::release_shell()
+  // The chat going on with it keeps ACP's id, which ends in the base64url of Kilo's.
+  let acp = "acp1:00000000-0000-4000-8000-000000000000:ki:b64:" + base_codec::base64url_encode(id.to_bytes())
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:k','ember','chat:k','acp','ki','/w','t',0,5,?1)", [base_codec::json_str(acp)]).is_ok(), "its chat's session")
+  debug_assert(readops_local::session_of_runtime(db, "kilo", id).unwrap_or(None) == Some("chat:k"), "found by Kilo's id")
+  debug_assert(readops_local::session_of_runtime(db, "kilo", "ses_other").unwrap_or(None).is_none(), "not another's")
+  let _ = db.close()
+}
+
+test "an account running Kilo's ACP server is one whose command is kilo acp" {
+  let of = fn(command : String, arg : String) -> Bool {
+    let spec = base_codec::json_obj([("command", base_codec::json_str(command)), ("args", base_codec::json_arr([base_codec::json_str(arg)]))])
+    match station_drivers::acp_spec(spec) { Some(s) => kilo_acp_command(s); None => false }
+  }
+  debug_assert(of("kilo", "acp") && of("/opt/bin/kilocode", "acp"), "kilo")
+  debug_assert(!of("opencode", "acp") && !of("kilo", "serve"), "not another")
+}
