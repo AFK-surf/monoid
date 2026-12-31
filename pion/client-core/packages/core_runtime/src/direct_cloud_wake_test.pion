@@ -783,3 +783,49 @@ test "direct cloud wake: sleeping pending, first-send, retry, pre-EOF online sen
   let ev_cloud = match sm_sess.core.station_events(st1) { Some(e) => e; None => panic("missing cloud events") }
   runtime_integration_must(ev_cloud.is_sleeping(), "managed cloud station accepts station_sleeping")
 }
+
+test "direct cloud wake: EOF -> user send (direct_woken active) -> late closed wakes; running wake invalidates stale EOF" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let st1 = IT_WS1 + "/st1"
+  let stream_chunks : Array[(Bytes) -> Unit] = []
+  let stream_ends : Array[(effect::Exit[Unit]) -> Unit] = []
+  let tr = sync::StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      stream_chunks.push(on_chunk)
+      stream_ends.push(k)
+    },
+  }
+  sess.core.attach_station_transport(st1, tr, workspace=IT_WS1)
+  let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
+  ev.start(h.rt)
+  let _ = h.rt.run_ready()
+  let c0 = stream_chunks[0]
+  c0(": ping\n\n".to_bytes())
+  let _ = h.rt.run_ready()
+  // Activate direct_woken window (within 60s), then deliver EOF before late station_sleeping close.
+  sess.core.note_direct_woken(st1, h.rt.now() + 60000L)
+  let end0 = stream_ends[0]
+  end0(effect::Exit::Succeeded(()))
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!ev.is_sleeping() && ev.link.state == "reconnecting", "EOF before late closed")
+
+  // Explicit user send while direct_woken is active does not POST immediately, but retains wake intent.
+  send(h, sess, "{\"id\":401,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"thread\":7,\"text\":\"send after eof\"}}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "direct_woken suppresses immediate POST before sleeping close")
+  ev.note_station_sleeping(11)
+  let _ = h.rt.run_ready()
+  let req = dcw_take(h, "st1")
+
+  // /wake replies running -> clears hub_sleeping and bumps sleeping_clear_gen so stale stream EOF doesn't re-sleep 600s.
+  h.reply(req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!ev.is_sleeping(), "running wake clears hub_sleeping")
+  let latest_end = stream_ends[stream_ends.length() - 1]
+  latest_end(effect::Exit::Succeeded(()))
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!ev.is_sleeping(), "EOF after running wake does not re-enter sleeping state")
+}

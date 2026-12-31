@@ -626,8 +626,8 @@ fn MeshStationTransport::open_events_k(
             // (the link held for the station moved on while its head was awaited, or let go of: a head come late on
             // the one before is never read as the new one's, which the stream would take for the link it opened on)
             let expected_uid = if by_standby { link.uid } else { on.uid }
-            let link_superseded = match self.active_link {
-              Some(cur) => cur.uid != expected_uid
+            let link_superseded = match self.live_link() {
+              Some(cur) => cur.uid != expected_uid || !on.usable()
               None => true
             }
             if link_superseded {

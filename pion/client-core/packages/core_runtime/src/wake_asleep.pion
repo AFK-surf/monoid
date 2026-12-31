@@ -563,6 +563,7 @@ fn ask_asleep_cloud(
                   let _ = drain_and_emit(sess)
                 }
                 if active && !dev.stopped {
+                  sess.core.clear_station_sleeping(cur_addr)
                   runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: cur_addr, asleep: "" }, device=false)
                 }
               }
