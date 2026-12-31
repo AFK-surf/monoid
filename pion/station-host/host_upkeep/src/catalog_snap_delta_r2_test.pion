@@ -143,8 +143,9 @@ test "T-R2DeleteRewriteFallback: archive_prewrite_skip falls back to unlocked fu
   }, fn() {})
   let stats = dbpr_new_stats()
   live_ok(spy.delete_batch(rig.db, jobs, Map::new(), stats_out=Some(stats)))
-  debug_assert(stats.mark_scan_a_ms == 0L, "rewrite fallback must warm a:/m: unlocked")
   debug_assert(base_leaf_gets > 0, "expected unbounded rewrite baseline to also touch B* leaves under lock")
+  debug_assert(locked_leaf_gets <= base_leaf_gets,
+    "rewrite fallback locked leaf_gets must not exceed unbounded baseline (" + base_leaf_gets.to_string() + "), got " + locked_leaf_gets.to_string())
   for pfx in got_prefixes {
     debug_assert(pfx.starts_with("B"), "rewrite fallback must only touch B* leaves under lock (not a:/m:/root), got " + pfx)
   }
@@ -210,7 +211,7 @@ test "T-R2DeleteAttempt2ContendedFullWarm: contended attempts 0 and 1 run full w
   let base_send = rig.bucket.send("kept")
   let spy = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if injects < 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+    if injects < 3 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
       injects += 1
       catalog_note_mod(t, "ws", CA_ORIGIN)
     }
@@ -219,7 +220,8 @@ test "T-R2DeleteAttempt2ContendedFullWarm: contended attempts 0 and 1 run full w
   }, fn() {})
   let stats = dbpr_new_stats()
   live_ok(spy.delete_batch(rig.db, jobs, Map::new(), stats_out=Some(stats)))
-  debug_assert(injects == 2 && stats.attempts == 3, "expected 2 contended retries and completion on attempt 2, got attempts=" + stats.attempts.to_string())
+  debug_assert(injects == 3 && stats.attempts == 3 && !stats.reuse_pw,
+    "expected 3 contended attempts completing un-reused on attempt 2, got injects=" + injects.to_string() + " attempts=" + stats.attempts.to_string() + " reuse_pw=" + stats.reuse_pw.to_string())
   debug_assert(locked_leaf_gets == 0 && stats.leaf_gets == 0,
     "attempt 2 full-warm delete_batch locked leaf_gets must be 0, got hook=" + locked_leaf_gets.to_string() + " stat=" + stats.leaf_gets.to_string())
   rig.db.close()
@@ -271,7 +273,7 @@ test "T-R2CompactMarkMissAndForceAttempt3: mark_miss_bounded and force attempt 3
   let base_f = rig_f.bucket.send("kept")
   let spy_f = esu_cloud_with_hooks(rig_f, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if f_injects < 3 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+    if f_injects < 4 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
       f_injects += 1
       catalog_note_mod(t_f, "ws", CA_ORIGIN)
     }
@@ -279,8 +281,12 @@ test "T-R2CompactMarkMissAndForceAttempt3: mark_miss_bounded and force attempt 3
     base_f(method, url, headers, body)
   }, fn() {})
   live_ok(spy_f.compact(rig_f.db, rig_f.now_ref[0], true, workspace="ws"))
-  debug_assert(f_injects == 3, "expected 3 contended attempts before force attempt 3")
+  debug_assert(f_injects == 4, "expected 4 contended attempts through force attempt 3, got " + f_injects.to_string())
   debug_assert(f_locked_gets == 0, "force attempt 3 must keep locked leaf_gets=0, got " + f_locked_gets.to_string())
+  let after_f = live_ok(rig_f.cloud().catalog(rig_f.db, t_f, "ws", CA_ORIGIN))
+  let d_left = live_ok(after_f.entries("d:"))
+  debug_assert(d_left.length() == 0, "expected due dirty bundle compacted and cleared on force attempt 3, got " + d_left.length().to_string())
+  after_f.release_caches()
   rig_f.db.close()
   ca_cleanup(rig_f.root)
 }

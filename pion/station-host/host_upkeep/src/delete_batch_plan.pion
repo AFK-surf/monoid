@@ -500,12 +500,13 @@ fn dcu_fallback_full_warm(
   cat : Catalog,
   warm_sweep_leaves : Bool,
   allow_yield : Bool,
+  cached_heads_in : Option[Map[String, LiveHead]] = None,
 ) -> Result[(Option[Map[String, LiveHead]], Bool, String, String), String] {
   cat.loaded_limit = DCU_LOADED_LIMIT
   cat.ensure_warm_loaded_capacity()
   let (ch, _, wa, wr, we) = dcu_warm_roots_and_leaves(
     arch, cat, warm_sweep_leaves, allow_yield=allow_yield,
-    bound_loaded=false, skip_sweep_scans=false,
+    bound_loaded=false, skip_sweep_scans=false, cached_heads_in=cached_heads_in,
   )?
   Ok((ch, wa, wr, we))
 }

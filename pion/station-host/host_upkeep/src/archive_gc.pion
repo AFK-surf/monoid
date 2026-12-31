@@ -410,6 +410,9 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
               cmp_skip_reason = cmp_skip_reason + "_exhausted"; cat.release_caches(); return Err(DCU_YIELD_BUSY)
             }
+            if cmp_contended && warm.bounded_leaves && attempt < 3 {
+              cmp_skip_reason = "contended_bounded"; cat.release_caches(); return Err(DCU_RETRY_PREWRITE)
+            }
             if dcu_staged_has_changed_due(cat, warm.staged, now, force)? {
               cmp_skip_reason = "staged_changed"
               if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
@@ -423,9 +426,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 dcu_apply_prepared_sweep(cat, ps, sweep_complete, sweep_next_cursor); skip_mark = true
               }
             }
-            if !skip_mark && warm.bounded_leaves {
-              cmp_skip_reason = if cmp_contended { "contended_bounded" } else { "mark_miss_bounded" }
-              if attempt < 3 { cat.release_caches(); return Err(DCU_RETRY_PREWRITE) }
+            if !skip_mark && warm.bounded_leaves && attempt < 3 {
+              cmp_skip_reason = "mark_miss_bounded"; cat.release_caches(); return Err(DCU_RETRY_PREWRITE)
             }
             if !skip_mark {
               let t_mark0 = clock_monotonic_us() / 1000L

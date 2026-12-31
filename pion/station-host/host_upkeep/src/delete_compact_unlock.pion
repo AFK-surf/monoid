@@ -198,17 +198,24 @@ fn dcu_warm_roots_and_leaves(
   bound_loaded : Bool = false,
   skip_sweep_scans : Bool = false,
   effective_bound_out : Option[Array[Bool]] = None,
+  cached_heads_in : Option[Map[String,LiveHead]] = None,
 ) -> Result[(Option[Map[String,LiveHead]],Bool,Bool,String,String),String] {
   let roots_res = fn() -> Result[(Map[String,LiveHead],Bool,Bool),String] {
     if allow_yield { (arch.cfg.yield_asks)() }
     let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
-    let heads = view.all_heads()?
-    let native_only : Map[String,LiveHead] = Map::new()
-    let mut has_legacy = false
-    for gen in heads.keys() {
-      let h = heads[gen]
-      // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
-      if h.legacy { has_legacy = true } else { native_only.set(h.key, h) }
+    let (heads, native_only, has_legacy) = match cached_heads_in {
+      Some(ch) if !bound_loaded => (ch, ch, false)
+      _ => {
+        let loaded = view.all_heads()?
+        let native : Map[String,LiveHead] = Map::new()
+        let mut legacy = false
+        for gen in loaded.keys() {
+          let h = loaded[gen]
+          // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
+          if h.legacy { legacy = true } else { native.set(h.key, h) }
+        }
+        (loaded, native, legacy)
+      }
     }
     let effective_bound = bound_loaded && !has_legacy
     if let Some(out) = effective_bound_out { out[0] = effective_bound }
@@ -414,7 +421,7 @@ fn dcu_warm_delete_batch(
     })
   }
   if effective_bound && !ready_empty && (prewrite_aborted || prepared.is_none()) && catalog_mod_seq(t, ws, origin) == mod_seq0 {
-    match dcu_fallback_full_warm(arch, cat, false, true) {
+    match dcu_fallback_full_warm(arch, cat, false, true, cached_heads_in=cached_heads) {
       Ok((ch, false, _, _)) => { cached_heads = ch; effective_bound = false }
       Ok((_, true, wr, we)) => {
         snap.release_caches(); cat.release_caches()
@@ -734,7 +741,7 @@ fn dcu_warm_compact(
   }
   let plan_ok = !prewrite_aborted && mark_verified && receipts_watermark != "" && (!sweep || prepared_sweep.is_some())
   if effective_bound && !plan_ok && catalog_mod_seq(t, ws, origin) == mod_seq0 {
-    match dcu_fallback_full_warm(arch, cat, sweep, allow_yield) {
+    match dcu_fallback_full_warm(arch, cat, sweep, allow_yield, cached_heads_in=cached_heads) {
       Ok((ch, false, _, _)) => { cached_heads = ch; effective_bound = false }
       Ok((_, true, wr, we)) => {
         snap.release_caches(); cat.release_caches()

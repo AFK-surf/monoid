@@ -372,7 +372,7 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
   rig3.db.close()
   ca_cleanup(rig3.root)
 
-  // Part 4: concurrent sweep epoch bump rejects all prewritten leaves fail-closed (P1-2).
+  // Part 4a: persistent concurrent sweep bumps retry bounded attempts 0/1 and reject all prewritten leaves on attempt 2.
   let rig4 = CaRig::new()
   let (t4, _, _, _, _, _, _) = dcu_seed_split_fixture(rig4, true, false)
   let r4 = ca_receipt(rig4, "s1")
@@ -382,7 +382,7 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
     r4.manifest_sha256, "", "[]", rig4.now_ref[0], target_scope=delete_target_scope(t4),
   )))
   let base_send4 = rig4.bucket.send("kept")
-  let mut sweep_bumped = false
+  let mut sweep_bumps = 0
   let mut sweep_locked_idx_puts = 0
   let sweep_pw_puts : Array[String] = []
   let cloud_del_s = esu_cloud_with_hooks(rig4, fn(method, url, headers, body) {
@@ -390,10 +390,8 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       sweep_pw_puts.push(key)
       let resp = base_send4(method, url, headers, body)
-      if !sweep_bumped {
-        sweep_bumped = true
-        catalog_note_sweep(t4, "ws", CA_ORIGIN)
-      }
+      sweep_bumps += 1
+      catalog_note_sweep(t4, "ws", CA_ORIGIN)
       return resp
     }
     if catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
@@ -401,11 +399,12 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
     }
     base_send4(method, url, headers, body)
   }, fn() {})
-  ca_round_must(live_ok(cloud_del_s.drain_delete_queue(rig4.db)) == 1 && sweep_bumped, "swept delete_batch succeeded")
+  ca_round_must(live_ok(cloud_del_s.drain_delete_queue(rig4.db)) == 1 && sweep_bumps >= 3,
+    "swept delete_batch succeeded after persistent bumps, got sweep_bumps=" + sweep_bumps.to_string())
   ca_round_must(sweep_pw_puts.length() >= 1, "expected prewritten leaves before sweep bump")
-  // All prewritten leaves must be rejected (locked /idx/ PUTs > 1) and deleted outside lock.
+  // All prewritten leaves must be rejected on final attempt (locked /idx/ PUTs > 1) and deleted outside lock.
   ca_round_must(sweep_locked_idx_puts > 1,
-    "expected fallback P1 PUTs after concurrent sweep, got " + sweep_locked_idx_puts.to_string())
+    "expected fallback P1 PUTs after persistent concurrent sweep, got " + sweep_locked_idx_puts.to_string())
   let verify_s = live_ok(rig4.cloud().catalog(rig4.db, t4, "ws", CA_ORIGIN))
   ca_round_must(live_ok(verify_s.get(r4.manifest_key)).is_none(), "s1 manifest deleted after sweep fallback")
   let live_idx_s : Map[String, Bool] = Map::new()
@@ -417,6 +416,54 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
   }
   rig4.db.close()
   ca_cleanup(rig4.root)
+
+  // Part 4b: single concurrent sweep bump retries via plan_miss_bounded and adopts clean attempt 1 prewrites with 0 locked PUTs.
+  let rig4b = CaRig::new()
+  let (t4b, _, _, _, _, _, _) = dcu_seed_split_fixture(rig4b, true, false)
+  let r4b = ca_receipt(rig4b, "s1")
+  cb_run(rig4b.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig4b.db, t4b.id, "ws", CA_ORIGIN, "s1", r4b.archive_id, r4b.manifest_key,
+    r4b.manifest_sha256, "", "[]", rig4b.now_ref[0], target_scope=delete_target_scope(t4b),
+  )))
+  let base_send4b = rig4b.bucket.send("kept")
+  let mut sweep_bumped1 = false
+  let mut sweep_locked_idx_puts1 = 0
+  let sweep_pw_puts_pre : Array[String] = []
+  let cloud_del_s1 = esu_cloud_with_hooks(rig4b, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      if !sweep_bumped1 { sweep_pw_puts_pre.push(key) }
+      let resp = base_send4b(method, url, headers, body)
+      if !sweep_bumped1 {
+        sweep_bumped1 = true
+        catalog_note_sweep(t4b, "ws", CA_ORIGIN)
+      }
+      return resp
+    }
+    if catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      sweep_locked_idx_puts1 += 1
+    }
+    base_send4b(method, url, headers, body)
+  }, fn() {})
+  ca_round_must(live_ok(cloud_del_s1.drain_delete_queue(rig4b.db)) == 1 && sweep_bumped1, "single-bump delete_batch succeeded")
+  ca_round_must(sweep_pw_puts_pre.length() >= 1, "expected prewritten leaves before single sweep bump")
+  ca_round_must(sweep_locked_idx_puts1 == 0,
+    "expected 0 locked /idx/ PUTs after single-bump plan_miss_bounded retry, got " + sweep_locked_idx_puts1.to_string())
+  let verify_s1 = live_ok(rig4b.cloud().catalog(rig4b.db, t4b, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(verify_s1.get(r4b.manifest_key)).is_none(), "s1 manifest deleted after single-bump retry")
+  let live_idx_s1 : Map[String, Bool] = Map::new()
+  match verify_s1.state {
+    Some(s) => match s.root { Some(r) => live_idx_s1.set(verify_s1.path(r), true); None => () }
+    None => ()
+  }
+  for p in verify_s1.pages.keys() { live_idx_s1.set(verify_s1.path(verify_s1.pages[p]), true) }
+  for p in sweep_pw_puts_pre {
+    ca_round_must(!live_idx_s1.contains(p), "pre-bump prewritten leaf must not be adopted: " + p)
+    ca_round_must(!rig4b.bucket.objects.contains(p), "pre-bump prewritten leaf leaked: " + p)
+  }
+  rig4b.db.close()
+  ca_cleanup(rig4b.root)
 }
 
 test "wave8b: catalog_access cross-op flush, shutdown flush, and error-path head_ms" (w : World) {
