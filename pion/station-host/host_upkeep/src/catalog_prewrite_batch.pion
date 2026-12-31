@@ -250,7 +250,7 @@ fn catalog_prewrite_collect_split(
       // leaf is flushed alone in an empty batch).
       if st.pending.length() > 0 &&
       (wire.length() > (CATALOG_PREWRITE_BATCH_MAX_BYTES - 256) / 2 ||
-      st.pending_bytes + wire.length() * 2 + 256 > CATALOG_PREWRITE_BATCH_MAX_BYTES) {
+        st.pending_bytes + wire.length() * 2 + 256 > CATALOG_PREWRITE_BATCH_MAX_BYTES) {
         st.flush()?
       }
       if (st.stop)() { return Err(st.stopped_err) }
