@@ -283,6 +283,7 @@ fn Exporter::mark_ws_snapshots_gone(self : Exporter, ws : String) -> Unit {
 
 fn Exporter::clear_all_snapshots(self : Exporter) -> Unit {
   let _ = self.state.exec("DELETE FROM chunk_snapshots; DELETE FROM transcript_snapshots;")
+  self.mutable_chunks_loaded = false
   let dir = self.snapshots_dir()
   if c_dir_missing(dir) {
     return
@@ -308,7 +309,10 @@ fn Exporter::drop_snapshot_row(self : Exporter, snap_name : String) -> Result[Un
     Err(e) => return Err(e.message)
   }
   match self.state.run("DELETE FROM transcript_snapshots WHERE snap_name = ?", [base_codec::json_str(snap_name)]) {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      self.mutable_chunks_loaded = false
+      Ok(())
+    }
     Err(e) => Err(e.message)
   }
 }
@@ -396,6 +400,7 @@ fn Exporter::chunk_from_snapshot(self : Exporter, h : String, keep : Array[Strin
           "DELETE FROM chunk_snapshots WHERE chunk_hash = ? AND snap_name = ?",
           [base_codec::json_str(h), base_codec::json_str(snap_name)],
         )
+        self.mutable_chunks_loaded = false
         continue
       }
       Err(()) => continue
@@ -417,7 +422,7 @@ fn Exporter::chunk_from_snapshot(self : Exporter, h : String, keep : Array[Strin
       Ok(()) => ()
       Err(e) => return Err(e.message)
     }
-    self.note_chunk_class(h, src_path, mtime_ms=src_mtime)
+    self.note_chunk_class(h, src_path, mtime_ms=src_mtime, has_snapshot=true)
     self.chunk_cached(h, stored.length().to_double(), keep)
     return Ok(true)
   }
