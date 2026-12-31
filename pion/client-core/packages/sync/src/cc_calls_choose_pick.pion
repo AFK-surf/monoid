@@ -476,7 +476,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       match self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] {
         let keep_auto = match self.choose_online(scope_ws) {
           Ok((up, _)) => {
-            let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+            let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(up))
             let (pool, is_pool) = self.choose_target_pool(scope_ws, eff, up)
             is_pool && (pool.length() <= 1 || auto_pool_has(pool, station))
           }

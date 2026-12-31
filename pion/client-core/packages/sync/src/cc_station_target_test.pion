@@ -448,3 +448,50 @@ test "station target: re-selecting full fixed preset set clears preset_override"
   let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
   ch_must(!core.choose.preset_override.contains(CH_WS), "re-selecting full preset set clears preset_override")
 }
+
+test "station target: off retry after B loses label lands on A instead of stale shown=B" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{\"gpu\":\"true\"}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"GpuAB\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  // Start async placement from shown=st2, then st2 loses gpu before scheduler replies off.
+  let _ = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:off-fallback-a\",\"place\":true}")
+  let _ = rt.run_ready()
+  ov("st2", "{}")
+  st2.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  let _ = rt.run_ready()
+  ch_must(st2.count("POST", "/sessions") == 0 && st1.count("POST", "/sessions") == 1, "off retry lands on A instead of stale shown=B")
+}
+
+test "station target: offline narrowed single station returns stations_empty on newChat and newChat.place" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"AB\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st1") }, fn() -> Int64 { 1000000L })
+  let v = ch_new_chat(core, 4)
+  ch_must(ch_s(v, "blocked") == "stations_empty", "newChat marks offline narrowed single station stations_empty: " + base_codec::json_stringify(v))
+  let (_, msg) = ch_refused(core, 5, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:narrow-off\"}")
+  ch_must(msg == i18n::tr("zh", "core-logic.choose.error.stations_empty"), "newChat.place returns stations_empty: " + msg)
+}
+
+test "station target: modern whitelist label matches consistently with and without online_override" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":{\"" + views::WHITELIST_LABEL + "\":\"true\"}}},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  let up = match core.choose_online(CH_WS) { Ok((rows, _)) => rows; Err(_) => [] }
+  let with_ov = core.choose_unset_default_target(CH_WS, online_override=Some(up))
+  let without_ov = core.choose_unset_default_target(CH_WS)
+  ch_must(with_ov is present::StationTarget::Labels(_), "online_override sees whitelist label")
+  ch_must(without_ov is present::StationTarget::Labels(_), "lightweight path matches online_override")
+}

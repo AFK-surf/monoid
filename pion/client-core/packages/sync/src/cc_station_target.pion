@@ -150,7 +150,7 @@ fn ClientCore::choose_unset_default_target(
   match online_override {
     Some(Some(online)) => {
       for s in online {
-        if choose_chat_station(s) && present::station_labels_match_row(present::whitelist_labels(), s) {
+        if cj_string(s, "mode") != Some("tasks") && present::station_labels_match_row(present::whitelist_labels(), s) {
           return present::StationTarget::Labels(present::whitelist_labels())
         }
       }
@@ -181,7 +181,15 @@ fn ClientCore::choose_unset_default_target(
           }
         }
         if !online || !self.can_read_station(addr) { continue }
-        if present::cj_true(s, "acceptAutoChats") {
+        let cached_row_wl = match self.overview_cache.station_rows.choose_row_parts.get(addr) {
+          Some((_, Some(ov))) => present::share_selector_matches(
+            base_codec::json_obj([("matchLabels", views::station_labels_to_json(present::whitelist_labels()))]),
+            present::station_labels_of(ov),
+            "",
+          )
+          _ => false
+        }
+        if present::cj_true(s, "acceptAutoChats") || cached_row_wl || present::station_labels_match_row(present::whitelist_labels(), s) {
           any_auto = true
         }
         if has_puts {
@@ -193,7 +201,7 @@ fn ClientCore::choose_unset_default_target(
           }
         }
         if self.can_read_station_key(addr, "chats:" + addr) {
-          if !any_auto && store::station_accepts_auto(self.db, addr) {
+          if !any_auto && (store::station_accepts_auto(self.db, addr) || store::station_has_whitelist_label(self.db, addr)) {
             any_auto = true
           }
           if !any_enforcing && store::station_scheduling_enforced(self.db, addr) {

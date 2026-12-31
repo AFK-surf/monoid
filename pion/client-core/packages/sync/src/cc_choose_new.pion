@@ -635,6 +635,13 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     station = match held { Some(h) => Some(h); None => if shown_base.length() > 0 { Some(shown_base[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
     set("down", base_codec::json_bool(down))
+    let restricted_single_down = match binds_restricted {
+      Some(_) => match target {
+        present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 && (station.is_none() || down) => true
+        _ => false
+      }
+      None => false
+    }
     for row in shown_base { stations_shown.push(row) }
     if down {
       if let Some(s) = station {
@@ -644,6 +651,34 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
         }
         if keep_down { stations_shown.push(s) }
       }
+    }
+    if restricted_single_down {
+      set("stations", base_codec::json_arr(stations_shown))
+      let (bk, pk) = target_empty_keys(target)
+      set("blocked", base_codec::json_str(bk))
+      set("problem", base_codec::json_str(i18n::tr(lang, pk)))
+      let (pid, pat, pname, pmarks, pown) = match picked {
+        Some((p, at)) => {
+          let id = present::cj_text(p, "id").unwrap_or("")
+          let own = match self.choose_presets_kept(scope_ws) {
+            Some(h) => h.get(id).is_some()
+            None => false
+          }
+          (id, at, present::cj_text(p, "name").unwrap_or(""), self.choose_marks(p, at), own)
+        }
+        None => ("", "", "", [], false)
+      }
+      set("preset", base_codec::json_str(pid))
+      set("presetStation", base_codec::json_str(pat))
+      set("presetName", base_codec::json_str(pname))
+      set("presetOwn", base_codec::json_bool(pown))
+      set("presetMarks", base_codec::json_arr(pmarks))
+      set("presetModel", base_codec::json_bool(has_binds && binds_model.is_some()))
+      set("presetStations", base_codec::json_bool(has_binds && binds_restricted.is_some()))
+      if match binds_restricted { Some(rt) => !station_targets_equal(target, rt); None => false } {
+        set("presetNarrowed", base_codec::json_bool(true))
+      }
+      return base_codec::json_obj(view)
     }
   }
   let preset_fields = fn() {

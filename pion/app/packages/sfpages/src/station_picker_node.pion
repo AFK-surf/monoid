@@ -467,10 +467,17 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let ids_sig = signals::signal(init_ids)
   let multi_on = signals::signal(init_mode == "stations", same=fn(a, b) { a == b })
   let restricted = settings::flag(v, "presetStations") && settings::text(v, "preset") != ""
-  let init_label_preset = restricted && init_mode == "labels"
   let list_fn = fn() { if restricted { settings::items(v, "stations") } else { sp_picker_stations_of(src, w, v) } }
   let init_stations = signals::untracked(list_fn)
-  let narrowed = signals::signal(restricted && (settings::flag(v, "presetNarrowed") || init_mode == "station"), same=fn(a, b) { a == b })
+  let live_view = fn() {
+    if w.id == "" { v } else {
+      match src.topic("newChat", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
+        Some(j) => Some(j)
+        None => v
+      }
+    }
+  }
+  let narrowed = fn() { restricted && settings::flag(live_view(), "presetNarrowed") }
   let closing_foot : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let show_done = fn() {
     match closing_foot.v {
@@ -531,7 +538,6 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       mode_sig.set("station")
       labels_sig.set([])
       ids_sig.set([id])
-      narrowed.set(restricted)
       sp_pick_single(src, w.id, id, on_err=restore_state(prev))
       picked(close)()
     }
@@ -539,7 +545,6 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let on_reset_preset = fn(close : () -> Unit) {
     fn() {
       closing_foot.v = Some(signals::untracked(show_done))
-      narrowed.set(false)
       multi_on.set(false)
       sfbase::pick_new(src, w.id, collections::ordered_map_from_array([
         ("resetPresetScope", codec::Json::True),
@@ -567,13 +572,10 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       labels_sig.set([])
       if next.is_empty() {
         mode_sig.set("all")
-        narrowed.set(false)
       } else if next.length() == 1 {
         mode_sig.set("station")
-        narrowed.set(restricted)
       } else {
         mode_sig.set("stations")
-        narrowed.set(restricted && (init_label_preset || next.length() < signals::untracked(list_fn).length()))
       }
       sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
     }
@@ -589,7 +591,6 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
         mode_sig.set("station")
         labels_sig.set([])
         ids_sig.set([first])
-        narrowed.set(restricted)
         sp_pick_single(src, w.id, first, on_err=restore_state(prev))
       }
     }
@@ -600,7 +601,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
       _ => .Bottom
     }
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_few_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, sides=8.0, on_reset=on_reset_preset(close), show_reset=fn() { narrowed.get() }) })
+      station_few_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, sides=8.0, on_reset=on_reset_preset(close), show_reset=narrowed) })
     }, from=from, side=side, w=420.0, foot=footer, foot_visible=show_done)
   } else {
     let keys = (match from {
@@ -609,7 +610,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     }) ||
     ui::screen_reader_on()
     sf::panel_nodes(sf::t("android-chat.new.station.pick"), fn(n, close) {
-      station_many_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, on_reset=on_reset_preset(close), show_reset=fn() { narrowed.get() }) })
+      station_many_picker_node(n, src, w.id, list_fn, mode_sig, labels_sig, ids_sig, multi_on, on_all(close), on_toggle_tag, on_single(close), on_toggle_id(close), restricted=restricted, on_toggle_multi=on_toggle_multi, banner=fn(b) { sp_preset_constraint_bar(b, src, w, v, close, on_reset=on_reset_preset(close), show_reset=narrowed) })
     }, from=.Unanchored, opener?=if keys { Some(from) } else { Option::None }, w=740.0, wide=true, hugs_centred=true, foot=footer, foot_visible=show_done)
   }
 }

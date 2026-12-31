@@ -244,10 +244,25 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
     if of_name != "new" || !self.choose_auto_mode(scope_ws) {
       if ahead {
         deliver(Ok(None))
-      } else if station.length() == 0 {
-        deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
       } else {
-        deliver(Ok(Some((station, None))))
+        let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+        match eff {
+          present::StationTarget::Stations(ids) if ids.length() == 0 => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+          }
+          present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 && self.choose_picked_one(scope_ws).is_some() => {
+            match self.choose_up_in(scope_ws, Some(ids[0])) {
+              Some(row) => deliver(Ok(Some((cj_string(row, "station").unwrap_or(station), None))))
+              None => deliver(Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(eff)))))
+            }
+          }
+          _ if station.length() == 0 => {
+            deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
+          }
+          _ => {
+            deliver(Ok(Some((station, None))))
+          }
+        }
       }
       return
     }
@@ -288,14 +303,17 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
     }
     self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
       match got {
-        Ok(p) => if p.station == station {
-          match self.choose_assert_create_station(station, of_name, Some(p), target_override=p.target) {
-            Ok(_) => deliver(Ok(Some(p)))
-            Err(e) => deliver(Err(e))
+        Ok(p) => {
+          let p = self.refresh_placement_target(scope_ws, p)
+          if p.station == station {
+            match self.choose_assert_create_station(station, of_name, Some(p), target_override=p.target) {
+              Ok(_) => deliver(Ok(Some(p)))
+              Err(e) => deliver(Err(e))
+            }
+          } else {
+            let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
+            deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
           }
-        } else {
-          let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
-          deliver(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
         }
         Err(e) => deliver(Err(e))
       }
@@ -624,6 +642,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
+    let effective_target = self.resolve_frozen_target(scope_ws, flat_frozen, picked)
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
         if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target), effective_auto=effective_auto) is Some(moved) { return Ok(moved) }
@@ -643,10 +662,21 @@ fn ClientCore::choose_place_decide_with_snapshot(
         }
       }
     }
-    if station.length() > 0 {
+    // When an explicit multi-select/restricted preset shrank to a single station `[only_id]`,
+    // never keep a stale `shown=B` on `off`/`shadow`/404; land on online `only_id` or fail `stations_empty`.
+    let fallback_station = match effective_target {
+      present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 && explicit_now => {
+        match self.choose_up_in(scope_ws, Some(ids[0])) {
+          Some(row) => cj_string(row, "station").unwrap_or("")
+          None => return Err(invalid_params(i18n::tr(lang, target_empty_error_key(effective_target))))
+        }
+      }
+      _ => station
+    }
+    if fallback_station.length() > 0 {
       let bound_carry = if of_name == "new" {
         match bound_model {
-          Some(pm) if self.choose_runs_bound(station, pm) => self.choose_bound_carry(station, pm, preview, picked)
+          Some(pm) if self.choose_runs_bound(fallback_station, pm) => self.choose_bound_carry(fallback_station, pm, preview, picked)
           _ => None
         }
       } else {
@@ -660,7 +690,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None
         }
       }
-      Ok(ChoosePlacement::{ station: station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+      Ok(ChoosePlacement::{ station: fallback_station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
     } else {
       let msg = match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
