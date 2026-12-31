@@ -1,6 +1,6 @@
 // Deterministic unit tests for non-CoW unsnapshotted mutable chunk protection.
 
-test "is_hot_mutable_chunk_source and is_db_chunk_path classify extensions and recency" {
+test "is_hot_mutable_chunk_source classifies extensions and recency" {
   let now = 1700000000000.0
   let recent = now - 3600000.0
   let old = now - 86400001.0
@@ -17,16 +17,6 @@ test "is_hot_mutable_chunk_source and is_db_chunk_path classify extensions and r
   debug_assert(is_hot_mutable_chunk_source("/d/a.db", 0.0, 0.0), "zero clock keeps .db hot mutable")
   debug_assert(is_hot_mutable_chunk_source("/d/a.sqlite-wal", 0.0, 0.0), "zero clock keeps .sqlite-wal hot mutable")
   debug_assert(!is_hot_mutable_chunk_source("/d/a.json", 0.0, 0.0), "zero clock treats .json cold")
-
-  debug_assert(is_db_chunk_path("/d/a.db"), ".db is db")
-  debug_assert(is_db_chunk_path("/d/a.sqlite"), ".sqlite is db")
-  debug_assert(is_db_chunk_path("/d/a.sqlite3"), ".sqlite3 is db")
-  debug_assert(is_db_chunk_path("/d/a.db-wal"), ".db-wal is db")
-  debug_assert(is_db_chunk_path("/d/a.sqlite-wal"), ".sqlite-wal is db")
-  debug_assert(!is_db_chunk_path("/d/a.json"), ".json is not db")
-  debug_assert(!is_db_chunk_path("/d/a.jsonl"), ".jsonl is not db")
-  debug_assert(!is_db_chunk_path("/d/a.zst"), ".zst is not db")
-  debug_assert(!is_db_chunk_path("/d/a.bin"), ".bin is not db")
 }
 
 test "ChunkCache: soft trim order cold -> snapshotted hot-mutable, keeping unsnapshotted up to hard limit" {
@@ -34,13 +24,11 @@ test "ChunkCache: soft trim order cold -> snapshotted hot-mutable, keeping unsna
   let pinned : Map[String, Bool] = Map::new()
   let hot_mut : Map[String, Bool] = Map::new()
   let prot : Map[String, Bool] = Map::new()
-  let hi : Map[String, Bool] = Map::new()
   let removed : Array[String] = []
 
   // Oldest to newest: unsnap-db, snap-mut, cold-1, unsnap-json, cold-2 (1 byte each).
   hot_mut.set("unsnap-db", true)
   prot.set("unsnap-db", true)
-  hi.set("unsnap-db", true)
   hot_mut.set("snap-mut", true)
   hot_mut.set("unsnap-json", true)
   prot.set("unsnap-json", true)
@@ -60,7 +48,6 @@ test "ChunkCache: soft trim order cold -> snapshotted hot-mutable, keeping unsna
       fn(n : String) -> Bool { removed.push(n); true },
       is_mutable=fn(n : String) -> Bool { hot_mut.contains(n) },
       is_protected_mutable=fn(n : String) -> Bool { prot.contains(n) },
-      is_high_priority_mutable=fn(n : String) -> Bool { hi.contains(n) },
     )
   }
 
@@ -82,34 +69,32 @@ test "ChunkCache: soft trim order cold -> snapshotted hot-mutable, keeping unsna
   debug_assert(cache.sizes.contains("unsnap-json") && cache.bytes == 1.0, "still-protected unsnap-json kept")
 }
 
-test "ChunkCache: hard trim follows strict 6-tier priority order (oldest-first within tier)" {
+test "ChunkCache: hard trim follows strict 5-tier priority order (oldest-first within tier)" {
   let cache = ChunkCache::new()
   let pinned : Map[String, Bool] = Map::new()
   let hot_mut : Map[String, Bool] = Map::new()
   let prot : Map[String, Bool] = Map::new()
-  let hi : Map[String, Bool] = Map::new()
   let removed : Array[String] = []
 
   // Intentionally insert higher-priority tiers BEFORE lower-priority tiers so tier beats recency.
-  let entries : Array[(String, Bool, Bool, Bool, Bool)] = [
-    // (name, is_pinned, is_hot_mut, is_prot, is_hi)
-    ("pin-hot", true, true, false, false),
-    ("pin-cold", true, false, false, false),
-    ("db-1", false, true, true, true),
-    ("json-1", false, true, true, false),
-    ("snap-1", false, true, false, false),
-    ("cold-1", false, false, false, false),
-    ("db-2", false, true, true, true),
-    ("json-2", false, true, true, false),
-    ("snap-2", false, true, false, false),
-    ("cold-2", false, false, false, false),
+  let entries : Array[(String, Bool, Bool, Bool)] = [
+    // (name, is_pinned, is_hot_mut, is_prot)
+    ("pin-hot", true, true, false),
+    ("pin-cold", true, false, false),
+    ("db-1", false, true, true),
+    ("json-1", false, true, true),
+    ("snap-1", false, true, false),
+    ("cold-1", false, false, false),
+    ("db-2", false, true, true),
+    ("json-2", false, true, true),
+    ("snap-2", false, true, false),
+    ("cold-2", false, false, false),
   ]
   for i in 0..<entries.length() {
-    let (name, is_p, is_m, is_pr, is_h) = entries[i]
+    let (name, is_p, is_m, is_pr) = entries[i]
     if is_p { pinned.set(name, true) }
     if is_m { hot_mut.set(name, true) }
     if is_pr { prot.set(name, true) }
-    if is_h { hi.set(name, true) }
     cache.put(name, 1.0, pinned=is_p, protected=(!is_p && is_pr))
   }
 
@@ -122,16 +107,52 @@ test "ChunkCache: hard trim follows strict 6-tier priority order (oldest-first w
     fn(n : String) -> Bool { removed.push(n); true },
     is_mutable=fn(n : String) -> Bool { hot_mut.contains(n) },
     is_protected_mutable=fn(n : String) -> Bool { prot.contains(n) },
-    is_high_priority_mutable=fn(n : String) -> Bool { hi.contains(n) },
   )
-  // Soft pass first removes unpinned cold-1, cold-2, snap-1, snap-2 (4 soft evicts).
-  // Hard pass then removes json-1, json-2, db-1, db-2, pin-cold, pin-hot (6 hard evicts).
-  debug_assert(he == 6, "expected 6 hard evictions, got " + he.to_string())
-  let want = ["cold-1", "cold-2", "snap-1", "snap-2", "json-1", "json-2", "db-1", "db-2", "pin-cold", "pin-hot"]
+  // Soft pass removes unpinned cold-1, cold-2, snap-1, snap-2.
+  // Hard pass removes tier 2 oldest-first (db-1, json-1, db-2, json-2; not counted as hard_evicts),
+  // then pinned tiers 3 and 4 (pin-cold, pin-hot; 2 hard evicts).
+  debug_assert(he == 2, "expected 2 hard evictions (pinned tiers only), got " + he.to_string())
+  let want = ["cold-1", "cold-2", "snap-1", "snap-2", "db-1", "json-1", "db-2", "json-2", "pin-cold", "pin-hot"]
   debug_assert(removed.length() == want.length(), "expected 10 removals, got " + removed.length().to_string())
   for i in 0..<want.length() {
     debug_assert(removed[i] == want[i], "evict[" + i.to_string() + "] expected " + want[i] + ", got " + removed[i])
   }
+}
+
+test "ChunkCache: hard trim evicts older unsnapshotted .db-wal before newer live .json" {
+  let cache = ChunkCache::new()
+  let pinned : Map[String, Bool] = Map::new()
+  let hot_mut : Map[String, Bool] = Map::new()
+  let prot : Map[String, Bool] = Map::new()
+  let removed : Array[String] = []
+
+  for i in 0..<10 {
+    let n = "wal-" + i.to_string()
+    hot_mut.set(n, true)
+    prot.set(n, true)
+    cache.put(n, 1.0, pinned=false, protected=true)
+  }
+  hot_mut.set("json-live", true)
+  prot.set("json-live", true)
+  cache.put("json-live", 0.1, pinned=false, protected=true)
+  hot_mut.set("wal-new", true)
+  prot.set("wal-new", true)
+  cache.put("wal-new", 1.0, pinned=false, protected=true)
+
+  let he = chunk_cache_trim_with(
+    cache,
+    2.0,
+    10.5,
+    ["wal-new"],
+    fn(n : String) -> Bool { pinned.contains(n) },
+    fn(n : String) -> Bool { removed.push(n); true },
+    is_mutable=fn(n : String) -> Bool { hot_mut.contains(n) },
+    is_protected_mutable=fn(n : String) -> Bool { prot.contains(n) },
+  )
+  debug_assert(he == 0, "evicting unpinned tier 2 must not increment hard_evicts, got " + he.to_string())
+  debug_assert(cache.sizes.contains("json-live"), "newer live json must survive older wal eviction")
+  debug_assert(removed.length() == 1 && removed[0] == "wal-0", "oldest wal-0 evicted first, got " + removed.length().to_string())
+  debug_assert(cache.bytes <= 10.5, "trimmed to <= hard limit")
 }
 
 test "ChunkCache: unprotected chunk preserves original global turn in soft trim" {

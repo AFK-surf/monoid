@@ -358,7 +358,6 @@ pub struct Exporter {
   mutable_chunks : Map[String, Bool]
   hot_mutable_chunks : Map[String, Bool]
   unsnapshotted_mutable : Map[String, Bool]
-  unsnapshotted_db : Map[String, Bool]
   mut mutable_chunks_loaded : Bool
   mut mutable_chunks_loaded_at : Double
   mut clone_cow_hook : Option[(String, String) -> Result[Bool, String]]
@@ -595,7 +594,6 @@ pub fn Exporter::new(
     mutable_chunks: Map::new(),
     hot_mutable_chunks: Map::new(),
     unsnapshotted_mutable: Map::new(),
-    unsnapshotted_db: Map::new(),
     mutable_chunks_loaded: false,
     mutable_chunks_loaded_at: -1.0,
     clone_cow_hook: None,
@@ -888,10 +886,6 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
   self.chunk_origins = None
   self.chunk_origins_capped = Map::new()
-  self.mutable_chunks.clear()
-  self.hot_mutable_chunks.clear()
-  self.unsnapshotted_mutable.clear()
-  self.unsnapshotted_db.clear()
   self.mutable_chunks_loaded = false
   self.mutable_chunks_loaded_at = -1.0
   // Made of the refs at their versions, which start again.

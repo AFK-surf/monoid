@@ -1,6 +1,6 @@
 // Deterministic end-to-end tests for non-CoW unsnapshotted mutable chunk protection:
 // 1. On overlay/non-CoW (`clone_cow` returns `Ok(false)`), hot `.db` chunks > soft_limit (< hard_limit)
-//    survive large `.jsonl` writes, explicit `chunk_cache_trim([])`, live `.db` overwrite, and Exporter restart.
+//    survive large `.jsonl` writes, `pin_chunks` -> `unpin_chunks`, live `.db` overwrite, and Exporter restart.
 // 2. On CoW (`clone_cow` succeeds and writes `chunk_snapshots`), identical data trims strictly to `<= soft_limit`.
 // 3. After aging >24h past `HOT_CHUNK_WINDOW_MS`, unsnapshotted `.db` chunks drop protection and trim to `<= soft_limit`.
 
@@ -113,10 +113,11 @@ test "non-CoW overlay protects hot unsnapshotted .db across .jsonl churn, overwr
   exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
   let _ = rw7_drain_bounded(exp, rcc_told())
-  // Explicitly run unpin + trim (matches idle/handover/retry-gate window).
-  let _ = exp.unpin_chunks("s3")
   let db_hashes = nc_file_hashes_for_ext(rep, ".db")
   debug_assert(db_hashes.length() == 24, "expected 24 .db chunks (96 KiB / 4 KiB), got " + db_hashes.length().to_string())
+  // Exercise production pin -> unpin -> chunk_cache_trim path (matches idle/handover/retry-gate window).
+  let _ = exp.pin_chunks("s3", db_hashes)
+  let _ = exp.unpin_chunks("s3")
 
   // Every .db chunk must still exist in chunks/, and total cache stays <= hard_limit.
   let chunks_dir = rep + "/chunks"
@@ -198,6 +199,64 @@ test "CoW control: identical data with chunk_snapshots trims chunks/ strictly to
   debug_assert(got.length() == db_hashes.length(), "CoW control recovered all .db chunks from snapshots, got " + got.length().to_string())
 
   exp.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "non-CoW protection: gone_at snapshots do not count as live protection backing" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let base_now = clock_now_ms(w).to_double()
+  let soft_limit = 65536.0
+  let hard_limit = 262144.0
+
+  let (rig, data_dir, exp_db, rep, brain_dir, _db_file) = nc_setup_data("s3-noncow-gone-snap")
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell gone snap")
+  // Export with CoW and a roomier soft limit so both chunk_snapshots rows and on-disk .db chunks exist.
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now },
+    chunk_bytes=4096,
+    chunk_cache_bytes=hard_limit,
+    chunk_cache_hard_bytes=hard_limit,
+  ))
+  exp.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let db_hashes = nc_file_hashes_for_ext(rep, ".db")
+  debug_assert(db_hashes.length() == 24, "expected 24 .db chunks before gone_at")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM chunk_snapshots") > 0, "snapshots created")
+  exp.close()
+
+  // Mark every snapshot row as gone (gone_at IS NOT NULL).
+  let st = rcc_attach(rep + "/export.db")
+  debug_assert(st.run("UPDATE transcript_snapshots SET gone_at = ?", [sql_db::double_to_json(base_now)]).is_ok(), "mark snapshots gone")
+  st.close()
+
+  // Reopen with non-CoW and soft_limit=64 KiB, add heavy .jsonl churn, and exercise pin -> unpin trim.
+  for i in 0..<8 {
+    let jf = brain_dir + "/chat-gone-" + i.to_string() + ".jsonl"
+    debug_assert(station_sys::write_file_mode(jf, rcc_noise(500 + i, 20 * 1024).to_bytes()), "write gone jsonl " + i.to_string())
+  }
+  let exp2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now },
+    chunk_bytes=4096,
+    chunk_cache_bytes=soft_limit,
+    chunk_cache_hard_bytes=hard_limit,
+  ))
+  exp2.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp2, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp2, rcc_told())
+  let _ = exp2.pin_chunks("s3", db_hashes)
+  let _ = exp2.unpin_chunks("s3")
+
+  let chunks_dir = rep + "/chunks"
+  for h in db_hashes {
+    debug_assert(nc_chunk_exists(chunks_dir + "/" + h), "gone_at snapshot must NOT unprotect hot .db chunk: " + h)
+  }
+
+  exp2.close()
   host_native::release_shell()
   rig.close()
 }

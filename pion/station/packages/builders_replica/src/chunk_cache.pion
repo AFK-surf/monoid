@@ -1,5 +1,6 @@
-// `chunks/` is a staging cache of at most `Exporter::chunk_cache_bytes` (`CHUNK_CACHE_MAX_BYTES`): a chunk is written
+// `chunks/` is a staging cache targeting `Exporter::chunk_cache_bytes` (`CHUNK_CACHE_MAX_BYTES`): a chunk is written
 // there as it is made, and the oldest written or asked for (`Exporter::sources`) go once the files there are more.
+// Unsnapshotted hot-mutable chunks (e.g. on non-CoW filesystems) may stay past that soft limit up to `chunk_cache_hard_bytes`.
 // Their `transcript_chunks` and `transcript_files` rows stay: a chunk is a function of its plain bytes (zstd at level 3
 // with a 2^20 window, a `.zst`'s as they are), so a head goes on naming it and `sources` makes it again from its
 // transcript, its hash checked, when a place asks for it. What `chunks/` holds is listed as the exporter first writes a
@@ -306,7 +307,6 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
   let _ = self.mutable_chunks.remove(h)
   let _ = self.hot_mutable_chunks.remove(h)
   let _ = self.unsnapshotted_mutable.remove(h)
-  let _ = self.unsnapshotted_db.remove(h)
   match self.chunk_cache {
     Some(cache) => cache.forget(h)
     None => ()
@@ -317,9 +317,9 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
 /// 1. Soft pass (`bytes > soft_limit`): pops min-turn entries from `unpinned_heap`, evicting rebuildable/cold chunks
 ///    before snapshotted hot-mutable chunks while moving `is_protected_mutable` chunks to `protected_turns` (O(1) skip).
 /// 2. Hard pass (`bytes > hard_limit`): evicts in strict tier order, oldest-first within each tier:
-///    0=unpinned cold/rebuildable, 1=unpinned snapshotted hot-mutable, 2=unpinned unsnapshotted non-db hot-mutable,
-///    3=unpinned unsnapshotted `.db`/`.db-wal` hot-mutable, 4=pinned cold, 5=pinned hot-mutable.
-/// Returns how many hard evictions occurred.
+///    0=unpinned cold/rebuildable, 1=unpinned snapshotted hot-mutable, 2=unpinned unsnapshotted hot-mutable,
+///    3=pinned cold, 4=pinned hot-mutable.
+/// Returns how many hard evictions occurred (tiers >= 3, i.e. pinned chunks).
 fn chunk_cache_trim_with(
   cache : ChunkCache,
   soft_limit : Double,
@@ -329,7 +329,6 @@ fn chunk_cache_trim_with(
   remove_fn : (String) -> Bool,
   is_mutable~ : (String) -> Bool = fn(_) { false },
   is_protected_mutable~ : (String) -> Bool = fn(_) { false },
-  is_high_priority_mutable~ : (String) -> Bool = fn(_) { false },
 ) -> Int {
   if cache.bytes <= soft_limit {
     return 0
@@ -370,12 +369,7 @@ fn chunk_cache_trim_with(
   for i in 0..<again_mutable.length() {
     let (turn, name) = again_mutable[i]
     if cache.bytes <= soft_limit || kept.contains(name) || is_pinned(name) || is_protected_mutable(name) || !remove_fn(name) {
-      if is_protected_mutable(name) && !is_pinned(name) {
-        let _ = cache.unpinned_turns.remove(name)
-        cache.protected_turns.set(name, turn)
-      } else {
-        again_unpinned.push((turn, name))
-      }
+      again_unpinned.push((turn, name))
     } else {
       cache.forget(name)
     }
@@ -387,16 +381,17 @@ fn chunk_cache_trim_with(
   if cache.bytes > hard_limit {
     let hard_tier = fn(name : String) -> Int {
       if is_pinned(name) {
-        if is_mutable(name) || is_protected_mutable(name) { 5 } else { 4 }
+        if is_mutable(name) || is_protected_mutable(name) { 4 } else { 3 }
       } else if is_protected_mutable(name) {
-        if is_high_priority_mutable(name) { 3 } else { 2 }
+        2
       } else if is_mutable(name) {
         1
       } else {
         0
       }
     }
-    let hard_pass = fn(tier : Int) -> Unit {
+    let hard_pass = fn(tier : Int) -> Int {
+      let mut min_next_tier = 5
       let again_global : Array[(String, Int)] = []
       let global_end = cache.order.length()
       while cache.bytes > hard_limit && cache.head < global_end {
@@ -404,23 +399,34 @@ fn chunk_cache_trim_with(
         cache.head = cache.head + 1
         match cache.sizes.get(name) {
           Some((_, t)) if t == turn => {
-            if kept.contains(name) || hard_tier(name) != tier || !remove_fn(name) {
+            if kept.contains(name) {
               again_global.push((name, turn))
             } else {
-              cache.forget(name)
-              hard_evicts = hard_evicts + 1
+              let ht = hard_tier(name)
+              if ht != tier {
+                if ht > tier && ht < min_next_tier {
+                  min_next_tier = ht
+                }
+                again_global.push((name, turn))
+              } else if !remove_fn(name) {
+                again_global.push((name, turn))
+              } else {
+                cache.forget(name)
+                if tier >= 3 {
+                  hard_evicts = hard_evicts + 1
+                }
+              }
             }
           }
           _ => ()
         }
       }
       cache.head = prepend_order_entries(cache.order, cache.head, again_global)
+      min_next_tier
     }
-    for tier in 0..<6 {
-      if cache.bytes <= hard_limit {
-        break
-      }
-      hard_pass(tier)
+    let mut tier = 0
+    while tier < 5 && cache.bytes > hard_limit {
+      tier = hard_pass(tier)
     }
   }
   if cache.head > 1024 && cache.head * 2 > cache.order.length() {
@@ -447,7 +453,6 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
     fn(name : String) -> Bool { self.removed(self.files.join([dir, name])) },
     is_mutable=fn(name : String) -> Bool { self.hot_mutable_chunks.contains(name) },
     is_protected_mutable=fn(name : String) -> Bool { self.unsnapshotted_mutable.contains(name) },
-    is_high_priority_mutable=fn(name : String) -> Bool { self.unsnapshotted_db.contains(name) },
   )
   self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + hard
 }
