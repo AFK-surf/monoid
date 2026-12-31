@@ -54,7 +54,7 @@ fn kio_open_on(rt : effect::Runtime, s : sqlite_shell::SqliteShell, n : Int, rea
 
 fn kio_marks(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=false) {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("inbox_keep_io_test: marks: " + e)
   }
 }

@@ -1,0 +1,974 @@
+// Round 4 regression tests for PR #18879 production regressions:
+// 1. T-Converge: frequent non-retire mod_seq mutations during prewrite do not abort round 1;
+//    round 2 reuses unchanged leaves with 0 cold leaf GETs and converges in 0 live_retry rounds.
+// 2. T-RetireStillAborts: real sweep_retire_seq advance still aborts prewrite immediately with pre_swept.
+// 3. T-MarkOnlySweepNoMislabel: mark-only sweep_seq move during rebase does not mislabel pre_mod exhaustion as pre_swept.
+// 4. T-MemDrop: live_prewrite_pass drops dirty snap.loaded entries and live_precheck_releases frees temp check_cat.
+// 5. T-LockDigestPerf: measures 250 pages x 500 rows (125,000 rows) catalog_rows_digest elapsed ms.
+// 6. T-CompactBundleRepackRebase: unlocked rebase reverifies a concurrently repacked bundle once
+//    and commits with 0 retries and 0 locked S3 IO; missing/corrupt repacked bundles fail closed.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn lpr4_p1_prefix(
+  cat_key : Bytes,
+  body : Bytes,
+) -> Option[String] {
+  let p1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/P1" }
+  let wire = match station_replica::sfb1_open(cat_key, p1_ctx, body) { Ok(w) => w; Err(_) => return None }
+  let plain = match catalog_unpack_page("P1", wire) { Ok(p) => p; Err(_) => return None }
+  let lines = plain.to_string().split("\n")
+  if lines.length() < 2 { return None }
+  match base_codec::json_parse(lines[1]) {
+    Ok(base_codec::Json::Arr(pair)) if pair.length() == 2 => match pair[0] {
+      base_codec::Json::Str(rk) => Some(catalog_route(rk).slice(0, 2))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn lpr4_is_p1(cat_key : Bytes, body : Bytes) -> Bool {
+  let p1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/P1" }
+  station_replica::sfb1_open(cat_key, p1_ctx, body).is_ok()
+}
+
+fn lpr4_is_c1(cat_key : Bytes, body : Bytes) -> Bool {
+  let c1_ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "catalog/C1" }
+  station_replica::sfb1_open(cat_key, c1_ctx, body).is_ok()
+}
+
+fn lpr4_seed_16_dirty_files(rig : LpuRig, tag : String) -> Map[String, Int64] {
+  let files : Map[String, Int64] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let mut i = 0
+  while seen.length() < 16 {
+    let sub = rig.parts(tag + "-" + i.to_string() + "-", 1)
+    for h in sub.keys() {
+      let bp = catalog_route("c:" + h).slice(0, 2)
+      if !seen.contains(bp) {
+        seen.set(bp, true)
+        files.set(h, sub[h])
+      }
+    }
+    i += 1
+  }
+  files
+}
+
+test "T-Converge: frequent non-retire mod_seq bumps finish round 1 and converge round 2 with 0 cold unchanged leaf GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-converge")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let mut mod_bumps = 0
+  let mut r1_p1_puts = 0
+  let mut r2_p1_puts = 0
+  let mut r1_done = false
+  let mut r2_leaf_gets = 0
+  let mut r2_mutated_leaf_gets = 0
+  let mutated_leaf_ids : Map[String, Bool] = Map::new()
+  let mut root_puts = 0
+  let all_pw_puts : Array[String] = []
+  let leaf_id_by_bp : Map[String, String] = Map::new()
+  let mut round_start_mod = catalog_mod_seq(rig.target, "w1", ORIGIN)
+  let mut injected_prefixes : Array[String] = []
+  let mut last_mutated_at = 0
+  let mut tracking_r2 = false
+  let mut open_n = 0
+  let mut root_id_by_open = ""
+
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if tracking_r2 && m == "GET" && key.contains("/idx/") {
+      let id = dcu_idx_id(key)
+      if id != root_id_by_open {
+        if mutated_leaf_ids.contains(id) {
+          r2_mutated_leaf_gets += 1
+        } else {
+          r2_leaf_gets += 1
+        }
+      }
+    }
+    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      let ok = match resp { Ok(r) => r.status >= 200 && r.status < 300; Err(_) => false }
+      if ok {
+        all_pw_puts.push(key)
+        if lpr4_is_p1(cat_key, b) {
+          let id = dcu_idx_id(key)
+          if !r1_done {
+            r1_p1_puts += 1
+            if let Some(bp) = lpr4_p1_prefix(cat_key, b) {
+              if !leaf_id_by_bp.contains(bp) { leaf_id_by_bp.set(bp, id) }
+            }
+            if mod_bumps == 0 && r1_p1_puts == 2 {
+              // First concurrent mod_seq bump touching 1 prefix.
+              let pkeys = leaf_id_by_bp.keys()
+              pkeys.sort()
+              let target_p = pkeys[0]
+              let other = w10j4_open(plain_client, pin_ref)
+              match other.pages.get(target_p) { Some(oid) => mutated_leaf_ids.set(oid, true); None => () }
+              let _ = w8d_mutate_buckets(other, [target_p], "lpr4-m1", 1700000001000L)
+              match lpu_open(plain_client).pages.get(target_p) { Some(nid) => mutated_leaf_ids.set(nid, true); None => () }
+              injected_prefixes.push(target_p)
+              mod_bumps += 1
+              last_mutated_at = r1_p1_puts
+            } else if mod_bumps == 1 && r1_p1_puts == 4 {
+              // Second concurrent mod_seq bump touching a different prefix.
+              let pkeys = leaf_id_by_bp.keys()
+              pkeys.sort()
+              let target_p = if pkeys.length() > 1 && pkeys[1] != injected_prefixes[0] { pkeys[1] } else { "B0" }
+              let other = w10j4_open(plain_client, pin_ref)
+              match other.pages.get(target_p) { Some(oid) => mutated_leaf_ids.set(oid, true); None => () }
+              let _ = w8d_mutate_buckets(other, [target_p], "lpr4-m2", 1700000002000L)
+              match lpu_open(plain_client).pages.get(target_p) { Some(nid) => mutated_leaf_ids.set(nid, true); None => () }
+              if !injected_prefixes.contains(target_p) { injected_prefixes.push(target_p) }
+              mod_bumps += 1
+              last_mutated_at = r1_p1_puts
+            }
+          } else {
+            r2_p1_puts += 1
+          }
+        } else if lpr4_is_c1(cat_key, b) {
+          root_puts += 1
+        }
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    open_n += 1
+    let c = w10j4_open(lvl.client, pin_ref)
+    if open_n >= 2 && !r1_done {
+      r1_done = true
+      tracking_r2 = true
+      root_id_by_open = match c.state { Some(s) => s.root.unwrap_or(""); None => "" }
+    }
+    Ok(c)
+  }
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-c")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let retries : Array[String] = []
+  let ss = S3StepStats::new()
+  let got = live_publish(
+    lvl, rig.root, next_head, open_cat, lpr_sources(rig),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss), on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0), "T-Converge live_publish must succeed")
+  debug_assert(mod_bumps == 2, "T-Converge expected 2 mod_seq bumps during round 1, got " + mod_bumps.to_string())
+  debug_assert(r1_p1_puts >= 10 && r1_p1_puts > last_mutated_at,
+    "T-Converge round 1 must not abort on non-retire mod_seq: r1_p1_puts=" + r1_p1_puts.to_string() + " last_mutated_at=" + last_mutated_at.to_string())
+  debug_assert(r2_p1_puts <= injected_prefixes.length(),
+    "T-Converge round 2 must only re-upload mutated leaves (" + injected_prefixes.length().to_string() + "), got " + r2_p1_puts.to_string())
+  debug_assert(r2_leaf_gets == 0,
+    "T-Converge round 2 must have 0 cold GETs for unchanged leaves, got " + r2_leaf_gets.to_string() + " (mutated_gets=" + r2_mutated_leaf_gets.to_string() + ")")
+  debug_assert(retries.length() == 0, "T-Converge must converge with 0 full live_retry, got " + retries.join(","))
+  let vcat = lpu_open(plain_client)
+  for bp in leaf_id_by_bp.keys() {
+    if !injected_prefixes.contains(bp) {
+      debug_assert(vcat.pages.get(bp) == Some(leaf_id_by_bp[bp]),
+        "T-Converge unchanged leaf ID reused for " + bp)
+    }
+  }
+  w8d_assert_no_orphan_idx(vcat, rig.bucket.objects_in(rig.target.bucket), all_pw_puts, "T-Converge")
+  let _ = round_start_mod
+  brd_rm_rf(rig.root)
+}
+
+test "T-RetireStillAborts: real sweep_retire_seq bump still aborts prewrite immediately with pre_swept" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-retire")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut r1_p1_puts = 0
+  let mut injected = false
+  let retries : Array[String] = []
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if retries.length() == 0 && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if lpr4_is_p1(cat_key, b) {
+        r1_p1_puts += 1
+        if !injected && r1_p1_puts == 1 {
+          injected = true
+          catalog_note_sweep_retire_key(fence_key)
+        }
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-r")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let got = live_publish(
+    lvl, rig.root, next_head, fn() { Ok(w10j4_open(lvl.client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T-RetireStillAborts recovered after retire abort")
+  debug_assert(r1_p1_puts <= 2, "T-RetireStillAborts must abort prewrite immediately after retire bump, got r1_p1_puts=" + r1_p1_puts.to_string())
+  debug_assert(retries.length() >= 1 && retries[0] == "pre_swept",
+    "T-RetireStillAborts expected pre_swept retry, got " + retries.join(","))
+  let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let init_plan = lpr_r2_plan(c0, v0, sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN))
+  let carry = LiveCarry::new()
+  catalog_note_sweep_retire_key(fence_key)
+  let ab = live_ok(live_rebase_abort(Retry(true), live_empty_prewrite(), [], init_plan, init_plan.sweep_seq, rig.target, "w1", ORIGIN, carry, "pre_mod"))
+  debug_assert(carry.swept && match ab { AbortToRetry(_, _, r) => r == "pre_swept"; _ => false },
+    "T-RetireStillAborts carry.swept=true and reason=pre_swept")
+  brd_rm_rf(rig.root)
+}
+
+test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports pre_mod not pre_swept" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-mark-only")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let mut marked = false
+  let mut round_bumps = 0
+  let mut open_n = 0
+  let mut bumped_for_open = 0
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if (lpr4_is_p1(cat_key, b) || lpr4_is_c1(cat_key, b)) && bumped_for_open < open_n && round_bumps < 7 {
+        bumped_for_open = open_n
+        round_bumps += 1
+        if !marked {
+          marked = true
+          catalog_note_sweep_mark(rig.target, "w1", ORIGIN)
+        }
+        let other = w10j4_open(plain_client, pin_ref)
+        let _ = w8d_mutate_buckets(other, ["B0"], "lpr4-mo-" + round_bumps.to_string(), 1700000003000L + round_bumps.to_int64())
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-mo")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head, fn() { open_n += 1; Ok(w10j4_open(lvl.client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && marked, "T-MarkOnlySweepNoMislabel eventually converged")
+  debug_assert(retries.length() >= 1, "T-MarkOnlySweepNoMislabel expected exhausted rebase retry, got 0 (round_bumps=" + round_bumps.to_string() + " marked=" + marked.to_string() + ")")
+  debug_assert(retries[0] == "pre_mod", "T-MarkOnlySweepNoMislabel must report pre_mod not pre_swept, got " + retries.join(","))
+  brd_rm_rf(rig.root)
+}
+
+test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_releases frees temp check_cat" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-mem-drop")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat = w10j4_open(lvl.client, pin_ref)
+  let view = live_ok(LiveView::new(lvl.client, "w1", ORIGIN, cat))
+  let mod0 = catalog_mod_seq(rig.target, "w1", ORIGIN)
+  let heads0 = live_ok(view.all_heads())
+  let plan = LivePlan::{ ..lpr_r2_plan(cat, view, mod_seq=mod0), heads: heads0, retire_planned: true }
+  let files = lpr4_seed_16_dirty_files(rig, "lpr4-md")
+  let next_head = w8b_make_head(2L, files, [S3_BATCH])
+  let stager = live_ok(LiveStagedPass::new(view))
+  for h in files.keys() {
+    let key = cat.base + "/objects/cas/" + h + ".enc"
+    let proof = live_ok(stager.upload_tracked(key, ("blob-" + h).to_bytes()))
+    let item = LiveStagedCas::{ stored: h, path: key, proof: proof, uploaded_at_ms: 1700000000000L }
+    stager.cas_order.push(item)
+    stager.cas_by_stored.set(h, item)
+    stager.present.set(h, true)
+  }
+  let pw = live_ok(live_prewrite_pass(lvl, next_head, Map::new(), false, plan, stager, None))
+  match pw.snap {
+    Some(sp) => {
+      debug_assert(sp.dirty.length() > 0, "T-MemDrop expected dirty leaves on snapshot")
+      for p in sp.dirty.keys() {
+        debug_assert(!sp.loaded.contains(p), "T-MemDrop dirty leaf must be dropped from snap.loaded: " + p)
+        debug_assert(!sp.shared_leaves.contains(p), "T-MemDrop dirty leaf must be dropped from snap.shared_leaves: " + p)
+      }
+      sp.release_caches()
+    }
+    None => panic("T-MemDrop expected pw.snap")
+  }
+  debug_assert(pw.leaves.length() > 0, "T-MemDrop expected prewritten leaves")
+
+  // live_precheck_releases refreshes a temporary check_cat when mod_seq moves and releases its caches (both Ok and Err paths),
+  // leaving plan.cat.loaded intact.
+  let warm_cat_leaf = fn(c : Catalog) -> Unit {
+    for h in files.keys() {
+      let _ = live_ok(c.get("c:" + h))
+      if c.loaded.length() > 0 { return }
+    }
+  }
+  warm_cat_leaf(cat)
+  debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat must be warmed before live_precheck_releases")
+  let released_cats : Array[Catalog] = []
+  let other = w10j4_open(lvl.client, pin_ref)
+  let _ = w8d_mutate_buckets(other, ["B0"], "lpr4-pc-bump", 1700000005000L)
+  let open_plan_fn = fn() -> Result[LiveInit, String] {
+    let c = w10j4_open(lvl.client, pin_ref)
+    warm_cat_leaf(c)
+    debug_assert(c.loaded.length() > 0, "T-MemDrop temp check_cat must be warmed before return")
+    released_cats.push(c)
+    let v = LiveView::new(lvl.client, "w1", ORIGIN, c)?
+    Ok(LiveInit::{
+      cat: c,
+      view: v,
+      mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN),
+      sweep_retire_seq: catalog_sweep_retire_seq(rig.target, "w1", ORIGIN),
+    })
+  }
+  let _ = live_ok(live_precheck_releases(
+    lvl, next_head, Map::new(), fn() { Ok(w10j4_open(lvl.client, pin_ref)) },
+    plan, stager, open_plan=Some(open_plan_fn),
+  ))
+  debug_assert(released_cats.length() == 1, "T-MemDrop expected 1 refreshed temp check_cat, got " + released_cats.length().to_string())
+  debug_assert(released_cats[0].loaded.length() == 0 && released_cats[0].opened.length() == 0,
+    "T-MemDrop temp check_cat caches must be released after live_precheck_releases Ok")
+  debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat.loaded must stay warm after Ok")
+
+  // Error path of live_precheck_releases: fail precheck_archive_releases deterministically (cancel + 403)
+  // after opening and warming temp check_cat, asserting Err return and cache release while plan.cat stays warm.
+  let mut fail_pc = false
+  let err_stop = host_runtime::CancelToken::new()
+  let err_client = station_replica::S3Client::new(rig.target, fn() { 1700000005100L }, fn(m, u, hs, b) {
+    if fail_pc && m == "GET" && u.contains("/idx/") {
+      return Ok(station_replica::S3HttpResponse::{ status: 403, headers: Map::new(), body: "denied".to_bytes() })
+    }
+    base_send(m, u, hs, b)
+  })
+  let err_lvl = S3Level::{ ..lvl, client: err_client, stop: err_stop }
+  let err_cats : Array[Catalog] = []
+  let open_plan_err = fn() -> Result[LiveInit, String] {
+    let c = w10j4_open(err_client, pin_ref)
+    warm_cat_leaf(c)
+    c.pages.set("A0", "0000000000000000000000000000000000000000000000000000000000000000")
+    debug_assert(c.loaded.length() > 0, "T-MemDrop err temp check_cat must be warmed")
+    err_cats.push(c)
+    let v = LiveView::new(err_client, "w1", ORIGIN, c)?
+    fail_pc = true
+    host_runtime::cancel(err_stop)
+    Ok(LiveInit::{
+      cat: c,
+      view: v,
+      mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN),
+      sweep_retire_seq: catalog_sweep_retire_seq(rig.target, "w1", ORIGIN),
+    })
+  }
+  let rel_head = w8b_make_head(2L, Map::new(), [S3_BATCH])
+  let err_plan = LivePlan::{ ..plan, inv: LiveInventory::{ present: Map::new(), broken: Map::new() } }
+  let err_chk = live_precheck_releases(
+    err_lvl, rel_head, Map::new(), fn() { Ok(w10j4_open(err_client, pin_ref)) },
+    err_plan, stager, open_plan=Some(open_plan_err),
+  )
+  debug_assert(err_chk.is_err() && err_cats.length() == 1,
+    "T-MemDrop err path must open 1 temp check_cat and return Err (is_err=" + err_chk.is_err().to_string() + " cats=" + err_cats.length().to_string() + ")")
+  debug_assert(err_cats[0].loaded.length() == 0 && err_cats[0].opened.length() == 0,
+    "T-MemDrop temp check_cat caches must be released after live_precheck_releases Err")
+  debug_assert(cat.loaded.length() > 0, "T-MemDrop plan.cat.loaded must stay warm after Err")
+  cat.release_caches()
+  brd_rm_rf(rig.root)
+}
+
+test "T-LockDigestPerf: 250 pages x 500 rows catalog_rows_digest benchmark" (w : World) {
+  station_sys::set_world(w)
+  let pages : Array[Map[String, String]] = []
+  for p in 0..<250 {
+    let m : Map[String, String] = Map::new()
+    for r in 0..<500 {
+      m.set("f:p" + p.to_string() + ":r" + r.to_string(), "val-" + p.to_string() + "-" + r.to_string())
+    }
+    pages.push(m)
+  }
+  let t0 = clock_monotonic_us()
+  let mut last_d = ""
+  for m in pages {
+    let d = catalog_rows_digest(m)
+    debug_assert(d.length() == 64, "expected 64-hex sha256")
+    last_d = d
+  }
+  let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+  io_println(w, "T-LockDigestPerf: 250 pages x 500 rows (125000 rows) catalog_rows_digest elapsed=" + elapsed_ms.to_string() + "ms last=" + last_d.slice(0, 8))
+}
+
+test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle once with 0 retries and fails closed on missing or corrupt pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-repack")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let plain_level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let cat_key = lpu_open(plain_client).key
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+
+  // Seed head 2 containing one real small file packed into bundle B_old.
+  let small_files = rig.parts("lpr4-sm-", 1, small=true)
+  let mut h_small = ""
+  for h in small_files.keys() { h_small = h }
+  let small_bytes = station_sys::read_file_strict(rig.paths[h_small]).unwrap_or(Bytes::new(0))
+  debug_assert(small_bytes.length() > 0, "small_bytes read")
+  let head_seed = w8b_make_head(2L, small_files, [S3_BATCH])
+  debug_assert(live_ok(live_publish(
+    plain_level, rig.root, head_seed, fn() { Ok(w10j4_open(plain_client, pin_ref)) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )) == 0, "T-CompactBundleRepackRebase seed small bundle")
+  let c_seed = w10j4_open(plain_client, pin_ref)
+  let old_loc = live_ok(c_seed.get("b:s:" + h_small)).unwrap_or("")
+  let old_bp = live_ok(live_bundle_path(c_seed, old_loc))
+  debug_assert(old_loc != "" && rig.bucket.objects_in(rig.target.bucket).contains(old_bp), "seeded real B_old bundle")
+
+  // Next publish keeps h_small (so it lands in plan.verified_small) while adding dirty files.
+  let next_files = lpr4_seed_16_dirty_files(rig, "lpr4-rp")
+  next_files.set(h_small, small_files[h_small])
+  let next_head = w8b_make_head(3L, next_files, [S3_BATCH])
+
+  let mut injected = false
+  let mut new_loc = ""
+  let mut new_bp = ""
+  let mut new_bp_gets_unlocked = 0
+  let mut locked_non_fence = 0
+  let mut last_cat : Option[Catalog] = None
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if new_bp != "" && key == new_bp && m == "GET" && catalog_write_locks_held() == 0 {
+      new_bp_gets_unlocked += 1
+    }
+    if w10j6b_in_commit_lock(fence_key) && !u.contains("list-type=2") {
+      let is_root = match last_cat {
+        Some(c) => match c.state { Some(s) => s.root == Some(dcu_idx_id(key)); None => false }
+        None => false
+      }
+      if !is_root && (key.contains("/objects/") || key.contains("/idx/")) {
+        locked_non_fence += 1
+      }
+    }
+    if !injected && catalog_write_locks_held() == 0 && m == "PUT" && w8b_is_idx_enc(key) {
+      let resp = base_send(m, u, hs, b)
+      if lpr4_is_p1(cat_key, b) {
+        injected = true
+        // Simulate concurrent compact_dirty_bundles: repack h_small into B_new, retire B_old into cat.previous.
+        let other = w10j4_open(plain_client, pin_ref)
+        let old_pack = live_ok(other.open_pack(old_loc))
+        let extra = station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: old_pack.dir.tier, expiry: old_pack.dir.expiry, session: "", load: fn() { Ok(small_bytes) } }
+        live_ok(other.pack([extra]))
+        new_loc = live_ok(other.get("b:s:" + h_small)).unwrap_or("")
+        debug_assert(new_loc != "" && new_loc != old_loc, "compact produced distinct B_new")
+        new_bp = live_ok(live_bundle_path(other, new_loc))
+        live_ok(other.retire(old_bp))
+        live_ok(other.commit([], 1700000006000L, defer_delete=true))
+      }
+      return resp
+    }
+    base_send(m, u, hs, b)
+  }
+  let lvl = lpu_level(rig.target, send)
+  let vp = LiveVerifiedPacks::new()
+  let retries : Array[String] = []
+  let got = live_publish(
+    lvl, rig.root, next_head,
+    fn() { let c = w10j4_open(lvl.client, pin_ref); last_cat = Some(c); Ok(c) },
+    lpr_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp),
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T-CompactBundleRepackRebase converged after compact repack")
+  debug_assert(retries.length() == 0, "expected 0 live_retry after bundle repack, got " + retries.join(","))
+  debug_assert(new_bp_gets_unlocked == 1, "expected exactly 1 unlocked open_pack(B_new), got " + new_bp_gets_unlocked.to_string())
+  debug_assert(locked_non_fence == 0, "expected 0 locked non-fence S3 IO after rebase update, got " + locked_non_fence.to_string())
+  let vcat = w10j4_open(plain_client, pin_ref)
+  debug_assert(live_ok(vcat.get("b:s:" + h_small)) == Some(new_loc), "b:s:<h> points to B_new")
+
+  // Negative checks: locked mode (default) returns Ok(None) with 0 S3 IO; missing/corrupt B_new fails closed.
+  let c_neg = w10j4_open(plain_client, pin_ref)
+  let v_neg = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_neg))
+  let mut neg_gets = 0
+  let neg_client = station_replica::S3Client::new(rig.target, fn() { 1700000007000L }, fn(m, u, hs, b) {
+    if m == "GET" && u.contains("/objects/bundle/") { neg_gets += 1 }
+    base_send(m, u, hs, b)
+  })
+  let c_neg_metered = w10j4_open(neg_client, pin_ref)
+  let v_neg_metered = live_ok(LiveView::new(neg_client, "w1", ORIGIN, c_neg_metered))
+  let neg_vs : Map[String, String] = Map::new()
+  neg_vs.set(h_small, old_loc)
+  let neg_inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  neg_inv.present.set(h_small, true)
+  let neg_meta : Map[String, station_replica::FileMeta] = Map::new()
+  neg_meta.set(h_small, station_replica::FileMeta::{ orig_sha256: h_small, orig_size: small_bytes.length().to_int64(), stored_sha256: h_small, stored_size: small_bytes.length().to_int64(), codec: "raw" })
+  let neg_plan = LivePlan::{
+    ..lpr_r2_plan(c_neg_metered, v_neg_metered),
+    inv: neg_inv, meta: neg_meta, verified_small: neg_vs,
+  }
+  let prev_old : Map[String, Bool] = Map::new()
+  prev_old.set(old_bp, true)
+  // (a) Locked mode (allow_unlocked_bundle_reverify=false): Ok(None) with 0 bundle GETs.
+  let r_locked = live_ok(live_verify_contended_deps(
+    c_neg_metered, v_neg_metered, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+  ))
+  debug_assert(r_locked.is_none() && neg_gets == 0, "locked mode must return None with 0 S3 GETs")
+
+  // (b) B_new valid pack missing h_small -> Ok(None) fail-closed.
+  let c_other_pack = w10j4_open(plain_client, pin_ref)
+  let dummy_bytes = "other-entry".to_bytes()
+  let dummy_h = crypto::sha256_hex(dummy_bytes)
+  live_ok(c_other_pack.pack([station_replica::BundleItem::{ hash: dummy_h, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(dummy_bytes) } }]))
+  let other_loc = live_ok(c_other_pack.get("b:s:" + dummy_h)).unwrap_or("")
+  live_ok(c_other_pack.set("b:s:" + h_small, Some(other_loc)))
+  live_ok(c_other_pack.commit([], 1700000007001L))
+  let c_miss = w10j4_open(plain_client, pin_ref)
+  let v_miss = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_miss))
+  let r_missing_entry = live_ok(live_verify_contended_deps(
+    c_miss, v_miss, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_missing_entry.is_none(), "pack missing target hash must fail closed")
+
+  // (c) Corrupt (same-length zeroed) B_new object -> Ok(None) fail-closed.
+  let other_bp = live_ok(live_bundle_path(c_miss, other_loc))
+  let orig_len = rig.bucket.objects_in(rig.target.bucket)[other_bp].length()
+  rig.bucket.objects_in(rig.target.bucket).set(other_bp, Bytes::new(orig_len))
+  let c_corrupt = w10j4_open(plain_client, pin_ref)
+  let v_corrupt = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_corrupt))
+  let r_corrupt = live_ok(live_verify_contended_deps(
+    c_corrupt, v_corrupt, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_corrupt.is_none(), "corrupt pack must fail closed")
+
+  // (d) Missing B_new object (404 NotFound) -> Ok(None) fail-closed.
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(other_bp)
+  let c_bad = w10j4_open(plain_client, pin_ref)
+  let v_bad = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c_bad))
+  let r_missing = live_ok(live_verify_contended_deps(
+    c_bad, v_bad, Map::new(), next_head, true, Map::new(), Map::new(),
+    neg_plan, Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r_missing.is_none(), "missing pack must fail closed")
+  let _ = v_neg
+  brd_rm_rf(rig.root)
+}
+
+test "T-CompactBundleRepackRebase: hot vp and opened caches never mask deleted, corrupt, or expired-vp missing B_new" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-hotcache")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let small_bytes = "hotcache-small-file-payload".to_bytes()
+  let h_small = crypto::sha256_hex(small_bytes)
+  let c_seed = w10j4_open(plain_client, pin_ref)
+  live_ok(c_seed.pack([station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(small_bytes) } }]))
+  live_ok(c_seed.set("c:" + h_small, Some("b:s:" + h_small)))
+  let old_loc = live_ok(c_seed.get("b:s:" + h_small)).unwrap_or("")
+  let old_bp = live_ok(live_bundle_path(c_seed, old_loc))
+  live_ok(c_seed.commit([], 1700000010000L))
+
+  // Repack h_small into B_new and point b:s:<h_small> at B_new.
+  let c_repack = w10j4_open(plain_client, pin_ref)
+  live_ok(c_repack.pack([station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(small_bytes) } }]))
+  let new_loc = live_ok(c_repack.get("b:s:" + h_small)).unwrap_or("")
+  debug_assert(new_loc != "" && new_loc != old_loc, "distinct B_new locator")
+  let new_bp = live_ok(live_bundle_path(c_repack, new_loc))
+  let orig_new_bytes = rig.bucket.objects_in(rig.target.bucket)[new_bp]
+  live_ok(c_repack.commit([], 1700000011000L))
+
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_small, small_bytes.length().to_int64())
+  let head = w8b_make_head(1L, files, [S3_BATCH])
+  let prev_old : Map[String, Bool] = Map::new()
+  prev_old.set(old_bp, true)
+  let mk_plan = fn(c : Catalog, v : LiveView) -> LivePlan {
+    let vs : Map[String, String] = Map::new()
+    vs.set(h_small, old_loc)
+    let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+    inv.present.set(h_small, true)
+    let meta : Map[String, station_replica::FileMeta] = Map::new()
+    meta.set(h_small, station_replica::FileMeta::{ orig_sha256: h_small, orig_size: small_bytes.length().to_int64(), stored_sha256: h_small, stored_size: small_bytes.length().to_int64(), codec: "raw" })
+    LivePlan::{ ..lpr_r2_plan(c, v), inv: inv, meta: meta, verified_small: vs }
+  }
+  let mk_warm_vp = fn(mono : Int64, wall : Int64) -> LiveVerifiedPacks {
+    let vp = LiveVerifiedPacks::new()
+    let entries : Map[String, Bool] = Map::new()
+    entries.set("b:s:" + h_small, true)
+    debug_assert(vp.record(new_loc, entries, mono, now_wall_ms=wall), "seed warm vp")
+    vp
+  }
+  let mut new_bp_gets = 0
+  let metered = station_replica::S3Client::new(rig.target, fn() { 1700000012000L }, fn(m, u, hs, b) {
+    if m == "GET" && dcu_url_key(rig.target.bucket, u) == new_bp { new_bp_gets += 1 }
+    base_send(m, u, hs, b)
+  })
+
+  // Case 0: cat.retired.contains(new_bp) -> Ok(None) with 0 GETs.
+  let c0 = w10j4_open(metered, pin_ref)
+  let v0 = live_ok(LiveView::new(metered, "w1", ORIGIN, c0))
+  c0.retired.set(new_bp, true)
+  new_bp_gets = 0
+  let r0 = live_ok(live_verify_contended_deps(
+    c0, v0, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c0, v0), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r0.is_none() && new_bp_gets == 0, "retired B_new must fail closed with 0 GETs")
+
+  // Case 1: warm vp + warm cat.opened + deleted remote B_new -> GET + None + both caches evicted.
+  let c1 = w10j4_open(metered, pin_ref)
+  let v1 = live_ok(LiveView::new(metered, "w1", ORIGIN, c1))
+  let _ = live_ok(c1.open_pack(new_loc))
+  c1.opened_replay_slot = new_loc
+  let vp1 = mk_warm_vp(1000L, 1700000012000L)
+  debug_assert(c1.opened.contains(new_loc) && vp1.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L), "case 1 warm")
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(new_bp)
+  new_bp_gets = 0
+  let r1 = live_ok(live_verify_contended_deps(
+    c1, v1, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c1, v1), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp1),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r1.is_none() && new_bp_gets == 1, "case 1 must remote GET and return None: is_none=" + r1.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp1.packs.contains(new_loc) && !c1.opened.contains(new_loc) && !c1.opened_used.contains(new_loc) && c1.opened_replay_slot == "", "case 1 must evict vp and opened")
+
+  // Case 2: warm vp + warm cat.opened + same-length corrupt remote B_new -> GET + None + both caches evicted.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c2 = w10j4_open(metered, pin_ref)
+  let v2 = live_ok(LiveView::new(metered, "w1", ORIGIN, c2))
+  let _ = live_ok(c2.open_pack(new_loc))
+  c2.opened_replay_slot = new_loc
+  let vp2 = mk_warm_vp(1000L, 1700000012000L)
+  debug_assert(c2.opened.contains(new_loc) && vp2.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L), "case 2 warm")
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, Bytes::new(orig_new_bytes.length()))
+  new_bp_gets = 0
+  let r2 = live_ok(live_verify_contended_deps(
+    c2, v2, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c2, v2), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp2),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r2.is_none() && new_bp_gets == 1, "case 2 must remote GET and return None: is_none=" + r2.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp2.packs.contains(new_loc) && !c2.opened.contains(new_loc) && !c2.opened_used.contains(new_loc) && c2.opened_replay_slot == "", "case 2 must evict vp and opened")
+
+  // Case 3: expired vp + warm cat.opened + deleted remote B_new -> must NOT reuse opened or renew vp.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c3 = w10j4_open(metered, pin_ref)
+  let v3 = live_ok(LiveView::new(metered, "w1", ORIGIN, c3))
+  let _ = live_ok(c3.open_pack(new_loc))
+  c3.opened_replay_slot = new_loc
+  let vp3 = mk_warm_vp(1000L, 1700000012000L)
+  let expired_mono = 1000L + LIVE_VERIFIED_PACKS_TTL_MS + 1L
+  debug_assert(c3.opened.contains(new_loc) && vp3.packs.contains(new_loc), "case 3 expired vp entry still present + warm opened")
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(new_bp)
+  new_bp_gets = 0
+  let r3 = live_ok(live_verify_contended_deps(
+    c3, v3, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c3, v3), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp3),
+    now_mono_ms=fn() { expired_mono },
+  ))
+  debug_assert(r3.is_none() && new_bp_gets == 1, "case 3 must remote GET and return None: is_none=" + r3.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp3.packs.contains(new_loc) && !c3.opened.contains(new_loc) && !c3.opened_used.contains(new_loc) && c3.opened_replay_slot == "", "case 3 must not retain vp or opened")
+
+  // Sanity check: restoring valid B_new succeeds with exactly 1 remote GET and refreshes vp + opened.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c4 = w10j4_open(metered, pin_ref)
+  let v4 = live_ok(LiveView::new(metered, "w1", ORIGIN, c4))
+  let vp4 = LiveVerifiedPacks::new()
+  new_bp_gets = 0
+  let r4 = live_ok(live_verify_contended_deps(
+    c4, v4, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c4, v4), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp4),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r4.is_some() && new_bp_gets == 1, "valid B_new must succeed with 1 remote GET")
+  debug_assert(vp4.packs.contains(new_loc) && c4.opened.contains(new_loc), "valid B_new refreshes vp and opened")
+
+  // Case 5 (P1-1): truncated by 1 byte (short 206 -> "Invalid S3 range") under warm vp + warm opened -> None + both evicted.
+  let c5 = w10j4_open(metered, pin_ref)
+  let v5 = live_ok(LiveView::new(metered, "w1", ORIGIN, c5))
+  let _ = live_ok(c5.open_pack(new_loc))
+  c5.opened_replay_slot = new_loc
+  let vp5 = mk_warm_vp(1000L, 1700000012000L)
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes.slice(0, orig_new_bytes.length() - 1))
+  new_bp_gets = 0
+  let r5 = live_ok(live_verify_contended_deps(
+    c5, v5, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c5, v5), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp5),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r5.is_none() && new_bp_gets == 1, "case 5 short-206 must GET and return None: is_none=" + r5.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp5.packs.contains(new_loc) && !vp5.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c5.opened.contains(new_loc) && !c5.opened_used.contains(new_loc) && c5.opened_replay_slot == "", "case 5 must evict vp and opened")
+
+  // Case 6 (P1-1): truncated to 1 byte (HTTP 416) under warm vp + warm opened -> None + both evicted.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c6 = w10j4_open(metered, pin_ref)
+  let v6 = live_ok(LiveView::new(metered, "w1", ORIGIN, c6))
+  let _ = live_ok(c6.open_pack(new_loc))
+  c6.opened_replay_slot = new_loc
+  let vp6 = mk_warm_vp(1000L, 1700000012000L)
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes.slice(0, 1))
+  new_bp_gets = 0
+  let r6 = live_ok(live_verify_contended_deps(
+    c6, v6, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c6, v6), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp6),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r6.is_none() && new_bp_gets == 1, "case 6 HTTP 416 must GET and return None: is_none=" + r6.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp6.packs.contains(new_loc) && !vp6.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c6.opened.contains(new_loc) && !c6.opened_used.contains(new_loc) && c6.opened_replay_slot == "", "case 6 must evict vp and opened")
+
+  // Case 7 (P1-1): transient HTTP 503 propagates Err(...) and still evicts warm vp + warm opened.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let mut fail_503 = false
+  let mut gets_503 = 0
+  let client_503 = station_replica::S3Client::{
+    ..station_replica::S3Client::new(rig.target, fn() { 1700000012000L }, fn(m, u, hs, b) {
+      if m == "GET" && dcu_url_key(rig.target.bucket, u) == new_bp {
+        gets_503 += 1
+        if fail_503 {
+          return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+        }
+      }
+      base_send(m, u, hs, b)
+    }),
+    retry_sleep: Some(fn(_) { true }),
+  }
+  let c7 = w10j4_open(client_503, pin_ref)
+  let v7 = live_ok(LiveView::new(client_503, "w1", ORIGIN, c7))
+  let _ = live_ok(c7.open_pack(new_loc))
+  c7.opened_replay_slot = new_loc
+  let vp7 = mk_warm_vp(1000L, 1700000012000L)
+  fail_503 = true
+  gets_503 = 0
+  let r7 = live_verify_contended_deps(
+    c7, v7, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c7, v7), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp7),
+    now_mono_ms=fn() { 1000L },
+  )
+  debug_assert(r7.is_err() && gets_503 >= 1, "case 7 transient 503 must propagate Err")
+  debug_assert(!vp7.packs.contains(new_loc) && !vp7.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c7.opened.contains(new_loc) && !c7.opened_used.contains(new_loc) && c7.opened_replay_slot == "", "case 7 must evict vp and opened on Err")
+
+  // Case 8 (R4 P1): concurrent stop() alongside truncated remote B_new still evicts vp and opened, then returns Err(S3_STOPPED).
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c8 = w10j4_open(metered, pin_ref)
+  let v8 = live_ok(LiveView::new(metered, "w1", ORIGIN, c8))
+  let _ = live_ok(c8.open_pack(new_loc))
+  c8.opened_replay_slot = new_loc
+  let vp8 = mk_warm_vp(1000L, 1700000012000L)
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes.slice(0, orig_new_bytes.length() - 1))
+  new_bp_gets = 0
+  let r8 = live_verify_contended_deps(
+    c8, v8, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c8, v8), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp8),
+    now_mono_ms=fn() { 1000L },
+    stop=fn() { new_bp_gets > 0 },
+  )
+  debug_assert(match r8 { Err(e) => e == S3_STOPPED; Ok(_) => false } && new_bp_gets == 1, "case 8 must return Err(S3_STOPPED) after 1 GET")
+  debug_assert(!vp8.packs.contains(new_loc) && !vp8.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L) && !c8.opened.contains(new_loc) && !c8.opened_used.contains(new_loc) && c8.opened_replay_slot == "", "case 8 must evict vp and opened even when stop() raced")
+
+  brd_rm_rf(rig.root)
+}
+
+test "T-ExistingMovedBundleReverify: existing and step_present moved bundles reverify unlocked then pass locked with 0 GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-exist-mv")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let raw_e = "existing-bundle-file".to_bytes()
+  let h_e = crypto::sha256_hex(raw_e)
+  let raw_s = "step-present-bundle-file".to_bytes()
+  let h_s = crypto::sha256_hex(raw_s)
+  let c_seed = w10j4_open(plain_client, pin_ref)
+  live_ok(c_seed.pack([
+    station_replica::BundleItem::{ hash: h_e, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_e) } },
+    station_replica::BundleItem::{ hash: h_s, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_s) } },
+  ]))
+  live_ok(c_seed.set("c:" + h_e, Some("b:s:" + h_e)))
+  live_ok(c_seed.set("c:" + h_s, Some("b:s:" + h_s)))
+  let old_loc = live_ok(c_seed.get("b:s:" + h_e)).unwrap_or("")
+  live_ok(c_seed.commit([], 1700000020000L))
+  let c_init = w10j4_open(plain_client, pin_ref)
+  let init_pages = c_init.pages.copy()
+
+  // Concurrent compact moves both b:s:<h> to a new bundle B_new while head stays unchanged.
+  let c_mv = w10j4_open(plain_client, pin_ref)
+  live_ok(c_mv.pack([
+    station_replica::BundleItem::{ hash: h_e, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_e) } },
+    station_replica::BundleItem::{ hash: h_s, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(raw_s) } },
+  ]))
+  let new_loc = live_ok(c_mv.get("b:s:" + h_e)).unwrap_or("")
+  debug_assert(new_loc != "" && new_loc != old_loc, "moved to distinct B_new")
+  let new_bp = live_ok(live_bundle_path(c_mv, new_loc))
+  let orig_new_bytes = rig.bucket.objects_in(rig.target.bucket)[new_bp]
+  live_ok(c_mv.commit([], 1700000021000L))
+
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_e, raw_e.length().to_int64())
+  files.set(h_s, raw_s.length().to_int64())
+  let head = w8b_make_head(1L, files, [S3_BATCH])
+  let existing : Map[String, Bool] = Map::new()
+  existing.set(h_e, true)
+  let step_present : Map[String, Bool] = Map::new()
+  step_present.set(h_s, true)
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  meta.set(h_e, station_replica::FileMeta::{ orig_sha256: h_e, orig_size: raw_e.length().to_int64(), stored_sha256: h_e, stored_size: raw_e.length().to_int64(), codec: "raw" })
+  meta.set(h_s, station_replica::FileMeta::{ orig_sha256: h_s, orig_size: raw_s.length().to_int64(), stored_sha256: h_s, stored_size: raw_s.length().to_int64(), codec: "raw" })
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  inv.present.set(h_e, true)
+  inv.present.set(h_s, true)
+  let heads_map : Map[String, LiveHead] = Map::new()
+  let stored_ref : Map[String, Bool] = Map::new()
+  stored_ref.set(h_e, true)
+  heads_map.set("other", LiveHead::{ has_file_meta: false, head: head, meta: meta, key: "h:other", legacy: false, digest: "", logs: Map::new(), chunks: stored_ref, manifests: Map::new() })
+  let mut new_bp_gets = 0
+  let metered = station_replica::S3Client::new(rig.target, fn() { 1700000022000L }, fn(m, u, hs, b) {
+    if m == "GET" && u.contains("/objects/bundle/") { new_bp_gets += 1 }
+    base_send(m, u, hs, b)
+  })
+  let mk_plan = fn(c : Catalog, v : LiveView) -> LivePlan {
+    LivePlan::{ ..lpr_r2_plan(c, v), inv: inv, meta: meta, existing: existing, step_present: step_present, init_pages: init_pages }
+  }
+
+  // (1) Deleted B_new with warm vp -> unlocked reverify returns None and evicts vp.
+  let c_del = w10j4_open(metered, pin_ref)
+  let v_del = live_ok(LiveView::new(metered, "w1", ORIGIN, c_del))
+  live_ok(c_del.set("f:" + h_e, Some("1")))
+  let vp = LiveVerifiedPacks::new()
+  let ent : Map[String, Bool] = Map::new()
+  ent.set("b:s:" + h_e, true)
+  ent.set("b:s:" + h_s, true)
+  debug_assert(vp.record(new_loc, ent, 1000L, now_wall_ms=1700000022000L), "seed vp")
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(new_bp)
+  new_bp_gets = 0
+  let r_del = live_ok(live_verify_contended_deps(
+    c_del, v_del, heads_map, head, true, Map::new(), Map::new(),
+    mk_plan(c_del, v_del), Map::new(), Map::new(), Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r_del.is_none() && new_bp_gets == 1 && !vp.covers(new_loc, [h_e, h_s], 1000L, now_wall_ms=1700000022000L),
+    "existing/step_present deleted B_new must fail closed and evict vp")
+
+  // (2) Restored valid B_new -> unlocked reverify succeeds with 1 GET, fills reverified_small_out,
+  //     and updated next_plan passes locked default check with 0 bundle GETs.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c_ok = w10j4_open(metered, pin_ref)
+  let v_ok = live_ok(LiveView::new(metered, "w1", ORIGIN, c_ok))
+  live_ok(c_ok.set("f:" + h_e, Some("1")))
+  let rev_out : Map[String, String] = Map::new()
+  new_bp_gets = 0
+  let r_ok = live_ok(live_verify_contended_deps(
+    c_ok, v_ok, heads_map, head, true, Map::new(), Map::new(),
+    mk_plan(c_ok, v_ok), Map::new(), Map::new(), Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp),
+    now_mono_ms=fn() { 1000L },
+    reverified_small_out=Some(rev_out),
+  ))
+  debug_assert(r_ok.is_some() && new_bp_gets == 1, "existing/step_present valid B_new must GET once")
+  debug_assert(rev_out.get(h_e) == Some(new_loc) && rev_out.get(h_s) == Some(new_loc), "reverified_small_out filled for both entries")
+  let next_vs : Map[String, String] = Map::new()
+  let next_vc : Map[String, String] = Map::new()
+  let next_vb : Map[String, String] = Map::new()
+  for h in rev_out.keys() {
+    next_vs.set(h, rev_out[h])
+    next_vc.set(h, live_page_id(c_ok, "c:" + h))
+    next_vb.set(h, live_page_id(c_ok, "b:s:" + h))
+  }
+  let next_plan = LivePlan::{ ..mk_plan(c_ok, v_ok), verified_small: next_vs, verified_c_pages: next_vc, verified_b_pages: next_vb }
+  new_bp_gets = 0
+  let r_locked = live_ok(live_verify_contended_deps(
+    c_ok, v_ok, heads_map, head, true, Map::new(), Map::new(),
+    next_plan, Map::new(), Map::new(), Map::new(),
+  ))
+  debug_assert(r_locked.is_some() && new_bp_gets == 0, "updated next_plan passes locked check with 0 bundle GETs")
+  brd_rm_rf(rig.root)
+}
+
+test "T-MarkOnlySweepDepAbort: mark-only sweep_seq plus unrelated dep failure sets carry.swept and reports pre_mod" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-mo-dep")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let c0 = w10j4_open(plain_client, pin_ref)
+  let v0 = live_ok(LiveView::new(plain_client, "w1", ORIGIN, c0))
+  let missing_h = crypto::sha256_hex("missing-dep-for-mark-only".to_bytes())
+  let files : Map[String, Int64] = Map::new()
+  files.set(missing_h, 25L)
+  let head = w8b_make_head(2L, files, [S3_BATCH])
+  let meta : Map[String, station_replica::FileMeta] = Map::new()
+  meta.set(missing_h, station_replica::FileMeta::{ orig_sha256: missing_h, orig_size: 25L, stored_sha256: missing_h, stored_size: 25L, codec: "raw" })
+  let vs : Map[String, String] = Map::new()
+  vs.set(missing_h, "0000000000000000000000000000000000000000000000000000000000000000 0000000000000000000000000000000000000000000000000000000000000000 100 10")
+  let init_plan = LivePlan::{
+    ..lpr_r2_plan(c0, v0, mod_seq=catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq=catalog_sweep_seq(rig.target, "w1", ORIGIN), sweep_retire_seq=catalog_sweep_retire_seq(rig.target, "w1", ORIGIN)),
+    heads: live_ok(v0.all_heads()),
+    meta: meta,
+    verified_small: vs,
+    retire_planned: true,
+  }
+  let lvl = lpu_level(rig.target, base_send)
+  let stager = live_ok(LiveStagedPass::new(v0))
+  let carry = LiveCarry::new()
+  let proven : Map[String, Bool] = Map::new()
+  catalog_note_sweep_mark(rig.target, "w1", ORIGIN)
+  let res = live_ok(live_rebase_prewrite_loop(
+    lvl, head, true, Map::new(), Map::new(), false,
+    fn() { Ok(w10j4_open(lvl.client, pin_ref)) }, None,
+    init_plan, live_empty_prewrite(), stager, carry, proven, None, None,
+  ))
+  match res {
+    AbortToRetry(Retry(true), _, reason) => {
+      debug_assert(carry.swept, "mark-only dep abort must set carry.swept=true")
+      debug_assert(reason == "pre_mod", "mark-only dep abort must report pre_mod not " + reason)
+    }
+    _ => panic("expected AbortToRetry(Retry(true), _, pre_mod)")
+  }
+  brd_rm_rf(rig.root)
+}

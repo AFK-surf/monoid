@@ -10,7 +10,7 @@ fn marks_first_failure(sending : Int) -> Int {
   }
   let read = fn() -> base_codec::Json {
     match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -43,7 +43,7 @@ test "workspaceMarks: full reads preserve pending keys for both summary caches a
   let memo = MarksMemo::new()
   let read = fn(summary : Bool) -> Int {
     let ws = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(memo), summary=summary) {
-      sql::SqlResult::Ok(v) => mu_ws(v, "ws-main")
+      sql::SqlResult::Ok(v) => mu_ws(wmt_json(v), "ws-main")
       sql::SqlResult::Err(e) => panic(e.message)
     }
     if summary { j_opt_int(ws, "itemCount").unwrap_or(0) } else { j_arr(ws, "items").length() }

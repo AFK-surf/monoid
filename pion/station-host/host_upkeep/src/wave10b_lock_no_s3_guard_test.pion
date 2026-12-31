@@ -1,5 +1,5 @@
 // Wave 10B-mini mechanical S3 catalog write-lock guards:
-// 1. PrewrittenLeaf / PrewrittenRoot use direct Map equality (surviving split rows.clear())
+// 1. PrewrittenLeaf / PrewrittenRoot use canonical rows_count + SHA-256 rows_digest (surviving split)
 //    and miss cleanly on key, value, or length differences with zero false adoption.
 // 2. live_publish performs 0 non-fence/C1 S3 requests under lock (uncontended with pre-probed
 //    conditions and open_plan=None permitting at most 1 exact C1 root GET under live_publish_plan;
@@ -23,7 +23,7 @@ fn w10b_is_idx_leaf(key : String, root_id : String) -> Bool {
   key.contains("/idx/") && key.ends_with(".enc") && (root_id == "" || dcu_idx_id(key) != root_id)
 }
 
-test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot direct Map equality survives split and rejects diffs" (w : World) {
+test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot canonical rows_digest survives split and rejects diffs" (w : World) {
   station_sys::set_world(w)
   let eq_a : Map[String, String] = Map::new()
   eq_a.set("k1", "v1")
@@ -39,10 +39,12 @@ test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot direct Map equality 
   diff_key.set("k3", "")
   let diff_len : Map[String, String] = Map::new()
   diff_len.set("k1", "v1")
-  debug_assert(catalog_rows_equal(eq_a, eq_b), "identical maps must compare equal")
-  debug_assert(!catalog_rows_equal(eq_a, diff_val), "value mismatch must fail equality")
-  debug_assert(!catalog_rows_equal(eq_a, diff_key), "key mismatch (incl empty val vs missing) must fail equality")
-  debug_assert(!catalog_rows_equal(eq_a, diff_len), "length mismatch must fail equality")
+  let da = catalog_rows_digest(eq_a)
+  debug_assert(catalog_rows_match_digest(eq_b, eq_a.length(), da), "identical maps must match digest regardless of order")
+  debug_assert(!catalog_rows_match_digest(diff_val, eq_a.length(), da), "value mismatch must fail digest")
+  debug_assert(!catalog_rows_match_digest(diff_key, eq_a.length(), da), "key mismatch (incl empty val vs missing) must fail digest")
+  debug_assert(!catalog_rows_match_digest(diff_len, eq_a.length(), da), "length mismatch must fail digest")
+  debug_assert(!catalog_rows_match_digest(eq_a, eq_a.length() + 1, da), "count mismatch must fail digest")
 
   let rig = LpuRig::new("w10b-pw-eq")
   let base_send = rig.bucket.send(rig.target.bucket)
@@ -70,7 +72,7 @@ test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot direct Map equality 
   let mut saw_split = false
   for p in leaves_hit.keys() {
     let pw = leaves_hit[p]
-    debug_assert(pw.rows.length() > 0, "PrewrittenLeaf.rows must not be cleared by split_page")
+    debug_assert(pw.rows_count > 0 && pw.rows_digest.length() == 64, "PrewrittenLeaf digest must be populated before split_page")
     if pw.children.length() >= 2 { saw_split = true }
   }
   debug_assert(saw_split, "expected prewrite_dirty_leaves to split page into >=2 children")
@@ -96,7 +98,7 @@ test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot direct Map equality 
 
   // Direct catalog_adopt_prewritten_root checks.
   let c_rt = w6c_open(lvl.client, pin_ref)
-  let pw_rt = PrewrittenRoot::{ base_root_id: None, rows: eq_a, root_id: "r1", path: "p1", uploaded_at_ms: 0L }
+  let pw_rt = PrewrittenRoot::{ base_root_id: None, rows_count: eq_a.length(), rows_digest: da, root_id: "r1", path: "p1", uploaded_at_ms: 0L }
   debug_assert(catalog_adopt_prewritten_root(c_rt, None, eq_b, Some(pw_rt), fn(_) {}) == Some("r1"), "root adopt hit")
   debug_assert(catalog_adopt_prewritten_root(c_rt, None, diff_val, Some(pw_rt), fn(_) {}).is_none(), "root diff value miss")
   debug_assert(catalog_adopt_prewritten_root(c_rt, None, diff_key, Some(pw_rt), fn(_) {}).is_none(), "root diff key miss")

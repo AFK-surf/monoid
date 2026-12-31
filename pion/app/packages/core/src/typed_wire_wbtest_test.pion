@@ -142,6 +142,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
     Some(core_bus::TypedView::SlackApp(_)) => "slackApp;" + head.stringify()
     Some(core_bus::TypedView::AgentCard(_)) => "agentCard;" + head.stringify()
+    Some(core_bus::TypedView::WorkspaceMarks(_)) => "workspaceMarks;" + head.stringify()
     Some(core_bus::TypedView::Accounts(_)) => "accounts;" + head.stringify()
     Some(core_bus::TypedView::Stations(_)) => "stations;" + head.stringify()
     None => "untyped;" + head.stringify()

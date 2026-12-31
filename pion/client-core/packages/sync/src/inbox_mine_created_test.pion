@@ -101,14 +101,14 @@ fn imc_put_chat(core : ClientCore, id : String, thread : Int, unread : Int, json
 
 fn imc_marks(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=false) {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("inbox_mine_created_test: marks: " + e)
   }
 }
 
 fn imc_marks_items_count(core : ClientCore) -> Int {
   match core.own_workspace_marks(summary=false) {
-    Ok(j) => match base_codec::json_get(j, "workspaces") {
+    Ok(j) => match base_codec::json_get(wmt_json(j), "workspaces") {
       Some(wss) => match base_codec::json_get(wss, OPS_WS) {
         Some(w) => match base_codec::json_get(w, "items") {
           Some(base_codec::Json::Arr(xs)) => xs.length()

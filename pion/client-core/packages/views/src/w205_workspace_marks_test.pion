@@ -95,7 +95,7 @@ fn w205v_each(db : sql::Sql, memo : MarksMemo, entries : Array[(String, Int64, O
   let out : Array[String] = []
   for e in entries {
     match w200_ok(marks_kept_read_item(db, memo, W200_WS, e.0, e.1, e.2, lang)) {
-      Some(item) => out.push(e.0 + "=" + base_codec::json_stringify(item))
+      Some(item) => out.push(e.0 + "=" + wmt_item_str(item))
       None => ()
     }
   }
@@ -104,13 +104,13 @@ fn w205v_each(db : sql::Sql, memo : MarksMemo, entries : Array[(String, Int64, O
 
 fn w205v_batch_text(batch : MarksKeptBatchMeta) -> String {
   let out : Array[String] = []
-  for it in batch.items { out.push(it.0 + "=" + base_codec::json_stringify(it.1)) }
+  for it in batch.items { out.push(it.0 + "=" + wmt_item_str(it.1)) }
   out.join("\n")
 }
 
-fn w205v_has_key(items : Array[(String, base_codec::Json)], key : String, needle : String) -> Bool {
+fn w205v_has_key(items : Array[(String, core_bus::TypedMarkItem)], key : String, needle : String) -> Bool {
   for it in items {
-    if it.0 == key && base_codec::json_stringify(it.1).contains(needle) { return true }
+    if it.0 == key && wmt_item_str(it.1).contains(needle) { return true }
   }
   false
 }

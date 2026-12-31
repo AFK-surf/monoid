@@ -608,7 +608,7 @@ test "outbox write guards: normal paths advance marks and rollback, read-only, c
     "project marks summary after +2 jump",
   )
   omr_must(omr_ran_count(sh_a, r_jump, store::sql_outbox_all()) == 1, "+2 jump forced fail-closed outbox reload")
-  let ws_jump = base_codec::json_get(base_codec::json_get(marks_jump, "workspaces").unwrap_or(base_codec::Json::Null), OMR_WS).unwrap_or(base_codec::Json::Null)
+  let ws_jump = base_codec::json_get(base_codec::json_get(wmt_json(marks_jump), "workspaces").unwrap_or(base_codec::Json::Null), OMR_WS).unwrap_or(base_codec::Json::Null)
   let alert_jump = match base_codec::json_get(ws_jump, "alert") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => -1
@@ -625,7 +625,7 @@ test "outbox write guards: normal paths advance marks and rollback, read-only, c
     ),
     "project marks detail after +2 jump",
   )
-  let marks_jump_text = base_codec::json_stringify(marks_jump_full)
+  let marks_jump_text = base_codec::json_stringify(wmt_json(marks_jump_full))
   omr_must(marks_jump_text.contains("ch-21"), "+2 jump marks keeps thread A (ch-21)")
   omr_must(marks_jump_text.contains("ch-22"), "+2 jump marks keeps thread B (ch-22)")
   let _ = omr_ok(
