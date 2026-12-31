@@ -295,9 +295,11 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   let older_answered : signals::Ref[Option[(String, Int)]] = signals::ref_new(Option::None)
   let version_seen = signals::ref_new(0)
   let parked = signals::ref_new(false)
+  let parked_older_want = signals::ref_new(false)
   v.reacts(fn() { steps_head_of(src, params, lkey).older }, fn(older) {
     if older != "" {
       asked_over.v = Option::None
+      parked_older_want.v = false
     }
   })
   v.reacts(fn() { steps_head_of(src, params, lkey).first }, fn(_) {
@@ -327,17 +329,6 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       older_held.set(false)
     }, while_covered=false, loc="src/sfpages/history_steps_node.pion@stillfail")
   }
-  v.on_rest(fn() { parked.v = true }, wake=fn() {
-    parked.v = false
-    match older_answered.v {
-      Some((first, _)) => {
-        older_answered.v = Option::None
-        older_hold(first, true)
-      }
-      Option::None => ()
-    }
-  })
-  |> ignore
   v.reacts(fn() { topic_version() }, fn(now) {
     version_seen.v = now
     match older_answered.v {
@@ -349,6 +340,11 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     }
   })
   let ask_older = fn() {
+    if parked.v {
+      parked_older_want.v = true
+      return
+    }
+    parked_older_want.v = false
     let first = signals::untracked(fn() { steps_head_of(src, params, lkey).first })
     guard asked_over.v != Some(first) else { return }
     asked_over.v = Some(first)
@@ -392,6 +388,29 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       Option::None => true
     }
   }
+  v.on_rest(fn() { parked.v = true }, wake=fn() {
+    parked.v = false
+    let retry_older = parked_older_want.v
+    parked_older_want.v = false
+    match older_answered.v {
+      Some((first, _)) => {
+        older_answered.v = Option::None
+        older_hold(first, true)
+      }
+      Option::None => ()
+    }
+    if retry_older {
+      let h = signals::untracked(fn() { steps_head_of(src, params, lkey) })
+      let near_top_now = match place.sight_live() {
+        Some(s) if s.shows > 0.0 => s.from_top < 0.5 * s.shows
+        _ => false
+      }
+      if h.more && h.older == "" && !older_held.untracked() && (signals::untracked(entry_before) || near_top_now) {
+        ask_older()
+      }
+    }
+  })
+  |> ignore
   v.reacts(fn() { (wants_older() && entry_before(), steps_head_of(src, params, lkey).first) }, fn(now) {
     if now.0 {
       ask_older()
