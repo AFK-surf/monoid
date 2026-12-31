@@ -659,7 +659,7 @@ fn nt_listed(said : Array[sfbase::Message], unread? : Double) -> String {
 test "facts that follow each other are one run of the list; an agent's row, a chat opened and the unread line stand between them" {
   let fact = fn(i : Int) { nt_msg(words="已压缩上下文", seq=i, ts="t" + i.to_string()) }
   let opened = sfbase::Message::{ ..nt_opened(), seq: 3.0, ts: "opened" }
-  let row = nt_msg(words="登录已失效", failed=true, state="stopped", profile_action="重新登录", seq=5, ts="row")
+  let row = nt_msg(words="登录已失效", failed=true, state="stopped", profile_action="查看 Profile", seq=5, ts="row")
   let listed = nt_listed([fact(1), fact(2), opened, fact(4), row, fact(6), fact(7), fact(8)])
   if listed != "2 opened t4 row 3" { panic("listed: " + listed) }
   // (consecutive openedChat notices form their own group, never mixing with plain facts)

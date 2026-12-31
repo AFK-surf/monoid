@@ -731,7 +731,7 @@ test "keyed chat collapses consecutive non-opened-chat notices, advances read cu
     keyed_notice_msg(2, "额度已用完，恢复后自动继续", failed=true),
     keyed_notice_msg(3, "Claude Code · Opus 5.5 → Antigravity CLI · Gemini 4 Hydrogen", last_seq=5),
     keyed_notice_msg(6, "已创建对话：子任务", opened_chat=true),
-    keyed_notice_msg(7, "「Gemini-Pro」认证失败", failed=true, profile="p1", profile_action="重新登录"),
+    keyed_notice_msg(7, "「Gemini-Pro」认证失败", failed=true, profile="p1", profile_action="查看 Profile"),
     keyed_notice_msg(8, "额度已用完，恢复后自动继续", failed=true),
     keyed_notice_msg(9, "已停止当前任务"),
   ]
