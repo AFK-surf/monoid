@@ -473,8 +473,8 @@ pub fn pc_connects_by_ids(db : sql::Sql, address : String, cids : Array[String])
   let out : Map[String, String] = Map::new()
   if cids.length() == 0 { return sql::SqlResult::Ok(out) }
   match db.query_each(
-    "SELECT cid, row FROM pc_connect WHERE address = ? AND cid IN (SELECT value FROM json_each(?))",
-    [pc_t(address), pc_t(json_str_array(cids))],
+    "SELECT c.cid, c.row FROM json_each(?) AS j CROSS JOIN pc_connect AS c WHERE c.address = ? AND c.cid = j.value",
+    [pc_t(json_str_array(cids)), pc_t(address)],
     fn(r : sql::SqlRow) -> Bool {
       out.set(r.col_text(0), r.col_text(1))
       true
@@ -1012,10 +1012,17 @@ pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder]
   }
 }
 
-/// Kept profiles `pairs` (station, profile) by key, 256 a statement: each kept one's `sum`, and its JSON where `raw`.
-pub fn pc_profiles_by_pairs(db : sql::Sql, pairs : Array[(String, String)], raw : Bool) -> sql::SqlResult[Array[(String, String, String, Option[String])]] {
+/// Kept profiles `pairs` (station, profile) by key, 256 a statement: each kept one's `sum` (where `with_sum`), and
+/// its JSON where `raw`.
+pub fn pc_profiles_by_pairs(
+  db : sql::Sql,
+  pairs : Array[(String, String)],
+  raw : Bool,
+  with_sum~ : Bool = true,
+) -> sql::SqlResult[Array[(String, String, String, Option[String])]] {
   let out : Array[(String, String, String, Option[String])] = []
-  let q = "SELECT p.address, p.pid, p.sum" + (if raw { ", p.raw" } else { "" }) + " FROM json_each(?) AS j CROSS JOIN pc_profile AS p " +
+  let q = "SELECT p.address, p.pid" + (if with_sum { ", p.sum" } else { "" }) + (if raw { ", p.raw" } else { "" }) +
+  " FROM json_each(?) AS j CROSS JOIN pc_profile AS p " +
   "WHERE p.address = json_extract(j.value, '$[0]') AND p.pid = json_extract(j.value, '$[1]')"
   let mut i = 0
   while i < pairs.length() {
@@ -1026,7 +1033,9 @@ pub fn pc_profiles_by_pairs(db : sql::Sql, pairs : Array[(String, String)], raw 
       i += 1
     }
     match db.query_each(q, [pc_t(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
-      out.push((r.col_text(0), r.col_text(1), r.col_text(2), if raw { Some(r.col_text(3)) } else { None }))
+      let sum = if with_sum { r.col_text(2) } else { "" }
+      let text = if raw { Some(r.col_text(if with_sum { 3 } else { 2 })) } else { None }
+      out.push((r.col_text(0), r.col_text(1), sum, text))
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

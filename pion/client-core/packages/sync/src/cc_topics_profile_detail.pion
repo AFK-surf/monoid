@@ -281,40 +281,47 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
     }
     _ => ()
   }
-  let cids : Array[String] = []
-  let seen_cids : Map[String, Bool] = Map::new()
-  for u in used {
-    if cids.length() >= store::PC_PAGE_MOST {
-      break
-    }
-    if u is base_codec::Json::Str(cid) && !seen_cids.contains(cid) {
-      seen_cids.set(cid, true)
-      cids.push(cid)
-    }
-  }
-  let kept_connects = match store::pc_connects_by_ids(self.db, rs.address, cids) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => Map::new()
-  }
+  let kept_connects : Map[String, String] = Map::new()
+  let asked_cids : Map[String, Bool] = Map::new()
   let connects : Array[base_codec::Json] = []
-  for u in used {
-    if connects.length() >= PD_CONNECTS {
-      break
+  let mut idx = 0
+  while idx < used.length() && connects.length() < PD_CONNECTS {
+    let need = PD_CONNECTS - connects.length()
+    let batch : Array[String] = []
+    let mut scan = idx
+    while scan < used.length() && batch.length() < need {
+      match used[scan] {
+        base_codec::Json::Str(cid) => if !asked_cids.contains(cid) {
+          asked_cids.set(cid, true)
+          batch.push(cid)
+        }
+        _ => ()
+      }
+      scan += 1
     }
-    match u {
-      base_codec::Json::Str(cid) => {
-        let got = match kept_connects.get(cid) {
-          Some(row) => Some(row)
-          None => if seen_cids.contains(cid) {
-            None
-          } else {
-            match store::pc_connect_of(self.db, rs.address, cid) {
-              sql::SqlResult::Ok(r) => r
-              _ => None
+    if batch.length() > 0 {
+      match store::pc_connects_by_ids(self.db, rs.address, batch) {
+        sql::SqlResult::Ok(m) => {
+          for k in m.keys() {
+            match m.get(k) {
+              Some(row) => kept_connects.set(k, row)
+              None => ()
             }
           }
         }
-        match got {
+        sql::SqlResult::Err(_) => {
+          for cid in batch {
+            match store::pc_connect_of(self.db, rs.address, cid) {
+              sql::SqlResult::Ok(Some(row)) => kept_connects.set(cid, row)
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    while idx < scan && connects.length() < PD_CONNECTS {
+      match used[idx] {
+        base_codec::Json::Str(cid) => match kept_connects.get(cid) {
           // (as shown while a write of it is on its way: none where it is shown deleted)
           Some(row) =>
           match self.put_item_shown(rs.address, "connects", pc_parse(row)) {
@@ -323,8 +330,9 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
           }
           None => ()
         }
+        _ => ()
       }
-      _ => ()
+      idx += 1
     }
   }
   ov.push(("connects", base_codec::json_arr(connects)))
@@ -545,7 +553,7 @@ fn ClientCore::pd_member_row_of(self : ClientCore, roster : PcRoster, m : store:
 fn ClientCore::pd_profile_raws(self : ClientCore, pairs : Array[(String, String)]) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
   if pairs.length() == 0 { return out }
-  match store::pc_profiles_by_pairs(self.db, pairs, true) {
+  match store::pc_profiles_by_pairs(self.db, pairs, true, with_sum=false) {
     sql::SqlResult::Ok(rows) => {
       for r in rows {
         if r.3 is Some(raw) {
@@ -553,7 +561,14 @@ fn ClientCore::pd_profile_raws(self : ClientCore, pairs : Array[(String, String)
         }
       }
     }
-    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Err(_) => {
+      for pair in pairs {
+        match store::pc_profile_raw(self.db, pair.0, pair.1) {
+          sql::SqlResult::Ok(Some(raw)) => out.set(pc_row_key(pair.0, pair.1), raw)
+          _ => ()
+        }
+      }
+    }
   }
   out
 }
