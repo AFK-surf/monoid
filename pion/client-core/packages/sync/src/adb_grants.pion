@@ -474,22 +474,6 @@ fn adb_with_station(g : base_codec::Json, station : String) -> base_codec::Json 
   }
 }
 
-/// A sort by `before`, stable, as `Array.prototype.sort` is.
-fn adb_sort(items : Array[base_codec::Json], before : (base_codec::Json, base_codec::Json) -> Bool) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    let x = items[i]
-    out.push(x)
-    let mut at = out.length() - 1
-    while at > 0 && before(x, out[at - 1]) {
-      out[at] = out[at - 1]
-      at -= 1
-    }
-    out[at] = x
-  }
-  out
-}
-
 /// The `adbCard` topic on a core that cannot lend this device's adb (`Lend.card` where `lends()` is false).
 fn adb_card_unlendable(lang : String) -> core_bus::TypedAdbCardView {
   core_bus::TypedAdbCardView::{

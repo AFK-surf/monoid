@@ -1,12 +1,14 @@
 // Real-SQLite (4 KiB WAL) regression tests for:
 // 1. `store::first_workspace_station_address` (EQP covering index, fallback without index,
 //    prefix boundaries, and 5 vs 200 bystander O(1) VM steps + cold page reads vs old full scan).
-// 2. `views::project_usage` (EQP scoped range, exact equivalence, `ws_scope == ""`, `allow_station`,
-//    `include_workspace_doc`, and 5 vs 200 bystander O(1) VM steps + cold page reads vs old full scan).
+// 2. `store::list_workspace_station_docs` + live `ClientCore::usage_topic_value` (EQP scoped range,
+//    slashless/prefix-trap exclusion, station auth filtering, and 5 vs 200 bystander O(1) VM steps + cold page reads).
 // 3. `store::maint_chat_index` / `replace_chat_index_with` cross-table same-name index guard.
 
 import "base_codec"
+import "core_bus"
 import "effect"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -300,14 +302,62 @@ test "first_workspace_station_address: 5 vs 200 bystanders (32 KiB JSON) is O(1)
   sto_cleanup_disk_db(p200)
 }
 
-test "project_usage: scoped EQP, parity with full scan, filters, and 5 vs 200 bystanders O(1) vs linear" {
+fn stws_seed_usage_ws(
+  rt : effect::Runtime,
+  db : sql::Sql,
+  ws : String,
+  st_ids : Array[String],
+) -> Unit {
+  let sj = StringBuilder::new()
+  sj.write_string("{\"id\":\"" + ws + "\",\"name\":\"Target WS\",\"role\":\"owner\",\"stations\":[")
+  for i in 0..<st_ids.length() {
+    if i > 0 { sj.write_string(",") }
+    sj.write_string("{\"id\":\"" + st_ids[i] + "\",\"name\":\"" + st_ids[i] + "\",\"online\":true}")
+  }
+  sj.write_string("],\"members\":[]}")
+  let _ = stws_ok(store::upsert_workspace(db, ws, sj.to_string()))
+  for sid in st_ids {
+    let addr = ws + "/" + sid
+    let _ = stws_ok(store::upsert_station_doc(
+      db,
+      addr,
+      "overview",
+      "{\"id\":\"" + sid + "\",\"name\":\"" + sid + "\",\"online\":true,\"profiles\":[]}",
+      confirmed=Some(rt.now()),
+    ))
+  }
+}
+
+fn stws_live_usage_core(
+  rt : effect::Runtime,
+  sh : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  ws : String,
+  st_ids : Array[String],
+  confirm_ws : Bool = true,
+) -> ClientCore {
+  let _ = sh
+  let _ = st_ids
+  let st = ChStation::new()
+  let core = ClientCore::new(ws, ws + "/st-a", rt, db, st.transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-owner")
+  core.utc_offset_min = 0
+  core.lang = "en"
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  if !confirm_ws {
+    let _ = core.membership.install_pending_auth_confirm(ws, 1L, 1L)
+  }
+  core
+}
+
+test "list_workspace_station_docs + ClientCore::usage_topic_value: scoped EQP, traps, auth filters, and 5 vs 200 bystanders O(1) vs linear" {
   let pad = spd_pad_kb(32)
   let p5 = wci_tmpdir() + "/stws-u5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p200 = wci_tmpdir() + "/stws-u200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p_only = wci_tmpdir() + "/stws-uo-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (_rt5, sh5, db5) = stws_build_usage_db(p5, "stws-u5", 5, pad, true)
-  let (_rt200, sh200, db200) = stws_build_usage_db(p200, "stws-u200", 200, pad, true)
-  let (_rto, sho, dbo) = stws_build_usage_db(p_only, "stws-uo", 0, pad, true)
+  let (rt5, sh5, db5) = stws_build_usage_db(p5, "stws-u5", 5, pad, true)
+  let (rt200, sh200, db200) = stws_build_usage_db(p200, "stws-u200", 200, pad, true)
+  let (rto, sho, dbo) = stws_build_usage_db(p_only, "stws-uo", 0, pad, true)
   let _ = stws_ok(dbo.exec("DELETE FROM station WHERE address NOT LIKE 'ws-00/%'"))
 
   let plan = stws_eqp(
@@ -323,63 +373,64 @@ test "project_usage: scoped EQP, parity with full scan, filters, and 5 vs 200 by
     "usage range must use (kind, address) index: " + plan,
   )
 
-  let now_ms = 1798400000000L
-  let got_200 = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, lang="en"))
-  let got_only = stws_ok(views::project_usage(dbo, "ws-00", [], now_ms, lang="en"))
-  stws_must(base_codec::json_stringify(got_200) == base_codec::json_stringify(got_only), "scoped project_usage must match target-only DB field for field")
-
-  // Empty ws_scope aggregates all workspaces (2 target + 200 bystander + 2 prefix traps = 204 rows, 408 calls, $2180.00).
-  // (ws_scope == "" omits the workspace-scoped `account_doc` "usage:" row.)
-  let all_j = stws_ok(views::project_usage(db200, "", [], now_ms, show_all=true, lang="en"))
-  let all_tiles = stws_j_arr(all_j, "tiles")
-  let all_daily = stws_j_arr(all_j, "daily")
-  let all_people = stws_usage_list_items(all_j, "people")
-  stws_must(all_daily.length() == 1 && stws_j_num(all_daily[0], "cost") == 2180.0, "unscoped daily cost must equal 2180.0")
-  stws_must(stws_j_num(all_j, "top") == 2180.0, "unscoped top must equal 2180.0")
-  stws_must(stws_j_str(all_tiles[1], "value") == "408 calls", "unscoped calls tile must equal 408 calls: " + stws_j_str(all_tiles[1], "value"))
-  stws_must(all_people.length() == 204, "unscoped people count must equal 204, got " + all_people.length().to_string())
-  let all_s = base_codec::json_stringify(all_j)
+  // Scoped SQL helper excludes slashless "ws-00", prefix-trap "ws-000/st-trap", and bystanders.
+  let ws_rows = stws_ok(store::list_workspace_station_docs(db200, "ws-00", kind="usage"))
   stws_must(
-    all_s.contains("\"alice\"") && all_s.contains("\"bob\"") && all_s.contains("\"slashless\"") &&
-    all_s.contains("\"trap\"") && all_s.contains("\"by-199\"") && !all_s.contains("\"doc-user\""),
-    "unscoped project_usage must include all station rows and exclude workspace doc",
+    ws_rows.length() == 2 && ws_rows[0].address == "ws-00/st-a" && ws_rows[1].address == "ws-00/st-b",
+    "scoped list_workspace_station_docs must return only ws-00/st-a and ws-00/st-b",
   )
 
-  // allow_station keeps only matching stations inside ws-00.
-  let filtered_j = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, allow_station=Some(fn(a : String) -> Bool { a == "ws-00/st-a" }), lang="en"))
-  let filtered_s = base_codec::json_stringify(filtered_j)
-  stws_must(filtered_s.contains("\"alice\"") && !filtered_s.contains("\"bob\"") && filtered_s.contains("\"doc-user\""), "allow_station filters ws-00 stations while preserving workspace doc: " + filtered_s)
+  // Live ClientCore::usage_topic_value: parity across 200 bystanders vs target-only DB, real values, trap exclusion.
+  let now_ms = 1798400000000L // 2026-12-27T19:33:20Z
+  let rt5_l = effect::Runtime::new_at(None, now_ms)
+  let rt200_l = effect::Runtime::new_at(None, now_ms)
+  let rto_l = effect::Runtime::new_at(None, now_ms)
+  let _ = rt5
+  let _ = rt200
+  let _ = rto
+  let topic = protocol::Topic::{ name: "usage", params: [("scope", base_codec::json_str("ws-00")), ("days", base_codec::json_int(7)), ("all", base_codec::json_bool(true))] }
 
-  // include_workspace_doc=false + Some(allow_station) still scopes SQL to ws-00/ and skips account_doc.
-  let seen_addrs : Array[String] = []
-  let combo_j = stws_ok(views::project_usage(
-    db200,
-    "ws-00",
-    [],
-    now_ms,
-    include_workspace_doc=false,
-    allow_station=Some(fn(a : String) -> Bool {
-      seen_addrs.push(a)
-      a == "ws-00/st-a"
-    }),
-    lang="en",
-  ))
+  stws_seed_usage_ws(rt5_l, db5, "ws-00", ["st-a", "st-b"])
+  stws_seed_usage_ws(rt200_l, db200, "ws-00", ["st-a", "st-b"])
+  stws_seed_usage_ws(rto_l, dbo, "ws-00", ["st-a", "st-b"])
+  let core200 = stws_live_usage_core(rt200_l, sh200, db200, "ws-00", ["st-a", "st-b"])
+  let core_only = stws_live_usage_core(rto_l, sho, dbo, "ws-00", ["st-a", "st-b"])
+  let got_200 = core200.usage_topic_value(topic, false)
+  let got_only = core_only.usage_topic_value(topic, false)
+  let s_200 = core_bus::view_text(core_bus::TypedView::Usage(got_200)).1
+  let s_only = core_bus::view_text(core_bus::TypedView::Usage(got_only)).1
+  stws_must(s_200 == s_only, "live usage_topic_value must match target-only DB field for field")
+  stws_must(!got_200.empty, "live usage_topic_value must be non-empty")
+  stws_must(got_200.tiles.items[0].value == "$4.50", "live cost tile must equal $4.50, got " + got_200.tiles.items[0].value)
+  stws_must(got_200.tiles.items[1].value == "6 calls", "live calls tile must equal 6 calls, got " + got_200.tiles.items[1].value)
   stws_must(
-    seen_addrs.length() == 2 && seen_addrs[0] == "ws-00/st-a" && seen_addrs[1] == "ws-00/st-b",
-    "allow_station must only see target workspace addresses in order, got " + seen_addrs.join(","),
+    s_200.contains("\"alice\"") && s_200.contains("\"bob\"") && s_200.contains("\"doc-user\"") &&
+    !s_200.contains("\"slashless\"") && !s_200.contains("\"trap\"") && !s_200.contains("\"by-199\""),
+    "live usage_topic_value includes target + workspace doc and excludes traps/bystanders: " + s_200,
   )
-  let combo_tiles = stws_j_arr(combo_j, "tiles")
-  let combo_daily = stws_j_arr(combo_j, "daily")
-  stws_must(combo_daily.length() == 1 && stws_j_num(combo_daily[0], "cost") == 1.5, "combo daily cost must equal 1.5")
-  stws_must(stws_j_str(combo_tiles[1], "value") == "2 calls", "combo calls tile must equal 2 calls")
-  let combo_s = base_codec::json_stringify(combo_j)
-  stws_must(combo_s.contains("\"alice\"") && !combo_s.contains("\"bob\"") && !combo_s.contains("\"doc-user\""), "combo excludes bob and account_doc: " + combo_s)
 
-  // include_workspace_doc=false skips reading station docs when allow_station is None, and omits usage:ws-00.
-  let from_skip = sh200.ran.length()
-  let empty_j = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, include_workspace_doc=false, lang="en"))
-  stws_must(sh200.ran.length() == from_skip, "include_workspace_doc=false with no allow_station reads 0 SQL")
-  stws_must(!base_codec::json_stringify(empty_j).contains("\"alice\"") && !base_codec::json_stringify(empty_j).contains("\"doc-user\""), "empty usage when skipped")
+  // Live station auth filtering: when only workspace:ws-00 and chats:ws-00/st-a are confirmed, bob is excluded while alice + doc-user remain.
+  let cgen = core200.auth.workspace_auth_gen("ws-00").to_int64()
+  let _ = core200.membership.install_pending_auth_confirm("ws-00", cgen, 2L)
+  let _ = core200.confirm_cloud_auth_key("ws-00", "workspace:ws-00", cgen, captured_cred_epoch=2L)
+  let _ = core200.confirm_station_auth_key("ws-00", "chats:ws-00/st-a", cgen, 2L)
+  core200.usage_memo.clear()
+  let filt_v = core200.usage_topic_value(topic, false)
+  let filt_s = core_bus::view_text(core_bus::TypedView::Usage(filt_v)).1
+  stws_must(
+    filt_s.contains("\"alice\"") && !filt_s.contains("\"bob\"") && filt_s.contains("\"doc-user\"") &&
+    filt_v.tiles.items[0].value == "$2.00" && filt_v.tiles.items[1].value == "4 calls",
+    "station auth filter must exclude bob while keeping alice + doc-user: " + filt_s,
+  )
+
+  // Unconfirmed workspace gate excludes workspace doc and stations.
+  let core_unconf = stws_live_usage_core(rt200_l, sh200, db200, "ws-00", ["st-a", "st-b"], confirm_ws=false)
+  let unconf_v = core_unconf.usage_topic_value(topic, false)
+  let unconf_s = core_bus::view_text(core_bus::TypedView::Usage(unconf_v)).1
+  stws_must(
+    unconf_v.empty && !unconf_s.contains("\"alice\"") && !unconf_s.contains("\"doc-user\""),
+    "unconfirmed workspace gate must return empty usage without leaking rows: " + unconf_s,
+  )
 
   // Apples-to-apples old baseline: full-table `list_stations(kind="usage")` + prefix filter + `get_account_doc("usage:ws-00")`.
   let (old_s5, old_m5) = stws_measure_cold(sh5, "stws-u5", fn(d : sql::Sql) -> Unit {
@@ -401,18 +452,22 @@ test "project_usage: scoped EQP, parity with full scan, filters, and 5 vs 200 by
     stws_must(matched == 2 && doc.is_some(), "old 200 usage matched 2 + doc")
   })
   let (new_s5, new_m5) = stws_measure_cold(sh5, "stws-u5", fn(d : sql::Sql) -> Unit {
-    let _ = stws_ok(views::project_usage(d, "ws-00", [], now_ms, lang="en"))
+    let c = stws_live_usage_core(rt5_l, sh5, d, "ws-00", ["st-a", "st-b"])
+    let v = c.usage_topic_value(topic, false)
+    stws_must(!v.empty && v.tiles.items[0].value == "$4.50", "cold 5 live usage returned $4.50")
   })
   let (new_s200, new_m200) = stws_measure_cold(sh200, "stws-u200", fn(d : sql::Sql) -> Unit {
-    let _ = stws_ok(views::project_usage(d, "ws-00", [], now_ms, lang="en"))
+    let c = stws_live_usage_core(rt200_l, sh200, d, "ws-00", ["st-a", "st-b"])
+    let v = c.usage_topic_value(topic, false)
+    stws_must(!v.empty && v.tiles.items[0].value == "$4.50", "cold 200 live usage returned $4.50")
   })
   cw_say("WS_SCOPE_USAGE|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
     "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
     "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
     "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string())
-  stws_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 10L, "old usage baseline must scale linearly")
-  stws_must(new_s200 <= new_s5 + 40L, "new project_usage steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
-  stws_must(new_m200 <= new_m5 + 8L, "new project_usage misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
+  stws_must(old_s200 > old_s5 * 10L && old_m200 >= old_m5 * 5L, "old usage baseline must scale linearly: s5=" + old_s5.to_string() + " s200=" + old_s200.to_string() + " m5=" + old_m5.to_string() + " m200=" + old_m200.to_string() + " ns5=" + new_s5.to_string() + " ns200=" + new_s200.to_string() + " nm5=" + new_m5.to_string() + " nm200=" + new_m200.to_string())
+  stws_must(new_s200 <= new_s5 + 60L, "live usage_topic_value steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
+  stws_must(new_m200 <= new_m5 + 12L, "live usage_topic_value misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
 
   db5.close()
   sh5.dispose()

@@ -16,21 +16,6 @@ fn sm_u64(v : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
-/// `saidMine`'s answer: `people` the thread's people's messages merged (`merge_messages`), `outbox` its outbox's rows.
-pub fn said_mine_value(
-  people : Array[base_codec::Json],
-  outbox : Array[base_codec::Json],
-  viewer : base_codec::Json,
-  slack_users : Array[String],
-  low : Int,
-  top : Int,
-  before : Option[Int],
-  now : Int64,
-  offset_min : Int,
-) -> base_codec::Json {
-  said_mine_value_with_more(people, outbox, viewer, slack_users, low, top, before, now, offset_min, false)
-}
-
 /// Same as `said_mine_value`, accepting `has_older` when the caller stopped fetching older batches after confirming
 /// more than `SAID_MOST` deduplicated entries exist.
 pub fn said_mine_value_with_more(

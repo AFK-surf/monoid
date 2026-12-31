@@ -165,19 +165,6 @@ fn ListReads::shared_mark_holds(self : ListReads, db : sql::Sql, marks : ViewerM
   }
 }
 
-fn make_sm_guard(db : sql::Sql, rows : Array[(String, String, Option[Int64], Option[Int], String)]) -> Option[store::DbGuard] {
-  let mut need = false
-  for r in rows {
-    if r.3.is_none() && r.2.is_some() { need = true; break }
-  }
-  if !need { return None }
-  let g = store::DbGuard::new(["shared_mark"], require_trusted=false)
-  match g.settle(db) {
-    store::DbSettle::Kept | store::DbSettle::Reset => Some(g)
-    store::DbSettle::Unusable => None
-  }
-}
-
 /// The held body of `list`, made again where nothing it was made of moved; `None` where it must be read again.
 fn ListReads::body_again(
   self : ListReads,

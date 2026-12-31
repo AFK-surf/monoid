@@ -2,7 +2,7 @@
 // - `project_profiles` & `profiles_overview_items` (PROFILE_ROW_FIELDS + zero secret/key/token leakage)
 // - `project_search` & `project_chat_search` (local SQLite chat/said search + station_on offline/updating notes)
 // - `project_station_updates`, `project_archive` (only archived=1 sorted by recent activity)
-// - `project_usage`, `project_chat_jobs`
+// - `collect_chat_jobs` (live `usage` check migrated to `sync/src/usage_topic_invariants_test.pion`)
 
 import "base_codec"
 import "core_bus"
@@ -640,29 +640,6 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("open failed")
   }
-  let briefs = [
-    StationBrief::{
-      address: "ws-1/st-1",
-      id: "st-1",
-      name: "Studio",
-      emoji: None,
-      icon: None,
-      online: true,
-      updating: false,
-      late: false,
-      offline_text: None,
-      reconnecting_text: None,
-      running: 2,
-    },
-  ]
-
-  let usage_j = match project_usage(db, "ws-1", briefs, now_ms) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("usage failed")
-  }
-  assert(!j_bool(usage_j, "empty"))
-  assert(base_codec::json_stringify(usage_j).contains("$12.50"))
-
   let open_jobs = [
     base_codec::json_obj([
       ("id", base_codec::json_str("j-long-1")),

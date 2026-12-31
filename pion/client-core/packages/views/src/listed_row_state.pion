@@ -380,31 +380,6 @@ pub fn line_for_viewer(line : Option[RowLine], row : base_codec::Json, me : base
   Some(RowLine::{ text, about: None, what: asked, lead: Some(RowLead::{ kind: "wait", text: None, rest: text }) })
 }
 
-/// `views.ts` `stateLineOf`: a row's state line as its fields.
-pub fn state_line_fields(line : Option[RowLine], out : Array[(String, base_codec::Json)]) -> Unit {
-  match line {
-    Some(l) => {
-      out.push(("stateText", base_codec::json_str(l.text)))
-      match l.about {
-        Some(n) => out.push(("stateAbout", base_codec::json_int(n)))
-        None => ()
-      }
-      match l.lead {
-        Some(lead) => {
-          out.push(("stateLead", base_codec::json_str(lead.kind)))
-          match lead.text {
-            Some(t) => out.push(("stateLeadText", base_codec::json_str(t)))
-            None => ()
-          }
-          out.push(("stateRest", base_codec::json_str(lead.rest)))
-        }
-        None => ()
-      }
-    }
-    None => ()
-  }
-}
-
 /// `present.ts` `isViewer(me, person, slackUsers)`.
 fn lr_is_viewer(me : base_codec::Json, person : String, slack_users : Array[String]) -> Bool {
   is_viewer_match(me, person) || slack_users.contains(person)

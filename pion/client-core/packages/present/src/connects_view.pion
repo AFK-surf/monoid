@@ -73,25 +73,6 @@ pub fn typed_person_shown(
   }
 }
 
-/// `person_known`'s as `shown` of `p`, for a view told as JSON (`display`: the viewer's own said as such).
-pub fn person_shown_of(p : base_codec::Json, me_email : Option[String], members : views::Members, lang : String) -> base_codec::Json {
-  if !cj_is_obj(p) { return p }
-  let known = person_known(p, me_email, members, lang)
-  let out : Array[(String, base_codec::Json)] = []
-  for f in cj_fields(p) {
-    if f.0 != "shown" {
-      out.push(f)
-    }
-  }
-  out.push(("shown", base_codec::json_obj([
-    ("name", base_codec::json_str(known.name)),
-    ("display", base_codec::json_str(if known.mine { i18n::tr(lang, "core-views.present.you") } else { known.name })),
-    ("picture", cj_opt_str(known.picture)),
-    ("mine", base_codec::json_bool(known.mine)),
-  ])))
-  base_codec::json_obj(out)
-}
-
 /// `isMine`: whether the viewer added it: its creator's id, or its email in any case, is theirs.
 fn cv_is_mine(me_email : Option[String], creator_id : base_codec::Json) -> Bool {
   match creator_id {
