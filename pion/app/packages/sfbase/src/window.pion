@@ -94,25 +94,50 @@ fn window_runs_alone(p : Page) -> Bool {
 }
 
 ///|
+/// A chat's tab's service, `service:<job>` (None: none). The side panel, the window's reload handler and what a window
+/// of its own is known by (window_key) must agree on which tabs show a site.
+pub fn tab_service(tab : String) -> Option[String] {
+  guard tab.starts_with("service:") else { return Option::None }
+  Some(utf16::exact_view(tab, start=utf16::len("service:")))
+}
+
+///|
+/// A chat's tab's visualization, `file:["<session>","<path>","<name>"]` (chat-tabs.ts): its session, its path and its
+/// name (None: none, one that does not read, or a widget, which the viewer shows).
+pub fn tab_file(tab : String) -> Option[(String, String, String)] {
+  guard tab.starts_with("file:") else { return Option::None }
+  guard codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) is Ok(.Array(xs)) && xs.length() == 3 else { return Option::None }
+  match (xs[0], xs[1], xs[2]) {
+    (.String(session), .String(path), .String(name)) if !is_widget_viz(name) && !is_widget_viz(path) => Some((session, path, name))
+    _ => Option::None
+  }
+}
+
+///|
+/// The page chat tab `f` shows, where that is one a page of its own shows too: a web service's, a visualization's. None
+/// for any other tab.
+pub fn tab_page(f : TabFull) -> Option[Page] {
+  match (tab_service(f.tab), tab_file(f.tab)) {
+    (Some(job), _) => Some(.Service(f.chat.station, job))
+    (_, Some((session, path, name))) => Some(.PreviewFile(f.chat.station, session, path, name))
+    _ => Option::None
+  }
+}
+
+///|
 /// The title of a window of its own for chat tab `f` (window_text's): the file's name, a visualization's, a web
 /// service's word, else its chat's title; never empty.
 fn side_tab_title(f : TabFull) -> String {
-  let name = match view_tab_file(f.tab) {
-    Some(v) => v.file.name
-    Option::None =>
-    if f.tab.starts_with("service:") {
-      svc("android-chat.preview.service")
-    } else if web_tab_parse(f.tab) is Some((id, url, _)) {
-      // (a page of the open web: its title, else its site)
-      let title = web_held_title(id).trim()
-      if title != "" { title } else { web_host(web_held_url(id).unwrap_or(url)) }
-    } else if f.tab.starts_with("file:") {
-      match (match codec::parse_json(utf16::exact_view(f.tab, start=utf16::len("file:"))) { Ok(x) => Some(x), Err(_) => None }) {
-        j => match j { Some(codec::Json::Array(xs)) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (_, codec::Json::String(path0), codec::Json::String(name0)) => { let path = path0; let name = name0; if name != "" { name } else { path } }, _ => match j { _ => "" } } } else { match j { _ => "" } }, _ => match j { _ => "" } }
-      }
-    } else {
-      ""
-    }
+  let name = if view_tab_file(f.tab) is Some(v) {
+    v.file.name
+  } else if web_tab_parse(f.tab) is Some((id, url, _)) {
+    // (a page of the open web: its title, else its site)
+    let title = web_held_title(id).trim()
+    if title != "" { title } else { web_host(web_held_url(id).unwrap_or(url)) }
+  } else if tab_page(f) is Some(p) {
+    window_title(p)
+  } else {
+    ""
   }
   if name != "" {
     name
@@ -484,54 +509,45 @@ fn window_page_owner(p : Page) -> String {
 }
 
 ///|
-/// The chats' tabs a window of this run beside its first shows, by window_key, and its id: what the panel beside the
-/// chat and the tab's own state read to know the tab is there (window_has_tab), followed.
+/// What each window of this run beside its first shows, by window_key, and its id: what the panel beside a chat and a
+/// tab's own state read to know the tab is there (window_has_tab), followed one by one.
 // kept across runs: put back by pages.mbt's reset, each entry taken out as its window closes or gives it back
 // moved to 00_init_order.pion: tab_windows
 
 ///|
-/// Window `wid` of this run shows `p` now (open_window, lone_page_replace): a chat's tab told to tab_windows.
+/// Window `wid` of this run shows `p` now (open_window, lone_page_replace): told to tab_windows.
 fn windows_here_told(p : Page, wid : Int) -> Unit {
-  match (p, window_key(p)) {
-    (SideTab(_), Some(key)) => tab_windows.set(key, wid)
-    _ => ()
-  }
+  if window_key(p) is Some(key) { tab_windows.set(key, wid) }
 }
 
 ///|
-/// Window `wid` of this run, opened under `owner`, shows `p` no more: a chat's tab taken out of tab_windows, by the key it
-/// was told under (the account of now may be another as its own leaves).
+/// Window `wid` of this run, opened under `owner`, shows `p` no more: taken out of tab_windows, by the key it was told
+/// under (the account of now may be another as its own leaves).
 fn windows_here_untold(p : Page, wid : Int, owner : String) -> Unit {
-  match (p, window_key_for_owner(p, owner)) {
-    (SideTab(_), Some(key)) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.pion@stillfail")
+  match window_key_for_owner(p, owner) {
+    Some(key) if tab_windows.get(key) == Some(wid) => tab_windows.remove(key, loc="src/sfbase/window.pion@stillfail")
     _ => ()
   }
 }
 
 ///|
 /// Whether a window of this run beside its first shows tab `tab` of the chat on `station` kept by session `session`
-/// now, followed: its view handed over as it opened, that window's to draw and to let go of.
+/// now, or the page that tab shows (tab_page), followed: its view handed over as it opened, that window's to draw and to
+/// let go of.
 pub fn window_has_tab(station : String, session : String, tab : String) -> Bool {
   tab_windows.contains(window_key(.SideTab(TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab })).unwrap_or(""))
 }
 
 ///|
 /// Chat `r`'s tab `tab` asked here (beside the chat, over the whole window) while a window of this run beside its first
-/// shows it, or a tab of the same file (view_tab_file's same_file): that window brought to the front instead, by its id
-/// whichever window asks (window_jump), never the panel opened on it here too: the tab it shows; None where no window
-/// shows it.
+/// shows it, the page it shows (tab_page), or a tab of the same file (view_tab_file's same_file): that window brought to
+/// the front instead, by its id whichever window asks (window_jump), never the panel opened on it here too: the tab it
+/// shows; None where no window shows it.
 pub fn tab_window_front(r : ChatRef, tab : String) -> Option[String] {
-  let file = view_tab_file(tab)
+  if window_jump(.SideTab(TabFull::{ chat: r, tab: tab })) { return Some(tab) }
+  guard view_tab_file(tab) is Some(file) else { return Option::None }
   let shows = fn(f : TabFull) {
-    f.chat.station == r.station &&
-    f.chat.session == r.session &&
-    (
-      f.tab == tab ||
-      (match (file, view_tab_file(f.tab)) {
-        (Some(a), Some(b)) => a.same_file(b)
-        _ => false
-      })
-    )
+    f.chat.station == r.station && f.chat.session == r.session && view_tab_file(f.tab) is Some(g) && file.same_file(g)
   }
   match collections::ordered_map_values_iter(windows_here_show).find_first(fn(p) { p is SideTab(f) && shows(f) }) {
     Some(SideTab(f)) if window_jump(.SideTab(f)) => Some(f.tab)
@@ -601,6 +617,8 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
   match p {
     Page::Screen(at) => Some(owner + "\u{2}screen\n" + at.station + "\n" + at.screen)
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" => Some("terminal\n" + at.station + "\n" + at.terminal)
+    // (a web service's, a visualization's: its page's, so that both ways to it find the one window that shows it)
+    .SideTab(f) if tab_page(f) is Some(page) => window_key_for_owner(page, owner)
     .SideTab(f) if f.tab != "" => Some(owner + "\u{2}tab\n" + f.chat.station + "\n" + f.chat.session + "\n" + f.tab)
     .DriveRead(at) => Some(owner + "\u{2}read\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
     .DrivePlay(at) => Some(owner + "\u{2}play\n" + at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path)
@@ -912,6 +930,7 @@ fn window_here_gone(wid : Int) -> Unit {
   // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
   // gave back before it closed: app_frame.pion)
   focus_window_closed(wid)
+  service_window_gone(wid)
   guard collections::ordered_map_get_mapkey(windows_here_show, wid) is Some(p) else { return }
   let owner = collections::opt_unwrap_or_else(collections::ordered_map_get_mapkey(windows_here_owner, wid), fn() { window_page_owner(p) })
   windows_here_remove(wid)
@@ -961,10 +980,12 @@ fn window_page_released(p : Page, owner : String) -> Unit {
 ///|
 /// The window showing `p`, where one is open, brought to the front and a toast here saying so: whether it was (the
 /// page is then not to be opened here as well). A window closed since is forgotten. (A chat's tab says no toast: the
-/// only words there are a screen's, and its window come to the front says it.)
+/// only words there are a screen's, and its window come to the front says it. Nor does a window that opens none for `p`
+/// itself, window_opener_here: what it asks goes to that window all the same, never to the app's first.)
 pub fn window_front(p : Page, told? : Bool) -> Bool {
   let told = told.unwrap_or(true)
-  guard window_opener_here(p) && window_key(p) is Some(key) else { return false }
+  if !window_opener_here(p) { return window_jump(p) }
+  guard window_key(p) is Some(key) else { return false }
   guard collections::ordered_map_get_mapkey(windows_open, key) is Some(opened) else { return false }
   let there = match opened {
     .Here(wid) => ui::window_front_here(wid)

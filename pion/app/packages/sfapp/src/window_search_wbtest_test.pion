@@ -216,7 +216,12 @@ fn opened_from_windows() -> Array[(String, Bool, (MenuDesk) -> Unit, (MenuDesk, 
     ("a chat gone to there, as 待处理's rows are", true, as_it_is, fn(d, other, _) { d.t.in_window(other, fn() { sfbase::in_workspace_window("ws1", fn() { sfbase::nav_over_home([.Chat(asked)]) }) |> ignore }) }, of_asked),
     ("a link's chat pressed in another workspace's window", true, as_it_is, fn(d, other, _) { link(d, other, "/o/ws1/st1/s-c2") }, of_asked),
     ("a link's chat pressed in a chat's own window", true, as_it_is, fn(d, _, chat) { link(d, chat, "/o/ws1/st1/s-c2") }, of_asked),
+    ("a link to a chat of a machine pressed in a chat's own window", true, as_it_is, fn(d, _, chat) { link(d, chat, "/w/ws1/s/st1/chats/s-c2") }, of_asked),
     ("a link to a machine's settings pressed in a chat's own window", true, as_it_is, fn(d, _, chat) { link(d, chat, "/w/ws1/s/st1/profiles") }, of_settings),
+    ("a link to a machine's 共享调试 pressed in a chat's own window", true, as_it_is, fn(d, _, chat) {
+      let page = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "adbShare", workspace: "ws1", station: "st1" }
+      d.t.in_window(chat, fn() { if !sfbase::open_target(d.src, page, false, None) { panic("the link opens nothing") } })
+    }, of_settings),
     ("the workspace's 安全 asked in a chat's own window", true, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::open_workspace_security(d.src, "ws1") |> ignore }) }, of_settings),
     ("a page asked in a chat's own window", true, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::open_page(.Settings) }) }, of_settings),
     ("a page asked there over the one in view", true, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::open_page_over(.Chat(asked)) }) }, of_asked),
@@ -265,6 +270,65 @@ test "what is opened in a window from outside it is seen: a link's chat, a notic
         if over(other) != theirs || (!picture && d.looks_for(other, "签名证书续期") != "签名, found true") { panic("\{at}: the other's put by, its ⌘K [\{d.looks_for(other, "签名证书续期")}]") }
       }
     }
+  }
+}
+
+///|
+test "what another window asks for that is on top in the app's window already is seen there: that window alone to the front, ⌘K over it put by; a link's chat and an agent's history, a machine's settings, the workspace's 安全, a page, a machine's screen" {
+  let ways = opened_from_windows()
+  // (beside its chat: a wide window's)
+  ways.push(("a link to an agent's history pressed in a chat's own window", false, fn(_) { }, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::open_link_in(d.src, "https://app.still.fail/w/ws1/s/st1/chats/s-c2?history=s-c2") }) }, fn(d) { chat_on_top("s-c2") && d.there(0, fn() { sfdesk::side_now(d.src, sfbase::chat_ref("ws1/st1", "s-c2")).1 == "s-c2" }) }))
+  for way in ways {
+    let d = menu_desk()
+    (way.2)(d)
+    let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
+    let other = d.workspace_window(d.other_workspace())
+    let ask = fn() {
+      (way.3)(d, other, chat)
+      d.t.run_for(ui::move_most_ms)
+    }
+    ask()
+    // (a chat brought back: its window gone, there is none to ask it in again)
+    if !d.beside().contains(chat) { continue }
+    let stood = d.stands(0)
+    if !(way.4)(d) { panic("\{way.0}: the first at [\{stood}]") }
+    d.front(0)
+    d.chosen("chat.switch", 0, by=Some('k'))
+    if d.stands(0) == stood { panic("\{way.0}: no ⌘K over it") }
+    d.fronted.clear()
+    ask()
+    if d.fronted.is_empty() || collections::arr_any(d.fronted, fn(w) { w != 0 }) { panic("\{way.0}, asked again: to the front [\{d.came()}]") }
+    if !(way.4)(d) || d.stands(0) != stood { panic("\{way.0}, asked again: the first at [\{d.stands(0)}], not [\{stood}]") }
+  }
+}
+
+///|
+test "a page of the web open in the app's window already is seen there as its link is pressed again in a chat's file's own window, on top or under another page: that window alone to the front, no second page made" {
+  let d = menu_desk()
+  d.t.in_window(0, fn() { sfbase::open_preview("ws1/st1", "s-c1", made_file("说明.md"), beside=true) })
+  d.t.run_for(ui::move_most_ms)
+  if !cw_press(d.t, 0, sf::t("web-pages.screen.window")) { panic("the file in no window of its own") }
+  d.t.run_for(ui::move_most_ms)
+  // (another chat on top: a page of the stack's, beside no chat)
+  d.t.in_window(0, fn() { sfbase::open_page(.Chat(sfbase::chat_ref("ws1/st1", "s-c2"))) })
+  d.t.run_for(ui::move_most_ms)
+  let from = d.beside()[0]
+  let ask = fn() {
+    d.fronted.clear()
+    d.t.in_window(from, fn() { sfbase::open_link_in_app("https://example.com/docs") })
+    d.t.run_for(ui::move_most_ms)
+  }
+  ask()
+  let held = sfbase::web_sessions_held()
+  for under in [false, true] {
+    if under {
+      d.t.in_window(0, fn() { sfbase::app.nav.push(.Settings) })
+      d.t.run_for(ui::move_most_ms)
+    }
+    if (sfbase::app.nav.top() is .WebPage(_)) == under { panic("under another page \{under}: the first at [\{d.stands(0)}]") }
+    ask()
+    if d.fronted.is_empty() || collections::arr_any(d.fronted, fn(w) { w != 0 }) { panic("under another page \{under}: to the front [\{d.came()}]") }
+    if !(sfbase::app.nav.top() is .WebPage(_)) || sfbase::web_sessions_held() != held { panic("under another page \{under}: the first at [\{d.stands(0)}], \{sfbase::web_sessions_held() - held} pages more") }
   }
 }
 
@@ -687,9 +751,9 @@ fn MenuDesk::service_shows(self : MenuDesk) -> (String, Int) {
 }
 
 ///|
-/// A note on the page that service shows, picked in window `wid`, which shows it.
-fn MenuDesk::service_noted(self : MenuDesk, wid : Int) -> Unit {
-  guard sfbase::service_pages.get(sfbase::service_key("ws1/st1", "j-web")) is Some(p) else { panic("the service is not open") }
+/// A note on the page that service shows (or `job`'s: another of that machine's), picked in window `wid`, which shows it.
+fn MenuDesk::service_noted(self : MenuDesk, wid : Int, job? : String) -> Unit {
+  guard sfbase::service_pages.get(sfbase::service_key("ws1/st1", job.unwrap_or("j-web"))) is Some(p) else { panic("the service is not open") }
   guard codec::parse_json("{\"event\":\"picked\",\"mark\":{\"n\":1,\"rect\":{\"x\":20,\"y\":40,\"width\":100,\"height\":30}}}") is Ok(note) else { panic("no note") }
   self.t.in_window(wid, fn() { sfbase::service_marked(p, note) })
   self.t.run_for(ui::move_most_ms)
@@ -782,23 +846,15 @@ test "a link to another page of a chat's web service with a note on the one it s
   for alone in [true, false] {
     for since in ["left again", "left again, wide by then", "under another page"] {
       let at = "in a window of its own \{alone}, in the app's window \{since}"
-      let d = menu_desk()
+      let d = menu_desk(w=520.0)
+      d.t.check_looks(false)
       let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
       d.front(0)
-      let wid = if alone {
-        d.service_open(0)
-        d.service_window(0)
-      } else {
-        let own = d.window(cw_chat)
-        d.t.in_window(own, fn() { sfdesk::side_tab_open(d.src, cw_chat, "service:j-web") })
-        d.t.run_for(ui::move_most_ms)
-        own
-      }
-      d.service_noted(wid)
-      d.t.resize(520.0, 900.0)
       d.service_open(0)
       let page : sfbase::Page = .Service("ws1/st1", "j-web")
       if sfbase::app.nav.top() != page { panic("\{at}: not shown there") }
+      let wid = if alone { d.service_window(0) } else { d.service_beside(d.window(cw_chat)) }
+      d.service_noted(wid)
       let under = since == "under another page"
       if under {
         sfbase::open_page_over(.Chat(sfbase::chat_ref("ws1/st1", "s-c2")))
@@ -811,7 +867,8 @@ test "a link to another page of a chat's web service with a note on the one it s
         d.t.resize(1440.0, 900.0)
         d.t.run_for(ui::move_most_ms)
       }
-      for what in what_asks() {
+      // (a page's own window draws no picture over it)
+      for what in if alone { [what_asks()[0]] } else { what_asks() } {
         (what.1)(d, wid)
         let stood = d.stands(0)
         d.service_link(0)

@@ -200,6 +200,8 @@ fn open_job_go(src : sfbase::Source, job : Option[codec::Json], close : () -> Un
     }
     .ToService(station, id, chat) => {
       close()
+      // (a window beside the app's shows it already: that one, no chat opened here for it)
+      if sfbase::service_window_front(station, id) { return }
       match chat {
         Some(r) if beside => {
           open_chat_ref(r)

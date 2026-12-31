@@ -354,9 +354,35 @@ fn target_chat(t : LinkTarget) -> Option[ChatRef] {
 }
 
 ///|
+/// Whether a link to something beside chat `r` (`beside`: its web service, an agent's history) opens it with the chat left
+/// where it is: in a window of its own, which, brought to the front, would be over the app's, where that opens.
+fn chat_left_there(r : ChatRef, beside : Bool) -> Bool {
+  beside && window_has_chat(r.station, r.session)
+}
+
+///|
+/// The window beside the app's own that shows what a link pressed in window `by` names already (a web service, a
+/// station's screen, a terminal; a chat's is chat_window_front_at's), brought to the front, the service gone on to the
+/// page it names (service_opens_at): whether there is one. The app's windows are left as they are.
+fn target_window_front(t : LinkTarget, address : String, by : Int) -> Bool {
+  if t.service != "" {
+    guard t.history == "" && service_window_front(address, t.service) else { return false }
+    service_opens_at(address, t.service, t.path, by)
+    return true
+  }
+  guard t.screen != "" else { return false }
+  match t.opens {
+    "screen" => window_front(.Screen(ScreenAt::{ station: address, screen: t.screen, title: "", until_gone: false }))
+    "terminal" => window_front(.Terminal(TerminalAt::{ station: address, terminal: t.screen, watch: false, cwd: "" }))
+    _ => false
+  }
+}
+
+///|
 /// What a link opens, opened in the window that shows its workspace, else in this shell's: false when it opens nothing
 /// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks, or the one that shows the web
-/// service's page it names, is answered before anything of it is done.
+/// service's page it names, is answered before anything of it is done; what a window beside the app's shows already
+/// brings that one to the front, alone (target_window_front).
 fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool, by : Int) -> Bool {
   let ws = t.workspace
   let address = ws + "/" + t.station
@@ -365,6 +391,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
   // (before its workspace's window comes to the front: a page in a window of its own is asked alone)
   if t.service != "" && service_asks_first(address, t.service, t.path, by) { return true }
+  if target_window_front(t, address, by) { return true }
   if ws != "" && t.opens != "history" && t.opens != "invite" {
     if in_workspace_window(ws, fn() {
       let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false, by) |> ignore }) }
@@ -455,12 +482,14 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           match at { Some(seq) => go_to(top, seq, keep_place=false, ask=notice); Option::None => () }
         } else if t.history != "" {
           promote_notice()
+        } else {
+          on_top_shown(false)
         }
         // (another workspace's chat tapped here: over this one as this workspace's are, the workspace in view kept, back
         // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
         _ =>
         if ws != current && outside && workspace_joined(src, ws) {
-          open_item(src, ws, address, t.chat, Option::None, at, notice=notice)
+          open_item(src, ws, address, t.chat, Option::None, at, notice=notice, has_history=t.history != "")
         } else {
           if !outside {
             promote_notice()
@@ -471,9 +500,9 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
             if app.nav.top() != Home {
               app.nav.replace(Home)
             }
-            open_page(Page::Chat(r))
-          } else {
-            open_page_over(Page::Chat(r))
+          }
+          if !chat_left_there(r, t.history != "") {
+            if outside { open_page(Page::Chat(r)) } else { open_page_over(Page::Chat(r)) }
           }
         }
       }
@@ -523,6 +552,8 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       } else if here {
         if service is Some(_) || t.history != "" {
           promote_notice()
+        } else {
+          on_top_shown(false)
         }
         match service {
           Some(job) => open_page(Page::Service(address, job))
@@ -532,7 +563,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         // (another workspace's too: over this chat, the workspace in view kept, as a chat's link of it is)
         promote_notice()
         (shell.v.close_overlays)()
-        open_page_over(Page::Chat(chat_ref(address, t.session)))
+        if !chat_left_there(r, service is Some(_) || t.history != "") { open_page_over(Page::Chat(r)) }
         match service {
           Some(job) => open_page(Page::Service(address, job))
           Option::None => ()
@@ -566,9 +597,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       let route : settings::Route = settings::Route::AdbShare(address)
       if app.nav.top() == Setting(route) {
-        if outside {
-          bring_chosen()
-        }
+        on_top_shown(outside)
         return true
       }
       let away = ws != current
@@ -595,9 +624,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         _ => settings::Route::Profiles(address)
       }
       if app.nav.top() == Setting(route) {
-        if outside {
-          bring_chosen()
-        }
+        on_top_shown(outside)
         return true
       }
       let away = ws != current
@@ -736,10 +763,27 @@ fn push_history(r : ChatRef, key : String, entry : Option[Int]) -> Unit {
 }
 
 ///|
+/// What a link asks for is on top already: its pane put in view for a link from outside the app; pressed in a page's own
+/// window, the app's window that has it on top to the front (first_window_front).
+fn on_top_shown(outside : Bool) -> Unit {
+  if outside { bring_chosen() } else { first_window_front() |> ignore }
+}
+
+///|
 fn current_shell_workspace() -> String {
   match shell_workspace_now() {
     "" => link_workspace.v
     w => w
+  }
+}
+
+///|
+/// The workspace a link tapped now is of: that of the page its window shows alone (window_workspace), else the one in view
+/// in the app's window in place, as links_frame says it of the one the process's links open in.
+fn links_workspace_here() -> String {
+  match signals::untracked(fn() { window_workspace(ui::current_window_id()) }) {
+    "" => if process_host.untracked() == current_shell() { link_workspace.v } else { current_shell_workspace() }
+    ws => ws
   }
 }
 
@@ -753,9 +797,7 @@ fn open_workspace_security_here(src : Source, ws : String, outside : Bool) -> Bo
   let away = ws != current
   if !away && app.nav.top() == Setting(route) {
     (shell.v.close_overlays)()
-    if outside {
-      bring_chosen()
-    }
+    on_top_shown(outside)
     return true
   }
   if away {
@@ -884,7 +926,9 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
   let has_history = match has_history { Some(v) => v, None => false }
   // (the chat in a window of its own: there, at that message; else its workspace another window shows live: opened in
   // that window, never here too: window_chat.pion, window_workspace.pion)
-  if service is None && chat_window_front_at(chat_ref(station, session), at) {
+  let r = chat_ref(station, session)
+  let beside = service is Some(_) || has_history
+  if !beside && chat_window_front_at(r, at) {
     return
   }
   if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice, has_history=has_history) }) {
@@ -902,7 +946,6 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
     if app.nav.top() != Home {
       app.nav.replace(Home)
     }
-    let r = chat_ref(station, session)
     match at {
       Some(seq) => {
         // (what the end-to-end flows of a notification tapped look for: e2e/flows/40-notice-wait.check)
@@ -912,7 +955,7 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
       }
       Option::None => ()
     }
-    open_page(.Chat(r))
+    if !chat_left_there(r, beside) { open_page(.Chat(r)) }
     match service {
       Some(job) => open_page(Page::Service(station, job))
       Option::None => ()

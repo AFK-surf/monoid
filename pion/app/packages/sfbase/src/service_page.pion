@@ -330,15 +330,43 @@ fn service_opens_at(station : String, job : String, path : String, by : Int) -> 
     return
   }
   let key = service_key(station, job)
-  // (the windows that have it: each that shows it, or, closed and kept, the one it opens in again)
+  // (the windows that have it: each that shows it, or, none left or closed and kept, the one it opens in again)
   let (page, wids) = match service_pages.get(key) {
-    Some(p) => (Some(p), p.shown_in)
+    Some(p) if !p.shown_in.is_empty() => (Some(p), p.shown_in)
+    Some(p) => (Some(p), [current_shell()])
     None => (collections::opt_map(service_kept.get(key), fn(k) { k.page }), [current_shell()])
   }
   match page {
     Some(p) if p.site is Some(v) => if p.marks.marks.is_empty() || collections::arr_iter(wids).all(fn(w) { w == by }) { v.load(path) }
     _ => service_starts.set(key, path)
   }
+}
+
+///|
+/// Window `wid` closed: counted no more among those that have a page (ServicePage's shown_in: the last to draw one its
+/// tab holds behind another is), or a link to it would find a window that is gone, or another of the same id.
+fn service_window_gone(wid : Int) -> Unit {
+  for p in service_pages.values() {
+    while collections::arr_search(p.shown_in, wid) is Some(i) { collections::arr_remove(p.shown_in, i) |> ignore }
+  }
+}
+
+///|
+/// The window that shows web service page `p` now, one that is not the app whole (beside its chat in the chat's own; a
+/// tab's of its own whose chat went on to another station), brought to the front, so that it is never drawn twice at
+/// once: whether there is one. One with `p` alone in it is window_front's.
+fn service_shown_front(p : Page) -> Bool {
+  guard p is .Service(station, job) && service_pages.get(service_key(station, job)) is Some(s) && s.held > 0 && !s.leaving else { return false }
+  collections::arr_iter(s.shown_in).any(fn(w) { window_shell_of(w) != w && ui::window_front_here(w) })
+}
+
+///|
+/// The window beside the app's own that shows the web service `job` of `station` already, whichever way it was opened
+/// (window_front, service_shown_front), brought to the front: whether there is one, asked by what leads to the service
+/// before it changes anything of the app's window (its overlays put down, a chat on its stack).
+pub fn service_window_front(station : String, job : String) -> Bool {
+  let p : Page = .Service(station, job)
+  window_front(p) || service_shown_front(p)
 }
 
 ///|

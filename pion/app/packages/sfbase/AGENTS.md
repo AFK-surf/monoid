@@ -89,3 +89,9 @@
   pages is put down in the window that shows the result alone (`shell_window_opens`). What is newly opened goes beside a
   chat only where that chat asks it (`chat_asked_here`); taken back with the new 远程 off, a screen or a terminal goes
   beside the chat on top.
+- A web service or a visualization is shown by one window beside the app's own at a time, whichever way it was opened (its
+  page, its chat's tab, beside its chat in the chat's own window): what leads to it asks for that window
+  (`service_window_front`, `window_front`, `tab_window_front`) before it changes anything of the app's. What a chat's own
+  window has beside the chat is let go of as its tab, the panel or the window closes, never as what else showed it goes
+  (`window_side_has`). What of that chat opens in the app's window (a link's service or history) never brings the chat's
+  own over it (`chat_left_there`); what opens beside the chat opens there (`in_chat_window`).

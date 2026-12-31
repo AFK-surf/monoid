@@ -12,9 +12,9 @@ import "view"
 // there (sfbase's window_held_node), so what a press in the window opens beside the chat (an agent's history from its
 // 请求中 row or its mark over the composer, 任务, 文件, Agent 往来, …: side_toggle, side_tab_open) opens here, the
 // window's own, never in the first window's panel nor in the chat's tabs the core keeps. Its tabs are this window's
-// alone, gone as it closes. A window narrower than a page beside a chat has (side_both_least) has it slide over the
-// chat from its end as a drawer (sf's drawer_node: Escape, a press beside it, its close); a wider one has it beside the
-// chat, as the first window's panel is.
+// alone, gone as it closes, and a web service's page with its tab (window_side_let_go). A window narrower than a page
+// beside a chat has (side_both_least) has it slide over the chat from its end as a drawer (sf's drawer_node: Escape, a
+// press beside it, its close); a wider one has it beside the chat, as the first window's panel is.
 
 ///|
 /// Each chat window's panel: the chat it is beside (sfpages' chat_key) and its tabs, in order, and the one in front, by
@@ -144,18 +144,59 @@ fn window_side_ms(w : Double) -> Double {
 }
 
 ///|
-/// Window `wid`'s panel for chat `r`, nothing open in it, for as long as `p` (the window's row) lives.
-fn window_side_made(p : view::View, r : sfbase::ChatRef, wid : Int) -> signals::Signal[(Array[String], String)] {
+/// Window `wid`'s panel for chat `r`, nothing open in it, for as long as `p` (the window's row) lives. What a tab holds
+/// is the window's while it has the tab, in front or behind another: let go of (through `src`, the app's: a page kept
+/// outlives the window) as the tab is closed, by itself or with the panel, and as the window is (window_side_let_go).
+/// One a window of its own shows from now on is that window's alone, off this panel as off the first window's
+/// (side_visible_of).
+fn window_side_made(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, wid : Int) -> signals::Signal[(Array[String], String)] {
   let side : signals::Signal[(Array[String], String)] = signals::signal(([], ""), same=fn(a, b) { a == b })
   window_sides.set(wid, (sfpages::chat_key(r), side))
+  let had : signals::Ref[Array[String]] = signals::ref_new([])
+  let has = fn(tabs : Array[String]) {
+    let before = had.v
+    had.v = tabs
+    for tab in tabs { if !before.contains(tab) { tab_job_kept(r, tab) } }
+    for tab in before { if !tabs.contains(tab) { window_side_let_go(src, r, tab) } }
+  }
+  p.reacts(fn() { side.get().0 }, has) |> ignore
+  p.reacts(fn() { collections::arr_filter(side.get().0, fn(t) { sfbase::window_has_tab(r.station, r.session, t) }) }, fn(theirs) {
+    for tab in theirs { window_side_change(side, "close", Some(tab)) }
+  })
+  |> ignore
   p.owns(fn() {
     match collections::ordered_map_get_mapkey(window_sides, wid) {
       Some((_, s)) if physical_equal(s, side) => window_sides.remove(wid)
       _ => ()
     }
+    has([])
   })
   |> ignore
   side
+}
+
+///|
+/// Whether a chat's own window has the page of `station`'s `job` (tab_job) beside the chat, in front or behind another
+/// tab: that window's then, let go of as it closes there (window_side_let_go), never as what else showed it goes.
+fn window_side_has(station : String, job : String) -> Bool {
+  collections::ordered_map_values_iter(window_sides).any(fn(w) {
+    w.0.starts_with(station + "\u{1}") && collections::arr_any(w.1.untracked().0, fn(t) { tab_job(t) == Some(job) })
+  })
+}
+
+///|
+/// Tab `tab` beside chat `r` closed in the chat's own window: the page of a web service it shows let go of (tab_job_left;
+/// no other tab opened there holds anything past its node), unless another has it: a window of its own, the chat's tabs
+/// the core keeps (the first window's panel's, let go of as closed there), a page of the app's stack.
+fn window_side_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  guard tab_job(tab) is Some(job) else { return }
+  let another = signals::untracked(fn() {
+    let live = sfbase::ChatRef::{ ..r, station: service_station_of(src, r, job) }
+    sfbase::window_has_tab(r.station, r.session, tab) ||
+    (sfbase::chat_kept_from(src, r) is Some(v) && side_of(v, r).0.contains(tab)) ||
+    (sfbase::tab_page(sfbase::TabFull::{ chat: live, tab: tab }) is Some(page) && sfbase::app.nav.pages().contains(page))
+  })
+  if !another { tab_job_left(src, r, tab) }
 }
 
 ///|

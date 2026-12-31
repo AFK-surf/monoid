@@ -550,6 +550,24 @@ pub fn chat_window_front_at(r : ChatRef, at : Option[Double]) -> Bool {
 }
 
 ///|
+/// `f`, which opens something beside chat `r`, done in the window of its own the chat is in, in front by then, so that it
+/// is seen there: a picture or a visualization open over the chat put down first, as in an app's window
+/// (shell_window_opens), nothing done while that window asks something (window_asks_first); the chat in none, done here.
+fn in_chat_window(r : ChatRef, f : () -> Unit) -> Unit {
+  match signals_untracked_window(r) {
+    Some(wid) if !window_asks_first(wid) => ui::as_window(wid, fn() {
+      // (what is that window's own alone: the search is an app's window's)
+      sf::close_all_presented()
+      close_now()
+      viz_close_full()
+      f()
+    })
+    Some(_) => ()
+    None => f()
+  }
+}
+
+///|
 /// Window `wid` of this run, showing chat `r`, closed (window_here_gone's) or gone on to another chat
 /// (chat_window_replace): its reader the first window's again where
 /// its page there is (made again by chat_page_made as the window's goes), as it was taken back; else left.

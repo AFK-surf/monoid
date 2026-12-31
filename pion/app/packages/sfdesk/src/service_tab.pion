@@ -18,14 +18,14 @@ import "view"
 ///|
 /// A tab's service, `service:<job>` (None: none).
 pub fn tab_service(tab : String) -> Option[String] {
-  sfpages::tab_service(tab)
+  sfbase::tab_service(tab)
 }
 
 ///|
 /// A tab's visualization, `file:["<session>","<path>","<name>"]` (chat-tabs.ts): its session,
 /// its path and its name (None: none, or one that does not read).
 pub fn tab_file(tab : String) -> Option[(String, String, String)] {
-  sfpages::tab_file(tab)
+  sfbase::tab_file(tab)
 }
 
 ///|
@@ -76,24 +76,32 @@ fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String, closing_t
   }
   // (a file in the viewer: what it read)
   sfbase::tab_viewer_let_go(tabs_key(r), tab)
-  match tab_job(tab) {
-    Some(job) => {
-      let st = service_station_of(src, r, job)
-      sfbase::service_left(src, st, job)
-      jobs_handed.remove(sfbase::service_key(st, job))
-    }
-    Option::None => ()
-  }
+  tab_job_left(src, r, tab)
+}
+
+///|
+/// The page of a web service or a visualization tab `tab` of chat `r` shows (none: another tab) let go of, once no node
+/// draws it, with the job as the press that opened the tab had it (job_handed); left as it is where the chat's own
+/// window has it beside the chat: that window's (window_side_has).
+fn tab_job_left(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  guard tab_job(tab) is Some(job) && !window_side_has(r.station, job) else { return }
+  let st = service_station_of(src, r, job)
+  sfbase::service_left(src, st, job)
+  jobs_handed.remove(sfbase::service_key(st, job))
 }
 
 ///|
 fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
   tab_closing.remove(tab_hold_key(r, tab), loc="src/sfdesk/service_tab.pion@stillfail")
   sfbase::tab_viewer_kept(tabs_key(r), tab)
-  match tab_job(tab) {
-    Some(job) => sfbase::service_left_called_off(service_station_kept(r, job), job)
-    Option::None => ()
-  }
+  tab_job_kept(r, tab)
+}
+
+///|
+/// The page tab `tab` of chat `r` shows (tab_job_left's) asked for again before the last node drawing it went: kept.
+fn tab_job_kept(r : sfbase::ChatRef, tab : String) -> Unit {
+  guard tab_job(tab) is Some(job) else { return }
+  sfbase::service_left_called_off(service_station_kept(r, job), job)
 }
 
 ///|
