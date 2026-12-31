@@ -194,6 +194,9 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   debug_assert(h1 == h2 && h1 != h3 && h1.starts_with("c-") && h1.length() == 14, "deterministic social actor handle")
   let hdrs = garden_social_headers("chat:abc-1")
   debug_assert(hdrs.length() == 2 && hdrs[0] == ("X-Garden-Social-Actor", h1) && hdrs[1] == ("X-Garden-Social-Chat", "monoid:chat:abc-1"), "social headers")
+  let named_hdrs = garden_social_headers("chat:abc-1", display_name="性能优化 主会话\n")
+  debug_assert(named_hdrs.length() == 3 && named_hdrs[2] == ("X-Garden-Social-Display-Name", "%E6%80%A7%E8%83%BD%E4%BC%98%E5%8C%96%20%E4%B8%BB%E4%BC%9A%E8%AF%9D"), "percent-encoded display name header")
+  debug_assert(garden_social_headers("chat:abc-1", display_name="   \n").length() == 2, "blank display name omitted")
   debug_assert(garden_social_headers("").length() == 0 && garden_social_headers("bad\nkey").length() == 0, "reject empty or multiline chat id")
   // Multi-workspace disambiguated dynamic server (`garden_<6hex>`) still resolves to `garden:<ws>`.
   let ws2_key = "garden:ws_two"
