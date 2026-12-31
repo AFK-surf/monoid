@@ -839,13 +839,17 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
 }
 
 fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64,proc_scope : Option[Scope] = None) -> Unit {
+  let _ = self.completed_kind(w,d,now,secs,proc_scope=proc_scope)
+}
+
+fn Plane::completed_kind(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64,proc_scope : Option[Scope] = None) -> String {
   if d.id==self.opening && (self.stale_open || self.inbox.presence_retired() || self.inbox.is_dark_wake()) {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
     self.opening=0L
     // (retired: none opened again, so the loop waits on its inbox, presence_retire.pion)
     self.next=if self.inbox.presence_retired() || self.inbox.is_dark_wake() { now+station_cloud::BACKOFF_MAX_MS } else { now }
-    return
+    return "presence:open"
   }
   if d.id==self.opening {
     match station_http::decode_ws_open_done(d) {
@@ -873,21 +877,23 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         self.reading=self.call("ws.next",socket_arg(id))
       }
     }
-    return
+    return "presence:open"
   }
-  let id=match self.client.ws_handle { Some(id) => id; None => return }
+  let id=match self.client.ws_handle { Some(id) => id; None => return "presence:other" }
   if d.id==self.sending {
     // A peer can send state and Close together. Keep sends blocked until the pending read
     // delivers the close code used for replacement and removal.
-    if d.error == "the socket is closed" && self.reading != 0L { return }
-    if d.error!="" { self.disconnect(None,d.error,now,secs); return }
+    if d.error == "the socket is closed" && self.reading != 0L { return "presence:send" }
+    if d.error!="" { self.disconnect(None,d.error,now,secs); return "presence:send" }
     self.sending=0L
     self.hub.sending_work_reply = false
     self.send_next(id)
+    return "presence:send"
   } else if d.id==self.reading {
+    let mut read_kind = "presence:other"
     match station_http::decode_ws_next_done(d) {
-      Err(e) => { self.disconnect(None,e.message,now,secs); return }
-      Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
+      Err(e) => { self.disconnect(None,e.message,now,secs); return "presence:other" }
+      Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return "presence:other" }
       Ok(Text(frame)) => {
         let mut has_state = false
         if frame != "pong" {
@@ -895,6 +901,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           update_rig_ips_from_json(self.net.rig_ips, body)
           has_state = station_common::json_str_field(body, "type") == Some("state")
         }
+        read_kind = if frame == "pong" { "presence:pong" } else if has_state { "presence:state" } else { "presence:frame" }
         let applied=self.client.on_text_frame(frame,secs)
         match applied.cloud_said {
           Some(station_cloud::CloudSaid::Release) => {
@@ -1006,7 +1013,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           None => ()
         }
         for f in applied.outbound { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
-        if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
+        if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return read_kind }
         if has_state {
           let (due, told, _) = self.inbox.schedule_due.lock()
           self.inbox.schedule_due.set((due, told, true))
@@ -1018,7 +1025,9 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
       _ => ()
     }
     self.reading=self.call("ws.next",socket_arg(id))
+    return read_kind
   }
+  "presence:other"
 }
 
 fn Plane::take_org_rpc_result(self : Plane, call_id : String, req_ws_gen : Int64, status : Int, resp_json : String, now : Int64, secs : Int64) -> Bool {
@@ -1091,9 +1100,9 @@ fn Plane::dispatch_shell_done_kind(self : Plane, w : World, d : host_shim::Shell
   if self.tools_alpn_completed(Some(w), d, now, proc_scope=proc_scope) { return "tools_alpn" }
   let ep = self.dispatch_endpoint_done_kind(d, now, secs, Some(w))
   if ep != "" { return ep }
-  if self.member_completed(Some(w), d, now, secs) { return "member" }
-  self.completed(Some(w), d, now, secs, proc_scope=proc_scope)
-  "presence"
+  let mk = self.member_completed_kind(Some(w), d, now, secs)
+  if mk != "" { return mk }
+  self.completed_kind(Some(w), d, now, secs, proc_scope=proc_scope)
 }
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Unit {

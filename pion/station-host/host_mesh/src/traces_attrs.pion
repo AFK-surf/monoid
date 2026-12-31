@@ -164,7 +164,10 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
       ("stillfail.front_drain_top", Str(v)) if [
         "none", "tools_alpn", "mesh_op", "leaf_attach", "enroll", "rescue", "peer",
         "relay_sample", "relay", "peer_relays", "storms", "peer_rtt", "meter_path",
-        "gate", "forward", "member", "presence",
+        "gate", "forward", "member", "member:cred", "member:accept", "member:read",
+        "member:zstd", "member:duplex", "member:other",
+        "presence", "presence:open", "presence:send", "presence:state",
+        "presence:frame", "presence:pong", "presence:other",
       ].contains(v) => Some(StrAttr(v))
       ("stillfail.hub_tick_top", Str(v)) if [
         "none", "sync_marks", "sync_records", "peer_tick", "sched_tick", "connector_asks",
@@ -172,8 +175,20 @@ fn plane_slow_round_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr
         "machine_tick", "describe", "key_load", "ws_open", "rescue_tick",
       ].contains(v) => Some(StrAttr(v))
       ("stillfail.burst_top", Str(v)) if [
-        "none", "Completion", "Completion:hub", "Completion:front", "Completion:tools_alpn",
-        "Completion:member", "Completion:presence", "Completion:peer",
+        "none", "Completion",
+        "Completion:hub", "Completion:hub:open", "Completion:hub:token", "Completion:hub:send",
+        "Completion:hub:challenge", "Completion:hub:welcome", "Completion:hub:sync",
+        "Completion:hub:event", "Completion:hub:in", "Completion:hub:put",
+        "Completion:hub:ctrl", "Completion:hub:conn_stream", "Completion:hub:stream",
+        "Completion:hub:read", "Completion:hub:codec",
+        "Completion:front", "Completion:tools_alpn",
+        "Completion:member", "Completion:member:cred", "Completion:member:accept",
+        "Completion:member:read", "Completion:member:zstd", "Completion:member:duplex",
+        "Completion:member:other",
+        "Completion:presence", "Completion:presence:open", "Completion:presence:send",
+        "Completion:presence:state", "Completion:presence:frame", "Completion:presence:pong",
+        "Completion:presence:other",
+        "Completion:peer",
         "List", "Ask", "AskBackground", "AskMetered", "AskFile",
         "ListControlled", "AskControlled", "AskControlledFile", "Serve", "Answered",
         "OutsideChat", "ServeOutside", "ReachShrunk", "ReachSaid", "Roster", "Rosters",

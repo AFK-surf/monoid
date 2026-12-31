@@ -728,7 +728,28 @@ fn Plane::hub_signed(self : Plane, json : base_codec::Json) -> Bool {
   true
 }
 
+fn hub_input_kind(input : station_mesh::HubInput) -> String {
+  match input {
+    Challenge(_) => "hub:challenge"
+    Welcome => "hub:welcome"
+    Control(json) => match hub_text(json, "type") {
+      "state.sync.ok" => "hub:sync"
+      "state.event" => "hub:event"
+      "ask.in" | "inbox.msg" => "hub:in"
+      "state.put.ok" | "state.put.err" => "hub:put"
+      _ => "hub:ctrl"
+    }
+    Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => "hub:conn_stream"
+    Stream(_) => "hub:stream"
+    _ => "hub:read"
+  }
+}
+
 fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
+  self.hub_completed_kind(d, now, secs) != ""
+}
+
+fn Plane::hub_completed_kind(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> String {
   let h = self.hub
   if d.id == h.opening {
     h.opening = 0L
@@ -746,11 +767,11 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       Err(e) if !stale => self.hub_disconnect(now, secs, e.message)
       Err(_) => ()
     }
-    return true
+    return "hub:open"
   }
   if d.id == h.obtaining {
     h.obtaining = 0L
-    if self.inbox.presence_retired() { return true }
+    if self.inbox.presence_retired() { return "hub:token" }
     let answer = match station_http::decode_fetch_done(d) {
       Ok(r) if r.status == 200 => decoded(r.body.to_string())
       _ => base_codec::json_null()
@@ -770,13 +791,13 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       h.token = Some(HubToken::{ token, expires, workspaces: allowed })
       self.hub_sign(station_mesh::hub_filter_workspaces(h.workspaces, Some(allowed)))
     }
-    return true
+    return "hub:token"
   }
   if d.id == h.sending {
     h.sending = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
-      return true
+      return "hub:send"
     }
     if d.error != "" { self.hub_disconnect(now, secs, d.error) }
     else {
@@ -784,25 +805,35 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
       if h.reconfigure_by != 0L && h.sending == 0L { self.hub_on_change(now, secs) }
       if h.reconfigure_by == 0L { self.hub_output_next() }
     }
-    return true
+    return "hub:send"
   }
   if d.id == h.reading {
     h.reading = 0L
     if self.inbox.presence_retired() {
       if h.handle.is_some() { self.hub_disconnect(now, secs, self.retire_reason()) }
-      return true
+      return "hub:read"
     }
-    match station_http::decode_ws_next_done(d) {
-      Ok(Text(t)) => self.hub_input(h.machine.text(t, now), now, secs)
-      Ok(Binary(b)) => self.hub_input(h.machine.binary(b, now), now, secs)
-      Ok(Closed(_, why)) => self.hub_disconnect(now, secs, why)
-      Err(e) => self.hub_disconnect(now, secs, e.message)
-      _ => ()
+    let kind = match station_http::decode_ws_next_done(d) {
+      Ok(Text(t)) => {
+        let inp = h.machine.text(t, now)
+        let k = hub_input_kind(inp)
+        self.hub_input(inp, now, secs)
+        k
+      }
+      Ok(Binary(b)) => {
+        let inp = h.machine.binary(b, now)
+        let k = hub_input_kind(inp)
+        self.hub_input(inp, now, secs)
+        k
+      }
+      Ok(Closed(_, why)) => { self.hub_disconnect(now, secs, why); "hub:read" }
+      Err(e) => { self.hub_disconnect(now, secs, e.message); "hub:read" }
+      _ => "hub:read"
     }
     match h.handle { Some(id) => h.reading = self.call("ws.next", socket_arg(id)); None => () }
-    return true
+    return kind
   }
-  self.hub_codec_done(d, now, secs)
+  if self.hub_codec_done(d, now, secs) { "hub:codec" } else { "" }
 }
 
 // The most of a hub's refusal words the log says (hub-client.ts `REFUSAL_WORDS`).
