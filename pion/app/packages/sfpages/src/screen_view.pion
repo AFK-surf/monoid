@@ -363,7 +363,10 @@ fn ScreenPage::typing_on(self : ScreenPage) -> Bool {
 fn ScreenPage::said_title(self : ScreenPage) -> String {
   match settings::opt_text(self.s.state_now(), "title") {
     Some(t) if t != "" => t
-    _ => if self.title != "" { self.title } else { sf::t("android-misc.screen.title") }
+    _ => {
+      let explicit = sfbase::screen_explicit_title(self.s.screen, self.title)
+      if explicit != "" { explicit } else { sfbase::screen_id_fallback_title(self.s.screen).unwrap_or(sf::t("android-misc.screen.title")) }
+    }
   }
 }
 
@@ -418,7 +421,8 @@ fn screen_blocked_node(root : view::View, at : sfbase::ScreenAt, frame : () -> s
     }
   }
   let title = fn() {
-    if at.title != "" { at.title } else { sf::t("android-misc.screen.title") }
+    let explicit = sfbase::screen_explicit_title(at.screen, at.title)
+    if explicit != "" { explicit } else { sfbase::screen_id_fallback_title(at.screen).unwrap_or(sf::t("android-misc.screen.title")) }
   }
   root.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").clips(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
   root.box(fn(g) {

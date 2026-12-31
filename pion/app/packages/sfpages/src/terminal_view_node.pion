@@ -1221,7 +1221,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             let kind = settings::text(signals::untracked(sv), "kind")
             sf::panel_row_node(row, fn() { settings::text(sv(), "title") }, fn() {
               done()
-              switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: sid, title: stitle, until_gone: false }))
+              switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: sid, title: sfbase::screen_explicit_title(sid, stitle), until_gone: false }))
             }, icon=fn() { if kind == "simulator" { "phone" } else { "monitor" } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           g.show(fn() { !user_browser_ids().is_empty() || can_browser() }, fn(br) {

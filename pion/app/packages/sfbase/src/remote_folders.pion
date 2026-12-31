@@ -88,7 +88,7 @@ pub fn remote_item_page(ws : String, item : core_bus::TypedRemoteItem) -> Page {
   if item.kind == "terminal" {
     Page::Terminal(TerminalAt::{ station, terminal: "new", watch: false, cwd: item.cwd })
   } else {
-    let title = if item.title == item.screen && screen_id_fallback_title(item.screen) is Some(_) { "" } else { item.title }
+    let title = if item.title == item.screen && screen_id_fallback_title(item.screen) is Some(_) { "" } else { screen_explicit_title(item.screen, item.title) }
     Page::Screen(ScreenAt::{ station, screen: item.screen, title: title, until_gone: false })
   }
 }
@@ -124,7 +124,7 @@ pub fn remote_cwd_same(kept : String, cwd : String) -> Bool {
 pub fn remote_kept_title(p : Page) -> String {
   match p {
     Page::Terminal(at) if at.cwd != "" => at.cwd
-    Page::Screen(at) if at.title == "" && at.screen != "" => at.screen
+    Page::Screen(at) if at.screen != "" && screen_explicit_title(at.screen, at.title) == "" => at.screen
     _ => remote_page_title(p)
   }
 }

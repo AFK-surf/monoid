@@ -725,17 +725,27 @@ fn remote_screen_info(src : sfbase::Source, station : String, screen : String) -
 /// (which falls back to the localized kind label for `browser:`, `android:`, `simulator:`, and `sim:` ids).
 fn remote_screen_title(p : sfbase::Page, live_title : String) -> String {
   match p {
-    sfbase::Page::Screen(at) if at.title != "" => at.title
-    sfbase::Page::Screen(_) if live_title != "" => live_title
+    sfbase::Page::Screen(at) => {
+      let explicit = sfbase::screen_explicit_title(at.screen, at.title)
+      if explicit != "" {
+        explicit
+      } else if live_title != "" {
+        live_title
+      } else {
+        sfbase::remote_page_title(sfbase::Page::Screen(sfbase::ScreenAt::{ ..at, title: "" }))
+      }
+    }
     _ => sfbase::remote_page_title(p)
   }
 }
 
 ///|
-/// Display title of remote page `p`, consulting `src`'s `screens` topic when `at.title` is empty.
+/// Display title of remote page `p`, consulting `src`'s `screens` topic when `at.title` is empty or a synthesized
+/// localized fallback.
 fn remote_tab_title(src : sfbase::Source, p : sfbase::Page) -> String {
   match p {
-    sfbase::Page::Screen(at) if at.title == "" => remote_screen_title(p, remote_screen_info(src, at.station, at.screen).1)
+    sfbase::Page::Screen(at) if sfbase::screen_explicit_title(at.screen, at.title) == "" =>
+    remote_screen_title(p, remote_screen_info(src, at.station, at.screen).1)
     _ => sfbase::remote_page_title(p)
   }
 }

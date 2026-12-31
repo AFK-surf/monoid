@@ -152,7 +152,7 @@ pub fn window_title(p : Page) -> String {
 pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : Int, restore_screen? : Bool) -> Option[String] {
   let (what, title) : (collections::OrderedMap[String, codec::Json], String) = match p {
     Page::Screen(at) =>
-    (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p))), ("untilGone", if at.until_gone { codec::Json::True } else { codec::Json::False })])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
+    (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(screen_explicit_title(at.screen, at.title))), ("owner", codec::Json::String(window_page_owner(p))), ("untilGone", if at.until_gone { codec::Json::True } else { codec::Json::False })])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
     Page::Terminal(at) if at.terminal != "" && terminal_base_id(at.terminal) != "new" =>
     (({ let pairs : Array[(String, codec::Json)] = [("terminal", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("terminal", codec::Json::String(at.terminal)), ("watch", (if at.watch { codec::Json::True } else { codec::Json::False })), ("cwd", codec::Json::String(at.cwd))])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
     .SideTab(f) if f.tab != "" && f.chat.station != "" && f.chat.session != "" =>
@@ -264,7 +264,7 @@ fn window_page_read(v : codec::Json, apply_viewer : Bool) -> Option[Page] {
         _ => ""
       }
       let until_gone = collections::ordered_map_get_mapkey(at, "untilGone") == Some(codec::Json::True)
-      Some(Page::Screen(ScreenAt::{ station: station, screen: screen, title: title, until_gone: until_gone }))
+      Some(Page::Screen(ScreenAt::{ station: station, screen: screen, title: screen_explicit_title(screen, title), until_gone: until_gone }))
     }
     _ =>
     match (collections::ordered_map_get_mapkey(m, "terminal"), collections::ordered_map_get_mapkey(m, "sideTab")) {

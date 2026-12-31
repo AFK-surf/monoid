@@ -591,6 +591,17 @@ pub fn screen_id_fallback_title(screen : String) -> Option[String] {
 }
 
 ///|
+/// Returns `title` when it is an explicit screen title, or `""` when empty or equal to the current language's
+/// synthesized fallback for `screen`.
+pub fn screen_explicit_title(screen : String, title : String) -> String {
+  if title == "" || screen_id_fallback_title(screen) == Some(title) {
+    ""
+  } else {
+    title
+  }
+}
+
+///|
 /// The words a tab or a window of its own is shown by (its row's, its line's): a screen's title, a terminal's name as
 /// every list of them says it (settings' terminal_name), else its kind's.
 pub fn remote_page_title(p : Page) -> String {

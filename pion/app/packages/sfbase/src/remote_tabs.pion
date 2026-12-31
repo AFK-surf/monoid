@@ -48,7 +48,7 @@ pub fn remote_tab_parse(raw : String) -> Option[RemoteTab] {
     let v = match codec::parse_json(utf16::slice(raw, 7, utf16::len(raw))) { Ok(x) => x, Err(_) => return Option::None }
     guard v is codec::Json::Array(xs) && xs.length() >= 2 else { return Option::None }
     guard xs[0] is codec::Json::String(station) && station != "" && xs[1] is codec::Json::String(screen) && screen != "" else { return Option::None }
-    let title = if xs.length() >= 3 && xs[2] is codec::Json::String(t) { t } else { "" }
+    let title = screen_explicit_title(screen, if xs.length() >= 3 && xs[2] is codec::Json::String(t) { t } else { "" })
     return Some(RemoteTab::Screen(ScreenAt::{ station: station, screen: screen, title: title, until_gone: false }))
   }
   if raw.starts_with("terminal:") {

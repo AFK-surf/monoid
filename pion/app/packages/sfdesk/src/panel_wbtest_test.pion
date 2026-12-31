@@ -280,6 +280,72 @@ test "a station's screen tab with no title is named by its kind, and a tab of no
 }
 
 ///|
+test "side_mark_of icon and station_tab_name label share one precedence across conflicting screenCard and IDs" {
+  sf::presenters_reset()
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "", chat_id: "" }
+  // Precedence mirrors client-core screens_view.pion screen_kind_words:
+  // android: prefix -> kind="browser" -> kind="simulator" -> empty kind falls back to ID prefixes -> Desktop.
+  let cases : Array[(String, String, String, String, String)] = [
+    // Conflict: android: overrides kind="browser".
+    ("browser", "android:emulator-5554", "color:smartphone-android", "core-views.screen.kind.android", "core-views.screen.kind.android"),
+    // Conflict: kind="browser" overrides simulator:/sim: prefixes.
+    ("browser", "simulator:UDID-1", "color:chrome", "core-views.screen.kind.browser", "core-views.screen.kind.browser"),
+    ("browser", "sim:A1", "color:chrome", "core-views.screen.kind.browser", "core-views.screen.kind.browser"),
+    // Conflict: kind="simulator" overrides browser: prefix.
+    ("simulator", "browser:b1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    // Conflict: kind="desktop" overrides simulator: prefix.
+    ("desktop", "simulator:UDID-1", "color:monitor", "web-pages.screen.section", "core-views.screen.kind.desktop"),
+    // Normal simulator & Android station reporting.
+    ("simulator", "android:emulator-5554", "color:smartphone-android", "core-views.screen.kind.android", "core-views.screen.kind.android"),
+    ("simulator", "sim1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("simulator", "simulator:UDID-1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("simulator", "sim:A1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("simulator", "duo:1", "color:foldable-phone", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    // Empty screenCard kind falls back to ID prefixes, then desktop.
+    ("", "browser:b1", "color:chrome", "core-views.screen.kind.browser", "core-views.screen.kind.browser"),
+    ("", "android:emulator-5554", "color:smartphone-android", "core-views.screen.kind.android", "core-views.screen.kind.android"),
+    ("", "simulator:UDID-1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("", "sim:A1", "color:smartphone-island", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("", "duo:1", "color:foldable-phone", "core-views.screen.kind.simulator", "core-views.screen.kind.simulator"),
+    ("", "main", "color:monitor", "web-pages.screen.section", "core-views.screen.kind.desktop"),
+  ]
+  for c in cases {
+    let sk = c.0
+    let screen = c.1
+    let want_icon = c.2
+    let want_untitled = sf::t(c.3)
+    let core_title = sf::t(c.4)
+    for card_title in ["", core_title] {
+      let want_label = if card_title != "" { card_title } else { want_untitled }
+      let card = Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("kind", codec::Json::String(sk)),
+        ("title", codec::Json::String(card_title)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
+        ("gone", codec::Json::False),
+        ("peek", codec::Json::False),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+      ])))
+      let src = sfbase::made_source(topic=fn(name, _) {
+        if name == "screenCard" { card } else { Option::None }
+      })
+      let tab = "screen:[\"ws1/st1\",\"" + screen + "\"]"
+      let got_icon = match side_mark_of(src, r, Option::None, tab) {
+        SideMark::Icon(n) => n
+        _ => "<non-icon>"
+      }
+      let got_label = station_tab_name(src, tab).unwrap_or("")
+      if got_icon != want_icon || got_label != want_label {
+        panic("(\{sk}, \{screen}, title=\{card_title}): icon=\{got_icon} (want \{want_icon}), label=\{got_label} (want \{want_label})")
+      }
+    }
+  }
+}
+
+///|
 test "the panel's switch draws how far the panel has come: none closed, all of it open, between as the column slides, either way" {
   side_slide_reset()
   let open = signals::signal(false)
