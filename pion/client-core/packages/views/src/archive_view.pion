@@ -1186,7 +1186,7 @@ fn archive_restoring_count(db : sql::Sql, station : String, keys : (Array[Int], 
   } else {
     ""
   }
-  let cols = if leaving.is_some() { "SELECT id, project, json_extract(json, '$.tags') FROM chat" } else { "SELECT id FROM chat" }
+  let cols = if leaving.is_some() { "SELECT id, project, (SELECT json_group_array(tag) FROM chat_tag WHERE station = chat.station AND archived = 1 AND id = chat.id) FROM chat" } else { "SELECT id FROM chat" }
   let reads : Array[(String, sql::SqlParam)] = []
   for t in threads {
     reads.push((cols + " INDEXED BY chat_thread WHERE station = ? AND thread = ? AND archived = 1 AND archived_mark = 1" + led_of, sql::SqlParam::Int(t)))

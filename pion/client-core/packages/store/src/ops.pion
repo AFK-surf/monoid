@@ -253,7 +253,7 @@ pub fn sql_search_chats() -> String {
   "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json " +
   "FROM chat AS c " +
   "WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = '' OR instr(lower(coalesce(json_extract(c.json, '$.title'), c.id)), lower(?2)) > 0) " +
+  "AND (?2 = '' OR instr(lower(coalesce(c.title, c.id)), lower(?2)) > 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?3"
 }
 
