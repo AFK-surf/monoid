@@ -10,7 +10,6 @@ import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
-import "views"
 import "wire"
 
 let HB_STATIONS : Int = 30
@@ -224,10 +223,19 @@ test "heard batch: the settings page reads no workspace preference whole" {
     hb_ok(store::put_workspace_pref(core.db, "ws", "heard:ws/st" + i.to_string(), "\"af.1\""), "pref")
   }
   let start = sh.ran.length()
-  let first = base_codec::json_stringify(hb_ok(views::project_settings(core.db, "ws"), "settings"))
+  let first_raw = sr_sub(core, 1, "settings", "\"scope\":\"ws\"")
+  let first = match base_codec::json_parse(first_raw) {
+    Ok(j) => base_codec::json_stringify(base_codec::json_get(j, "value").unwrap_or(base_codec::Json::Null))
+    Err(_) => panic("heard batch: invalid first settings wire: " + first_raw)
+  }
+  hb_must(first.contains("progressMinutes"), "settings view returned: " + first_raw)
   hb_must(hb_count(sh, start, store::sql_pref_all()) == 0, "no preference read whole")
   hb_ok(store::put_workspace_pref(core.db, "ws", "heard:ws/st99", "\"af.2\""), "pref")
-  let second = base_codec::json_stringify(hb_ok(views::project_settings(core.db, "ws"), "settings"))
+  let second_raw = sr_sub(core, 2, "settings", "\"scope\":\"ws\"")
+  let second = match base_codec::json_parse(second_raw) {
+    Ok(j) => base_codec::json_stringify(base_codec::json_get(j, "value").unwrap_or(base_codec::Json::Null))
+    Err(_) => panic("heard batch: invalid second settings wire: " + second_raw)
+  }
   hb_must(first == second, "what the page shows stands as preferences move")
   sh.dispose()
 }

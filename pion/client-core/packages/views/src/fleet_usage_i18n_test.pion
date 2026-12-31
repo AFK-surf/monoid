@@ -71,14 +71,13 @@ test "usage workload words come from the catalog in every language" {
   }
 }
 
-test "usage, rates and long jobs words come from the catalog in every language" {
+test "usage words come from the catalog in every language" {
   let fake = Batch3FakeDb::new()
   let db = fui_db(fake)
   let now_ms = 1800000000000L
   let langs = ["zh", "zh-TW", "en", "ja", "ko"]
   let cost = ["折合费用", "折合費用", "Est. cost", "推定費用", "추정 비용"]
   let people = ["按人", "按人", "By person", "メンバー別", "사용자별"]
-  let rates = ["实时输出速度", "即時輸出速度", "Live output speed", "リアルタイム出力速度", "실시간 출력 속도"]
   let offline = [
     "Studio 离线，其用量未计入",
     "Studio 離線，其用量未計入",
@@ -90,12 +89,8 @@ test "usage, rates and long jobs words come from the catalog in every language" 
     let u = fui_unwrap(project_usage(db, "ws-1", [fui_brief(false)], now_ms, lang=langs[i]))
     assert(fui_has(u, cost[i]))
     assert(fui_has(u, people[i]))
-    let r = fui_unwrap(project_agent_rates(db, "ws-1", [fui_brief(false)], lang=langs[i]))
-    assert(fui_has(r, rates[i]))
     assert(fui_has(u, offline[i]))
   }
-  assert(fui_has(fui_unwrap(project_agent_rates(db, "ws-1", [], lang="en")), "No sessions generating right now"))
-  assert(fui_has(fui_unwrap(project_agent_rates(db, "ws-1", [], lang="ja")), "リアルタイム出力速度"))
 }
 
 test "counts are said as the TypeScript core says them" {

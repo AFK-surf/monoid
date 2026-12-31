@@ -1,5 +1,5 @@
 // Real-SQLite (4 KiB WAL) regression and scale tests for:
-// 1. `store::list_workspace_station_documents` & `views::project_models` (range SEARCH EQP,
+// 1. `store::list_workspace_station_documents` (range SEARCH EQP,
 //    5 -> 200 bystander O(1) VM steps & cold page reads vs full-table `list_stations`,
 //    prefix boundaries `ws-1` vs `ws-10`, `ws == ""`, `overviews=Some(...)`, and byte-exact output).
 // 2. `store::station_page_documents` fallback paths (`!verified_tables.contains("station_fit")`
@@ -183,81 +183,6 @@ fn wssd_row_addrs(rows : Array[store::StationDocRow]) -> String {
   let out : Array[String] = []
   for r in rows { out.push(r.address) }
   out.join(",")
-}
-
-fn wssd_old_project_models(
-  db : sql::Sql,
-  ws_scope : String,
-  stars : Array[StarEntry],
-) -> base_codec::Json {
-  let all_ov = wssd_ok(store::list_stations(db, kind="overview"))
-  let rows = wssd_ok(store::list_workspace_station_documents(db, ws_scope, overviews=Some(all_ov)))
-  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let by_key : Map[String, ModelAggMpv] = Map::new()
-  let key_order : Array[String] = []
-  for r in rows {
-    if prefix.length() > 0 && !r.address.starts_with(prefix) { continue }
-    let doc = parse_json_or_null(r.json)
-    let online = match base_codec::json_get(doc, "online") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
-    for p in extract_overview_profiles_mpv(doc) {
-      let rts : Array[String] = []
-      for x in j_arr(p, "runtimes") {
-        match x { base_codec::Json::Str(s) if s.length() > 0 && !str_in_mpv(rts, s) => rts.push(s); _ => () }
-      }
-      if rts.length() == 0 { continue }
-      for x in j_arr(p, "models") {
-        match x {
-          base_codec::Json::Str(m) if m.length() > 0 => {
-            let mk = normalize_model_key_mpv(m)
-            let agg = match by_key.get(mk) {
-              Some(e) => e
-              None => {
-                let c = ModelAggMpv::{ id: m, key: mk, runtimes: [], stations: [], available_here: false }
-                key_order.push(mk)
-                by_key.set(mk, c)
-                c
-              }
-            }
-            for rt in rts { if !str_in_mpv(agg.runtimes, rt) { agg.runtimes.push(rt) } }
-            if !str_in_mpv(agg.stations, r.address) { agg.stations.push(r.address) }
-            if online { agg.available_here = true }
-          }
-          _ => ()
-        }
-      }
-    }
-  }
-  sort_strings_mpv(key_order)
-  let models_out : Array[base_codec::Json] = []
-  for k in key_order {
-    match by_key.get(k) {
-      Some(agg) => {
-        let rts_j : Array[base_codec::Json] = []
-        for rt in agg.runtimes { rts_j.push(base_codec::json_str(rt)) }
-        let sts_j : Array[base_codec::Json] = []
-        for st in agg.stations { sts_j.push(base_codec::json_str(st)) }
-        models_out.push(base_codec::json_obj([
-          ("model", base_codec::json_str(agg.id)),
-          ("id", base_codec::json_str(agg.id)),
-          ("name", base_codec::json_str(model_display_name_mpv(agg.id))),
-          ("runtimes", base_codec::json_arr(rts_j)),
-          ("stations", base_codec::json_arr(sts_j)),
-          ("starred", base_codec::json_bool(false)),
-          ("availability", base_codec::json_str(if agg.available_here { "here" } else { "offline" })),
-        ]))
-      }
-      None => ()
-    }
-  }
-  let _ = stars
-  base_codec::json_obj([
-    ("workspace", base_codec::json_str(ws_scope)),
-    ("models", base_codec::json_arr(models_out)),
-    ("starred", base_codec::json_arr([])),
-  ])
 }
 
 struct WssdOldBucket {
@@ -468,7 +393,7 @@ fn wssd_old_project_profiles(
   ])
 }
 
-test "list_workspace_station_documents & project_models: range SEARCH EQP, O(1) 5->200 scale, boundaries, exact output" (world : World) {
+test "list_workspace_station_documents: range SEARCH EQP, O(1) 5->200 scale, boundaries, exact output" (world : World) {
   let pad = wssd_pad_kb(32)
   let (_rt5, sh5, db5, dir5) = wssd_open_wal("wssd-docs-5", 5, pad, true)
   let (_rt200, sh200, db200, dir200) = wssd_open_wal("wssd-docs-200", 200, pad, true)
@@ -500,25 +425,10 @@ test "list_workspace_station_documents & project_models: range SEARCH EQP, O(1) 
     let rows = wssd_ok(store::list_workspace_station_documents(d, "ws-00"))
     wssd_must(wssd_row_addrs(rows) == "ws-00/st-a,ws-00/st-b", "new 200 addrs")
   })
-  let (pm_s5, pm_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
-    let j = wssd_ok(project_models(d, "ws-00", []))
-    wssd_must(base_codec::json_stringify(j) == base_codec::json_stringify(wssd_old_project_models(d, "ws-00", [])), "project_models 5 exact")
-  })
-  let (pm_s200, pm_m200) = wssd_measure_cold(sh200, "wssd-docs-200", noop, fn(d : sql::Sql) -> Unit {
-    let j = wssd_ok(project_models(d, "ws-00", []))
-    wssd_must(base_codec::json_stringify(j).contains("m-target-a"), "project_models 200 has m-target-a")
-  })
-  // Measure project_models alone without calling old baseline inside the timed window.
-  let (pm_only_s5, pm_only_m5) = wssd_measure_cold(sh5, "wssd-docs-5", noop, fn(d : sql::Sql) -> Unit {
-    let _ = wssd_ok(project_models(d, "ws-00", []))
-  })
-  let _ = (pm_s5, pm_m5)
   io_println(world, "WS_SCOPE_DOCS|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
     "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
     "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
-    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string() +
-    "|pm_s5=" + pm_only_s5.to_string() + "|pm_s200=" + pm_s200.to_string() +
-    "|pm_m5=" + pm_only_m5.to_string() + "|pm_m200=" + pm_m200.to_string())
+    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string())
   // On Linux libsqlite3 built with SQLITE_DIRECT_OVERFLOW_READ, overflow-page reads bypass
   // SQLITE_DBSTATUS_CACHE_MISS, so only B-tree pages (5 -> 29, 5.8x) are reported in misses
   // while VM steps scale ~20.5x (290 -> 5945).
@@ -532,14 +442,6 @@ test "list_workspace_station_documents & project_models: range SEARCH EQP, O(1) 
   wssd_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 4L, "old baseline must scale linearly")
   wssd_must(new_s200 <= new_s5 + 20L, "list_workspace_station_documents steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
   wssd_must(new_m200 <= new_m5 + 4L, "list_workspace_station_documents misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
-  wssd_must(pm_s200 <= pm_only_s5 + 20L, "project_models steps grew: 5=" + pm_only_s5.to_string() + " 200=" + pm_s200.to_string())
-  wssd_must(pm_m200 <= pm_only_m5 + 4L, "project_models misses grew: 5=" + pm_only_m5.to_string() + " 200=" + pm_m200.to_string())
-
-  // Byte-exact project_models equality on 200 bystanders.
-  let new_pm200 = base_codec::json_stringify(wssd_ok(project_models(db200, "ws-00", [])))
-  let old_pm200 = base_codec::json_stringify(wssd_old_project_models(db200, "ws-00", []))
-  wssd_must(new_pm200 == old_pm200, "project_models 200 must match old baseline byte-for-byte")
-
   // overviews=Some(...) must not query station.
   let from_ov = sh200.ran.length()
   let passed = [store::StationDocRow::{ address: "ws-00/custom", kind: "overview", json: wssd_overview_json("custom", "m-custom", "x"), confirmed: Some(1L) }]

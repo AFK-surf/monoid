@@ -189,6 +189,19 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   b6e3_pm_must(got4a == want4, "title + cross-station tie order")
   b6e3_pm_must(got4b == want4, "order stable as speeds change")
   b6e3_pm_must(wire4.contains("\"chat\":null"), "null chat stays on wire: " + wire4)
+
+  // Test 5 (migrated from retired views::project_agent_rates i18n test):
+  // catalog title across all 5 languages and empty-state wording.
+  let langs = ["zh", "zh-TW", "en", "ja", "ko"]
+  let titles = ["实时输出速度", "即時輸出速度", "Live output speed", "リアルタイム出力速度", "실시간 출력 속도"]
+  for i in 0..<langs.length() {
+    let off = agent_rates([b6e3_rate_src("st1", false, true, [])], langs[i])
+    b6e3_pm_must(off.title == titles[i], "rates title lang=" + langs[i] + ": " + off.title)
+  }
+  let empty_en = agent_rates([], "en")
+  b6e3_pm_must(empty_en.status == "No sessions generating right now", "en empty status: " + empty_en.status)
+  let empty_ja = agent_rates([], "ja")
+  b6e3_pm_must(empty_ja.title == "リアルタイム出力速度", "ja empty title: " + empty_ja.title)
 }
 
 // ── 3. fleet.test.ts (4 tests) ──
