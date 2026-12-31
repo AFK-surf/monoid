@@ -700,16 +700,33 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       }
     }
     let own_place : view::ListPlace[String] = view::ListPlace::new()
-    let own_list = sf::panel_list_node(body, fn() { row_keys_c.get() }, fn(row_box, my_key) {
-      row_box.on_leaving(fn() { restore_focus_leaving(row_box, my_key) }) |> ignore
+    let own_list = sf::panel_list_node(body, fn() { row_keys_c.get() }, shape=fn(k) { if k == "__theirs__" { 0 } else { 1 } }, fn(row_box, my_key_fn) {
+      let cur_btn : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let bound_key = signals::ref_new(signals::untracked(my_key_fn))
+      row_box.reacts(my_key_fn, at_start=false, fn(nk) {
+        let prev = bound_key.v
+        if prev != nk {
+          match (cur_btn.v, collections::ordered_map_get_mapkey(row_btns, prev)) {
+            (Some(b), Some(cur)) if physical_equal(b, cur) => row_btns.remove(prev)
+            _ => ()
+          }
+          bound_key.v = nk
+          match cur_btn.v {
+            Some(b) => row_btns.set(nk, b)
+            _ => ()
+          }
+        }
+      })
+      row_box.on_leaving(fn() { restore_focus_leaving(row_box, signals::untracked(my_key_fn)) }) |> ignore
       row_box.owns(fn() {
-        match collections::ordered_map_get_mapkey(row_btns, my_key) {
-          Some(b) if !b.alive() || row_box.tree.holds(row_box.id(), b.id()) => row_btns.remove(my_key)
+        let k = signals::untracked(my_key_fn)
+        match collections::ordered_map_get_mapkey(row_btns, k) {
+          Some(b) if !b.alive() || row_box.tree.holds(row_box.id(), b.id()) => row_btns.remove(k)
           _ => ()
         }
       })
       |> ignore
-      if my_key == "__theirs__" {
+      if signals::untracked(my_key_fn) == "__theirs__" {
         preset_picker_row_node(row_box, picked_name, their_sub, their_dir_name, their_dir_repo, their_maker_id, their_runtime, fn() { true }, fn() { lit("__theirs__") }, fn() {
           preset_pick(src, w, "", "")()
           close()
@@ -717,16 +734,16 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
         }, action=("copy", fn() { sf::t("web-main.preset.copyItem", args=[("name", picked_name())]) }, fn(_) {
           let cur_v = signals::untracked(v)
           preset_copy_run(src, w, address, settings::text(cur_v, "preset"), settings::items(cur_v, "stations"), close)
-        }), on_btn=fn(b) { row_btns.set(my_key, b) })
+        }), on_btn=fn(b) { cur_btn.v = Some(b); row_btns.set("__theirs__", b) })
       } else {
         let row_json = fn() -> Option[codec::Json] {
-          match row_by_key.get(my_key) {
+          match row_by_key.get(my_key_fn()) {
             Some(.OwnRow(_, _, p)) => Some(p)
             _ => Option::None
           }
         }
         let display_name = fn() {
-          match row_by_key.get(my_key) {
+          match row_by_key.get(my_key_fn()) {
             Some(.OwnRow(_, lbl, _)) => lbl
             _ => ""
           }
@@ -742,7 +759,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           let at = settings::text(po, "station")
           id != "" && id == picked() && at == picked_station()
         }
-        preset_picker_row_node(row_box, display_name, sum, dir_name, dir_repo, maker_id, rt, chosen, fn() { lit(my_key) }, fn() {
+        preset_picker_row_node(row_box, display_name, sum, dir_name, dir_repo, maker_id, rt, chosen, fn() { lit(my_key_fn()) }, fn() {
           let po = signals::untracked(row_json)
           let id = settings::text(po, "id")
           let at = settings::text(po, "station")
@@ -754,6 +771,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           close()
           on_commit()
         }, action=("more", fn() { sf::t("web-main.preset.moreItem", args=[("name", display_name())]) }, fn(slot) {
+          let my_key = signals::untracked(my_key_fn)
           let po = signals::untracked(row_json)
           let id = settings::text(po, "id")
           let at = settings::text(po, "station")
@@ -776,7 +794,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
               }
             })
           }, icon="trash", danger=true))], from=.Node(slot), side=.Right)
-        }), on_btn=fn(b) { row_btns.set(my_key, b) })
+        }), on_btn=fn(b) { cur_btn.v = Some(b); row_btns.set(signals::untracked(my_key_fn), b) })
       }
     }, est=52.0, most=fn() { if small { 360.0 } else { sf::dmin(440.0, sf::dmax(220.0, sf::over_room(body).1 * 0.55)) } }, place=own_place, bleed=sf::in_even_panel_node(body), at_once=true, goes_by=fn(k) { !searching() || deleting_key.v == k }, loc="src/sfpages/presets.pion@stillfail")
     own_list.reacts(fn() { search_at.get() }, at_start=false, fn(idx) {
@@ -998,9 +1016,9 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
       }
     })
     let others_place : view::ListPlace[String] = view::ListPlace::new()
-    let others_list = sf::panel_list_node(host, fn() { matched_keys_c.get() }, fn(row_box, my_key) {
+    let others_list = sf::panel_list_node(host, fn() { matched_keys_c.get() }, fn(row_box, my_key_fn) {
       let said = fn(f : (core_bus::TypedOtherPreset) -> String) -> () -> String {
-        fn() { match other_by_key.get(my_key) { Some(p) => f(p); None => "" } }
+        fn() { match other_by_key.get(my_key_fn()) { Some(p) => f(p); None => "" } }
       }
       let id = said(fn(p) { p.id })
       let at = said(fn(p) { p.station })
@@ -1010,7 +1028,8 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
       let dir_repo = said(fn(p) { p.dir_repo.unwrap_or("") })
       let maker_id = said(fn(p) { maker_id_of(p.maker) })
       let rt = said(fn(p) { p.runtime.unwrap_or("") })
-      preset_picker_row_node(row_box, name, sub, dir_name, dir_repo, maker_id, rt, fn() { id() == picked }, fn() { lit(my_key) }, fn() {
+      preset_picker_row_node(row_box, name, sub, dir_name, dir_repo, maker_id, rt, fn() { id() == picked }, fn() { lit(my_key_fn()) }, fn() {
+        let my_key = signals::untracked(my_key_fn)
         let (cur_id, cur_at) = (signals::untracked(id), signals::untracked(at))
         if !cur_has(my_key) {
           return
@@ -1020,6 +1039,7 @@ fn preset_others_content(b : view::View, src : sfbase::Source, w : sfbase::Works
         close()
         on_commit()
       }, action=("copy", fn() { sf::t("web-main.preset.copyItem", args=[("name", name())]) }, fn(_) {
+        let my_key = signals::untracked(my_key_fn)
         let cur_id = signals::untracked(id)
         if !cur_has(my_key) {
           return
@@ -1597,8 +1617,11 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
                 }
                 out
               }
-              sf::panel_list_node(pv, keys, est=44.0, fills=true, fn(r, k) {
-                if k == "auto" {
+              sf::panel_list_node(pv, keys, shape=fn(k) {
+                if k == "auto" { 0 } else if k == "sep" { 1 } else if k == "more" { 2 } else { 3 }
+              }, est=44.0, fills=true, fn(r, k_fn) {
+                let k0 = signals::untracked(k_fn)
+                if k0 == "auto" {
                   let chosen = fn() { !has_proj() }
                   sf::action_box_node(r, fn() { sf::t("web-main.projects.preset_auto") }, fn(_) {
                     e.folder.set(Option::None)
@@ -1609,27 +1632,27 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
                     row.show(chosen, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/presets.pion@stillfail") |> ignore }, loc="src/sfpages/presets.pion@stillfail")
                   }, loc="src/sfpages/presets.pion@stillfail")
                   |> ignore
-                } else if k == "sep" {
+                } else if k0 == "sep" {
                   r.box(fn(sep) {
                     sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfpages/presets.pion@stillfail")
                     sep.margin(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s1)), loc="src/sfpages/presets.pion@stillfail") |> ignore
                   }, loc="src/sfpages/presets.pion@stillfail")
                   |> ignore
-                } else if k == "more" {
+                } else if k0 == "more" {
                   sf::action_box_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { chain.load_more(src) }, fn(row) {
                     row.row(.Is(true), loc="src/sfpages/presets.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/presets.pion@stillfail") |> ignore
                     sf::words_node(row, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/presets.pion@stillfail") |> ignore
                   }, loc="src/sfpages/presets.pion@stillfail")
                   |> ignore
-                } else if k.starts_with("p/") {
-                  let pname = utf16::exact_view(k, start=2)
-                  let chosen = fn() { e.folder.get() == Some(pname) }
-                  sf::action_box_node(r, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == pname }), "", fn(f) { f.name }) }, fn(_) {
-                    e.folder.set(Some(pname))
+                } else if k0.starts_with("p/") {
+                  let pname = fn() { utf16::exact_view(k_fn(), start=2) }
+                  let chosen = fn() { e.folder.get() == Some(pname()) }
+                  sf::action_box_node(r, fn() { let p = pname(); collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == p }), "", fn(f) { f.name }) }, fn(_) {
+                    e.folder.set(Some(signals::untracked(pname)))
                     pclose()
                   }, fn(row) {
                     row.row(.Is(true), loc="src/sfpages/presets.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/presets.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/presets.pion@stillfail") |> ignore
-                    sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == pname }), "", fn(f) { f.name }) }, fn() { proj_row_name }, loc="src/sfpages/presets.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").cuts(.Is(true), loc="src/sfpages/presets.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/presets.pion@stillfail") |> ignore
+                    sf::words_node(row, fn() { let p = pname(); collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(f) { f.id == p }), "", fn(f) { f.name }) }, fn() { proj_row_name }, loc="src/sfpages/presets.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").cuts(.Is(true), loc="src/sfpages/presets.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/presets.pion@stillfail") |> ignore
                     row.show(chosen, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/presets.pion@stillfail") |> ignore }, loc="src/sfpages/presets.pion@stillfail")
                   }, loc="src/sfpages/presets.pion@stillfail")
                   |> ignore
@@ -2128,18 +2151,31 @@ fn open_station_dir_picker(src : sfbase::Source, ws : String, on_pick : (String,
       |> sf::panel_search_at_hand_node
     }, loc="src/sfpages/presets.pion@stillfail")
     |> ignore
-    sf::panel_list_node(v, keys, fills=true, fn(r, k) {
-      if k == "z" {
-        r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
-      } else if k == "a\nbrowse" {
-        preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, browse)
-      } else if k.starts_with("h\n") {
-        let s = utf16::exact_view(k, start=2)
-        let saved = signals::untracked(fn() { offered_name(offered_dirs_rows(src, address(), stations()), s, address()) })
-        sf::panel_heading_node(r, fn() { preset_station_name_rows(s, saved, stations()) }, loc="src/sfpages/presets.pion@stillfail")
+    sf::panel_list_node(v, keys, shape=fn(k) {
+      if k == "z" { 0 } else if k == "a\nbrowse" { 1 } else if k.starts_with("h\n") { 2 } else { 3 }
+    }, reuses=fn(k) {
+      if k == "z" || k == "a\nbrowse" || k.starts_with("h\n") {
+        true
       } else {
-        let at = utf16::exact_view(k, start=2)
-        let find = fn() { collections::arr_iter(offered_dirs_rows(src, address(), stations())).find_first(fn(o) { o.key() == at }) }
+        let a = utf16::exact_view(k, start=2)
+        signals::untracked(fn() { collections::arr_iter(offered_dirs_rows(src, address(), stations())).find_first(fn(o) { o.key() == a }) is Some(_) })
+      }
+    }, fills=true, fn(r, k_fn) {
+      let k0 = signals::untracked(k_fn)
+      if k0 == "z" {
+        r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
+      } else if k0 == "a\nbrowse" {
+        preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, browse)
+      } else if k0.starts_with("h\n") {
+        let s = fn() { utf16::exact_view(k_fn(), start=2) }
+        sf::panel_heading_node(r, fn() {
+          let sv = s()
+          let saved = offered_name(offered_dirs_rows(src, address(), stations()), sv, address())
+          preset_station_name_rows(sv, saved, stations())
+        }, loc="src/sfpages/presets.pion@stillfail")
+      } else {
+        let at = fn() { utf16::exact_view(k_fn(), start=2) }
+        let find = fn() { let a = at(); collections::arr_iter(offered_dirs_rows(src, address(), stations())).find_first(fn(o) { o.key() == a }) }
         guard signals::untracked(find) is Some(was) else { return }
         let one = fn() { find().unwrap_or(was) }
         preset_dir_row(r, fn() { one().name }, fn() { one().repo }, fn() { one().icon }, fn() { one().note(true) }, press=fn() {
@@ -2210,24 +2246,37 @@ fn preset_add_node(v : view::View, src : sfbase::Source, address : String, stati
     |> sf::panel_search_at_hand_node
   }, loc="src/sfpages/presets.pion@stillfail")
   |> ignore
-  sf::panel_list_node(v, fn() { preset_add_keys(src, address, stations, e) }, fills=true, fn(r, k) {
-    if k == "z" {
-      r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
-    } else if k == "a\nbrowse" {
-      preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, fn() { browse(Option::None) })
-    } else if k == "a\nclone" {
-      preset_action_row(r, "download", fn() { sf::t("web-main.preset.clone") }, clone)
-    } else if k.starts_with("h\n") {
-      let s = utf16::exact_view(k, start=2)
-      let saved = signals::untracked(fn() { offered_name(offered_dirs(src, address, stations.up()), s, address) })
-      sf::panel_heading_node(r, fn() { preset_station_name(s, saved, stations.listed()) }, loc="src/sfpages/presets.pion@stillfail")
+  sf::panel_list_node(v, fn() { preset_add_keys(src, address, stations, e) }, shape=fn(k) {
+    if k == "z" { 0 } else if k == "a\nbrowse" { 1 } else if k == "a\nclone" { 2 } else if k.starts_with("h\n") { 3 } else { 4 }
+  }, reuses=fn(k) {
+    if k == "z" || k == "a\nbrowse" || k == "a\nclone" || k.starts_with("h\n") {
+      true
     } else {
-      let at = utf16::exact_view(k, start=2)
-      let find = fn() { collections::arr_iter(offered_dirs(src, address, stations.up())).find_first(fn(o) { o.key() == at }) }
+      let a = utf16::exact_view(k, start=2)
+      signals::untracked(fn() { collections::arr_iter(offered_dirs(src, address, stations.up())).find_first(fn(o) { o.key() == a }) is Some(_) })
+    }
+  }, fills=true, fn(r, k_fn) {
+    let k0 = signals::untracked(k_fn)
+    if k0 == "z" {
+      r.box(fn(z) { sf::style_node(z, fn() { preset_list_end() }, loc="src/sfpages/presets.pion@stillfail") }, loc="src/sfpages/presets.pion@stillfail") |> ignore
+    } else if k0 == "a\nbrowse" {
+      preset_action_row(r, "folder", fn() { sf::t("web-main.preset.browse") }, fn() { browse(Option::None) })
+    } else if k0 == "a\nclone" {
+      preset_action_row(r, "download", fn() { sf::t("web-main.preset.clone") }, clone)
+    } else if k0.starts_with("h\n") {
+      let s = fn() { utf16::exact_view(k_fn(), start=2) }
+      sf::panel_heading_node(r, fn() {
+        let sv = s()
+        let saved = offered_name(offered_dirs(src, address, stations.up()), sv, address)
+        preset_station_name(sv, saved, stations.listed())
+      }, loc="src/sfpages/presets.pion@stillfail")
+    } else {
+      let at = fn() { utf16::exact_view(k_fn(), start=2) }
+      let find = fn() { let a = at(); collections::arr_iter(offered_dirs(src, address, stations.up())).find_first(fn(o) { o.key() == a }) }
       guard signals::untracked(find) is Some(was) else { return }
       let one = fn() { find().unwrap_or(was) }
       preset_dir_row(r, fn() { one().name }, fn() { one().repo }, fn() { one().icon }, fn() { one().note(true) }, press=fn() {
-        e.take_dir(was)
+        e.take_dir(signals::untracked(one))
         sf::panel_back() |> ignore
       })
     }

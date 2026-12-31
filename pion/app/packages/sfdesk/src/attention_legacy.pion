@@ -194,8 +194,15 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
     } else {
       slot.shrink(.Is(1.0), loc="src/sfdesk/attention_legacy.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
       // (at its top, a chat that comes first shows there: put by over what shows, no one saw it had come)
-      sf::panel_list_node(slot, fn() { keys.get() }, est=att_row_est, follows_top=fn() { true }, fn(row, k) {
+      sf::panel_list_node(slot, fn() { keys.get() }, est=att_row_est, follows_top=fn() { true }, shape=fn(k) {
         match k {
+          AttTrouble => 0
+          AttGroupHead(_) => 1
+          AttChatItem(_, _) => 2
+          AttOpenJobs => 3
+        }
+      }, fn(row, k_fn) {
+        match signals::untracked(k_fn) {
           AttTrouble => {
             let last_tr : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { plan.get().3 }))
             let tr_now = fn() {
@@ -215,11 +222,12 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               })
             }, loc="src/sfdesk/attention_legacy.pion@stillfail")
           }
-          AttGroupHead(ws_id) => {
-            let first_item = fn() { attention_mark(src, ws_id) }
-            let last_name : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { collections::ordered_map_get_mapkey(plan.get().1, ws_id).unwrap_or("") }))
+          AttGroupHead(_) => {
+            let ws_of = fn() { match k_fn() { AttGroupHead(id) => id, _ => "" } }
+            let first_item = fn() { attention_mark(src, ws_of()) }
+            let last_name : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { collections::ordered_map_get_mapkey(plan.get().1, ws_of()).unwrap_or("") }))
             let ws_name = fn() {
-              match collections::ordered_map_get_mapkey(plan.get().1, ws_id) {
+              match collections::ordered_map_get_mapkey(plan.get().1, ws_of()) {
                 Option::Some(n) => {
                   last_name.v = n
                   n
@@ -238,10 +246,11 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               )
             }, fn(_) { }, loc="src/sfdesk/attention_legacy.pion@stillfail")
           }
-          AttChatItem(ws_id, ik) => {
-            let last_item : signals::Ref[core_bus::TypedMarkItem] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(sfbase::mark_item_empty()) }))
+          AttChatItem(_, _) => {
+            let pair_of = fn() { match k_fn() { AttChatItem(ws_id, ik) => (ws_id, ik), _ => ("", "") } }
+            let last_item : signals::Ref[core_bus::TypedMarkItem] = signals::ref_new(signals::untracked(fn() { plan.get().2.get(pair_of()).unwrap_or(sfbase::mark_item_empty()) }))
             let item_sig = signals::computed(fn(_) {
-              match plan.get().2.get((ws_id, ik)) {
+              match plan.get().2.get(pair_of()) {
                 Option::Some(it) => {
                   last_item.v = it
                   it
@@ -250,6 +259,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfdesk/attention_legacy.pion@stillfail")
             attention_item_legacy_node(row, src, fn() { item_sig.get() }, quick=reviews, fn() {
+              let ws_id = signals::untracked(pair_of).0
               let stops = if reviews { attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })) } else { [] }
               attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close, stops=stops)
             })

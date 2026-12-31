@@ -293,18 +293,19 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
     // runtimes over it leave. In one it was as tall as the whole body, its foot past the panel's by their height, and the
     // last session could not be scrolled into sight)
     v.show(at_once=true, contents=true, fn() { !rows.get().is_empty() }, fn(l) {
-      sf::panel_list_node(l, fn() { rows.get() }, fn(b, k) {
-        let key = utf16::exact_view(k, start=1)
-        if k.starts_with("d") {
+      sf::panel_list_node(l, fn() { rows.get() }, fn(b, k_fn) {
+        let k0 = signals::untracked(k_fn)
+        let key = fn() { utf16::exact_view(k_fn(), start=1) }
+        if k0.starts_with("d") {
           b.box(fn(d) {
             sf::style_node(d, fn() {
-              sf::panel_words_in_node(d).then(if collections::arr_get(rows.get(), 0) == Some(k) { machine_day_first() } else { machine_day() })
+              sf::panel_words_in_node(d).then(if collections::arr_get(rows.get(), 0) == Some(k_fn()) { machine_day_first() } else { machine_day() })
             }, loc="src/sfapp/settings/run_more.pion@stillfail")
-            sf::words_node(d, fn() { key }, fn() { machine_day_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+            sf::words_node(d, key, fn() { machine_day_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
           |> ignore
         } else {
-          let sv = fn() { session_of(key) }
+          let sv = fn() { session_of(key()) }
           let r = b.box(fn(r) {
             // (when it last went on: at its title's end on a wide window, where the eye goes down the times; on a phone
             // under it, the title's lines whole)
@@ -317,7 +318,11 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
             let in_app = fn() { if has(sv(), "session") { fill("android-chat.new.machine.inApp", [("app", sf::product())]) } else { "" } }
             sf::choice_row_node(r, fn() { first_text(sv(), ["title", "first"], "") }, fn() { false }, label_lines=machine_title_lines, note=fn() { sf::join_meta([where_(), when_under(), in_app()]) }, note_made=fn(n) {
               sf::said_parts_node(n, [.Words(where_), .Words(when_under), .Drawn(fn() { in_app() != "" }, fn(p) { sf::pill_node(p, in_app, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore })], fn() { if narrow { sf::pg_link_note } else { sf::wide_list_note } }, loc="src/sfapp/settings/run_more.pion@stillfail")
-            }, lead=fn(m) { sf::maker_mark_node(m, "", signals::untracked(fn() { text(sv(), "runtime") }), machine_mark, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore }, trail?=if narrow { Option::None } else {
+            }, lead=fn(m) {
+              m.switch_by(fn() { text(sv(), "runtime") }, contents=true, fn(slot, rt) {
+                sf::maker_mark_node(slot, "", rt, machine_mark, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+              })
+            }, trail?=if narrow { Option::None } else {
               Some(fn(t : view::View) { sf::words_node(t, when, fn() { machine_when }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore })
             }, trail_baseline=true, press=fn() {
               match signals::untracked(sv) {
@@ -334,7 +339,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
             Option::None => ()
           }
         }
-      }, est=machine_row_est, fills=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, shape=fn(k) { if k.starts_with("d") { 0 } else { 1 } }, est=machine_row_est, fills=true, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   })
@@ -448,7 +453,7 @@ pub fn look_at_machine_session(core : Core, station : String, s : codec::Json) -
             }
           }
           // (standing at its end, the latest, as it comes and as its words are measured: stick_end)
-          sf::panel_list_node(p, blocks, fn(b, i) { machine_said_node(b, said, i, runtime, model) }, est=machine_said_est, fills=true, stick_end=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sf::panel_list_node(p, blocks, fn(b, i_fn) { machine_said_node(b, said, i_fn, runtime, model) }, shape=fn(i) { if i < 0 { 0 } else { 1 } }, est=machine_said_est, fills=true, stick_end=true, loc="src/sfapp/settings/run_more.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -483,14 +488,14 @@ pub fn look_at_machine_session(core : Core, station : String, s : codec::Json) -
 /// One of what was said in a machine's session in node `b` (look_at_machine_session's list, `i` of what `said` holds; -1
 /// how many over them it does not give): the person's in a bubble on its right, 300 wide at most; the agent's under
 /// its runtime's mark and `model`, its words as Markdown.
-fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[codec::Json], Int)]], i : Int, runtime : String, model : String) -> Unit {
+fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[codec::Json], Int)]], i_fn : () -> Int, runtime : String, model : String) -> Unit {
   let m = fn() -> Option[codec::Json] {
     match said.get() {
-      Some((list, _)) => collections::arr_get(list, i)
+      Some((list, _)) => collections::arr_get(list, i_fn())
       Option::None => Option::None
     }
   }
-  if i < 0 {
+  if signals::untracked(i_fn) < 0 {
     b.box(fn(w) {
       sf::style_node(w, fn() { machine_said_more() }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(w, fn() {

@@ -103,10 +103,11 @@ fn lists_tester(n : Int, capped? : Bool, platform? : Int) -> (ui::Tester, signal
         |> ignore
         words_node(h, fn() { "new end" }, fn() { lists_words }, loc="src/controls/panel_list_node_wbtest.mbt:94:9-94:64@ui") |> ignore
       } else {
-        panel_list_node(h, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i) {
+        panel_list_node(h, fn() { collections::arr_makei(n, fn(i) { i }) }, fn(b, i_fn) {
           new_made.v += 1
           b.owns(fn() { new_made.v -= 1 }) |> ignore
-          row(b, i)
+          b.height(.By(fn() { Some(lists_row_h(i_fn())) }), loc="src/controls/panel_list_node_wbtest.mbt:84:9-84:43@ui") |> ignore
+          words_node(b, fn() { "new \{i_fn()}" }, fn() { lists_words }, loc="src/controls/panel_list_node_wbtest.mbt:85:9-85:65@ui") |> ignore
         }, est=40.0, fills=true, loc="src/controls/panel_list_node_wbtest.mbt:96:9-106:10@ui")
         |> ignore
       }
@@ -379,9 +380,9 @@ fn lists_top_tester(keys : signals::Signal[Array[Int]], follows : Bool) -> ui::T
   ui::set_view_app(fn(root) {
     root.box(fn(h) {
       h.width(.Is(Some(180.0)), loc="src/controls/panel_list_node_wbtest.mbt:385:7@ui").height(.Is(Some(lists_room)), loc="src/controls/panel_list_node_wbtest.mbt:385:7@ui") |> ignore
-      panel_list_node(h, fn() { keys.get() }, fn(b, i) {
-        b.height(.Is(Some(lists_row_h(i))), loc="src/controls/panel_list_node_wbtest.mbt:387:9@ui") |> ignore
-        words_node(b, fn() { "row \{i}" }, fn() { lists_words }, loc="src/controls/panel_list_node_wbtest.mbt:388:9@ui") |> ignore
+      panel_list_node(h, fn() { keys.get() }, fn(b, i_fn) {
+        b.height(.By(fn() { Some(lists_row_h(i_fn())) }), loc="src/controls/panel_list_node_wbtest.mbt:387:9@ui") |> ignore
+        words_node(b, fn() { "row \{i_fn()}" }, fn() { lists_words }, loc="src/controls/panel_list_node_wbtest.mbt:388:9@ui") |> ignore
       }, est=40.0, fills=true, follows_top?=top, loc="src/controls/panel_list_node_wbtest.mbt:386:7@ui")
       |> ignore
     }, loc="src/controls/panel_list_node_wbtest.mbt:384:5@ui")
@@ -435,5 +436,129 @@ test "panel_list_node: `follows_top`, at its top a row come over its first shows
     t.run_for(ui::move_most_ms)
     let now = lists_top_at(t, read)
     if !(read > 0 && lists_top_at(t, 101) is None && now is Some(a) && was is Some(b) && (a - b).abs() < 0.01) { panic("scrolled off its top (follows \{follows}): row \{read} read at " + said(was) + ", now " + said(now)) }
+  }
+}
+
+///|
+test "panel_list_node: scrolling reuses rows, refreshes words and press target, creates zero new rows after pool fills" {
+  let picked : signals::Ref[String] = signals::ref_new("")
+  let built : signals::Ref[Int] = signals::ref_new(0)
+  let keys : Array[String] = collections::arr_makei(30, fn(i) { "row-\{i + 1}" })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(.Is(Some(320.0))).height(.Is(Some(220.0))) |> ignore
+      panel_list_node(col, fn() { keys }, fn(b, k_fn) {
+        built.v += 1
+        button_node(b, fn() { "item:" + k_fn() }, fn() { picked.v = signals::untracked(k_fn) }, loc="src/controls/panel_list_node_wbtest.pion@ui") |> ignore
+      }, est=44.0, most=fn() { 220.0 }, at_once=true, bleed=false) |> ignore
+    }) |> ignore
+  }, w=320.0, h=220.0, platform=0, loc="src/controls/panel_list_node_wbtest.pion@ui")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let init_built = built.v
+  // Scroll down past initial pool to end of list
+  for _ in 0..<10 {
+    t.wheel(160.0, 110.0, 120.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let after_down = built.v
+  // Steady scroll back up and down across already-populated pool must create 0 new rows
+  for _ in 0..<10 {
+    t.wheel(160.0, 110.0, -120.0)
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<10 {
+    t.wheel(160.0, 110.0, 120.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if built.v != after_down {
+    panic("panel_list_node kept allocating rows on steady scroll: init=\{init_built} after_down=\{after_down} after_steady=\{built.v}")
+  }
+  if after_down >= 15 {
+    panic("panel_list_node did not reuse rows across 30 items: built=\{after_down}")
+  }
+  // Clicking the recycled row at the bottom must fire row-30, never a stale key
+  if t.find("item:row-30") is Option::None {
+    panic("recycled row did not refresh text to item:row-30")
+  }
+  t.click(.Button, label="item:row-30")
+  t.run_for(ui::move_most_ms)
+  if picked.v != "row-30" {
+    panic("recycled row fired stale press target: expected row-30, got \{picked.v}")
+  }
+}
+
+///|
+test "panel_list_node: recycled checked choice_row_node and check_row_node snap to final state with zero replay under answering" {
+  let chosen_k = signals::signal("row-1")
+  let is_checked = fn(k : String) { k == "row-20" || k == "row-2" }
+  let keys : Array[String] = collections::arr_makei(24, fn(i) { "row-\{i + 1}" })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(.Is(Some(320.0))).height(.Is(Some(220.0))) |> ignore
+      panel_list_node(col, fn() { keys }, fn(b, k_fn) {
+        let on = fn() { chosen_k.get() == k_fn() || is_checked(k_fn()) }
+        choice_row_node(b, k_fn, on, press=fn() { }, loc="src/controls/panel_list_node_wbtest.pion@ui") |> ignore
+      }, est=44.0, most=fn() { 220.0 }, at_once=true, bleed=false) |> ignore
+    }) |> ignore
+  }, w=320.0, h=220.0, platform=0, loc="src/controls/panel_list_node_wbtest.pion@ui")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Direct answering check: flipping chosen_k to row-2 must snap immediately with no shrink animation
+  let snap_in_rect = fn(lbl : String) -> Array[String] {
+    match t.rect_of(lbl) {
+      Option::None => panic("missing row \{lbl}")
+      Some((rx, ry, rw, rh)) => {
+        let out = []
+        for a in t.drawn_instances() {
+          let x = a[0]
+          let y = a[1]
+          let w = a[2]
+          let h = a[3]
+          if x >= rx - 1.0 && x + w <= rx + rw + 1.0 && y >= ry - 1.0 && y + h <= ry + rh + 1.0 {
+            out.push("\{a[5]}:\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}:a\{dmath::format_double_shortest(a[11])}:c\{dmath::format_double_shortest(a[8])},\{dmath::format_double_shortest(a[9])},\{dmath::format_double_shortest(a[10])}")
+          }
+        }
+        out
+      }
+    }
+  }
+  view::answering(fn() { chosen_k.set("row-2") })
+  t.frame()
+  let direct_first = snap_in_rect("row-2")
+  t.run_for(ui::move_most_ms)
+  let direct_settled = snap_in_rect("row-2")
+  if direct_first != direct_settled {
+    panic("choice_row_node replayed animation under view::answering: first=\{direct_first.join(", ")} settled=\{direct_settled.join(", ")}")
+  }
+  // Scroll reuse check: jump to row-20 and verify recycled row's check mark is already at full settled size on frame 1
+  t.wheel(160.0, 110.0, 900.0)
+  t.frame()
+  let recycled_first = snap_in_rect("row-20")
+  t.run_for(ui::move_most_ms)
+  let recycled_settled = snap_in_rect("row-20")
+  if recycled_first != recycled_settled {
+    panic("recycled choice_row_node replayed animation on scroll: first=\{recycled_first.join(", ")} settled=\{recycled_settled.join(", ")}")
+  }
+  // Check check_row_node under view::answering as well (active_w + mixed_w + check_tick_node)
+  let box_on = signals::signal(false)
+  let t2 = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.width(.Is(Some(320.0))).height(.Is(Some(100.0))) |> ignore
+      check_row_node(col, fn() { "Opt" }, fn() { box_on.get() }, fn(v) { box_on.set(v) }, loc="src/controls/panel_list_node_wbtest.pion@ui") |> ignore
+    }) |> ignore
+  }, w=320.0, h=100.0, platform=0, loc="src/controls/panel_list_node_wbtest.pion@ui")
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  view::answering(fn() { box_on.set(true) })
+  t2.frame()
+  let c_first = collections::arr_map(t2.drawn_instances(), fn(a) { "\{a[5]}:\{dmath::format_double_shortest(a[2])}x\{dmath::format_double_shortest(a[3])}:a\{dmath::format_double_shortest(a[11])}:c\{dmath::format_double_shortest(a[8])},\{dmath::format_double_shortest(a[9])},\{dmath::format_double_shortest(a[10])}" })
+  t2.run_for(ui::move_most_ms)
+  let c_settled = collections::arr_map(t2.drawn_instances(), fn(a) { "\{a[5]}:\{dmath::format_double_shortest(a[2])}x\{dmath::format_double_shortest(a[3])}:a\{dmath::format_double_shortest(a[11])}:c\{dmath::format_double_shortest(a[8])},\{dmath::format_double_shortest(a[9])},\{dmath::format_double_shortest(a[10])}" })
+  if c_first != c_settled {
+    panic("check_row_node replayed animation under view::answering: first=\{c_first.join(", ")} settled=\{c_settled.join(", ")}")
   }
 }

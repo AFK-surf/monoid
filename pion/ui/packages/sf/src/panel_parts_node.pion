@@ -434,7 +434,10 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
     if disabled is Some(_) {
       // (select_node's: lit, or gone quiet, where it stands)
       let off_w = motion::NodeWay::new(if signals::untracked(faded) { select_disabled_alpha } else { 1.0 })
-      row.reacts(faded, at_start=false, fn(o) { off_w.go_ms(row, if o { select_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/panel_parts_node.pion@ui") })
+      row.reacts(faded, at_start=false, fn(o) {
+        let to = if o { select_disabled_alpha } else { 1.0 }
+        if view::answering_now() { off_w.put(to, loc="src/controls/panel_parts_node.pion@ui") } else { off_w.go_ms(row, to, dur_ms, loc="src/controls/panel_parts_node.pion@ui") }
+      })
       row.alpha(.By(fn() { off_w.shown(row) }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }
     content(row)

@@ -76,6 +76,10 @@ pub fn station_state_node(parent : view::View, s : () -> Option[codec::Json]) ->
   station_state_body(parent, online, running, fn() { settings::text(s(), "summary") }, fn() { settings::station_updating(s()) })
 }
 
+pub fn station_state_parts_node(parent : view::View, online : () -> Bool, running : () -> Int, summary : () -> String, updating : () -> Bool) -> Unit {
+  station_state_body(parent, online, running, summary, updating)
+}
+
 ///|
 pub fn station_up_mark_node(parent : view::View, s : () -> Option[codec::Json]) -> Unit {
   station_up_mark_body(parent, fn() { settings::flag(s(), "online") }, fn() { settings::station_updating(s()) })
@@ -95,15 +99,21 @@ fn station_state_body(parent : view::View, online : () -> Bool, running : () -> 
   parent.box(fn(b) {
     sf::style_node(b, fn() { station_state_box() }, loc="src/sfpages/station_facts.pion@stillfail")
     b.show(fn() { !online() }, fn(w) { sf::words_node(w, summary, station_words, loc="src/sfpages/station_facts.pion@stillfail") |> ignore }, loc="src/sfpages/station_facts.pion@stillfail")
-    b.show(fn() { online() && running() > 0 }, fn(w) {
+    b.box(fn(w) {
       sf::style_node(w, fn() { station_running_box() }, loc="src/sfpages/station_facts.pion@stillfail")
-      w.says(.By(fn() {
-        Some(view::said(.Image, label=sf::t("web-pages.stations.page.runningShort", args=[("n", running().to_string())])))
+      w.laid_nowhere(.By(fn() { !(online() && running() > 0) }), loc="src/sfpages/station_facts.pion@stillfail")
+      .says(.By(fn() {
+        if online() && running() > 0 {
+          Some(view::said(.Image, label=sf::t("web-pages.stations.page.runningShort", args=[("n", running().to_string())])))
+        } else {
+          Option::None
+        }
       }), loc="src/sfpages/station_facts.pion@stillfail")
       |> ignore
       sf::icon_node(w, "chat", station_running_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_facts.pion@stillfail") |> ignore
       sf::words_node(w, fn() { running().to_string() }, station_words, loc="src/sfpages/station_facts.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_facts.pion@stillfail")
+    |> ignore
     station_up_mark_body(b, online, updating)
   }, loc="src/sfpages/station_facts.pion@stillfail")
   |> ignore

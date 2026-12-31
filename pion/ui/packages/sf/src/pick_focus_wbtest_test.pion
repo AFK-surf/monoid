@@ -373,3 +373,107 @@ test "a pick's tick held as it is: said and ticked, and a press turns nothing, o
     if t.find("只能这样") is Option::None { panic("why it is held, at \{w}") }
   }
 }
+
+///|
+test "pick_node and sheet_pick_node reuse rows across scrolling and refresh label, value and press target" {
+  let choices : Array[Choice] = collections::arr_makei(30, fn(i) {
+    choice("c-\{i + 1}", "Choice-\{i + 1}", value="v\{i + 1}")
+  })
+  // Wide: pick_node
+  {
+    presenters_reset()
+    let open = signals::signal(true)
+    let picked = signals::ref_new("")
+    let field = ui::Field::new()
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+      ui::set_tree_theme(ui_theme_now)
+      pick_node(root, fn() { open.get() }, fn(p) {
+        p.box(fn(a) { a.width(.Is(Some(80.0))).height(.Is(Some(32.0))) |> ignore })
+      }, "Pick one", choices, "c-1", field, .Start, 4.0, fn(k) {
+        picked.v = k
+        open.set(false)
+      }, fn() { open.set(false) })
+      presented_nodes(root, loc="src/controls/pick_focus_wbtest.pion@ui")
+    }, w=1000.0, h=700.0, platform=0, loc="src/controls/pick_focus_wbtest.pion@ui")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let (lx, ly) = collections::opt_unwrap(t.find("Choice-2"))
+    for _ in 0..<24 {
+      t.wheel(lx, ly, 40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.tree_frames_from_now()
+    for _ in 0..<24 {
+      t.wheel(lx, ly, -40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    for _ in 0..<24 {
+      t.wheel(lx, ly, 40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let steady_made = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+    // Compare against the un-reused baseline (~240 nodes across 30 rows x 2 passes):
+    // reused scroll only moves tiny 1-node window slots and 0-1 partial-row pool deltas.
+    if steady_made > 20 {
+      let detail_wide : Array[String] = []
+      for i in 0..<t.tree_frames().length() {
+        let f = t.tree_frames()[i]
+        if f.made > 0 || f.let_go > 0 { detail_wide.push("f\{i}(m=\{f.made},g=\{f.let_go})") }
+      }
+      panic("pick_node allocated too many nodes on steady scroll: made=\{steady_made} detail=\{detail_wide.join(" ")}")
+    }
+    if t.find("Choice-30") is Option::None || t.find("v30") is Option::None {
+      panic("pick_node recycled row did not refresh to Choice-30 / v30")
+    }
+    let (tx, ty) = collections::opt_unwrap(t.find("Choice-30"))
+    t.tap(tx, ty)
+    t.run_for(ui::move_most_ms)
+    if picked.v != "c-30" {
+      panic("pick_node recycled row fired stale choice key: expected c-30, got \{picked.v}")
+    }
+  }
+  // Narrow sheet: sheet_pick_node
+  {
+    presenters_reset()
+    let picked = signals::ref_new("")
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root : view::View) {
+      ui::set_tree_theme(ui_theme_now)
+      presented_nodes(root, loc="src/controls/pick_focus_wbtest.pion@ui")
+    }, w=390.0, h=700.0, platform=2, loc="src/controls/pick_focus_wbtest.pion@ui")
+    t.draw()
+    pick("Pick one", choices, "c-1", fn(k) { picked.v = k }, from=at_point(200.0, 200.0), search=false)
+    t.run_for(ui::move_most_ms)
+    let (lx, ly) = collections::opt_unwrap(t.find("Choice-2"))
+    for _ in 0..<24 {
+      t.wheel(lx, ly, 40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.tree_frames_from_now()
+    for _ in 0..<24 {
+      t.wheel(lx, ly, -40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    for _ in 0..<24 {
+      t.wheel(lx, ly, 40.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let steady_made = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+    if steady_made > 20 {
+      let detail : Array[String] = []
+      for i in 0..<t.tree_frames().length() {
+        let f = t.tree_frames()[i]
+        if f.made > 0 || f.let_go > 0 { detail.push("f\{i}(m=\{f.made},g=\{f.let_go})") }
+      }
+      panic("sheet_pick_node allocated too many nodes on steady scroll: made=\{steady_made} detail=\{detail.join(" ")}")
+    }
+    if t.find("Choice-30") is Option::None || t.find("v30") is Option::None {
+      panic("sheet_pick_node recycled row did not refresh to Choice-30 / v30")
+    }
+    let (tx, ty) = collections::opt_unwrap(t.find("Choice-30"))
+    t.tap(tx, ty)
+    t.run_for(ui::move_most_ms)
+    if picked.v != "c-30" {
+      panic("sheet_pick_node recycled row fired stale choice key: expected c-30, got \{picked.v}")
+    }
+  }
+}
