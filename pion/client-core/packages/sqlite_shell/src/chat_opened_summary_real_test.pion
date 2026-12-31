@@ -75,7 +75,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let mut probed = false
     let ran_n = sh.ran.length() - start
     let split = mixed && scan
-    let want_n = if split { 3 } else if n >= 32 { 2 } else { 1 }
+    let want_n = if split { 4 } else if n >= 32 && scan { 2 } else if n >= 32 { 3 } else { 2 }
     for i in start..<sh.ran.length() {
       let q = sh.ran[i]
       if q.contains("chat_counts") { counted = true }
@@ -83,14 +83,17 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     }
     let filtered = if split {
       let scan_q = sh.ran[start + 1]
-      let point_q = sh.ran[start + 2]
-      cor_must(!scan_q.contains("INDEXED BY chat_session") && !point_q.contains("INDEXED BY chat_listed_id"), "mixed split separates scan and sparse point")
+      let point_q1 = sh.ran[start + 2]
+      let point_q2 = sh.ran[start + 3]
+      cor_must(!scan_q.contains("INDEXED BY chat_session") && !point_q1.contains("INDEXED BY chat_session") && !point_q2.contains("INDEXED BY chat_listed_id"), "mixed split separates scan and 2-stmt point")
       scan_q.contains("INDEXED BY chat_listed_id") && scan_q.contains("c.session <> c.id") && scan_q.contains("MATERIALIZED") &&
-      point_q.contains("INDEXED BY chat_named_id") && point_q.contains("INDEXED BY chat_session") && point_q.contains("json_each(s.value)")
+      point_q1.contains("INDEXED BY chat_listed_id") && point_q1.contains("json_each(s.value)") &&
+      point_q2.contains("INDEXED BY chat_session") && point_q2.contains("json_each(s.value)")
     } else if !scan {
-      let main_q = sh.ran[sh.ran.length() - 1]
-      cor_must(!main_q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
-      main_q.contains("INDEXED BY chat_named_id") && main_q.contains("INDEXED BY chat_session") && main_q.contains("json_each(s.value)")
+      let q1 = sh.ran[sh.ran.length() - 2]
+      let q2 = sh.ran[sh.ran.length() - 1]
+      cor_must(q1.contains("INDEXED BY chat_listed_id") && !q1.contains("INDEXED BY chat_session") && !q1.contains("UNION ALL"), "small batches probe chat_listed_id first")
+      q1.contains("json_each(s.value)") && q2.contains("INDEXED BY chat_session") && !q2.contains("INDEXED BY chat_listed_id") && q2.contains("json_each(s.value)")
     } else {
       let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
@@ -128,11 +131,12 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
   let cold_misses = cold_file.cache_misses() - cold_miss0
   cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
-  cor_must(sh.ran.length() - cold_start == 3, "cold mixed active summary uses probe + scan(ws/a) + point(ws/b): " + (sh.ran.length() - cold_start).to_string())
+  cor_must(sh.ran.length() - cold_start == 4, "cold mixed active summary uses probe + scan(ws/a) + point_id(ws/b) + point_sess(ws/b): " + (sh.ran.length() - cold_start).to_string())
   let cold_scan_sql = sh.ran[cold_start + 1]
-  let cold_point_sql = sh.ran[cold_start + 2]
+  let cold_point_id = sh.ran[cold_start + 2]
+  let cold_point_sess = sh.ran[cold_start + 3]
   cor_must(cold_scan_sql.contains("INDEXED BY chat_listed_id") && cold_scan_sql.contains("c.session <> c.id") && cold_scan_sql.contains("MATERIALIZED") && !cold_scan_sql.contains("INDEXED BY chat_session"), "cold mixed scans ws/a")
-  cor_must(!cold_point_sql.contains("INDEXED BY chat_listed_id") && cold_point_sql.contains("INDEXED BY chat_named_id") && cold_point_sql.contains("INDEXED BY chat_session"), "cold mixed point-reads sparse ws/b")
+  cor_must(cold_point_id.contains("INDEXED BY chat_listed_id") && !cold_point_id.contains("INDEXED BY chat_session") && cold_point_sess.contains("INDEXED BY chat_session") && !cold_point_sess.contains("INDEXED BY chat_listed_id"), "cold mixed 2-stmt point-reads sparse ws/b")
   cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
   let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
   cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
@@ -184,7 +188,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   for batch in [[("ws/a", "s-tie"), ("ws/a", "s-ord")], big] {
     let start = sh.ran.length()
     let got = cor_ok(store::chat_opened_summary_active(reader, batch))
-    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "disambiguation uses 1 SQL, and the counts for a long list")
+    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 3 } else { 2 }), "disambiguation uses 2-stmt point, and the counts for a long list")
     cor_must(got.get(store::listed_target_key("ws/a", "s-tie")) is Some(t) && t.id == "tie-a", "id tie-break")
     cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "z-first", "ord tie-break")
   }
@@ -192,7 +196,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   for batch in [[("ws/a", "s-ord")], big] {
     let start = sh.ran.length()
     let got = cor_ok(store::chat_opened_summary_active(reader, batch))
-    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "exact id disambiguation uses 1 SQL, and the counts for a long list")
+    cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 3 } else { 1 }), "exact id disambiguation uses 1 SQL, and the counts+2-stmt for a long list")
     cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "s-ord", "exact id beats lower ord")
   }
   reader.close()
