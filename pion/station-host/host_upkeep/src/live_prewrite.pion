@@ -133,7 +133,9 @@ fn live_adopt_prior_pack_missing_or_corrupt(e : String) -> Bool {
   e == s3_error_text(station_replica::S3ErrorKind::NotFound) ||
   e == catalog_bad ||
   e == "Invalid backup bundle" ||
-  e == "SFB1 frame truncated"
+  e == "SFB1 frame truncated" ||
+  e == "Invalid S3 range" ||
+  e.starts_with("S3 416:")
 }
 
 /// Groups `b:s:` priors across `bundles` by bundle locator before `live_adopt_bundle` so
@@ -568,6 +570,10 @@ fn live_prewrite_pass(
           if dg > 0 { ss.pw_leaf_gets += dg }
         }
       }
+      for p in snap.dirty.keys() {
+        let _ = snap.loaded.remove(p)
+        let _ = snap.shared_leaves.remove(p)
+      }
       Ok(pw)
     }
     Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
@@ -581,6 +587,10 @@ fn live_prewrite_pass(
       Err(e)
     }
     Err(e) => {
+      for p in snap.dirty.keys() {
+        let _ = snap.loaded.remove(p)
+        let _ = snap.shared_leaves.remove(p)
+      }
       if live_is_stale_read_error(e) { pw.stale_read_err = Some(e) }
       pw.aborted = true
       Ok(pw)
