@@ -273,6 +273,14 @@ test "station_ultra_overview JSONB overlay, edge cases and EQP" {
   osj_set_ov(db, "updates", 1.5, Some("[]"))
   let at = sh.ran.length()
   osj_must(base_codec::json_stringify(store::station_ultra_overview(db, OR_ST)) == "{\"updates\":[{\"id\":\"keep\"}],\"ultraRuntimes\":[]}", "fractional present ignored")
-  osj_eqp_ok(db, sh.ran[at], [base_codec::json_str(OR_ST)], "station_ultra_overview")
+  let mut ultra_q = ""
+  let mut ultra_q_n = 0
+  let mut ultra_dv_n = 0
+  for i in at..<sh.ran.length() {
+    if sh.ran[i].contains("PRAGMA data_version") { ultra_dv_n += 1 }
+    if sh.ran[i].starts_with("WITH raw AS MATERIALIZED") { ultra_q = sh.ran[i]; ultra_q_n += 1 }
+  }
+  osj_must(ultra_dv_n == 1 && ultra_q_n == 1, "cold miss runs 1 PRAGMA data_version and 1 query")
+  osj_eqp_ok(db, ultra_q, [base_codec::json_str(OR_ST)], "station_ultra_overview")
   sh.dispose()
 }
