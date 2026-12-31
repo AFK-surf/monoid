@@ -317,10 +317,15 @@ pub fn quota_pool_expiry_used_pct_json(quota : base_codec::Json, now_ms : Double
 }
 
 /// Distinct transition epoch across `poolExpiries` steps and recurring window resets at `now_ms`.
+/// Non-`poolExpiries` snapshots return `0` to preserve standard minute-bucket caching.
 /// Post-reset epochs stay distinct from pre-expiry epoch 0 so caches never resurrect stale snapshots.
 pub fn quota_pool_epoch_json(quota : base_codec::Json, now_ms : Double) -> Int {
   if now_ms <= 0.0 || !ar_is_obj(quota) || ar_str(quota, "state") != Some("ok") {
     return 0
+  }
+  let steps = match ar_at(quota, "poolExpiries") {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => xs
+    _ => return 0
   }
   let mut resets = 0
   for field in ["windows", "scoped"] {
@@ -335,12 +340,8 @@ pub fn quota_pool_epoch_json(quota : base_codec::Json, now_ms : Double) -> Int {
       _ => ()
     }
   }
-  let steps = match ar_at(quota, "poolExpiries") {
-    base_codec::Json::Arr(xs) => xs
-    _ => []
-  }
   let stride = steps.length() + 2
-  if steps.length() > 0 && quota_recurring_reset_json(quota, now_ms) {
+  if quota_recurring_reset_json(quota, now_ms) {
     return (steps.length() + 1) + resets * stride
   }
   let mut idx = 0
@@ -354,9 +355,14 @@ pub fn quota_pool_epoch_json(quota : base_codec::Json, now_ms : Double) -> Int {
 }
 
 /// Earliest future quota state transition (`min(next poolExpiries[i].at, next recurring resetsAt)`) strictly after `now_ms`, or `0L`.
+/// Scoped to snapshots with `poolExpiries` so regular profiles keep standard minute-bucket caching.
 pub fn quota_next_transition_after_json(quota : base_codec::Json, now_ms : Int64) -> Int64 {
   if now_ms <= 0L || !ar_is_obj(quota) || ar_str(quota, "state") != Some("ok") {
     return 0L
+  }
+  let steps = match ar_at(quota, "poolExpiries") {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => xs
+    _ => return 0L
   }
   let mut next = 0L
   let consider = fn(at : Double) -> Unit {
@@ -367,16 +373,11 @@ pub fn quota_next_transition_after_json(quota : base_codec::Json, now_ms : Int64
       }
     }
   }
-  match ar_at(quota, "poolExpiries") {
-    base_codec::Json::Arr(steps) => {
-      for i in 0..<steps.length() {
-        match ar_num(steps[i], "at") {
-          Some(at) => consider(at)
-          None => ()
-        }
-      }
+  for i in 0..<steps.length() {
+    match ar_num(steps[i], "at") {
+      Some(at) => consider(at)
+      None => ()
     }
-    _ => ()
   }
   for field in ["windows", "scoped"] {
     match ar_at(quota, field) {
