@@ -1,6 +1,6 @@
-// Regression test for `former_records.pion:79,96` without `ANALYZE`:
+// Regression test for `former_records.pion:96` without `ANALYZE`:
 // verifies `owned CROSS JOIN rec` drives `records` PK lookup (`tbl=? AND key=?` on `chat_ref`)
-// and proves reverting to `rec JOIN owned` flips the plan to `SEARCH records (tbl=?)` -> `SCAN json_each`.
+// and proves reverting to `rec JOIN owned` flips both `UNION ALL` branches to `SEARCH records (tbl=?)` -> `SCAN json_each`.
 import "base_codec"
 import "effect"
 import "sql"
@@ -14,13 +14,6 @@ fn fr_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[
     sql::SqlResult::Err(e) => panic("former_records_eqp plan: " + e.message)
   }
   out
-}
-
-fn fr_idx(lines : Array[String], needle : String) -> Int {
-  for i in 0..<lines.length() {
-    if lines[i].contains(needle) { return i }
-  }
-  -1
 }
 
 test "former_records: owned CROSS JOIN rec stays outer-driven without ANALYZE and migrates prefs" {
@@ -80,10 +73,14 @@ test "former_records: owned CROSS JOIN rec stays outer-driven without ANALYZE an
   // Negative counter-example: reverting `owned CROSS JOIN rec` to `rec JOIN owned` flips BOTH branches to records-outer.
   let bad_q = pref_q.replace("FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON")
   let bad = fr_eqp(src, bad_q, ps)
-  let rec_i = fr_idx(bad, "SEARCH records USING PRIMARY KEY (tbl=?)")
-  let je_i = fr_idx(bad, "SCAN json_each VIRTUAL TABLE")
-  if rec_i < 0 || je_i < rec_i {
-    panic("former_records:96 bare JOIN counter-example did not invert: " + bad.join(" | "))
+  let mut inverted_arms = 0
+  for i in 0..<bad.length() {
+    if bad[i].contains("SEARCH records USING PRIMARY KEY (tbl=?)") && i + 1 < bad.length() && bad[i + 1].contains("SCAN json_each VIRTUAL TABLE") {
+      inverted_arms += 1
+    }
+  }
+  if inverted_arms != 2 {
+    panic("former_records:96 bare JOIN counter-example expected both UNION ALL arms inverted, got " + inverted_arms.to_string() + ": " + bad.join(" | "))
   }
   // Semantic parity: migrated prefs for w1 exist and count is exactly 2 (`choice:k` and `links`).
   match store::get_workspace_pref(acc, "w1", "choice:k") {

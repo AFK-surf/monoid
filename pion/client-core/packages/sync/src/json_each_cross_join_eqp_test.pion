@@ -129,7 +129,7 @@ test "json_each CROSS JOIN plans stay outer-driven under ANALYZE with non-vacuou
     sql::SqlResult::Err(e) => panic("pc_allowed_of_pairs failed: " + e.message)
   }
 
-  // 4. `kept_profiles_empty.pion:304`: `j` drives `station` PK; bare JOIN inverts to `SCAN s`.
+  // 4. `kept_profiles_empty.pion:304` (SQL inline inside function, not exported by `views`): `j` drives `station` PK; bare JOIN inverts `s` before `j`.
   let kp_q = "SELECT s.address FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value AND s.kind = 'overview' LEFT JOIN station_part_profiles p ON p.address = j.value LEFT JOIN profile_row pr ON pr.address = j.value AND pr.key = ?2"
   let kp_ps = [base_codec::json_str("[\"ws/s0\"]"), base_codec::json_str("k")]
   let kp_plan = je_plan_lines(db, kp_q, kp_ps)
@@ -139,7 +139,14 @@ test "json_each CROSS JOIN plans stay outer-driven under ANALYZE with non-vacuou
   let kp_bad = kp_q.replace("CROSS JOIN station s", "JOIN station s")
   let kp_bad_lines = je_plan_lines(db, kp_bad, kp_ps)
   let kp_bad_j = je_index_of(kp_bad_lines, "SCAN j VIRTUAL TABLE")
-  let kp_bad_s = je_index_of(kp_bad_lines, " s USING ")
+  let mut kp_bad_s = -1
+  for i in 0..<kp_bad_lines.length() {
+    let l = kp_bad_lines[i]
+    if l == "SCAN s" || l.starts_with("SCAN s ") || l.contains(" s USING ") {
+      kp_bad_s = i
+      break
+    }
+  }
   csh_must(kp_bad_s >= 0 && kp_bad_j > kp_bad_s, "kept_profiles_empty bare JOIN counter-example must invert s before j: " + kp_bad_lines.join(" | "))
 
   // 5. `sql_chat_window_groups_folder_tag` on 200 rows with `ANALYZE`: `g` drives `chat` rowid PK.
