@@ -675,8 +675,8 @@ test "hub new connect: events_api Slack app sends socketMode and preferEventsApi
     if t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_none() || t.find(sf::t("web-pages.connect.hub.installLead")).is_some() {
       panic("events_api wrong install lead: " + cw_words(t))
     }
-    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() || t.find(sf::t("web-pages.connect.made.fillOne")).is_some() {
-      panic("events_api showed Socket Mode UI: " + cw_words(t))
+    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() || t.find(sf::t("web-pages.connect.made.fillOne")).is_some() || t.find("1.").is_some() {
+      panic("events_api showed Socket Mode UI or orphan step number: " + cw_words(t))
     }
     hcc_geometry(t, "events_api before install")
     t.tap_text(sf::t("web-pages.connect.addConnect"))
@@ -686,7 +686,7 @@ test "hub new connect: events_api Slack app sends socketMode and preferEventsApi
     installed[0] = true
     t.tap_text(sf::t("web-pages.connect.hub.checkInstall"))
     t.run_for(ui::move_most_ms)
-    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.hub.madeOauth")).is_some() {
+    if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.hub.madeOauth")).is_some() || t.find("1.").is_some() {
       panic("events_api after install: " + cw_words(t))
     }
     hcc_geometry(t, "events_api after install")
@@ -697,7 +697,7 @@ test "hub new connect: events_api Slack app sends socketMode and preferEventsApi
     let config = settings::field(Some(added[0]), "config")
     let creds = settings::field(config, "credentials")
     if settings::text(config, "kind") != "slack" || settings::text(config, "installedAppId") != "A01" ||
-    settings::has(creds, "appToken") || settings::text(creds, "appToken") != "" ||
+    creds != Some(settings::obj([])) ||
     !settings::flag(config, "enabled") || settings::text(settings::field(config, "settings"), "botName") != "Maple Bot" {
       panic("events_api upsert payload: " + added[0].stringify())
     }
@@ -753,12 +753,27 @@ test "hub new connect: events_api transport from createApp hides xapp- before ov
   if t.find("xapp-…").is_some() || t.find(sf::t("web-pages.connect.made.openSocket")).is_some() {
     panic("flashed Socket Mode UI before overview refreshed: " + cw_words(t))
   }
-  // (back to Step 3, pick existing socket app: socket lead and xapp- gate are enforced)
+  // (back to Step 3, pick existing socket app, then release stale A01 overview: socket lead and xapp- gate stay enforced)
   t.back()
   t.run_for(ui::move_most_ms)
   t.tap_text("Socket Bot")
   t.frame()
   cw_next(t)
+  (held_overview[0])(Ok(settings::obj([
+    ("slackTeams", codec::Json::Array([settings::obj([("teamId", settings::str("T01")), ("name", settings::str("Willow Lab"))])])),
+    ("slackApps", codec::Json::Array([
+      settings::obj([
+        ("appId", settings::str("A01")), ("name", settings::str("Maple Bot")), ("teamId", settings::str("T01")),
+        ("transport", settings::str("events_api")), ("installed", codec::Json::True),
+      ]),
+      settings::obj([
+        ("appId", settings::str("A02")), ("name", settings::str("Socket Bot")), ("teamId", settings::str("T01")),
+        ("transport", settings::str("socket")), ("installed", codec::Json::True),
+        ("links", settings::obj([("appToken", settings::str("https://api.slack.com/apps/A02/general"))])),
+      ]),
+    ])),
+  ])))
+  t.run_for(ui::move_most_ms)
   if t.find(sf::t("web-pages.connect.hub.installLead")).is_none() || t.find(sf::t("web-pages.connect.hub.installLeadEventsApi")).is_some() {
     panic("socket app wrong install lead: " + cw_words(t))
   }

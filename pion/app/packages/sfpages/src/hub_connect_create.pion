@@ -768,7 +768,7 @@ fn hub_go_install(d : HubDraft) -> Unit {
   sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
     b.pick(events_api, fn(p, zero_xapp) {
       if zero_xapp {
-        sf::steps_node(p, [install_step], loc="src/sfpages/hub_connect_create.pion@stillfail")
+        install_step(p)
       } else {
         sf::steps_node(p, [install_step, fn(s) {
           hub_step_part(s, fn(s) {

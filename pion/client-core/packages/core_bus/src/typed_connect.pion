@@ -260,6 +260,8 @@ pub struct TypedConnectView {
   pub auto_station : Option[Bool]
   pub hub_can_manage : Option[Bool]
   pub hub_can_resume : Option[Bool]
+  pub transport : Option[String]
+  pub can_export_to_station : Option[Bool]
   pub offline : Option[Bool]
   pub origin : Option[String]
   pub directory_id : Option[String]
@@ -280,7 +282,7 @@ pub struct TypedConnectView {
 pub fn TypedConnectView::of(station : String, station_name : String, connect : TypedConnect) -> TypedConnectView {
   TypedConnectView::{
     station, station_name, connect, hub_hosted: None, revision: None, allowlist: None, auto_station: None,
-    hub_can_manage: None, hub_can_resume: None, offline: None, origin: None, directory_id: None, can_takeover: None,
+    hub_can_manage: None, hub_can_resume: None, transport: None, can_export_to_station: None, offline: None, origin: None, directory_id: None, can_takeover: None,
     targets: None, runtime_changes: true, telegram_pairing: None, telegram_pairing_qr: None, auto: None,
     default_visibility: None, sessions: Rows::of([]), bound: None, changes: Rows::of([]),
   }

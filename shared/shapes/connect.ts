@@ -408,6 +408,8 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["autoStation", opt("bool"), { skipNone: true }],
     ["hubCanManage", opt("bool"), { skipNone: true }],
     ["hubCanResume", opt("bool"), { skipNone: true }],
+    ["transport", opt("String"), { skipNone: true }],
+    ["canExportToStation", opt("bool"), { skipNone: true }],
     ["offline", opt("bool"), { skipNone: true, doc: "Its station is down: what follows is the connect directory's, and its sessions are not known." }],
     ["origin", opt("String"), { skipNone: true, doc: "Where it was made (an offline one's `<directoryId>@<origin>`, the id it keeps when taken over)." }],
     ["directoryId", opt("String"), { skipNone: true }],

@@ -162,6 +162,67 @@ test "Hub transfer waits for lease release before exporting and deleting" {
   hub_must(completed == ["local"], "local connector is returned")
 }
 
+test "Hub transfer refuses non-exportable and events_api connectors without disabling them" {
+  let cases = [
+    ("{\"connects\":[{\"connectId\":\"shared\",\"revision\":4,\"enabled\":true,\"leaseHeld\":true,\"canExportToStation\":false}]}", "canExportToStation=false"),
+    ("{\"connects\":[{\"connectId\":\"shared\",\"revision\":4,\"enabled\":true,\"leaseHeld\":true,\"transport\":\"events_api\"}]}", "transport=events_api"),
+    ("{\"connects\":[{\"connectId\":\"shared\",\"revision\":4,\"enabled\":true,\"leaseHeld\":true,\"transport\":\"events_api\",\"canExportToStation\":false}]}", "both"),
+  ]
+  for item in cases {
+    let steps : Array[String] = []
+    let mut enabled = true
+    let outcome : Array[Bool] = []
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, _fields, reply) {
+        steps.push(method)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json(item.0)))
+          "connect.upsert" => {
+            enabled = false
+            panic("must not write enabled:false for " + item.1)
+          }
+          "connect.admin" => panic("must not call exportForStation for " + item.1)
+          _ => panic("unexpected Hub call " + method + " for " + item.1)
+        }
+      },
+      station: fn(_, _, _, _) { panic("must not call Station for " + item.1) },
+    }
+    hub_move_out(io, "shared", 4L, fn(r : Result[base_codec::Json, HubConnectFault]) {
+      outcome.push(r is Err(_))
+    })
+    hub_must(steps == ["connect.list"], "only connect.list runs for " + item.1)
+    hub_must(enabled, "original connector stays enabled for " + item.1)
+    hub_must(outcome == [true], "move out rejected for " + item.1)
+  }
+}
+
+test "Hub transfer exports socket connectors with canExportToStation true" {
+  let steps : Array[String] = []
+  let completed : Array[String] = []
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, _fields, reply) {
+      steps.push(method)
+      match method {
+        "connect.list" => reply(Ok(hub_test_json("{\"connects\":[{\"connectId\":\"shared\",\"revision\":4,\"enabled\":false,\"leaseHeld\":false,\"transport\":\"socket\",\"canExportToStation\":true}]}")))
+        "connect.admin" => reply(Ok(hub_test_json("{\"result\":{\"connectId\":\"shared\",\"revision\":4,\"config\":{}}}")))
+        "connect.delete" => reply(Ok(base_codec::Json::Null))
+        _ => panic("unexpected Hub call " + method)
+      }
+    },
+    station: fn(_id, phase, _body, reply) {
+      steps.push(phase)
+      reply(Ok(hub_test_json("{\"id\":\"local\"}")))
+    },
+  }
+  hub_move_out(io, "shared", 4L, fn(r : Result[base_codec::Json, HubConnectFault]) {
+    match r { Ok(v) => completed.push(j_str(v, "id")); Err(_) => panic("socket export failed") }
+  })
+  hub_must(steps == ["connect.list", "connect.admin", "import", "connect.delete"], "socket export sequence")
+  hub_must(completed == ["local"], "socket export returns local id")
+}
+
 test "Hub edits preserve settings omitted by the caller" {
   let config = hub_test_json("{\"settings\":{\"botName\":\"Renamed\"},\"mode\":\"single-session\"}")
   let cases = [
