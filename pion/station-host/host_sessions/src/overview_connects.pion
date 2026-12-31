@@ -108,12 +108,16 @@ fn admin_delete_connect_begin(
   match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
   let prev_weixin : Array[host_connects::LiveConnectConfig] = []
   let prev_telegram : Array[host_connects::LiveConnectConfig] = []
+  let prev_plugin : Array[host_connects::LiveConnectConfig] = []
   for c in host_connects::read_connects_config_path(data) {
     if c.id == connect_id && c.kind == "weixin" {
       prev_weixin.push(c)
     }
     if c.id == connect_id && c.kind == "telegram" {
       prev_telegram.push(c)
+    }
+    if c.id == connect_id && c.kind == "plugin" {
+      prev_plugin.push(c)
     }
   }
   match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
@@ -128,6 +132,13 @@ fn admin_delete_connect_begin(
   }
   for tc in prev_telegram {
     host_connects::cleanup_telegram_state(data, tc)
+  }
+  let home_ws = field(remote_connects_here(data), "workspace")
+  for pc in prev_plugin {
+    let p_ws = if pc.workspace != "" { pc.workspace } else { home_ws }
+    if p_ws != "" {
+      plugin_inbound_spool_remove(data, p_ws, pc.id)
+    }
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)

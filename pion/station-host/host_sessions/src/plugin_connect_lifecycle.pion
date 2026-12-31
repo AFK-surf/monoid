@@ -571,7 +571,10 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
     }
     n
   })
-  if !newer_alive { cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id) }
+  if !newer_alive {
+    cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id)
+    plugin_inbound_spool_remove(plan.data, plan.ws, plugin_connect_id(plan.plugin_id, plan.instance_id))
+  }
   let (prev_ops, prev_clear_mv) = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
     match m.get(plan.prefix) {
       Some(prev) => { let _ = m.remove(plan.prefix); (prev.pending_ops.to_array(), prev.clear_moving_on_exit) }
