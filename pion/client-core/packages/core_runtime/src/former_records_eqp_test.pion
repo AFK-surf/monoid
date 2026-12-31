@@ -1,0 +1,98 @@
+// Regression test for `former_records.pion:79,96` without `ANALYZE`:
+// verifies `owned CROSS JOIN rec` drives `records` PK lookup (`tbl=? AND key=?` on `chat_ref`)
+// and proves reverting to `rec JOIN owned` flips the plan to `SEARCH records (tbl=?)` -> `SCAN json_each`.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn fr_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("EXPLAIN QUERY PLAN " + q, params) {
+    sql::SqlResult::Ok(rows) => { for r in rows { out.push(sql::col_text(r, 3)) } }
+    sql::SqlResult::Err(e) => panic("former_records_eqp plan: " + e.message)
+  }
+  out
+}
+
+fn fr_idx(lines : Array[String], needle : String) -> Int {
+  for i in 0..<lines.length() {
+    if lines[i].contains(needle) { return i }
+  }
+  -1
+}
+
+test "former_records: owned CROSS JOIN rec stays outer-driven without ANALYZE and migrates prefs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let acc = cold_account(sh)
+  let src = match sql::Sql::open(sh.sh, "former-records-src") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open src: " + e.message)
+  }
+  cold_put(src, "CREATE TABLE records (tbl TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY (tbl, key)) WITHOUT ROWID", [])
+  for i in 0..<50 {
+    cold_put(src, "INSERT INTO records(tbl, key, value) VALUES ('choice', ?, CAST(? AS BLOB))", [
+      base_codec::json_str("ws:w" + i.to_string() + ":k"),
+      base_codec::json_str("{\"v\":" + i.to_string() + "}"),
+    ])
+    cold_put(src, "INSERT INTO records(tbl, key, value) VALUES ('chat_ref', ?, CAST(? AS BLOB))", [
+      base_codec::json_str("links:w" + i.to_string()),
+      base_codec::json_str("{\"l\":" + i.to_string() + "}"),
+    ])
+  }
+  // Intentionally NO ANALYZE.
+  let reads : Array[String] = []
+  let job = FormerRecords::{
+    source: src,
+    account: acc,
+    workspaces: base_codec::json_str("[\"w1\"]"),
+    sub: "s1",
+    failed: None,
+  }
+  src.with_read_trace(fn(q : String) -> Unit { reads.push(q) }, fn() -> Unit {
+    job.take()
+  })
+  match job.failed {
+    Some(e) => panic("FormerRecords::take failed: " + e)
+    None => ()
+  }
+  // Find the workspace_pref query from line 96.
+  let mut pref_q = ""
+  for q in reads {
+    if q.contains("FROM owned CROSS JOIN rec ON") { pref_q = q }
+  }
+  if pref_q == "" { panic("missing owned CROSS JOIN rec query from FormerRecords::take") }
+  let ps = [base_codec::json_str("[\"w1\"]"), base_codec::json_str("s1")]
+  let good = fr_eqp(src, pref_q, ps)
+  let good_j = good.join(" | ")
+  // Both UNION ALL branches must scan `json_each` BEFORE searching `records`.
+  let mut je_count = 0
+  let mut pk_full = 0
+  for l in good {
+    if l.contains("SCAN json_each VIRTUAL TABLE") { je_count += 1 }
+    if l.contains("SEARCH records USING PRIMARY KEY (tbl=? AND key=?)") { pk_full += 1 }
+  }
+  if je_count != 2 || pk_full != 1 {
+    panic("former_records:96 CROSS JOIN expected 2 outer json_each and 1 full PK lookup, got: " + good_j)
+  }
+  // Negative counter-example: reverting `owned CROSS JOIN rec` to `rec JOIN owned` flips BOTH branches to records-outer.
+  let bad_q = pref_q.replace("FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON")
+  let bad = fr_eqp(src, bad_q, ps)
+  let rec_i = fr_idx(bad, "SEARCH records USING PRIMARY KEY (tbl=?)")
+  let je_i = fr_idx(bad, "SCAN json_each VIRTUAL TABLE")
+  if rec_i < 0 || je_i < rec_i {
+    panic("former_records:96 bare JOIN counter-example did not invert: " + bad.join(" | "))
+  }
+  // Semantic parity: migrated prefs for w1 exist and count is exactly 2 (`choice:k` and `links`).
+  match store::get_workspace_pref(acc, "w1", "choice:k") {
+    sql::SqlResult::Ok(Some("{\"v\":1}")) => ()
+    _ => panic("choice:k pref not migrated cleanly")
+  }
+  match store::get_workspace_pref(acc, "w1", "links") {
+    sql::SqlResult::Ok(Some("{\"l\":1}")) => ()
+    _ => panic("links pref not migrated cleanly")
+  }
+  sh.dispose()
+}

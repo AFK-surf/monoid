@@ -216,11 +216,14 @@
 //    `base_codec::json_matches_canonical` instead.
 //
 // 29. (R28 is reserved for an in-flight PR.) No production SQL under `packages/` (`*_test.pion` and `GATE_DRIVERS`
-//    aside) joins `json_each(...)` (directly, inside a `FROM (...)` derived table, or via a `WITH` CTE wrapping
-//    `json_each`) with a bare `JOIN` / `INNER JOIN` / `RIGHT` / `FULL` / `NATURAL JOIN`, nor with an uncorrelated
-//    comma join (`FROM t, json_each(?)` or `FROM json_each(?), t`): use `CROSS JOIN` (or `LEFT [OUTER] JOIN`).
-//    Correlated table-valued comma joins (`FROM c, json_each(c.json, ...)`) and `WHERE x IN (SELECT ... FROM
-//    json_each(...))` are allowed. Held to `R29_JSON_EACH_JOIN_MOST` exactly (empty on `main`).
+//    aside) joins `json_each`/`json_tree`/`jsonb_each`/`jsonb_tree` (directly, inside a `FROM (...)` derived table, or
+//    via a direct or transitive `WITH` CTE, including `INSERT ... WITH ...` and cross-variable SQL concatenations) with
+//    a bare `JOIN` / `INNER JOIN` / `NATURAL JOIN` / `RIGHT [OUTER] JOIN` / `FULL [OUTER] JOIN`, an uncorrelated comma
+//    join (`FROM t, json_each(...)` / `FROM json_each(...), t` / CTE / derived), or a reversed `CROSS JOIN` with an
+//    uncorrelated `json_each` on the right (`FROM t CROSS JOIN json_each(?)`). Place `json_each` on the left (outer)
+//    side with `CROSS JOIN` (or use `LEFT [OUTER] JOIN`). Correlated table-valued joins (`FROM c, json_each(c.json,
+//    ...)` / `FROM l CROSS JOIN json_each(l.v)`) and `WHERE`/`ON` `IN (SELECT ... FROM json_each(...))` are allowed.
+//    Held to `R29_JSON_EACH_JOIN_MOST` exactly (empty on `main`).
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -3513,9 +3516,19 @@ function checkJsonStringifyEq(files, read, most = R27_JSON_STRINGIFY_EQ_MOST) {
   return errors;
 }
 
-/// Rule 29: helpers detecting bare/INNER/uncorrelated-comma JOINs sharing a FROM clause with `json_each(...)`
-/// (or a `WITH` CTE whose body reads `json_each(...)`).
+/// Rule 29: helpers detecting bare/INNER/RIGHT/FULL/NATURAL, uncorrelated-comma, and reversed CROSS JOINs with
+/// `json_each`/`json_tree`/`jsonb_each`/`jsonb_tree` (including derived tables, transitive CTEs, and cross-variable
+/// string concatenations within a `.pion` file).
+const R29_JE_CALL_RE = /\b(?:json_each|json_tree|jsonb_each|jsonb_tree)\s*\(/i;
 const R29_FROM_STOP = new Set(["WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "WINDOW", "UNION", "INTERSECT", "EXCEPT", "RETURNING", "VALUES", "SET", "INTO", "QUALIFY"]);
+const R29_SQL_EXPR_WORDS = new Set([
+  "COALESCE", "IFNULL", "NULLIF", "IIF", "CAST", "AS", "TEXT", "INTEGER", "INT", "REAL", "BLOB", "NUMERIC",
+  "CASE", "WHEN", "THEN", "ELSE", "END", "AND", "OR", "NOT", "IS", "NULL", "TRUE", "FALSE",
+  "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "UPPER", "LOWER", "REPLACE", "PRINTF", "FORMAT",
+  "JSON", "JSONB", "JSON_OBJECT", "JSON_ARRAY", "JSON_EXTRACT", "JSON_VALID", "JSON_TYPE", "JSON_QUOTE",
+  "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_GROUP_ARRAY", "JSON_GROUP_OBJECT",
+  "LENGTH", "TYPEOF", "CHAR", "HEX", "UNHEX", "INSTR", "LIKE", "GLOB", "IN",
+]);
 
 function r29MatchParen(sql, open) {
   let depth = 0;
@@ -3530,102 +3543,165 @@ function r29MatchParen(sql, open) {
   return sql.length - 1;
 }
 
-function r29PrevWords(sql, idx, count = 2) {
-  const words = [];
-  let j = idx;
-  while (words.length < count) {
-    while (j > 0 && /\s/.test(sql[j - 1])) j--;
-    let end = j;
-    while (j > 0 && /[A-Za-z0-9_]/.test(sql[j - 1])) j--;
-    if (j === end) break;
-    words.unshift(sql.slice(j, end).toUpperCase());
+function r29UnquoteIdent(raw) {
+  const s = raw.trim();
+  if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "`" && s[s.length - 1] === "`") || (s[0] === "[" && s[s.length - 1] === "]"))) {
+    return s.slice(1, -1).toLowerCase();
   }
-  return words;
+  return s.toLowerCase();
 }
 
-function r29IsUncorrelatedJsonEach(factor) {
-  const m = /^\s*json_each\s*\(/i.exec(factor);
-  if (!m) return false;
-  const open = m.index + m[0].length - 1;
-  const close = r29MatchParen(factor, open);
-  const inside = factor.slice(open + 1, close);
-  // Extract first argument (up to depth-0 comma).
-  let d = 0, comma = inside.length;
-  for (let i = 0; i < inside.length; i++) {
-    if (inside[i] === "(") d++;
-    else if (inside[i] === ")") d--;
-    else if (d === 0 && inside[i] === ",") { comma = i; break; }
+function r29ReadIdent(sql, pos) {
+  if (pos >= sql.length) return null;
+  const ch = sql[pos];
+  if (ch === '"' || ch === "`") {
+    const close = sql.indexOf(ch, pos + 1);
+    if (close < 0) return null;
+    return { raw: sql.slice(pos, close + 1), name: sql.slice(pos + 1, close).toLowerCase(), end: close + 1 };
   }
-  const arg0 = inside.slice(0, comma).trim();
-  return /^(?:\?\d*|\u0001|''|""|:[A-Za-z_]\w*|\$[A-Za-z_]\w*)$/.test(arg0);
+  if (ch === "[") {
+    const close = sql.indexOf("]", pos + 1);
+    if (close < 0) return null;
+    return { raw: sql.slice(pos, close + 1), name: sql.slice(pos + 1, close).toLowerCase(), end: close + 1 };
+  }
+  const m = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(pos));
+  if (!m) return null;
+  return { raw: m[1], name: m[1].toLowerCase(), end: pos + m[1].length };
 }
 
-function r29ScanSql(sql, at, outerCtes, out) {
-  // Split into top-level `;`-separated statements.
-  let start = 0, depth = 0;
-  for (let i = 0; i <= sql.length; i++) {
-    if (i < sql.length) {
-      if (sql[i] === "(") depth++;
-      else if (sql[i] === ")") depth = Math.max(0, depth - 1);
-    }
-    if (i === sql.length || (depth === 0 && sql[i] === ";")) {
-      const stmt = sql.slice(start, i);
-      if (stmt.trim()) r29ScanStmt(stmt, start, at, outerCtes, out);
-      start = i + 1;
-    }
+/// True when the first argument of `json_each(<arg0> ...)` references no column of any table in the same FROM clause.
+function r29IsUncorrelatedArg(arg0) {
+  const s = arg0.trim();
+  if (!s) return false;
+  // Strip single-quoted string literals and bind params (`?`, `?1`, `:name`, `$name`, `\u0001`).
+  const stripped = s
+    .replace(/'(?:''|[^'])*'/g, " ")
+    .replace(/"(?:""|[^"])*"/g, " COL_REF ")
+    .replace(/\u0001|\?\d*|[:$][A-Za-z_][A-Za-z0-9_]*/g, " ");
+  // Any qualified identifier (`tbl.col`) or non-keyword identifier means it references a column (correlated).
+  if (/\b[A-Za-z_][A-Za-z0-9_]*\s*\.\s*[A-Za-z_][A-Za-z0-9_]*/.test(stripped)) return false;
+  for (const m of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+    const w = m[1].toUpperCase();
+    if (!R29_SQL_EXPR_WORDS.has(w)) return false;
   }
+  return true;
 }
 
-function r29ScanStmt(stmt, offset, at, outerCtes, out) {
-  const jeCtes = new Set(outerCtes);
-  // Parse leading WITH [RECURSIVE] CTE definitions.
+/// Inspect a `SELECT ...` / `WITH ...` / `VALUES ...` string and return true if its own FROM clause (not WHERE/SELECT)
+/// reads an uncorrelated `json_each`/etc. call, a derived table that does, or a CTE in `jeCtes`.
+function r29QueryOutputsJe(body, jeCtes) {
+  const ctes = new Set(jeCtes);
   let pos = 0;
-  while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-  if (sqlWordAt(stmt, pos, "WITH")) {
-    pos += 4;
-    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-    if (sqlWordAt(stmt, pos, "RECURSIVE")) pos += 9;
-    while (pos < stmt.length) {
-      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      const nm = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(stmt.slice(pos));
-      if (!nm) break;
-      const cteName = nm[1].toLowerCase();
-      pos += nm[1].length;
-      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      if (stmt[pos] === "(") { pos = r29MatchParen(stmt, pos) + 1; }
-      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      if (!sqlWordAt(stmt, pos, "AS")) break;
-      pos += 2;
-      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      if (sqlWordAt(stmt, pos, "NOT")) {
-        pos += 3;
-        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      }
-      if (sqlWordAt(stmt, pos, "MATERIALIZED")) {
-        pos += 12;
-        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      }
-      if (stmt[pos] !== "(") break;
-      const close = r29MatchParen(stmt, pos);
-      const body = stmt.slice(pos + 1, close);
-      r29ScanSql(body, (idx) => at(offset + pos + 1 + idx), jeCtes, out);
-      if (/\bjson_each\s*\(/i.test(body)) jeCtes.add(cteName);
-      pos = close + 1;
-      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
-      if (stmt[pos] === ",") { pos++; continue; }
-      break;
+  while (pos < body.length && /\s/.test(body[pos])) pos++;
+  if (sqlWordAt(body, pos, "WITH")) {
+    pos = r29ParseCtes(body, pos, ctes, null, null);
+  }
+  for (const arm of r29SplitSetOps(body, pos)) {
+    const s = body.slice(arm.s, arm.e);
+    const fr = r29FindFromSlice(s);
+    if (!fr) continue;
+    const { factors } = r29ParseFromClause(s.slice(fr.s, fr.e));
+    for (const f of factors) {
+      if (r29FactorIsJe(f.text, ctes).isJe) return true;
     }
   }
-  // Split remaining query into top-level UNION/INTERSECT/EXCEPT arms.
+  return false;
+}
+
+function r29FactorIsJe(text, jeCtes) {
+  const trimmed = text.trim();
+  if (!trimmed) return { isJe: false, isCorrJe: false };
+  // Direct TVF call: `json_each(...)` / `json_tree(...)` / `jsonb_each(...)` / `jsonb_tree(...)`.
+  const tvf = /^(?:main\s*\.\s*)?(json_each|json_tree|jsonb_each|jsonb_tree)\s*\(/i.exec(trimmed);
+  if (tvf) {
+    const open = tvf.index + tvf[0].length - 1;
+    const close = r29MatchParen(trimmed, open);
+    const inside = trimmed.slice(open + 1, close);
+    let d = 0, comma = inside.length;
+    for (let i = 0; i < inside.length; i++) {
+      if (inside[i] === "(") d++;
+      else if (inside[i] === ")") d--;
+      else if (d === 0 && inside[i] === ",") { comma = i; break; }
+    }
+    const uncorr = r29IsUncorrelatedArg(inside.slice(0, comma));
+    return { isJe: uncorr, isCorrJe: !uncorr };
+  }
+  // Parenthesized derived subquery `(SELECT ...)` or join group `(...)`.
+  if (trimmed[0] === "(") {
+    const close = r29MatchParen(trimmed, 0);
+    const inner = trimmed.slice(1, close).trim();
+    if (/^(?:SELECT|WITH|VALUES)\b/i.test(inner)) {
+      return { isJe: r29QueryOutputsJe(inner, jeCtes), isCorrJe: false };
+    }
+    // Join group `(a JOIN b)`: check its factors.
+    const { factors } = r29ParseFromClause(inner);
+    let isJe = false, isCorrJe = false;
+    for (const f of factors) {
+      const r = r29FactorIsJe(f.text, jeCtes);
+      if (r.isJe) isJe = true;
+      if (r.isCorrJe) isCorrJe = true;
+    }
+    return { isJe, isCorrJe };
+  }
+  // Named table or CTE (optional schema prefix ignored for CTEs).
+  const id = r29ReadIdent(trimmed, 0);
+  if (id) {
+    let p = id.end;
+    while (p < trimmed.length && /\s/.test(trimmed[p])) p++;
+    if (trimmed[p] === ".") return { isJe: false, isCorrJe: false };
+    if (jeCtes.has(id.name)) return { isJe: true, isCorrJe: false };
+  }
+  return { isJe: false, isCorrJe: false };
+}
+
+function r29ParseCtes(stmt, startPos, jeCtes, at, out) {
+  let pos = startPos;
+  if (!sqlWordAt(stmt, pos, "WITH")) return startPos;
+  pos += 4;
+  while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+  if (sqlWordAt(stmt, pos, "RECURSIVE")) pos += 9;
+  while (pos < stmt.length) {
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    const nm = r29ReadIdent(stmt, pos);
+    if (!nm) break;
+    pos = nm.end;
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    if (stmt[pos] === "(") pos = r29MatchParen(stmt, pos) + 1;
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    if (!sqlWordAt(stmt, pos, "AS")) break;
+    pos += 2;
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    if (sqlWordAt(stmt, pos, "NOT")) {
+      pos += 3;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    }
+    if (sqlWordAt(stmt, pos, "MATERIALIZED")) {
+      pos += 12;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    }
+    if (stmt[pos] !== "(") break;
+    const close = r29MatchParen(stmt, pos);
+    const body = stmt.slice(pos + 1, close);
+    if (at && out) r29ScanSql(body, (idx) => at(pos + 1 + idx), jeCtes, out);
+    if (r29QueryOutputsJe(body, jeCtes)) jeCtes.add(nm.name);
+    pos = close + 1;
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    if (stmt[pos] === ",") { pos++; continue; }
+    break;
+  }
+  return pos;
+}
+
+function r29SplitSetOps(stmt, pos) {
   const arms = [];
   let aStart = pos, d = 0;
   for (let i = pos; i <= stmt.length; i++) {
     if (i < stmt.length) {
       if (stmt[i] === "(") d++;
       else if (stmt[i] === ")") d = Math.max(0, d - 1);
-      else if (d === 0) {
+      else if (d === 0 && (i === 0 || !/[A-Za-z0-9_]/.test(stmt[i - 1]))) {
         const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(stmt.slice(i));
-        if (w && (i === 0 || !/[A-Za-z0-9_]/.test(stmt[i - 1]))) {
+        if (w) {
           const uw = w[1].toUpperCase();
           if (uw === "UNION" || uw === "INTERSECT" || uw === "EXCEPT") {
             arms.push({ s: aStart, e: i });
@@ -3639,143 +3715,358 @@ function r29ScanStmt(stmt, offset, at, outerCtes, out) {
             i = adv - 1;
             continue;
           }
+          i += w[1].length - 1;
         }
       }
     }
     if (i === stmt.length) arms.push({ s: aStart, e: i });
   }
-  for (const arm of arms) {
-    const body = stmt.slice(arm.s, arm.e);
-    const bodyOff = offset + arm.s;
-    // Find top-level FROM clause (skipping any parens in SELECT list, which are scanned recursively).
-    let fd = 0, fromStart = -1, fromEnd = body.length;
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i];
-      if (ch === "(") {
-        const close = r29MatchParen(body, i);
-        const inner = body.slice(i + 1, close);
-        if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(bodyOff + i + 1 + idx), jeCtes, out);
-        i = close;
-        continue;
+  return arms;
+}
+
+function r29FindFromSlice(body) {
+  let fromStart = -1, fromEnd = body.length;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "(") { i = r29MatchParen(body, i); continue; }
+    if (body[i] === ")") continue;
+    if (i === 0 || !/[A-Za-z0-9_]/.test(body[i - 1])) {
+      const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(body.slice(i));
+      if (w) {
+        const uw = w[1].toUpperCase();
+        if (fromStart < 0 && uw === "FROM") {
+          fromStart = i + w[1].length;
+          i = fromStart - 1;
+          continue;
+        }
+        if (fromStart >= 0 && R29_FROM_STOP.has(uw)) { fromEnd = i; break; }
+        i += w[1].length - 1;
       }
-      if (ch === ")") continue;
-      if (fd === 0 && (i === 0 || !/[A-Za-z0-9_]/.test(body[i - 1]))) {
-        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(body.slice(i));
+    }
+  }
+  return fromStart < 0 ? null : { s: fromStart, e: fromEnd };
+}
+
+/// Split a FROM clause (without leading `FROM`) into `{ factors: [{s,e,text}], ops: [{s,e,kind,onS,onE}] }`.
+/// Top-level ON/USING clauses are clipped out of each factor's `text` so column names/IN-subqueries never pollute factor checks.
+function r29ParseFromClause(fromText) {
+  const tokens = []; // join/comma token positions at depth 0
+  for (let i = 0; i < fromText.length; i++) {
+    const ch = fromText[i];
+    if (ch === "(") { i = r29MatchParen(fromText, i); continue; }
+    if (ch === ",") { tokens.push({ s: i, e: i + 1, kind: "," }); continue; }
+    if (i === 0 || !/[A-Za-z0-9_]/.test(fromText[i - 1])) {
+      const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(fromText.slice(i));
+      if (w && w[1].toUpperCase() === "JOIN") {
+        // Walk backwards to capture optional modifiers (`NATURAL`, `LEFT`, `RIGHT`, `FULL`, `INNER`, `CROSS`, `OUTER`).
+        let ms = i, mods = [];
+        let j = i;
+        while (mods.length < 3) {
+          while (j > 0 && /\s/.test(fromText[j - 1])) j--;
+          let end = j;
+          while (j > 0 && /[A-Za-z0-9_]/.test(fromText[j - 1])) j--;
+          if (j === end) break;
+          const pw = fromText.slice(j, end).toUpperCase();
+          if (["NATURAL", "LEFT", "RIGHT", "FULL", "INNER", "CROSS", "OUTER"].includes(pw)) {
+            mods.unshift(pw);
+            ms = j;
+          } else break;
+        }
+        tokens.push({ s: ms, e: i + w[1].length, joinPos: i, kind: mods.length ? `${mods.join(" ")} JOIN` : "JOIN", mods });
+        i += w[1].length - 1;
+      } else if (w) {
+        i += w[1].length - 1;
+      }
+    }
+  }
+  const factors = [];
+  const ops = [];
+  let fStart = 0;
+  for (let ti = 0; ti <= tokens.length; ti++) {
+    const fEnd = ti < tokens.length ? tokens[ti].s : fromText.length;
+    const raw = fromText.slice(fStart, fEnd);
+    // Clip top-level ON / USING inside `raw` (applies to join factors, not comma factors).
+    let cut = raw.length;
+    for (let k = 0; k < raw.length; k++) {
+      if (raw[k] === "(") { k = r29MatchParen(raw, k); continue; }
+      if (k === 0 || !/[A-Za-z0-9_]/.test(raw[k - 1])) {
+        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(raw.slice(k));
         if (w) {
           const uw = w[1].toUpperCase();
-          if (fromStart < 0 && uw === "FROM") {
-            // Ignore `DELETE ...`? No, DELETE FROM has a table; ignore `TRIM(x FROM y)` already inside parens.
-            fromStart = i + w[1].length;
-            i = fromStart - 1;
-            continue;
-          }
-          if (fromStart >= 0 && R29_FROM_STOP.has(uw)) {
-            // Scan the remainder after FROM_STOP recursively for subqueries (e.g. WHERE IN (SELECT ...)).
-            fromEnd = i;
-            const tail = body.slice(i);
-            let td = 0;
-            for (let t = 0; t < tail.length; t++) {
-              if (tail[t] === "(") {
-                const close = r29MatchParen(tail, t);
-                const inner = tail.slice(t + 1, close);
-                if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(bodyOff + i + t + 1 + idx), jeCtes, out);
-                t = close;
-              }
-            }
-            break;
-          }
-          i += w[1].length - 1;
+          if (uw === "ON" || uw === "USING") { cut = k; break; }
+          k += w[1].length - 1;
         }
       }
     }
-    if (fromStart < 0) continue;
-    const fromText = body.slice(fromStart, fromEnd);
-    const fromOff = bodyOff + fromStart;
-    // Check top-level JOINs and commas in `fromText`, and check if any table factor uses `json_each(` or a jeCte.
-    let usesJe = /\bjson_each\s*\(/i.test(fromText);
-    const joins = [];
-    const commas = [];
-    const factorStarts = [0];
-    let jd = 0;
-    for (let i = 0; i < fromText.length; i++) {
-      const ch = fromText[i];
-      if (ch === "(") {
-        const close = r29MatchParen(fromText, i);
-        const inner = fromText.slice(i + 1, close);
-        if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(fromOff + i + 1 + idx), jeCtes, out);
-        i = close;
-        continue;
-      }
-      if (ch === ",") {
-        commas.push(i);
-        factorStarts.push(i + 1);
-        continue;
-      }
-      if (i === 0 || !/[A-Za-z0-9_]/.test(fromText[i - 1])) {
-        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(fromText.slice(i));
-        if (w) {
-          const uw = w[1].toUpperCase();
-          if (uw === "JOIN") {
-            joins.push(i);
-            factorStarts.push(i + w[1].length);
-          } else if (jeCtes.has(w[1].toLowerCase())) {
-            const prev = r29PrevWords(fromText, i, 1)[0];
-            if (!prev || prev === "JOIN" || prev === "," || prev === "ON") usesJe = true;
-            if (prev === "JOIN") usesJe = true;
-          }
-          i += w[1].length - 1;
-        }
-      }
+    factors.push({ s: fStart, e: fEnd, text: raw.slice(0, cut), full: raw });
+    if (ti < tokens.length) {
+      ops.push(tokens[ti]);
+      fStart = tokens[ti].e;
     }
-    if (!usesJe && jeCtes.size > 0) {
-      // Check first table factor right after FROM.
-      const first = fromText.trim().split(/[\s,]/)[0]?.toLowerCase();
-      if (first && jeCtes.has(first)) usesJe = true;
-    }
-    if (!usesJe) continue;
-    for (const jIdx of joins) {
-      const prev = r29PrevWords(fromText, jIdx, 2);
-      const p1 = prev[prev.length - 1] ?? "";
-      const p2 = prev[prev.length - 2] ?? "";
-      const ok = p1 === "CROSS" || p1 === "LEFT" || (p1 === "OUTER" && p2 === "LEFT");
-      if (!ok) {
-        const kind = p1 === "INNER" || p1 === "NATURAL" || p1 === "RIGHT" || p1 === "FULL"
-          ? `${p1} JOIN`
-          : (p1 === "OUTER" && (p2 === "RIGHT" || p2 === "FULL"))
-            ? `${p2} OUTER JOIN`
-            : "JOIN";
-        out.push({ line: at(fromOff + jIdx), kind });
-      }
-    }
-    for (const cIdx of commas) {
-      // Find table factor immediately before and after this comma.
-      const leftStart = factorStarts.filter((s) => s < cIdx).pop() ?? 0;
-      const rightStart = cIdx + 1;
-      let rightEnd = fromText.length;
-      for (const s of factorStarts) {
-        if (s > rightStart) { rightEnd = Math.min(rightEnd, s - 1); break; }
-      }
-      const left = fromText.slice(leftStart, cIdx);
-      const right = fromText.slice(rightStart, rightEnd);
-      if (r29IsUncorrelatedJsonEach(left) || r29IsUncorrelatedJsonEach(right)) {
-        out.push({ line: at(fromOff + cIdx), kind: "comma JOIN" });
-      }
+  }
+  return { factors, ops };
+}
+
+function r29ScanParens(slice, offset, at, jeCtes, out) {
+  for (let i = 0; i < slice.length; i++) {
+    if (slice[i] === "(") {
+      const close = r29MatchParen(slice, i);
+      const inner = slice.slice(i + 1, close);
+      if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(offset + i + 1 + idx), jeCtes, out);
+      i = close;
     }
   }
 }
 
-function jsonEachBareJoinsOf(text) {
-  const out = [];
-  for (const c of sqlChains(text)) {
-    const sql = sqlCode(c.sql);
-    if (!/\bjson_each\s*\(/i.test(sql)) continue;
-    r29ScanSql(sql, c.at, new Set(), out);
+function r29IsLimitOneGuard(text) {
+  const t = text.trim();
+  if (t[0] !== "(") return false;
+  const close = r29MatchParen(t, 0);
+  const inner = t.slice(1, close).trim();
+  return /^SELECT\b/i.test(inner) && /\bLIMIT\s+1\s*$/i.test(inner);
+}
+
+function r29ScanFromClause(fromText, fromOff, at, jeCtes, out) {
+  const { factors, ops } = r29ParseFromClause(fromText);
+  // Recurse ONCE into each factor's derived subquery or join group (and any ON/USING subquery).
+  const states = factors.map((f) => {
+    const trimmed = f.text.trim();
+    if (trimmed[0] === "(") {
+      const relOpen = f.text.indexOf("(");
+      const close = r29MatchParen(f.text, relOpen);
+      const inner = f.text.slice(relOpen + 1, close);
+      const innerOff = fromOff + f.s + relOpen + 1;
+      if (/^\s*(?:SELECT|WITH|VALUES)\b/i.test(inner)) {
+        r29ScanSql(inner, (idx) => at(innerOff + idx), jeCtes, out);
+      } else {
+        r29ScanFromClause(inner, innerOff, at, jeCtes, out);
+      }
+    }
+    // Scan ON/USING tail (after `f.text`) for any nested subqueries.
+    if (f.full.length > f.text.length) {
+      r29ScanParens(f.full.slice(f.text.length), fromOff + f.s + f.text.length, at, jeCtes, out);
+    }
+    return r29FactorIsJe(f.text, jeCtes);
+  });
+  if (ops.length === 0) return;
+  const fromHasJe = states.some((st) => st.isJe || st.isCorrJe);
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    const left = states[i];
+    const right = states[i + 1];
+    if (op.kind === ",") {
+      if (left.isJe || right.isJe) {
+        out.push({ pos: fromOff + op.s, line: at(fromOff + op.s), kind: "comma JOIN" });
+      }
+      continue;
+    }
+    const mods = op.mods;
+    const isCross = mods.includes("CROSS");
+    const isLeft = mods.includes("LEFT");
+    if (isLeft) continue;
+    if (isCross) {
+      // Allow `json_each` after another `json_each` (`session_job.pion:693`) or a `LIMIT 1` existence guard (`moved.pion:315,324`).
+      const precededOnlyByJeOrGuard = states.slice(0, i + 1).every((st, idx) => st.isJe || r29IsLimitOneGuard(factors[idx].text));
+      if (right.isJe && !precededOnlyByJeOrGuard) {
+        out.push({ pos: fromOff + op.joinPos, line: at(fromOff + op.joinPos), kind: "reversed CROSS JOIN" });
+      }
+      continue;
+    }
+    // Bare JOIN, INNER JOIN, NATURAL JOIN, RIGHT [OUTER] JOIN, FULL [OUTER] JOIN.
+    if (fromHasJe) {
+      out.push({ pos: fromOff + op.joinPos, line: at(fromOff + op.joinPos), kind: op.kind });
+    }
+  }
+}
+
+function r29ScanSql(sql, at, outerCtes, out) {
+  let start = 0, depth = 0;
+  for (let i = 0; i <= sql.length; i++) {
+    if (i < sql.length) {
+      if (sql[i] === "(") depth++;
+      else if (sql[i] === ")") depth = Math.max(0, depth - 1);
+    }
+    if (i === sql.length || (depth === 0 && sql[i] === ";")) {
+      const stmt = sql.slice(start, i);
+      if (stmt.trim()) r29ScanStmt(stmt, (idx) => at(start + idx), outerCtes, out);
+      start = i + 1;
+    }
+  }
+}
+
+function r29ScanStmt(stmt, at, outerCtes, out) {
+  const jeCtes = new Set(outerCtes);
+  let pos = 0;
+  while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+  // Advance past `INSERT [OR ...] INTO tbl [(cols)]` / `REPLACE INTO tbl [(cols)]` so trailing `WITH` CTEs are parsed.
+  const ins = /^(?:INSERT(?:\s+OR\s+[A-Z]+)?|REPLACE)\s+INTO\s+/i.exec(stmt.slice(pos));
+  if (ins) {
+    pos += ins[0].length;
+    const tb = r29ReadIdent(stmt, pos);
+    if (tb) {
+      pos = tb.end;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      if (stmt[pos] === "." ) {
+        pos++;
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+        const tb2 = r29ReadIdent(stmt, pos);
+        if (tb2) pos = tb2.end;
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      }
+      if (stmt[pos] === "(") {
+        pos = r29MatchParen(stmt, pos) + 1;
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      }
+    }
+  }
+  if (sqlWordAt(stmt, pos, "WITH")) {
+    pos = r29ParseCtes(stmt, pos, jeCtes, at, out);
+  }
+  for (const arm of r29SplitSetOps(stmt, pos)) {
+    const body = stmt.slice(arm.s, arm.e);
+    const bodyAt = (idx) => at(arm.s + idx);
+    const fr = r29FindFromSlice(body);
+    if (!fr) {
+      r29ScanParens(body, 0, bodyAt, jeCtes, out);
+      continue;
+    }
+    // Scan SELECT-list subqueries before FROM and WHERE/GROUP/HAVING/ORDER subqueries after FROM (once each).
+    r29ScanParens(body.slice(0, fr.s), 0, bodyAt, jeCtes, out);
+    r29ScanFromClause(body.slice(fr.s, fr.e), fr.s, bodyAt, jeCtes, out);
+    r29ScanParens(body.slice(fr.e), fr.e, bodyAt, jeCtes, out);
+  }
+}
+
+/// Extract string literal chains from `text`, additionally expanding simple `let name [: String] = "..."` and
+/// `let name = if ... { "litA" } else { "litB" }` bindings referenced across `+` in SQL expressions.
+function r29ExpandedChains(text) {
+  const chains = sqlChains(text);
+  const src = withStrings(text, true);
+  // Collect simple `let <name> [: String] = <string-or-if>` bindings with exact text offsets.
+  const bindings = new Map();
+  const bindRe = /\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*String)?\s*=\s*/g;
+  for (const m of src.matchAll(bindRe)) {
+    const name = m[1];
+    let p = m.index + m[0].length;
+    if (src[p] === '"') {
+      const ch = sqlChains(src.slice(p, Math.min(src.length, p + 4000)))[0];
+      if (ch && ch.sql.length > 0 && !ch.sql.includes(SQL_VALUE)) {
+        const lineBase = src.slice(0, p).split("\n").length;
+        bindings.set(name, { sql: ch.sql, at: (i) => lineBase + ch.at(i) - 1 });
+      }
+    } else if (/^if\b/.test(src.slice(p))) {
+      // Pick first string-literal branch containing json_each/etc. (else first string branch).
+      const lineBase = src.slice(0, p).split("\n").length;
+      const lineEnd = src.indexOf("\n", p);
+      const lineText = src.slice(p, lineEnd < 0 ? src.length : lineEnd);
+      const lits = [];
+      for (const lm of lineText.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
+        lits.push(lm[1].replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\"));
+      }
+      const pick = lits.find((s) => R29_JE_CALL_RE.test(s)) ?? lits[0];
+      if (pick !== undefined) bindings.set(name, { sql: pick, at: () => lineBase });
+    }
+  }
+  const out = chains.map((c) => ({ sql: c.sql, at: c.at, fromExpand: false }));
+  if (bindings.size === 0) return out;
+  // Also scan statements where identifiers from `bindings` are concatenated with `+` and string literals.
+  const tokRe = /"((?:\\.|[^"\\])*)"|([A-Za-z_][A-Za-z0-9_]*)|\+|[^"\s+A-Za-z0-9_]+/g;
+  const lineStarts = [0];
+  for (let i = 0; i < src.length; i++) if (src[i] === "\n") lineStarts.push(i + 1);
+  const lineOf = (idx) => {
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= idx) lo = mid; else hi = mid - 1; }
+    return lo + 1;
+  };
+  // Walk each line group connected by `+` containing at least one binding that participates in SQL.
+  const stmtChunks = [];
+  let cur = null;
+  let expectingOperand = false;
+  let prevEnd = 0;
+  for (const tm of src.matchAll(tokRe)) {
+    const raw = tm[0];
+    const gap = src.slice(prevEnd, tm.index);
+    prevEnd = tm.index + raw.length;
+    if (raw === "+") {
+      if (cur && !/[;{}]/.test(gap)) expectingOperand = true;
+      continue;
+    }
+    const isStr = raw[0] === '"';
+    const isIdent = !isStr && tm[2] !== undefined;
+    if (isStr || isIdent) {
+      let piece = null;
+      if (isStr) {
+        const val = tm[1].replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\r/g, "\r").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+        const startLine = lineOf(tm.index);
+        piece = { val, lineAt: (k) => startLine + val.slice(0, k).split("\n").length - 1, isBind: false };
+      } else if (bindings.has(raw)) {
+        const b = bindings.get(raw);
+        piece = { val: b.sql, lineAt: b.at, isBind: true };
+      } else if (expectingOperand && cur) {
+        // Unknown dynamic expression inside a `+` chain (e.g. `slot.to_string()`, `idx`).
+        piece = { val: SQL_VALUE, lineAt: () => lineOf(tm.index), isBind: false, isDyn: true };
+      }
+      if (piece) {
+        if (expectingOperand && cur && !/[;{}]/.test(gap)) {
+          cur.pieces.push(piece);
+        } else {
+          if (cur && cur.pieces.length > 1 && cur.pieces.some((p) => p.isBind)) stmtChunks.push(cur);
+          cur = { pieces: [piece] };
+        }
+        expectingOperand = false;
+        continue;
+      }
+    }
+    if (cur && cur.pieces.length > 1 && cur.pieces.some((p) => p.isBind)) stmtChunks.push(cur);
+    cur = null;
+    expectingOperand = false;
+  }
+  if (cur && cur.pieces.length > 1 && cur.pieces.some((p) => p.isBind)) stmtChunks.push(cur);
+  for (const ch of stmtChunks) {
+    let sql = "";
+    const spans = [];
+    for (const p of ch.pieces) {
+      spans.push({ s: sql.length, e: sql.length + p.val.length, lineAt: p.lineAt });
+      sql += p.val;
+    }
+    if (!R29_JE_CALL_RE.test(sql)) continue;
+    const atFn = (idx) => {
+      for (const sp of spans) if (idx >= sp.s && idx < sp.e) return sp.lineAt(idx - sp.s);
+      return spans[spans.length - 1]?.lineAt(0) ?? 1;
+    };
+    out.push({ sql, at: atFn, fromExpand: true });
   }
   return out;
 }
 
-/// Rule 29: each file of `files` (read by `read`) joining `json_each(...)` with a bare/INNER/uncorrelated-comma JOIN
-/// other than `most` says (more, or fewer: held exactly, so it only falls), and a `most` that is no count above 0.
+function jsonEachBareJoinsOf(text) {
+  const out = [];
+  const expanded = r29ExpandedChains(text);
+  const seenExpanded = new Set();
+  for (const c of expanded) {
+    const sql = sqlCode(c.sql);
+    if (!R29_JE_CALL_RE.test(sql)) continue;
+    const hits = [];
+    r29ScanSql(sql, c.at, new Set(), hits);
+    if (c.fromExpand) {
+      for (const h of hits) {
+        const key = `${h.line}:${h.kind}`;
+        if (seenExpanded.has(key)) continue;
+        seenExpanded.add(key);
+        out.push(h);
+      }
+    } else {
+      for (const h of hits) {
+        seenExpanded.add(`${h.line}:${h.kind}`);
+        out.push(h);
+      }
+    }
+  }
+  return out;
+}
+
+/// Rule 29: each file of `files` (read by `read`) joining `json_each`/`json_tree`/`jsonb_each`/`jsonb_tree` with a
+/// bare/INNER/NATURAL/RIGHT/FULL, uncorrelated-comma, or reversed CROSS JOIN other than `most` says (more, or fewer:
+/// held exactly, so it only falls), and a `most` that is no count above 0.
 function checkJsonEachJoins(files, read, most = R29_JSON_EACH_JOIN_MOST) {
   const errors = [];
   for (const [k, v] of Object.entries(most)) {
@@ -3789,7 +4080,7 @@ function checkJsonEachJoins(files, read, most = R29_JSON_EACH_JOIN_MOST) {
     const cap = Object.hasOwn(most, rel) ? most[rel] : 0;
     if (hits.length > cap) {
       const desc = hits.map((h) => `${h.line}(${h.kind})`).join(",");
-      errors.push(`rule 29: ${rel}:${desc}: ${hits.length} bare json_each JOIN(s), ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R29_JSON_EACH_JOIN_MOST, which only falls): use CROSS JOIN (or LEFT [OUTER] JOIN) so SQLite cannot flip the join order`);
+      errors.push(`rule 29: ${rel}:${desc}: ${hits.length} bad json_each JOIN(s), ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R29_JSON_EACH_JOIN_MOST, which only falls): put json_each on the left (outer) side with CROSS JOIN (or use LEFT [OUTER] JOIN) so SQLite cannot flip the join order`);
     }
   }
   for (const [k, cap] of Object.entries(most)) {
@@ -3797,7 +4088,7 @@ function checkJsonEachJoins(files, read, most = R29_JSON_EACH_JOIN_MOST) {
     const actual = held.get(k) ?? 0;
     if (actual >= cap) continue;
     errors.push(actual === 0
-      ? `rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` allows ${cap} and it has no bare json_each JOIN (or is gone): delete its entry, so none comes back`
+      ? `rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` allows ${cap} and it has no bad json_each JOIN (or is gone): delete its entry, so none comes back`
       : `rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` allows ${cap} and it has ${actual}: lower it to ${actual}, so none comes back`);
   }
   return errors;
@@ -5079,36 +5370,71 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
     assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
   }
-  // Rule 29: bare / INNER / uncorrelated-comma json_each JOINs held to R29_JSON_EACH_JOIN_MOST (empty on main).
+  // Rule 29: bare / INNER / RIGHT / FULL / NATURAL, uncorrelated-comma, and reversed CROSS JOINs with json_each/etc.
   {
     const rel = "packages/store/src/x.pion";
     const one = (text, most = {}, files = [rel]) => checkJsonEachJoins(files, () => text, most);
-    const badBare = 'let q = "SELECT c.id FROM json_each(?1) AS k JOIN chat AS c ON c.id = k.value"\n';
-    const badJoinJe = 'let q = "SELECT c.id FROM chat AS c JOIN json_each(?1) AS k ON c.id = k.value"\n';
-    const badInner = 'let q = "SELECT c.id FROM json_each(?1) AS k INNER JOIN chat AS c ON c.id = k.value"\n';
-    const badSub = 'let q = "SELECT a.id FROM tbl a JOIN (SELECT value AS id FROM json_each(?1)) k ON a.id = k.id"\n';
-    const badCommaL = 'let q = "SELECT c.id FROM json_each(?1) AS k, chat AS c WHERE c.id = k.value"\n';
-    const badCommaR = 'let q = "SELECT c.id FROM chat AS c, json_each(?1) AS k WHERE c.id = k.value"\n';
-    const badCte = 'let q = "WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c JOIN k ON c.id = k.id"\n';
-    const okCross = 'let q = "SELECT c.id FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.id = k.value"\n';
-    const okLeft = 'let q = "SELECT c.id FROM json_each(?1) AS k LEFT JOIN chat AS c ON c.id = k.value"\n';
-    const okLeftOuter = 'let q = "SELECT c.id FROM json_each(?1) AS k LEFT OUTER JOIN chat AS c ON c.id = k.value"\n';
-    const okWhereIn = 'let q = "SELECT c.id FROM a JOIN b ON a.id = b.id WHERE a.x IN (SELECT value FROM json_each(?1))"\n';
-    const okCorrComma = 'let q = "SELECT c.id FROM chat AS c, json_each(c.json, \'$.tags\') AS t"\n';
-    const okRec = 'let q = "WITH RECURSIVE p(x) AS (SELECT m.a FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.a = k.value UNION SELECT m.b FROM p JOIN moved m ON m.a = p.x) SELECT x FROM p"\n';
-    assert(one(badBare)[0]?.includes("JOIN"), "rule 29: FROM json_each ... JOIN blocked");
-    assert(one(badJoinJe)[0]?.includes("JOIN"), "rule 29: JOIN json_each blocked");
-    assert(one(badInner)[0]?.includes("INNER JOIN"), "rule 29: INNER JOIN blocked");
-    assert(one(badSub)[0]?.includes("JOIN"), "rule 29: JOIN derived json_each subquery blocked");
-    assert(one(badCommaL)[0]?.includes("comma JOIN"), "rule 29: leading uncorrelated comma json_each blocked");
-    assert(one(badCommaR)[0]?.includes("comma JOIN"), "rule 29: trailing uncorrelated comma json_each blocked");
-    assert(one(badCte)[0]?.includes("JOIN"), "rule 29: bare JOIN against json_each CTE blocked");
-    assert(one(okCross).length === 0, "rule 29: CROSS JOIN allowed");
-    assert(one(okLeft).length === 0, "rule 29: LEFT JOIN allowed");
-    assert(one(okLeftOuter).length === 0, "rule 29: LEFT OUTER JOIN allowed");
-    assert(one(okWhereIn).length === 0, "rule 29: WHERE IN json_each with unrelated JOIN allowed");
-    assert(one(okCorrComma).length === 0, "rule 29: correlated comma json_each allowed");
-    assert(one(okRec).length === 0, "rule 29: recursive UNION arm without json_each allowed");
+    const mq = (s) => `let q = "${s.replace(/"/g, '\\"')}"\n`;
+    const r29Cases = [
+      ["bare JOIN", mq("SELECT c.id FROM json_each(?1) AS k JOIN chat AS c ON c.id = k.value"), 1],
+      ["JOIN json_each", mq("SELECT c.id FROM chat AS c JOIN json_each(?1) AS k ON c.id = k.value"), 1],
+      ["INNER JOIN", mq("SELECT c.id FROM json_each(?1) AS k INNER JOIN chat AS c ON c.id = k.value"), 1],
+      ["derived JOIN", mq("SELECT a.id FROM tbl a JOIN (SELECT value AS id FROM json_each(?1)) k ON a.id = k.id"), 1],
+      ["CTE + JOIN", mq("WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c JOIN k ON c.id = k.id"), 1],
+      ["CTE first + JOIN", mq("WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM k JOIN chat c ON c.id = k.id"), 1],
+      ["CTE + comma FROM chat c, k", mq("WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c, k WHERE c.id = k.id"), 1],
+      ["CTE + comma FROM k, chat c", mq("WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM k, chat c WHERE c.id = k.id"), 1],
+      ["derived + comma", mq("SELECT c.id FROM chat c, (SELECT value AS id FROM json_each(?1)) k WHERE c.id = k.id"), 1],
+      ["transitive CTE a->b JOIN b", mq("WITH a AS (SELECT value AS id FROM json_each(?1)), b AS (SELECT id FROM a) SELECT c.id FROM chat c JOIN b ON c.id = b.id"), 1],
+      ["quoted CTE name", mq('WITH "k" AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c JOIN "k" ON c.id = "k".id'), 1],
+      ["INSERT .. WITH k .. JOIN k", mq("INSERT INTO t(id) WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c JOIN k ON c.id = k.id"), 1],
+      ["comma coalesce(?1,'[]')", mq("SELECT c.id FROM json_each(coalesce(?1, '[]')) AS k, chat AS c WHERE c.id = k.value"), 1],
+      ["comma ?1 with path", mq("SELECT c.id FROM json_each(?1, '$.a') AS k, chat AS c WHERE c.id = k.value"), 1],
+      ["comma literal '[1,2]'", mq("SELECT c.id FROM json_each('[1,2]') AS k, chat AS c WHERE c.id = k.value"), 1],
+      ["comma CAST(?1 AS TEXT)", mq("SELECT c.id FROM json_each(CAST(?1 AS TEXT)) AS k, chat AS c WHERE c.id = k.value"), 1],
+      ["comma slot ?+n", 'let q = "SELECT c.id FROM json_each(?" + slot.to_string() + ") AS k, chat AS c WHERE c.id = k.value"\n', 1],
+      ["JOIN slot ?+n", 'let q = "SELECT c.id FROM json_each(?" + slot.to_string() + ") AS k JOIN chat AS c ON c.id = k.value"\n', 1],
+      ["head const + JOIN cte (former_records:96)", 'let head = "WITH owned AS (SELECT value AS ws FROM json_each(?1)) "\nself.copy_rows(head + "SELECT ws FROM rec JOIN owned ON rec.key = ws", "x")\n', 1],
+      ["src var json_each (chat_apart_filter)", 'let src = if s { "json_each(?9)" } else { "json_each(?8)" }\nlet q = "SELECT c.id\\n" +\n "  FROM " + src + " AS k JOIN chat AS c INDEXED BY i\\n"\n', 1],
+      ["from const + JOIN tail", 'let F : String = " FROM json_each(?1) AS a"\nlet q = "SELECT s.address" + F + " JOIN station s ON s.address=a.value"\n', 1],
+      ["reversed CROSS JOIN", mq("SELECT c.id FROM chat AS c CROSS JOIN json_each(?1) AS k ON c.id = k.value"), 1],
+      ["reversed derived CROSS JOIN", mq("SELECT a.id FROM tbl a CROSS JOIN (SELECT value AS id FROM json_each(?1)) k ON a.id = k.id"), 1],
+      ["json_tree JOIN", mq("SELECT c.id FROM json_tree(?1) AS k JOIN chat AS c ON c.id = k.value"), 1],
+      ["jsonb_each JOIN", mq("SELECT c.id FROM jsonb_each(?1) AS k JOIN chat AS c ON c.id = k.value"), 1],
+      ["NATURAL JOIN", mq("SELECT 1 FROM chat NATURAL JOIN json_each(?1)"), 1],
+      ["NATURAL LEFT JOIN", mq("SELECT 1 FROM chat NATURAL LEFT JOIN json_each(?1)"), 0],
+      ["RIGHT OUTER JOIN", mq("SELECT 1 FROM json_each(?1) k RIGHT OUTER JOIN chat c ON c.id=k.value"), 1],
+      ["FULL JOIN", mq("SELECT 1 FROM json_each(?1) k FULL JOIN chat c ON c.id=k.value"), 1],
+      ["paren join group", mq("SELECT 1 FROM (json_each(?1) k JOIN chat c ON c.id=k.value)"), 1],
+      ["derived nested once", mq("SELECT x.id FROM (SELECT c.id FROM json_each(?1) k JOIN chat c ON c.id=k.value) x"), 1],
+      ["derived nested twice", mq("SELECT y.id FROM (SELECT x.id FROM (SELECT c.id FROM json_each(?1) k JOIN chat c ON c.id=k.value) x) y"), 1],
+      ["derived nested thrice", mq("SELECT z.id FROM (SELECT y.id FROM (SELECT x.id FROM (SELECT c.id FROM json_each(?1) k JOIN chat c ON c.id=k.value) x) y) z"), 1],
+      ["OK: CROSS JOIN", mq("SELECT c.id FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.id = k.value"), 0],
+      ["OK: LEFT JOIN", mq("SELECT c.id FROM json_each(?1) AS k LEFT JOIN chat AS c ON c.id = k.value"), 0],
+      ["OK: LEFT OUTER JOIN", mq("SELECT c.id FROM json_each(?1) AS k LEFT OUTER JOIN chat AS c ON c.id = k.value"), 0],
+      ["OK: ON .. IN (SELECT json_each)", mq("SELECT c.id FROM chat c JOIN station s ON s.address = c.station AND s.address IN (SELECT value FROM json_each(?1))"), 0],
+      ["OK: derived filtered by WHERE IN json_each", mq("SELECT d.id FROM a JOIN (SELECT id FROM b WHERE id IN (SELECT value FROM json_each(?1))) d ON d.id = a.id"), 0],
+      ["OK: CTE filtered by WHERE IN json_each", mq("WITH d AS (SELECT id FROM b WHERE id IN (SELECT value FROM json_each(?1))) SELECT d.id FROM a JOIN d ON d.id = a.id"), 0],
+      ["OK: column named as a CTE (t.station)", mq("WITH station AS (SELECT value FROM json_each(?1)) SELECT c.id FROM chat c JOIN thread t ON t.station = c.station AND t.id = c.thread WHERE c.station IN station"), 0],
+      ["OK: alias shadows CTE in ON", mq("WITH k AS (SELECT value FROM json_each(?1)) SELECT k.id FROM chat k JOIN thread t ON k.thread = t.id WHERE k.id IN k"), 0],
+      ["OK: unrelated JOIN, CTE only in WHERE IN", mq("WITH ids AS (SELECT value FROM json_each(?1)) SELECT c.id FROM chat c JOIN thread t ON t.id = c.thread WHERE c.id IN ids"), 0],
+      ["OK: SELECT-list json_each scalar", mq("SELECT (SELECT count(*) FROM json_each(a.j)) FROM a JOIN b ON a.id = b.id"), 0],
+      ["OK: comment only", mq("SELECT 1 FROM a JOIN b ON a.id=b.id /* json_each(?1) k JOIN x */"), 0],
+      ["OK: string literal only", mq("SELECT 'FROM json_each(?1) k JOIN c' FROM a JOIN b ON a.id=b.id"), 0],
+      ["OK: correlated comma", mq("SELECT c.id FROM chat c, json_each(c.json, '$.tags') t"), 0],
+      ["OK: correlated CROSS JOIN", mq("SELECT l.id, j.value FROM rec l CROSS JOIN json_each(l.v) j"), 0],
+      ["OK: json_each CROSS JOIN json_each", mq("SELECT k.value, j.value FROM json_each(?1) AS k CROSS JOIN json_each(?2) AS j"), 0],
+      ["OK: LIMIT 1 guard CROSS JOIN json_each", mq("SELECT m.a FROM (SELECT 1 FROM moved WHERE station >= '' LIMIT 1) CROSS JOIN json_each(?1) AS k CROSS JOIN moved AS m"), 0],
+      ["OK: recursive UNION arm without json_each", mq("WITH RECURSIVE p(x) AS (SELECT m.a FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.a = k.value UNION SELECT m.b FROM p JOIN moved m ON m.a = p.x) SELECT x FROM p"), 0],
+      ["raw #| lines", 'let q =\n  #|SELECT c.id FROM json_each(?1) k\n  #|JOIN chat c ON c.id = k.value\n', 1],
+    ];
+    for (const [name, text, want] of r29Cases) {
+      const got = jsonEachBareJoinsOf(text);
+      assert(got.length === want, `rule 29 case '${name}': want=${want} got=${got.length} (${got.map((h) => h.line + ":" + h.kind).join(",")})`);
+    }
+    const badBare = mq("SELECT c.id FROM json_each(?1) AS k JOIN chat AS c ON c.id = k.value");
+    const okCross = mq("SELECT c.id FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.id = k.value");
+    assert(one(badBare)[0]?.includes("left (outer) side"), "rule 29: message guides placing json_each on the left (outer) side");
     assert(one(badBare, { [rel]: 1 }).length === 0, "rule 29: exact cap passes");
     assert(one(badBare, { [rel]: 2 })[0]?.includes("lower it to 1"), "rule 29: cap above actual fails");
     assert(one(okCross, { [rel]: 1 })[0]?.includes("delete its entry"), "rule 29: redundant allowlist entry fails");
@@ -5116,6 +5442,17 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const read = cachedReader(root);
     const files = productionSources();
     assert(checkJsonEachJoins(files, read).length === 0, "rule 29: the sources as they stand pass");
+    // Cross-variable mutation checks: reverting any of the 4 cross-variable production sites MUST be caught.
+    for (const [p, fromStr, toStr] of [
+      ["packages/core_runtime/src/former_records.pion", "FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON"],
+      ["packages/store/src/chat_apart_filter.pion", "CROSS JOIN chat AS c INDEXED BY", "JOIN chat AS c INDEXED BY"],
+      ["packages/views/src/marks_row_eq.pion", "CROSS JOIN chat c", "JOIN chat c"],
+      ["packages/views/src/marks_warm_sum.pion", "CROSS JOIN chat c", "JOIN chat c"],
+    ]) {
+      const broken = read(p).replaceAll(fromStr, toStr);
+      assert(broken !== read(p), `rule 29 probe target missing in ${p}`);
+      assert(jsonEachBareJoinsOf(broken).length >= 1, `rule 29: reverting CROSS JOIN in ${p} must be caught`);
+    }
   }
   console.log("check-structure self-test: ok");
 }
