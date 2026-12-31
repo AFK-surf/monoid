@@ -321,7 +321,7 @@ fn handoff_connect_apply_deltas_in_tx(
   for item in delta_entries { apply_one("entries", item)? }
   for rdst in restores_by_dst.keys() {
     if let Some(pr) = restores_by_dst.get(rdst) {
-      handoff_connect_flush_deferred_restores_in_tx(t, rdst, pr, cur_e, rdst.to_string())?
+      handoff_connect_flush_deferred_restores_in_tx(t, rdst, pr, cur_e, rdst.to_string(), session_key~)?
     }
   }
   handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~, qset_cache=Some(qset_cache))?

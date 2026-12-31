@@ -209,7 +209,7 @@ fn handoff_connect_commit_staged_in_tx(
   }
   for rtid in restores_by_tid.keys() {
     if let Some(pr) = restores_by_tid.get(rtid) {
-      handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string())?
+      handoff_connect_flush_deferred_restores_in_tx(t, rtid, pr, e_map, rtid.to_string(), session_key~)?
     }
   }
   for m in marks {
@@ -307,7 +307,7 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let in_size = handoff_json_i64(row, "size", 0L)
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
     if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord))? {
-      fid = ex_fid; matched_existing = true
+      fid = ix(handoff_connect_specialize_deferred_placeholder_in_tx(t, tid, n, ex_fid, raw_url, in_name, in_size))?; matched_existing = true
     } else if fid != "" {
       fid = ix(handoff_connect_alloc_synthetic_deferred_id_in_tx(t, tid, n, fid, raw_url, in_name, in_size))?
     }
@@ -332,6 +332,8 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   let updates : Array[String] = [
     "url=COALESCE(NULLIF(deferred_files.url,''), NULLIF(excluded.url,''))",
     "resolved_at=COALESCE(deferred_files.resolved_at, excluded.resolved_at)",
+    "name=CASE WHEN deferred_files.name='' OR deferred_files.name='file' THEN excluded.name ELSE deferred_files.name END",
+    "size=CASE WHEN COALESCE(deferred_files.size,0)<=0 AND excluded.size>0 THEN excluded.size ELSE deferred_files.size END",
   ]
   for opt_col in ["thumb_url", "width", "height", "upload_name"] {
     if cols.contains(opt_col) {

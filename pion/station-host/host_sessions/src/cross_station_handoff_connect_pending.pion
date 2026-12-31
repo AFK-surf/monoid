@@ -390,7 +390,10 @@ fn handoff_connect_meta_only_merge_in_tx(
   qset_cache~ : Option[Map[Int64, Map[Int64, Bool]]] = None,
 ) -> Result[Int64, String] {
   let tid_j = sql_db::int64_to_json(tid)
-  let eff_win_n = if win_n > 0L { win_n } else { max_ed_n }
+  let k_s = tgt_n.to_string()
+  let flushed_max = handoff_connect_pop_restore_for_meta_in_tx(t, tid_j, tid, tgt_n, max_ed_n, session_key, entry_n_map, tid_s, ins_entries, defer_restore)?
+  let max_ed_n = flushed_max
+  let eff_win_n = if flushed_max > 0L && flushed_max > win_n && entry_n_map.get(tid_s + ":_sum_real_n:" + k_s) == Some(flushed_max) { flushed_max } else if win_n > 0L { win_n } else { max_ed_n }
   let orig = ix(t.first("SELECT ts, text, author, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))?
   let win_r = ix(t.first("SELECT text, author, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(eff_win_n)]))?
   let max_r = if max_ed_n != eff_win_n {
@@ -439,9 +442,7 @@ fn handoff_connect_meta_only_merge_in_tx(
     ("at", sql_db::int64_to_json(eff_at)),
   ])
   handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, merged_row, from~, here~, link~)?
-  let had_pending_restore = match defer_restore { Some(pr) => pr.contains(tgt_n); None => false }
-  let restoring_text = had_pending_restore || (eff_win_n != max_ed_n && merged_text != max_text)
-  let k_s = tgt_n.to_string()
+  let restoring_text = eff_win_n != max_ed_n && merged_text != max_text
   if restoring_text {
     let orig_ts = match orig { Some(r) => text_column(r, "ts"); None => "" }
     if orig_ts != "" && eff_at > 0L {
@@ -459,7 +460,6 @@ fn handoff_connect_meta_only_merge_in_tx(
   if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }
   entry_n_map.set(tid_s + ":_sum_max:" + k_s, next_n)
   entry_n_map.set(tid_s + ":_sum_win_n:" + k_s, next_n)
-  if let Some(pr) = defer_restore { let _ = pr.remove(tgt_n) }
   Ok(next_n)
 }
 
@@ -470,11 +470,12 @@ fn handoff_connect_flush_deferred_restores_in_tx(
   pending_restores : Map[Int64, (Int64, Int64, Int64)],
   entry_n_map : Map[String, Int64],
   tid_s : String,
+  session_key~ : String = "",
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   for tgt_n in pending_restores.keys() {
     if let Some((win_n, restore_at, inserted_n)) = pending_restores.get(tgt_n) {
-      handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, win_n, inserted_n, restore_at~)?
+      handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, win_n, inserted_n, restore_at~, session_key~)?
       match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit'", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
         Some(er) => {
           let mn = int_column(er, "n")

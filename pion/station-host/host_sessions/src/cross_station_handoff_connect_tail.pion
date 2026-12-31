@@ -91,14 +91,39 @@ fn handoff_connect_note_cached_qset(cache : Map[Int64, Map[Int64, Bool]], tid : 
   match cache.get(tid) { Some(s) => s.set(edit_n, true); None => () }
 }
 
-fn handoff_connect_replace_causal_edit_ver_in_tx(t : sql_db::Db, tid : Int64, ts : String, session_key : String, text : String, author : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  if tid <= 0L || ts == "" || at <= 0L || !t.has_schema("table", "handed_in")? { return Ok(()) }
+fn handoff_connect_note_ed(
+  entry_n_map : Map[String, Int64], tid_s : String, tgt_n : Int64, src_n : Int64, dst_n : Int64,
+  upd_dst : Bool, at : Int64, is_dedup : Bool,
+) -> Unit {
+  if tgt_n <= 0L || src_n <= 0L { return }
+  let k_s = tgt_n.to_string()
+  let ed_src_key = tid_s + ":_ed_src:" + k_s
+  if src_n > entry_n_map.get(ed_src_key).unwrap_or(0L) { entry_n_map.set(ed_src_key, src_n) }
+  if dst_n > 0L { entry_n_map.set(tid_s + ":_ed_imp:" + k_s, dst_n) }
+  if upd_dst && dst_n > 0L { entry_n_map.set(tid_s + ":_ed_dst:" + k_s, dst_n) }
+  if is_dedup && dst_n > 0L {
+    entry_n_map.set(tid_s + ":_ed_cdst:" + k_s, dst_n)
+    entry_n_map.set(tid_s + ":_ed_cat:" + k_s, at)
+  }
+}
+
+fn handoff_connect_replace_causal_edit_ver_in_tx(
+  t : sql_db::Db, tid : Int64, ts : String, session_key : String, text : String, author : String, at : Int64,
+  anc_text : String, anc_at : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  if tid <= 0L || ts == "" || at <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let vkey = handoff_connect_edit_ver_key(tid, ts)
   match station_store::handed_in(t, vkey)? {
     Some(h) if h.state == HANDOFF_CONNECT_EDIT_VER_STATE => {
+      let prev_ver = handoff_json_i64(h.record, "ver", 0L)
+      let prev_la = handoff_json_i64(h.record, "localAt", 0L)
+      let prev_has_text = prop(h.record, "hasText") is Bool(true)
+      let prev_text = field(h.record, "text")
+      let text_ok = !prev_has_text || prev_text == anc_text || handoff_connect_strip_quote_prefix(prev_text) == handoff_connect_strip_quote_prefix(anc_text)
+      if prev_ver > anc_at || prev_la > anc_at || !text_ok { return Ok(false) }
       let fields : Array[(String, base_codec::Json)] = [
         ("tid", sql_db::int64_to_json(tid)), ("ts", base_codec::json_str(ts)),
-        ("ver", sql_db::int64_to_json(handoff_json_i64(h.record, "ver", 0L))),
+        ("ver", sql_db::int64_to_json(prev_ver)),
         ("rev", sql_db::int64_to_json(handoff_json_i64(h.record, "rev", 1L))),
         ("localRev", base_codec::json_int(0)), ("localAt", sql_db::int64_to_json(at)),
         ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str(text)), ("author", base_codec::json_str(author)),
@@ -109,10 +134,68 @@ fn handoff_connect_replace_causal_edit_ver_in_tx(t : sql_db::Db, tid : Int64, ts
       if st_s != "" { fields.push(("stream", base_codec::json_str(st_s))) }
       let sq_n = handoff_json_i64(h.record, "seq", 0L)
       if sq_n > 0L { fields.push(("seq", sql_db::int64_to_json(sq_n))) }
-      station_store::handed_in_keep(t, vkey, if h.session != "" { h.session } else { session_key }, HANDOFF_CONNECT_EDIT_VER_STATE, record=base_codec::json_obj(fields))
+      station_store::handed_in_keep(t, vkey, if h.session != "" { h.session } else { session_key }, HANDOFF_CONNECT_EDIT_VER_STATE, record=base_codec::json_obj(fields))?
+      Ok(true)
     }
-    _ => Ok(())
+    _ => Ok(false)
   }
+}
+
+fn handoff_connect_maybe_replace_causal_ver_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, inserted_n : Int64,
+  session_key : String, row : base_codec::Json, entry_n_map : Map[String, Int64], tid_s : String,
+) -> Result[Unit, String] {
+  let k_s = tgt_n.to_string()
+  let prev_ed_dst = entry_n_map.get(tid_s + ":_ed_dst:" + k_s).unwrap_or(-1L)
+  let cdst_key = tid_s + ":_ed_cdst:" + k_s
+  let cat_key = tid_s + ":_ed_cat:" + k_s
+  let ed_cdst = entry_n_map.get(cdst_key).unwrap_or(0L)
+  if ed_cdst <= 0L || ed_cdst != prev_ed_dst { return Ok(()) }
+  let anc_row = match ix(t.first("SELECT text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(ed_cdst)]))? {
+    Some(r) => r
+    None => return Ok(())
+  }
+  let cat_v = entry_n_map.get(cat_key).unwrap_or(0L)
+  let row_anc_at = int_column(anc_row, "at")
+  let anc_at = if cat_v > row_anc_at { cat_v } else { row_anc_at }
+  let anc_text = text_column(anc_row, "text")
+  if let Some(orow) = ix(t.first("SELECT ts, author FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+    let eff_auth = { let a = field(row, "author"); if a != "" { a } else { text_column(orow, "author") } }
+    let ins_at = handoff_json_i64(row, "at", 0L)
+    if ix(handoff_connect_replace_causal_edit_ver_in_tx(t, tid, text_column(orow, "ts"), session_key, field(row, "text"), eff_auth, ins_at, anc_text, anc_at))? {
+      entry_n_map.set(cdst_key, inserted_n)
+      entry_n_map.set(cat_key, if anc_at > ins_at { anc_at } else { ins_at })
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_pop_restore_for_meta_in_tx(
+  t : sql_db::Db, tid_j : base_codec::Json, tid : Int64, tgt_n : Int64, max_ed_n : Int64,
+  session_key : String, entry_n_map : Map[String, Int64], tid_s : String,
+  ins_entries : Array[Int64], defer_restore : Option[Map[Int64, (Int64, Int64, Int64)]],
+) -> Result[Int64, String] {
+  if let Some(pr) = defer_restore {
+    if let Some((pw, pat, pins)) = pr.get(tgt_n) {
+      let _ = pr.remove(tgt_n)
+      handoff_connect_restore_overtaken_edit_in_tx(t, tid, tgt_n, pw, pins, restore_at=pat, session_key~)?
+      let eff_max = match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit'", [tid_j, sql_db::int64_to_json(tgt_n)]))? {
+        Some(er) => int_column(er, "n"); None => max_ed_n
+      }
+      if eff_max > max_ed_n {
+        let k_s = tgt_n.to_string()
+        ins_entries.push(eff_max)
+        entry_n_map.set(tid_s + ":_sum_max:" + k_s, eff_max)
+        entry_n_map.set(tid_s + ":_sum_has_real:" + k_s, 1L)
+        entry_n_map.set(tid_s + ":_sum_real_n:" + k_s, eff_max)
+        entry_n_map.set(tid_s + ":_sum_real_at:" + k_s, pat)
+        entry_n_map.set(tid_s + ":_sum_ed_at:" + k_s, pat)
+        entry_n_map.set(tid_s + ":_sum_win_n:" + k_s, eff_max)
+        return Ok(eff_max)
+      }
+    }
+  }
+  Ok(max_ed_n)
 }
 
 fn handoff_connect_settle_edit_blocked_in_tx(

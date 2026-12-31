@@ -71,6 +71,14 @@ fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) ->
   for ch in waiters { let _ = ch.send(res) }
 }
 
+fn remote_connect_synth_cache_key(tid : Int64, sel_n : Int64, fid : String, url : String, raw_nm : String, sz : Int64) -> String {
+  if fid != "" && !fid.starts_with("url:") { return fid }
+  if handoff_connect_deferred_is_generic(raw_nm, sz) {
+    return "synth-msg:" + tid.to_string() + ":" + sel_n.to_string() + ":" + crypto::sha256_hex(url.to_bytes()).slice(0, 16)
+  }
+  "synth:" + crypto::sha256_hex((url + "\u{0}" + handoff_connect_norm_deferred_name(raw_nm) + "\u{0}" + sz.to_string()).to_bytes()).slice(0, 24)
+}
+
 // Downloads deferred Slack/Feishu/Group attachments (both cross-station via `connect.call download` and local)
 // into `<session_workspace>/uploads/`, records the resolved attachment on the entry, and marks
 // `deferred_files.resolved_at` (matching `group_files.pion:238-289`).
@@ -102,7 +110,7 @@ fn remote_or_local_download_inbound_files(
   let connect_id = text_column(row, "connect")
   let sess_ws_dir = text_column(row, "workspace")
   let eff_ws = text_column(row, "eff_ws")
-  let specs : Array[(String, String, String, String, Int64, String, Int64)] = []
+  let specs : Array[(String, String, String, String, Int64, String, Int64, String)] = []
   for fid in file_ids {
     let df = wdb.first(
       "SELECT n, name, size, url, upload_name FROM deferred_files WHERE thread=?1 AND file_id=?2 ORDER BY (resolved_at IS NOT NULL), n DESC LIMIT 1",
@@ -116,7 +124,8 @@ fn remote_or_local_download_inbound_files(
         let nm = if raw_nm != "" { raw_nm } else { fid }
         let url = text_column(dr, "url")
         let up = text_column(dr, "upload_name")
-        let base_upload = if up != "" { up } else { host_connects::group_safe_upload_name(fid, nm) }
+        let cache_fid = remote_connect_synth_cache_key(tid, sel_n, fid, url, raw_nm, sz)
+        let base_upload = if up != "" { up } else { host_connects::group_safe_upload_name(cache_fid, nm) }
         let (lh, mr) = if surface.starts_with("plugin:") { parse_plugin_media_locator(fid, url) } else { ("", "") }
         let loc_key = if surface.starts_with("plugin:") && (lh != "" || (mr != "" && (url.starts_with("plugin-media:") || url.starts_with("plugin-handle:")))) {
           if lh != "" && mr != "" { "h:" + lh + "|r:" + mr } else if mr != "" { "r:" + mr } else { "h:" + lh }
@@ -128,7 +137,7 @@ fn remote_or_local_download_inbound_files(
         } else {
           base_upload
         }
-        specs.push((fid, nm, url, upload_name, sel_n, raw_nm, sz))
+        specs.push((fid, nm, url, upload_name, sel_n, raw_nm, sz, cache_fid))
       }
       _ => {
         wdb.close()
@@ -156,7 +165,8 @@ fn remote_or_local_download_inbound_files(
     eff_ws + "\u{0}" + surface
   }
   for spec in specs {
-    let (fid, fname, url, upload_name, sel_n, sel_name, sel_size) = spec
+    let (fid, fname, url, upload_name, sel_n, sel_name, sel_size, cache_fid) = spec
+    let is_synth_spec = fid == "" || fid.starts_with("url:")
     let dl_scope = if surface.starts_with("plugin:") {
       let (lh, mr) = parse_plugin_media_locator(fid, url)
       if lh != "" && mr != "" {
@@ -173,19 +183,19 @@ fn remote_or_local_download_inbound_files(
     }
     let saved = uploads_dir + "/" + upload_name
     let mut cached_size : Option[Int64] = match (station_jobs::sys_fs().stat)(saved) {
-      Some(st) if st.kind == "file" => Some(st.size)
+      Some(st) if st.kind == "file" && (!is_synth_spec || sel_size <= 0L || st.size == sel_size) => Some(st.size)
       _ => None
     }
-    if cached_size.is_none() && fid != "" {
+    if cached_size.is_none() && cache_fid != "" {
       match wdb.first(
         "SELECT path FROM downloaded_files WHERE scope=?1 AND file_id=?2 LIMIT 1",
-        [base_codec::json_str(dl_scope), base_codec::json_str(fid)],
+        [base_codec::json_str(dl_scope), base_codec::json_str(cache_fid)],
       ) {
         Ok(Some(cr)) => {
           let cpath = text_column(cr, "path")
           if cpath != "" {
             match (station_jobs::sys_fs().stat)(cpath) {
-              Some(st) if st.kind == "file" => match station_sys::read_file_strict(cpath) {
+              Some(st) if st.kind == "file" && (!is_synth_spec || sel_size <= 0L || st.size == sel_size) => match station_sys::read_file_strict(cpath) {
                 Ok(bs) => {
                   if station_sys::write_file_atomic(saved, bs, mode=384) {
                     cached_size = Some(bs.length().to_int64())
@@ -203,7 +213,7 @@ fn remote_or_local_download_inbound_files(
     let fsize = match cached_size {
       Some(sz) => sz
       None => {
-        let flight_key = if fid != "" { dl_scope + "\u{0}" + fid } else { "" }
+        let flight_key = if cache_fid != "" { dl_scope + "\u{0}" + cache_fid } else { "" }
         let mut waiter_ch : Option[Channel[Result[String, String]]] = None
         if flight_key != "" {
           REMOTE_DL_FLIGHTS.with_lock(fn(fm) {
@@ -370,10 +380,10 @@ fn remote_or_local_download_inbound_files(
                   return Err("failed to save fetched file")
                 }
                 let sz = bytes.length().to_int64()
-                if fid != "" {
+                if cache_fid != "" {
                   let _ = wdb.run(
                     "INSERT OR REPLACE INTO downloaded_files(scope,file_id,name,size,path,at) VALUES(?1,?2,?3,?4,?5,?6)",
-                    [base_codec::json_str(dl_scope), base_codec::json_str(fid), base_codec::json_str(fname), sql_db::int64_to_json(sz), base_codec::json_str(saved), sql_db::int64_to_json(now)],
+                    [base_codec::json_str(dl_scope), base_codec::json_str(cache_fid), base_codec::json_str(fname), sql_db::int64_to_json(sz), base_codec::json_str(saved), sql_db::int64_to_json(now)],
                   )
                   let _ = wdb.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(now - 2592000000L)])
                 }
@@ -391,8 +401,8 @@ fn remote_or_local_download_inbound_files(
       wrote.clear()
       let is_synth_fid = fid == "" || fid.starts_with("url:")
       let ns = t.all(
-        "SELECT DISTINCT n, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY n LIMIT 500",
-        [sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url)],
+        "SELECT DISTINCT n, name, size FROM deferred_files WHERE thread=?1 AND file_id=?2 AND url=?3 AND resolved_at IS NULL ORDER BY (n = ?4) DESC, n ASC LIMIT 500",
+        [sql_db::int64_to_json(tid), base_codec::json_str(fid), base_codec::json_str(url), sql_db::int64_to_json(sel_n)],
       )?
       let matched_ns : Array[Int64] = []
       for nr in ns {
