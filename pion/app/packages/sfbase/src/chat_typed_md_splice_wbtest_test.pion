@@ -1,0 +1,270 @@
+fn mds_opt_exact(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => json_exact(x, y)
+    _ => false
+  }
+}
+
+fn mds_assert_eq(label : String, prev_raw : String, next_raw : String) -> Option[codec::Json] {
+  md_split_cache.clear()
+  let pm = Some(core_bus::TypedMd::{ raw: prev_raw })
+  let pj = md_json_parse(prev_raw)
+  let nm = Some(core_bus::TypedMd::{ raw: next_raw })
+  let got = md_json_incremental(nm, pm, pj)
+  let exp = md_json_parse(next_raw)
+  if !mds_opt_exact(got, exp) {
+    panic("md_splice diff mismatch [" + label + "]: prev=" + prev_raw + " next=" + next_raw)
+  }
+  if got is Some(.Array(_)) && md_split_cache.length() > 0 {
+    let top = md_split_cache[md_split_cache.length() - 1]
+    if top.raw == next_raw {
+      guard md_array_split(next_raw) is Some(fresh) else {
+        panic("cached split exists for invalid array [" + label + "]")
+      }
+      if top.count != fresh.count || top.end_at != fresh.end_at || top.split_at != fresh.split_at || top.commas.length() != fresh.commas.length() {
+        panic("cached split meta mismatch [" + label + "]")
+      }
+      for ci in 0..<fresh.commas.length() {
+        if top.commas[ci] != fresh.commas[ci] {
+          panic("cached split comma mismatch at " + ci.to_string() + " [" + label + "]")
+        }
+      }
+    }
+  }
+  got
+}
+
+fn mds_assert_reuse(label : String, prev_raw : String, next_raw : String, head_n : Int, tail_n : Int) -> Unit {
+  md_split_cache.clear()
+  let pm = Some(core_bus::TypedMd::{ raw: prev_raw })
+  let pj = md_json_parse(prev_raw)
+  let nm = Some(core_bus::TypedMd::{ raw: next_raw })
+  let got = md_json_incremental(nm, pm, pj)
+  let exp = md_json_parse(next_raw)
+  if !mds_opt_exact(got, exp) {
+    panic("md_splice reuse mismatch [" + label + "]: prev=" + prev_raw + " next=" + next_raw)
+  }
+  guard pj is Some(.Array(pa)) && got is Some(.Array(ga)) else {
+    panic("md_splice reuse expected arrays [" + label + "]")
+  }
+  for i in 0..<head_n {
+    if !physical_equal(pa[i], ga[i]) {
+      panic("md_splice expected head reuse at " + i.to_string() + " [" + label + "]")
+    }
+  }
+  let pn = pa.length()
+  let gn = ga.length()
+  for i in 0..<tail_n {
+    if !physical_equal(pa[pn - 1 - i], ga[gn - 1 - i]) {
+      panic("md_splice expected tail reuse at -" + (i + 1).to_string() + " [" + label + "]")
+    }
+  }
+}
+
+///|
+test "md_splice differential suite covers >= 100 valid and invalid mutations" {
+  let cases : Array[(String, String, String)] = [
+    // Trailing garbage & malformed endings
+    ("trail_garbage_1", "[1,2]", "[1,2]garbage"),
+    ("trail_garbage_2", "[1,2,3]", "[1,2,3]garbage"),
+    ("trail_garbage_mid", "[1,2,3]", "[1,9,3]garbage"),
+    ("trail_comma_1", "[1,2]", "[1,2],"),
+    ("trail_comma_2", "[1,2,3]", "[1,2,3],"),
+    ("trail_comma_ws", "[1,2]", "[1,2], "),
+    ("trail_comma_arr", "[1,2]", "[1,2],]"),
+    ("trail_comma_elem", "[1,2,3]", "[1,2,3],4]"),
+    ("trail_brace", "[1,2]", "[1,2]}"),
+    ("trail_bracket", "[1,2]", "[1,2]]"),
+    ("trail_two_arrs", "[1,2,3]", "[1,2][3]"),
+    ("trail_two_arrs_comma", "[1,2,3]", "[1,2],[3]"),
+    ("mid_extra_bracket", "[1,2,3]", "[1,2],[3],3]"),
+    ("mid_close_open", "[1,2,3]", "[1],[2],3]"),
+    ("head_close_open", "[1,2]", "[9],1,2]"),
+    ("truncated_last", "[1,2,3]", "[1,2,3"),
+    ("truncated_mid", "[1,2,3]", "[1,2,"),
+    ("truncated_str", "[1,2,3]", "[1,\"abc,3]"),
+    ("truncated_esc", "[1,2,3]", "[1,\"abc\\"),
+    ("truncated_empty", "[1,2,3]", "["),
+    ("trail_num_garbage", "[1,2,3]", "[1,2,3]0"),
+    ("trail_null", "[1,2]", "[1,2]null"),
+    // Double, leading, trailing, whitespace-only commas
+    ("double_comma_mid", "[1,2,3]", "[1,,3]"),
+    ("double_comma_ws", "[1,2,3]", "[1, ,3]"),
+    ("double_comma_insert", "[1,2,3]", "[1,,2,3]"),
+    ("double_comma_ws_ins", "[1,2,3]", "[1, ,2,3]"),
+    ("double_comma_head", "[1,2]", "[,1,2]"),
+    ("double_comma_head_ws", "[1,2]", "[ ,1,2]"),
+    ("leading_comma_1", "[1]", "[,1]"),
+    ("leading_comma_2", "[1,2]", "[,2]"),
+    ("leading_comma_ws", "[1,2]", "[ ,2]"),
+    ("trailing_comma_1", "[1]", "[1,]"),
+    ("trailing_comma_2", "[1,2,3]", "[1,2,]"),
+    ("trailing_comma_ws", "[1,2,3]", "[1,2, ]"),
+    ("comma_only", "[1,2]", "[,]"),
+    ("double_comma_only", "[1,2]", "[,,]"),
+    ("empty_ws_comma", "[1,2,3]", "[1,\t\n,3]"),
+    ("mid_bad_token", "[1,2,3]", "[1,truex,3]"),
+    ("mid_bad_num", "[1,2,3]", "[1,01,3]"),
+    ("mid_bad_colon", "[1,2,3]", "[1,2:3,3]"),
+    ("mid_unmatched_obj", "[1,2,3]", "[1,{,3]"),
+    ("mid_unmatched_rbrace", "[1,2,3]", "[1,},3]"),
+    ("mid_unmatched_lbrack", "[1,2,3]", "[1,[,3]"),
+    ("mid_unmatched_rbrack", "[1,2,3]", "[1,],3]"),
+    // Deletes including empty deletes and delete-to-empty
+    ("del_mid_1", "[1,2,3]", "[1,3]"),
+    ("del_mid_ws", "[1, 2, 3]", "[1, 3]"),
+    ("del_mid_ws_asymm", "[1,2, 3]", "[1, 3]"),
+    ("del_mid_multi", "[1,2,3,4,5]", "[1,5]"),
+    ("del_mid_dup_1", "[1,1,1]", "[1,1]"),
+    ("del_mid_dup_2", "[1,1,1,1]", "[1,1]"),
+    ("del_mid_obj", "[{\"a\":1},{\"b\":2},{\"c\":3}]", "[{\"a\":1},{\"c\":3}]"),
+    ("del_to_empty_1", "[1]", "[]"),
+    ("del_to_empty_2", "[1,2]", "[]"),
+    ("del_to_empty_ws", "[1,2]", "[ ]"),
+    ("empty_to_one", "[]", "[1]"),
+    ("empty_to_many", "[]", "[1,2,3]"),
+    ("del_head_of_2", "[1,2]", "[2]"),
+    ("del_head_of_3", "[1,2,3]", "[2,3]"),
+    ("del_head_of_4", "[1,2,3,4]", "[3,4]"),
+    ("del_tail_of_2", "[1,2]", "[1]"),
+    ("del_tail_of_3", "[1,2,3]", "[1,2]"),
+    ("del_tail_of_4", "[1,2,3,4]", "[1,2]"),
+    // Inserts, replaces, splits, merges at head/mid/tail
+    ("ins_head_1", "[1,2,3]", "[0,1,2,3]"),
+    ("ins_head_multi", "[1,2,3]", "[9,10,1,2,3]"),
+    ("ins_head_single_arr", "[1]", "[0,1]"),
+    ("ins_head_obj", "[1,2]", "[{\"x\":1},1,2]"),
+    ("ins_head_arr", "[1,2]", "[[9],1,2]"),
+    ("ins_head_ws", "[ 1,2]", "[9, 1,2]"),
+    ("ins_head_prefix_digit", "[1,2,3]", "[10,1,2,3]"),
+    ("ins_mid_1", "[1,2,3]", "[1,9,2,3]"),
+    ("ins_mid_multi", "[1,2,3,4]", "[1,9,10,2,3,4]"),
+    ("ins_mid_before_last", "[1,2,3]", "[1,2,9,3]"),
+    ("ins_mid_ws_1", "[1,2,3]", "[1, 9,2,3]"),
+    ("ins_mid_ws_2", "[1,2,3]", "[1,9, 2,3]"),
+    ("ins_mid_obj", "[1,2,3]", "[1,{\"m\":2},2,3]"),
+    ("ins_tail_1", "[1]", "[1,2]"),
+    ("ins_tail_2", "[1,2]", "[1,2,3]"),
+    ("ins_tail_multi", "[1,2,3]", "[1,2,3,4,5]"),
+    ("ins_tail_from_ws", "[1,2] ", "[1,2,3]"),
+    ("ins_tail_keep_ws", "[1,2] ", "[1,2,3] "),
+    ("rep_head_1", "[1,2,3]", "[9,2,3]"),
+    ("rep_head_grow", "[1,2,3]", "[999,2,3]"),
+    ("rep_head_shrink", "[100,2,3]", "[9,2,3]"),
+    ("rep_mid_1", "[1,2,3]", "[1,9,3]"),
+    ("rep_mid_grow", "[1,2,3]", "[1,999,3]"),
+    ("rep_mid_shrink", "[1,999,3]", "[1,2,3]"),
+    ("rep_mid_dup_eq", "[1,2,3]", "[1,1,3]"),
+    ("rep_mid_dup_tail", "[1,2,3]", "[1,3,3]"),
+    ("rep_tail_1", "[1,2,3]", "[1,2,9]"),
+    ("rep_tail_single", "[1]", "[9]"),
+    ("split_head", "[12,3]", "[1,2,3]"),
+    ("split_mid", "[1,23,4]", "[1,2,3,4]"),
+    ("merge_mid", "[1,2,3,4]", "[1,23,4]"),
+    ("split_head_false_ins", "[12,3]", "[0,2,3]"),
+    ("same_raw_noop", "[1,2,3]", "[1,2,3]"),
+    ("rep_multi_mid", "[1,2,3,4,5]", "[1,8,9,10,5]"),
+    ("rep_shrink_mid", "[1,2,3,4,5]", "[1,9,5]"),
+    // String escapes, nested brackets, ] inside string, UTF-8 & surrogates
+    ("esc_quote_mid", "[\"a\",\"b\",\"c\"]", "[\"a\",\"x\\\"y\",\"c\"]"),
+    ("esc_bs_end", "[\"a\",\"b\\\\\",\"c\"]", "[\"a\",\"d\\\\\",\"c\"]"),
+    ("esc_bs_quote_end", "[\"a\",\"b\\\\\\\"\",\"c\"]", "[\"a\",\"d\\\\\\\"\",\"c\"]"),
+    ("esc_triple_bs", "[\"a\",\"b\\\\\\\"\"]", "[\"a\",\"c\\\\\\\"\"]"),
+    ("esc_brackets_in_str", "[\"a\",\"[1,2]\",\"c\"]", "[\"a\",\"[3,4],{5:6}\",\"c\"]"),
+    ("esc_rbrack_in_tail", "[\"a\",\"b\",\"[x],y\\\\\\\"z\"]", "[\"a\",\"B\",\"[x],y\\\\\\\"z\"]"),
+    ("esc_comma_in_mid", "[1,2,3]", "[\"a,b\",3]"),
+    ("esc_close_open_in_str", "[1,2,3]", "[\"a],[b\",3]"),
+    ("esc_u0022", "[\"a\",\"\\u0022b\",\"c\"]", "[\"a\",\"\\u0022x\",\"c\"]"),
+    ("esc_surrogate_emoji", "[\"a\",\"\\uD83D\\uDE00\",\"c\"]", "[\"a\",\"\\uD83D\\uDE01\",\"c\"]"),
+    ("esc_utf8_cjk_boundary", "[\"你好\",\"世界\",\"尾\"]", "[\"你啊\",\"世界\",\"尾\"]"),
+    ("esc_utf8_emoji_mid", "[\"a\",\"😀🎉\",\"c\"]", "[\"a\",\"😀🔥\",\"c\"]"),
+    ("esc_bad_escape_mid", "[\"a\",\"b\",\"c\"]", "[\"a\",\"\\q\",\"c\"]"),
+    ("esc_bad_ctrl_mid", "[\"a\",\"b\",\"c\"]", "[\"a\",\"\n\",\"c\"]"),
+    // Whitespace variations
+    ("ws_add_trailing", "[1,2,3]", "[1,2,3] \n\t\r"),
+    ("ws_rem_trailing", "[1,2,3] \n\t\r", "[1,2,3]"),
+    ("ws_rem_leading_elem", "[ 1,2,3]", "[1,2,3]"),
+    ("ws_add_around_mid", "[1,2,3]", "[1, \"x\" ,3]"),
+    ("ws_newline_mid", "[1,\n2,\n3]", "[1,\n9,\n3]"),
+    ("ws_tab_cr_mid", "[1,\t2,\r\n3]", "[1,\t9,\r\n3]"),
+    ("ws_remove_after_comma", "[1, 2, 3]", "[1,2,3]"),
+    ("ws_insert_after_comma", "[1,2,3]", "[1, 2,3]"),
+    // Number lexemes & exact equality
+    ("num_neg_zero", "[1,0,3]", "[1,-0,3]"),
+    ("num_neg_zero_to_pos", "[1,-0,3]", "[1,0,3]"),
+    ("num_float_lexeme", "[1,1.0,3]", "[1,1,3]"),
+    ("num_exp_lexeme", "[1,1e2,3]", "[1,100,3]"),
+    ("num_large_int", "[1,9007199254740993,3]", "[1,9007199254740992,3]"),
+    // Non-array JSON & edge values
+    ("nonarr_obj", "[1,2]", "{\"a\":1}"),
+    ("nonarr_str", "[1,2]", "\"str\""),
+    ("nonarr_num", "[1,2]", "123"),
+    ("nonarr_empty", "[1,2]", ""),
+    ("nonarr_null", "[1,2]", "null"),
+    ("nonarr_true", "[1,2]", "true"),
+    ("nonarr_false", "[1,2]", "false"),
+    ("from_obj_to_arr", "{\"a\":1}", "[1,2]"),
+    ("from_str_to_arr", "\"hello\"", "[1,2]"),
+    ("from_num_to_arr", "123", "[1,2]"),
+    ("from_null_to_arr", "null", "[1,2]"),
+    ("from_empty_to_arr", "", "[1,2]"),
+  ]
+  ct_must(cases.length() >= 100, "differential suite must have >= 100 cases")
+  for c in cases {
+    let _ = mds_assert_eq(c.0, c.1, c.2)
+  }
+}
+
+///|
+test "md_splice reuses physical_equal pointers on unchanged head and tail elements" {
+  mds_assert_reuse("mid_replace", "[{\"a\":1},{\"b\":2},{\"c\":3},{\"d\":4}]", "[{\"a\":1},{\"b\":9},{\"c\":3},{\"d\":4}]", 1, 2)
+  mds_assert_reuse("mid_exact_delete", "[{\"a\":1},{\"b\":2},{\"c\":3},{\"d\":4}]", "[{\"a\":1},{\"d\":4}]", 1, 1)
+  mds_assert_reuse("mid_exact_delete_ws", "[{\"a\":1}, {\"b\":2}, {\"c\":3}]", "[{\"a\":1}, {\"c\":3}]", 1, 1)
+  mds_assert_reuse("mid_insert_reuses_both", "[{\"a\":1},{\"b\":2},{\"c\":3}]", "[{\"a\":1},{\"x\":9},{\"b\":2},{\"c\":3}]", 1, 2)
+  mds_assert_reuse("head_insert_reuses_all", "[{\"a\":1},{\"b\":2},{\"c\":3}]", "[{\"x\":0},{\"a\":1},{\"b\":2},{\"c\":3}]", 0, 3)
+  mds_assert_reuse("tail_append_reuses_all", "[{\"a\":1},{\"b\":2}]", "[{\"a\":1},{\"b\":2},{\"c\":3}]", 2, 0)
+  mds_assert_reuse("single_tail_append_reuses_0", "[{\"a\":1}]", "[{\"a\":1},{\"b\":2}]", 1, 0)
+  mds_assert_reuse("tail_replace_reuses_head", "[{\"a\":1},{\"b\":2},{\"c\":3}]", "[{\"a\":1},{\"b\":2},{\"c\":9}]", 2, 0)
+  mds_assert_reuse("escaped_tail_second_last_edit", "[{\"a\":1},{\"b\":2},{\"t\":\"x\\\"[a,b]\\\\y\"}]", "[{\"a\":1},{\"b\":9},{\"t\":\"x\\\"[a,b]\\\\y\"}]", 1, 1)
+  mds_assert_reuse("utf8_cjk_tail_reused", "[\"头\",\"中\",\"尾\"]", "[\"头\",\"改\",\"尾\"]", 1, 1)
+  mds_assert_reuse("dup_delete_reuses_head_tail", "[{\"x\":1},{\"x\":1},{\"x\":1}]", "[{\"x\":1},{\"x\":1}]", 1, 1)
+  mds_assert_reuse("ws_mid_replace_reuses_head_tail", "[{\"a\":1}, {\"b\":2}, {\"c\":3}]", "[{\"a\":1}, {\"b\":9}, {\"c\":3}]", 1, 1)
+  mds_assert_reuse("head_delete_3_reuses_tail", "[{\"a\":1},{\"b\":2},{\"c\":3}]", "[{\"b\":2},{\"c\":3}]", 0, 1)
+}
+
+///|
+test "md_splice falls back cleanly on malformed prev_md and handles LRU cache eviction" {
+  // Malformed prev_md passed with synthetic prev_j must fall back safely to md_json_parse
+  let bad_prevs : Array[String] = ["[1,,2]", "[,1]", "[1,]", "[,]", "[1,2]garbage", "[1,\"unclosed", "[1,2]]", "[1,2}"]
+  let fake_j = md_json_parse("[1,2]")
+  for bp in bad_prevs {
+    md_split_cache.clear()
+    let got_ok = md_json_incremental(Some(core_bus::TypedMd::{ raw: "[1,9,2]" }), Some(core_bus::TypedMd::{ raw: bp }), fake_j)
+    let exp_ok = md_json_parse("[1,9,2]")
+    ct_must(mds_opt_exact(got_ok, exp_ok), "bad prev fallback valid: " + bp)
+    let got_bad = md_json_incremental(Some(core_bus::TypedMd::{ raw: "[1,,3]" }), Some(core_bus::TypedMd::{ raw: bp }), fake_j)
+    ct_must(mds_opt_exact(got_bad, Option::None), "bad prev fallback invalid: " + bp)
+  }
+
+  // LRU cache cap (4) with hot entry promotion
+  md_split_cache.clear()
+  let r0 = "[1,2,3]"
+  let r1 = "[4,5,6]"
+  let r2 = "[7,8,9]"
+  let r3 = "[10,11,12]"
+  let r4 = "[13,14,15]"
+  let _ = md_split_of(r0)
+  let _ = md_split_of(r1)
+  let _ = md_split_of(r2)
+  let _ = md_split_of(r3)
+  ct_must(md_split_cache.length() == 4, "cache holds 4")
+  // Promote r0 to MRU, so r1 becomes LRU and gets evicted by r4
+  let _ = md_split_of(r0)
+  let _ = md_split_of(r4)
+  ct_must(md_split_cache.length() == 4, "cache stays capped at 4")
+  ct_must(md_split_cache[0].raw == r2, "LRU evicted r1, oldest is now r2")
+  ct_must(md_split_cache[2].raw == r0, "promoted r0 survived eviction")
+  ct_must(md_split_cache[3].raw == r4, "newest is r4")
+  md_split_cache.clear()
+}
