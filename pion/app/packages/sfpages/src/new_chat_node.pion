@@ -956,16 +956,14 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
   let label = fn() {
     match mode_of() {
       "all" => sf::t("web-main.newChat.allStationsShort")
-      "auto" => sf::t("web-main.newChat.autoStationShort")
       "labels" => sp_labels_summary(labels_of())
-      "stations" => sf::t("web-main.newChat.stationsCount", args=[("n", sel_ids_of().length().to_string())])
+      "stations" => sf::t("web-main.preset.stationsCount", args=[("n", sel_ids_of().length().to_string())])
       _ => settings::text(station(), "name")
     }
   }
   let tip_text = fn() {
     match mode_of() {
       "all" => sf::t("web-main.newChat.allStationsHint", args=[("n", sfbase::count(view(), "autoPoolCount").to_string())])
-      "auto" => sf::t("web-main.newChat.autoStationHint", args=[("n", sfbase::count(view(), "autoPoolCount").to_string())])
       "labels" => sp_labels_tooltip(labels_of())
       "stations" => {
         let ids = sel_ids_of()
@@ -998,7 +996,7 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
     sf::tip_node(on.tips, b, tip_text, repeats=true) |> ignore
     b.pick(mode_of, fn(m, mode) {
       match mode {
-        "all" | "auto" => sf::icon_node(m, "agent", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+        "all" => sf::icon_node(m, "agent", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         "labels" => sf::icon_node(m, "tag", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         "stations" => sf::icon_node(m, "layers", new_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         _ => sfbase::station_mark_at_node(m, fn() { settings::text(station(), "station") }, fn() { settings::text(station(), "emoji") }, fn() {
@@ -1359,7 +1357,6 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
           let pool_n = sfbase::count(v_now, "autoPoolCount").to_string()
           let sub = match sp_view_mode(v_now) {
             "all" => sf::t("web-main.newChat.subAll", args=[("n", pool_n)])
-            "auto" => sf::t("web-main.newChat.subAuto", args=[("n", pool_n)])
             "labels" => {
               let tags = sp_labels_tooltip(sp_labels_from_json(settings::field(v_now, "stationLabels")))
               sf::t("web-main.newChat.subLabels", args=[("tags", tags), ("n", pool_n)])

@@ -92,7 +92,7 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["presetOwn", opt("bool"), { doc: "Whether the picked preset belongs to the current member (editable here rather than copy-only)." }],
     ["autoStation", "bool", { default: true, doc: "Whether new chats in this workspace are automatically load-balanced across a station pool." }],
     ["autoPoolCount", "i64", { default: true, client: "I54", doc: "How many online non-tasks stations in this workspace are in the effective automatic pool." }],
-    ["stationMode", opt("String"), { doc: "Effective station target mode: \"all\", \"auto\", \"labels\", \"stations\", or \"station\"." }],
+    ["stationMode", opt("String"), { doc: "Effective station target mode: \"all\", \"labels\", \"stations\", or \"station\"." }],
     ["stationLabels", opt(map("String")), { doc: "Active label selector when stationMode is \"labels\"." }],
     ["selectedStations", opt(vec("String")), { doc: "Selected station ids when stationMode is \"stations\"." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when the selected target station is unprotected in a safe-mode workspace, so accounts shared from protected stations cannot reach it. Absent otherwise." }],

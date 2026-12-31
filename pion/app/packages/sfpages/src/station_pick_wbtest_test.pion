@@ -40,9 +40,31 @@ test "station target tags: collect, AND toggle, summary, match, and view mode" {
   if !(t3 == [("gpu", "true"), ("region", "shanghai")]) { panic("same key replaces value") }
   let t4 = sp_labels_toggle(t3, ("gpu", "true"))
   if !(t4 == [("region", "shanghai")]) { panic("second click removes exact tag") }
-  // View mode & selectedStations helpers
+  // Whitelist synthesized from acceptAutoChats=true when key is absent, and explicit false suppresses it.
+  let s5 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("st5")),
+    ("station", codec::Json::String("ws1/st5")),
+    ("online", codec::Json::True),
+    ("mode", codec::Json::String("chat")),
+    ("acceptAutoChats", codec::Json::True),
+  ]))
+  let s6 = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("st6")),
+    ("station", codec::Json::String("ws1/st6")),
+    ("online", codec::Json::True),
+    ("mode", codec::Json::String("chat")),
+    ("acceptAutoChats", codec::Json::True),
+    ("labels", codec::Json::Object(collections::ordered_map_from_array([("工作区白名单", codec::Json::String("false"))]))),
+  ]))
+  let tags2 = sp_collect_station_tags([s1, s2, s3, s4, s5, s6])
+  if !(tags2[0].0.0 == "工作区白名单" && tags2[0].0.1 == "true" && tags2[0].1 == 2) { panic("whitelist synthesized from acceptAutoChats (s1+s5), excluding explicit false (s6)") }
+  if !sp_labels_match_station([("工作区白名单", "true")], Some(s5)) { panic("s5 matches whitelist via acceptAutoChats") }
+  if sp_labels_match_station([("工作区白名单", "true")], Some(s6)) { panic("s6 explicit false does not match whitelist") }
+  // View mode & selectedStations helpers (legacy "auto" maps to "labels")
   let v_all = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("all")), ("autoStation", codec::Json::True)])))
   if !(sp_view_mode(v_all) == "all") { panic("view mode all") }
+  let v_legacy_auto = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("auto"))])))
+  if !(sp_view_mode(v_legacy_auto) == "labels") { panic("legacy auto maps to labels") }
   let v_many = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("stations")), ("selectedStations", codec::Json::Array([codec::Json::String("st1"), codec::Json::String("st2")]))])))
   if !(sp_view_mode(v_many) == "stations" && sp_view_selected_ids(v_many) == ["st1", "st2"]) { panic("view mode stations") }
 }

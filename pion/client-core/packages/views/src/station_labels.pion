@@ -7,6 +7,7 @@ import "protocol"
 
 pub let STATION_LABELS_MOST : Int = 64
 pub let STATION_LABEL_LEN_MOST : Int = 256
+pub let WHITELIST_LABEL : String = "工作区白名单" // non-ui: station label key matching host_upkeep share_selector.pion
 
 /// Sort label pairs deterministically by UTF-16 key order and deduplicate keys (last wins).
 pub fn sort_station_labels(xs : Array[(String, String)]) -> Array[(String, String)] {

@@ -405,15 +405,9 @@ fn ClientCore::choose_is_auto_mode(
     Some(id) if id.length() > 0 => (true, Some(base_codec::json_str(id)))
     _ => (false, None)
   }
-  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw_override, has_kept_raw=has_kept_raw, explicit_kept_override=has_kept_raw)
-  match target {
-    present::StationTarget::All | present::StationTarget::AutoWhitelist | present::StationTarget::Labels(_) | present::StationTarget::Many(_) => true
-    present::StationTarget::Single(_) => false
-    present::StationTarget::Unrestricted => match pool {
-      Some(rows) => rows.length() > 0
-      None => self.choose_has_auto_pool(online)
-    }
-  }
+  let _ = pool
+  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw_override, has_kept_raw=has_kept_raw, online_override=Some(online))
+  present::station_target_is_pool(target)
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -566,21 +560,11 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let lang = self.lang
   let null = base_codec::Json::Null
   let picked = self.choose_picked_one(scope_ws)
-  let target = self.choose_effective_target(scope_ws, picked)
-  let kept_single = match target {
-    present::StationTarget::Single(id) => id
-    _ => ""
-  }
-  let raw_kept = match target {
-    present::StationTarget::Single(id) => id
-    present::StationTarget::AutoWhitelist => present::AUTO_STATION
-    _ => self.choose_kept(scope_ws)
-  }
   let view : Array[(String, base_codec::Json)] = [
-    ("kept", base_codec::json_str(kept_single)),
+    ("kept", base_codec::json_str("")),
     ("next", base_codec::json_str(self.choose_pending(scope_ws).key)),
     ("any", base_codec::json_bool(false)),
-    ("autoStation", base_codec::json_bool(present::station_target_is_pool(target))),
+    ("autoStation", base_codec::json_bool(false)),
     ("autoPoolCount", base_codec::json_int(0)),
     ("efforts", base_codec::json_arr([])),
     ("accounts", base_codec::json_arr([])),
@@ -589,7 +573,6 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     ("frequent", base_codec::json_arr([])),
   ]
   let set = fn(k : String, v : base_codec::Json) { base_codec::json_obj_set(view, k, v) }
-  set_view_target_fields(set, target, present::station_target_is_pool(target))
   let (online, any) = match self.choose_online(scope_ws) {
     Ok(x) => x
     Err(e) => {
@@ -597,13 +580,21 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       return base_codec::json_obj(view)
     }
   }
+  let target = self.choose_effective_target(scope_ws, picked, online_override=Some(online))
+  let kept_single = present::station_target_single(target).unwrap_or("")
+  let raw_kept = match present::station_target_single(target) {
+    Some(id) if id.length() > 0 => id
+    _ => self.choose_kept(scope_ws)
+  }
+  set("kept", base_codec::json_str(kept_single))
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
   self.overview_cache.page_pool = None
   let (auto_pool, auto_mode) = self.choose_target_pool(scope_ws, target, online, page=Some(scope_ws))
-  let pool_count = match target {
-    present::StationTarget::Single(_) => self.choose_auto_pool(online, allowlisted, page=Some(scope_ws)).length()
-    _ => auto_pool.length()
+  let pool_count = if auto_mode {
+    auto_pool.length()
+  } else {
+    self.choose_auto_pool(online, allowlisted).length()
   }
   set("autoPoolCount", base_codec::json_int(pool_count))
   let (binds_model, binds_stations) = match picked { Some((p, _)) => present::preset_binds(p); None => (None, None) }
@@ -627,10 +618,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   } else {
     // The station a person picked stays picked while it is down; only one never picked, or no longer the workspace's,
     // gives way to the first up.
-    let held_id = match target {
-      present::StationTarget::Single(id) => id
-      _ => raw_kept
-    }
+    let held_id = present::station_target_single(target).unwrap_or(raw_kept)
     let held = self.choose_held(scope_ws, kept=held_id)
     station = match held { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
@@ -666,15 +654,9 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     None => {
       if auto_mode {
         let (bk, pk) = target_empty_keys(target)
-        if online.length() > 0 || target is present::StationTarget::Labels(_) || target is present::StationTarget::Many(_) || target is present::StationTarget::All {
-          set("blocked", base_codec::json_str(bk))
-          let msg = match target {
-            present::StationTarget::AutoWhitelist | present::StationTarget::Unrestricted =>
-            self.choose_mar_fast_preset_problem(auto_pool, binds_model).unwrap_or(i18n::tr(lang, pk))
-            _ => i18n::tr(lang, pk)
-          }
-          set("problem", base_codec::json_str(msg))
-        }
+        set("blocked", base_codec::json_str(bk))
+        let msg = self.choose_mar_fast_preset_problem(auto_pool, binds_model).unwrap_or(i18n::tr(lang, pk))
+        set("problem", base_codec::json_str(msg))
       }
       preset_fields()
       return base_codec::json_obj(view)
@@ -967,10 +949,7 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
   let current = if auto {
     self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
-    let held_id = match target {
-      present::StationTarget::Single(id) => id
-      _ => self.choose_kept(scope_ws)
-    }
+    let held_id = present::station_target_single(target).unwrap_or(self.choose_kept(scope_ws))
     match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
   }
   match current {

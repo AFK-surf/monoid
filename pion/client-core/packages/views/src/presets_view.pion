@@ -79,7 +79,6 @@ pub struct PresetRecord {
   pub instructions : String
   pub dirs : Array[PresetDir]
   pub auto_station : Bool
-  pub all_stations : Bool
   pub station_labels : Array[(String, String)]
   pub station : Option[String]
   pub stations : Array[String]
@@ -98,7 +97,6 @@ pub fn PresetRecord::live(
   instructions : String = "",
   dirs : Array[PresetDir] = [],
   auto_station : Bool = false,
-  all_stations : Bool = false,
   station_labels : Array[(String, String)] = [],
   station : Option[String] = None,
   stations : Array[String] = [],
@@ -117,7 +115,6 @@ pub fn PresetRecord::live(
     instructions: instructions,
     dirs: dirs,
     auto_station: auto_station,
-    all_stations: all_stations,
     station_labels: sort_station_labels(station_labels),
     station: station,
     stations: stations,
@@ -144,7 +141,6 @@ pub fn PresetRecord::tombstone(
     instructions: "",
     dirs: [],
     auto_station: false,
-    all_stations: false,
     station_labels: [],
     station: None,
     stations: [],
@@ -187,9 +183,6 @@ pub fn preset_canonical(r : PresetRecord) -> String {
       ("rev", form::Json::Num(r.rev.to_double())),
       ("updatedAt", form::Json::Num(r.updated_at.to_double())),
     ]
-    if r.all_stations {
-      fields.push(("allStations", form::Json::Bool(true)))
-    }
     if r.auto_station {
       fields.push(("autoStation", form::Json::Bool(true)))
     }
@@ -277,7 +270,6 @@ pub fn adopt_preset(r : PresetRecord, who_sub : String) -> PresetRecord {
     instructions: r.instructions,
     dirs: r.dirs,
     auto_station: r.auto_station,
-    all_stations: r.all_stations,
     station_labels: r.station_labels,
     station: r.station,
     stations: r.stations,
@@ -512,7 +504,6 @@ pub fn copy_preset(
     instructions: source.instructions,
     dirs: source.dirs,
     auto_station: source.auto_station,
-    all_stations: source.all_stations,
     station_labels: source.station_labels,
     station: source.station,
     stations: source.stations,

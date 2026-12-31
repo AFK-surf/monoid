@@ -236,7 +236,7 @@ fn preset_guide_of(path : String) -> Option[(String, Bool)] {
   Some((raw.slice(0, cut).to_string().trim(), false))
 }
 
-/// The stations (ids) preset `p` opens its chats on; none: any (or dynamic `stationLabels` / `allStations`).
+/// The stations (ids) preset `p` opens its chats on; none: all online stations (or dynamic `stationLabels`).
 fn preset_stations_bound(p : base_codec::Json) -> Array[String] {
   if preset_station_labels_lenient(prop(p, "stationLabels")).length() > 0 { return [] }
   let one = field(p, "station").trim()
@@ -336,10 +336,8 @@ fn preset_copy_for(p : base_codec::Json, here : String, there : String, name_of 
       let ids : Array[base_codec::Json] = []
       for s in bound { ids.push(base_codec::json_str(s)) }
       fields.push(("stations", base_codec::json_arr(ids)))
-    } else if prop(p, "allStations") is Bool(true) {
-      fields.push(("allStations", base_codec::json_bool(true)))
     } else if prop(p, "autoStation") is Bool(true) {
-      fields.push(("autoStation", base_codec::json_bool(true)))
+      fields.push(("stationLabels", preset_labels_json([(host_upkeep::WHITELIST_LABEL, "true")])))
     }
   }
   base_codec::json_obj(fields)

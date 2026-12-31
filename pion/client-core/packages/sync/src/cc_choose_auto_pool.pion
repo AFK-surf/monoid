@@ -189,14 +189,8 @@ fn ClientCore::choose_auto_pool_active(
     Some(Some(t)) => t
     _ => self.choose_effective_target(ws, picked)
   }
-  if target is present::StationTarget::Single(_) { return None }
+  if !present::station_target_is_pool(target) { return None }
   if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return None }
-  match target {
-    present::StationTarget::Unrestricted | present::StationTarget::AutoWhitelist => {
-      if !self.choose_may_have_auto_pool(ws) { return None }
-    }
-    _ => ()
-  }
   guard self.choose_online(ws) is Ok((up, _)) else { return None }
   let (pool, is_pool) = self.choose_target_pool(ws, target, up)
   if !is_pool || pool.length() <= 1 { return None }
@@ -390,7 +384,7 @@ fn ClientCore::choose_pick_watches_auto_pool(self : ClientCore, ws : String, sta
   let picked = self.choose_picked_one(ws)
   if picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return false }
   let target = self.choose_effective_target(ws, picked)
-  if target is present::StationTarget::Single(_) { return false }
+  if !present::station_target_is_pool(target) { return false }
   if self.choose.auto_pick_stations.contains(station) { return true }
   self.choose_auto_pool_active(ws, station).is_some()
 }
@@ -1093,7 +1087,7 @@ fn ClientCore::choose_pending_stations(self : ClientCore, ws : String, a : AutoO
   let target = self.choose_effective_target(ws, self.choose_picked_one(ws))
   for row in self.choose_listed(ws) {
     if !present::cj_true(row, "online") || !choose_chat_station(row) || present::cj_is_obj(present::cj_at(row, "overview")) { continue }
-    if !target_allows_row(target, row_text(row, "id"), row) { continue }
+    if target is present::StationTarget::Stations(ids) && !present::ch_has(ids, row_text(row, "id")) { continue }
     let st = row_text(row, "station")
     if self.can_read_station_key(st, "chats:" + st) { pending.set(st, true) }
   }

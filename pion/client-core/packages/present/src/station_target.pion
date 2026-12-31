@@ -1,90 +1,112 @@
-// Unified station target model shared by New Chat and Presets:
-//   - Unrestricted: preset-only, follows New Chat's current station target
-//   - All: all online chat stations in the workspace (ignores empty `acceptAutoChats` whitelist)
-//   - AutoWhitelist: legacy `autoStation: true` workspace whitelist (or enforced policy fallback)
+// Unified 3-state station target model shared by New Chat and Presets:
+//   - All: all online chat stations in the workspace (ignores empty `acceptAutoChats`)
 //   - Labels: dynamic AND match against `scheduling.station.labels` via `share_selector_matches`
-//   - Many: explicit subset of >= 2 station IDs (ignores `acceptAutoChats`)
-//   - Single: fixed single station ID (no auto-assign / no auto-handoff)
+//     (legacy `autoStation: true` and `"__auto__"` map to `Labels([("工作区白名单", "true")])` at entry)
+//   - Stations: explicit station IDs (length 1 => fixed single station; length >= 2 => multi-station pool)
 //
-// Mutual-exclusion precedence (matches `views::record_of` and station-host `preset_records.pion`):
-//   stationLabels (non-empty) -> stations (1 => Single, >=2 => Many) -> station -> allStations -> autoStation
+// Preset default = `All` (no `allStations` field on preset records).
+// Mutual-exclusion precedence: stationLabels (non-empty) -> stations -> station -> legacy autoStation -> All.
 
 import "base_codec"
 import "core_bus"
 import "views"
 
 pub enum StationTarget {
-  Unrestricted
   All
-  AutoWhitelist
   Labels(Array[(String, String)])
-  Many(Array[String])
-  Single(String)
+  Stations(Array[String])
+}
+
+/// The whitelist label selector that legacy `autoStation: true` / `"__auto__"` maps to.
+pub fn whitelist_labels() -> Array[(String, String)] {
+  [(views::WHITELIST_LABEL, "true")]
+}
+
+/// If `t` selects a single fixed station, return its bare id.
+pub fn station_target_single(t : StationTarget) -> Option[String] {
+  match t {
+    Stations(ids) if ids.length() == 1 => Some(ids[0])
+    _ => None
+  }
 }
 
 /// Whether `t` selects a pool of stations (eligible for model union, ranking, and `/scheduling/place`).
 pub fn station_target_is_pool(t : StationTarget) -> Bool {
   match t {
-    All | AutoWhitelist | Labels(_) | Many(_) => true
-    Unrestricted | Single(_) => false
+    All | Labels(_) => true
+    Stations(ids) => ids.length() >= 2
   }
 }
 
 /// Wire string for `NewChatView.stationMode`.
-pub fn station_target_mode(t : StationTarget) -> Option[String] {
+pub fn station_target_mode(t : StationTarget) -> String {
   match t {
-    All => Some("all")
-    AutoWhitelist => Some("auto")
-    Labels(_) => Some("labels")
-    Many(_) => Some("stations")
-    Single(_) => Some("station")
-    Unrestricted => None
+    All => "all"
+    Labels(_) => "labels"
+    Stations(ids) => if ids.length() == 1 { "station" } else { "stations" }
   }
 }
 
-/// Resolve a preset JSON record into its unified `StationTarget`.
+/// Normalize a list of station ids/addresses into deduplicated bare ids.
+fn normalize_station_ids(xs : Array[String]) -> Array[String] {
+  let ids : Array[String] = []
+  for x in xs {
+    let bare = choose_station_id(x.trim())
+    if bare.length() > 0 && !ch_has(ids, bare) {
+      ids.push(bare)
+    }
+  }
+  ids
+}
+
+/// Resolve a preset JSON record into its unified 3-state `StationTarget`.
+/// Absent target fields default to `All`; legacy `autoStation: true` maps to `Labels([("工作区白名单", "true")])`.
 pub fn preset_station_target(p : base_codec::Json) -> StationTarget {
   let labels = views::station_labels_from_json_opt(cj_at(p, "stationLabels"))
   if labels.length() > 0 {
     return StationTarget::Labels(labels)
   }
-  let xs = ch_strings(cj_arr(p, "stations"), empty=false)
-  let ids : Array[String] = []
-  for x in xs {
-    let bare = choose_station_id(x)
-    if bare.length() > 0 && !ch_has(ids, bare) {
-      ids.push(bare)
-    }
-  }
-  if ids.length() == 1 {
-    return StationTarget::Single(ids[0])
-  }
-  if ids.length() >= 2 {
-    return StationTarget::Many(ids)
+  let ids = normalize_station_ids(ch_strings(cj_arr(p, "stations"), empty=false))
+  if ids.length() > 0 {
+    return StationTarget::Stations(ids)
   }
   match cj_text(p, "station") {
     Some(s) => {
       let bare = choose_station_id(s)
       if bare.length() > 0 {
-        return StationTarget::Single(bare)
+        return StationTarget::Stations([bare])
       }
     }
     None => ()
   }
-  if cj_true(p, "allStations") {
-    return StationTarget::All
-  }
   if cj_true(p, "autoStation") {
-    return StationTarget::AutoWhitelist
+    return StationTarget::Labels(whitelist_labels())
   }
-  StationTarget::Unrestricted
+  StationTarget::All
 }
 
 /// Resolve the labels JSON object carried by a station row (`NewChatStation.labels` or `overview.scheduling.station.labels`).
+/// Synthesizes `WHITELIST_LABEL: "true"` ONLY when that key is absent and `acceptAutoChats == true`
+/// (matching `host_upkeep/src/share_selector.pion` `scheduling_with_whitelist`).
 pub fn row_station_labels_json(row : base_codec::Json) -> base_codec::Json {
-  match cj_get(row, "labels") {
+  let raw = match cj_get(row, "labels") {
     Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => base_codec::Json::Obj(fs)
     _ => station_labels_of(cj_at(row, "overview"))
+  }
+  if !cj_true(row, "acceptAutoChats") {
+    return raw
+  }
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      if base_codec::json_obj_get(fs, views::WHITELIST_LABEL).is_some() {
+        raw
+      } else {
+        let out = fs.copy()
+        out.push((views::WHITELIST_LABEL, base_codec::json_str("true")))
+        base_codec::Json::Obj(out)
+      }
+    }
+    _ => base_codec::json_obj([(views::WHITELIST_LABEL, base_codec::json_str("true"))])
   }
 }
 
@@ -143,8 +165,8 @@ pub fn preset_labels_form_parse(form : String) -> Option[Array[(String, String)]
   }
 }
 
-/// Build the persisted `ws:<scope>:last` JSON value for pool targets (`All`, `Labels`, `Many`).
-/// Single stations and legacy whitelist stay plain strings in `ws:<scope>:last`.
+/// Build the persisted `ws:<scope>:last` JSON value for pool targets (`All`, `Labels`, `Stations(>=2)`).
+/// Single stations stay plain strings in `ws:<scope>:last`.
 pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
   match t {
     StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
@@ -152,7 +174,7 @@ pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
       ("mode", base_codec::json_str("labels")),
       ("labels", views::station_labels_to_json(ls)),
     ]))
-    StationTarget::Many(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+    StationTarget::Stations(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
       ("mode", base_codec::json_str("stations")),
       ("stations", ch_str_arr(ids)),
     ]))
@@ -160,39 +182,36 @@ pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
   }
 }
 
-/// Serialize any `StationTarget` variant (including `AutoWhitelist`, `Single`, and `Unrestricted`)
-/// for frozen placement snapshots so retries and off/shadow fallbacks never re-read live preferences.
+/// Serialize any `StationTarget` variant for frozen placement snapshots.
 pub fn station_target_snapshot_json(t : StationTarget) -> Option[base_codec::Json] {
   match t {
     StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
-    StationTarget::AutoWhitelist => Some(base_codec::json_obj([("mode", base_codec::json_str("auto"))]))
     StationTarget::Labels(ls) if ls.length() > 0 => Some(base_codec::json_obj([
       ("mode", base_codec::json_str("labels")),
       ("labels", views::station_labels_to_json(ls)),
     ]))
-    StationTarget::Many(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+    StationTarget::Stations(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
       ("mode", base_codec::json_str("stations")),
       ("stations", ch_str_arr(ids)),
     ]))
-    StationTarget::Single(id) if id.length() > 0 => Some(base_codec::json_obj([
+    StationTarget::Stations(ids) if ids.length() == 1 => Some(base_codec::json_obj([
       ("mode", base_codec::json_str("station")),
-      ("station", base_codec::json_str(choose_station_id(id))),
+      ("station", base_codec::json_str(choose_station_id(ids[0]))),
     ]))
-    StationTarget::Unrestricted => Some(base_codec::json_obj([("mode", base_codec::json_str("unrestricted"))]))
     _ => None
   }
 }
 
 /// Decode a persisted `ws:<scope>:last` or frozen placement snapshot JSON value.
+/// Legacy `"auto"` maps to `Labels([("工作区白名单", "true")])`; legacy `"unrestricted"` maps to `All`.
 pub fn station_target_from_pref_json(v : base_codec::Json) -> Option[StationTarget] {
   match cj_text(v, "mode") {
-    Some("all") => Some(StationTarget::All)
-    Some("auto") => Some(StationTarget::AutoWhitelist)
-    Some("unrestricted") => Some(StationTarget::Unrestricted)
+    Some("all") | Some("unrestricted") => Some(StationTarget::All)
+    Some("auto") => Some(StationTarget::Labels(whitelist_labels()))
     Some("station") => match cj_text(v, "station") {
       Some(s) => {
         let bare = choose_station_id(s)
-        if bare.length() > 0 { Some(StationTarget::Single(bare)) } else { None }
+        if bare.length() > 0 { Some(StationTarget::Stations([bare])) } else { None }
       }
       None => None
     }
@@ -201,19 +220,8 @@ pub fn station_target_from_pref_json(v : base_codec::Json) -> Option[StationTarg
       if ls.length() > 0 { Some(StationTarget::Labels(ls)) } else { None }
     }
     Some("stations") => {
-      let raw = ch_strings(cj_arr(v, "stations"), empty=false)
-      let ids : Array[String] = []
-      for x in raw {
-        let bare = choose_station_id(x)
-        if bare.length() > 0 && !ch_has(ids, bare) { ids.push(bare) }
-      }
-      if ids.length() >= 2 {
-        Some(StationTarget::Many(ids))
-      } else if ids.length() == 1 {
-        Some(StationTarget::Single(ids[0]))
-      } else {
-        None
-      }
+      let ids = normalize_station_ids(ch_strings(cj_arr(v, "stations"), empty=false))
+      if ids.length() > 0 { Some(StationTarget::Stations(ids)) } else { None }
     }
     _ => None
   }

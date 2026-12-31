@@ -77,12 +77,10 @@ test "preset_picked_maker resolves own presets by id+station and falls back to p
 
 ///|
 test "preset_pick_address routes single pinned station to its workspace address and keeps dialog address otherwise" {
-  let mk = fn(auto_station : Bool, station : String, stations : Array[String], all_stations : Bool, station_labels : Array[(String, String)]) -> PresetEditing {
+  let mk = fn(station : String, stations : Array[String], station_labels : Array[(String, String)]) -> PresetEditing {
     PresetEditing::{
       dirs: signals::signal([]),
       clones: signals::signal([]),
-      auto_station: signals::signal(auto_station),
-      all_stations: signals::signal(all_stations),
       station_labels: signals::signal(station_labels),
       station: signals::signal(station),
       stations: signals::signal(stations),
@@ -109,20 +107,16 @@ test "preset_pick_address routes single pinned station to its workspace address 
       created_id: signals::signal(""),
     }
   }
-  if !(preset_pick_address("ws1/st1", mk(false, "st2", [], false, [])) == "ws1/st2") { panic("single station id uses workspace address") }
-  if !(preset_pick_address("ws1/st1", mk(false, "ws1/st2", [], false, [])) == "ws1/st2") { panic("single full station address kept as-is") }
-  if !(preset_pick_address("ws1/st1", mk(true, "st2", [], false, [])) == "ws1/st1") { panic("auto station keeps dialog address") }
-  if !(preset_pick_address("ws1/st1", mk(false, "", [], false, [])) == "ws1/st1") { panic("unselected station keeps dialog address") }
-  if !(preset_pick_address("ws1/st1", mk(false, "", ["st2", "st3"], false, [])) == "ws1/st1") { panic("multi-station keeps dialog address") }
-  if !(preset_pick_of(mk(false, "st2", [], false, [])) == "connect-new:preset") { panic("single station uses preset control") }
-  if !(preset_pick_of(mk(true, "", [], false, [])) == "connect-new:preset-auto") { panic("auto station uses preset-auto control") }
-  if !(preset_pick_of(mk(false, "", [], false, [])) == "connect-new:preset") { panic("unselected station uses preset control") }
-  if !(preset_pick_of(mk(false, "", ["st3", "st2"], false, [])) == "connect-new:preset-stations:st2,st3") { panic("multi-station ids sorted into preset-stations control") }
-  if !(preset_pick_of(mk(false, "", ["ws1/st3", "ws1/st2", "st2"], false, [])) == "connect-new:preset-stations:st2,st3") { panic("multi-station full addresses normalized and deduped") }
-  if !(preset_pick_of(mk(false, "", [], true, [])) == "connect-new:preset-all") { panic("allStations uses preset-all control") }
-  if !(preset_pick_address("ws1/st1", mk(false, "st2", [], true, [])) == "ws1/st1") { panic("allStations keeps dialog address") }
-  if !(preset_pick_of(mk(false, "", [], false, [("region", "tokyo"), ("gpu", "true")])) == "connect-new:preset-labels:{\"gpu\":\"true\",\"region\":\"tokyo\"}") { panic("stationLabels sorted into canonical JSON control") }
-  if !(preset_pick_address("ws1/st1", mk(false, "st2", [], false, [("gpu", "true")])) == "ws1/st1") { panic("stationLabels keeps dialog address") }
+  if !(preset_pick_address("ws1/st1", mk("st2", [], [])) == "ws1/st2") { panic("single station id uses workspace address") }
+  if !(preset_pick_address("ws1/st1", mk("ws1/st2", [], [])) == "ws1/st2") { panic("single full station address kept as-is") }
+  if !(preset_pick_address("ws1/st1", mk("", [], [])) == "ws1/st1") { panic("default (all) keeps dialog address") }
+  if !(preset_pick_address("ws1/st1", mk("", ["st2", "st3"], [])) == "ws1/st1") { panic("multi-station keeps dialog address") }
+  if !(preset_pick_of(mk("st2", [], [])) == "connect-new:preset") { panic("single station uses preset control") }
+  if !(preset_pick_of(mk("", [], [])) == "connect-new:preset-all") { panic("default (all) uses preset-all control") }
+  if !(preset_pick_of(mk("", ["st3", "st2"], [])) == "connect-new:preset-stations:st2,st3") { panic("multi-station ids sorted into preset-stations control") }
+  if !(preset_pick_of(mk("", ["ws1/st3", "ws1/st2", "st2"], [])) == "connect-new:preset-stations:st2,st3") { panic("multi-station full addresses normalized and deduped") }
+  if !(preset_pick_of(mk("", [], [("region", "tokyo"), ("gpu", "true")])) == "connect-new:preset-labels:{\"gpu\":\"true\",\"region\":\"tokyo\"}") { panic("stationLabels sorted into canonical JSON control") }
+  if !(preset_pick_address("ws1/st1", mk("st2", [], [("gpu", "true")])) == "ws1/st1") { panic("stationLabels keeps dialog address") }
 }
 
 ///|

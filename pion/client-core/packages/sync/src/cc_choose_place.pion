@@ -687,7 +687,11 @@ fn ClientCore::choose_placed(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
   }
-  if !target_allows_row(effective_target, present::choose_station_id(target_id), there_row) {
+  let is_whitelist_labels = match effective_target {
+    present::StationTarget::Labels(ls) => views::station_labels_equal(ls, present::whitelist_labels())
+    _ => false
+  }
+  if !is_whitelist_labels && !target_allows_row(effective_target, present::choose_station_id(target_id), there_row) {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_unavailable", [("name", target_id)])))
   }
   let there = match cj_string(there_row, "station") { Some(x) => x; None => "" }
@@ -1013,11 +1017,11 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   let frozen_target : Option[present::StationTarget] = match present::cj_get(pa, "target") {
     Some(base_codec::Json::Obj(_)) => present::station_target_from_pref_json(present::cj_at(pa, "target"))
     _ => match choose_picked_of(picked) {
-      Some((p, _)) if !(present::preset_station_target(p) is present::StationTarget::Unrestricted) => Some(present::preset_station_target(p))
+      Some((p, _)) if !(present::preset_station_target(p) is present::StationTarget::All) => Some(present::preset_station_target(p))
       _ => if auto_mode {
-        Some(present::StationTarget::AutoWhitelist)
+        Some(present::StationTarget::Labels(present::whitelist_labels()))
       } else {
-        Some(present::StationTarget::Single(present::choose_station_id(shown_st)))
+        Some(present::StationTarget::Stations([present::choose_station_id(shown_st)]))
       }
     }
   }

@@ -36,8 +36,8 @@ test "newChat.create: a chat left to automatic assignment says so" {
   ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
   let _ = rt.run_ready()
   let body = oak.body_of("POST", "/sessions")
-  ch_must(ncs_said(body, "autoStation") == "true", "automatic assignment: " + body)
-  ch_must(ncs_top(body, "stations").is_none(), "no list beside it: " + body)
+  ch_must(ncs_said(body, "autoStation") == "false" && base_codec::json_stringify(present::cj_at(cp_j(body), "stationLabels")) == "{\"" + views::WHITELIST_LABEL + "\":\"true\"}", "whitelist labels: " + body)
+  ch_must(ncs_said(body, "stations") == "[\"st2\",\"st3\"]", "matched snapshot beside labels: " + body)
 }
 
 test "newChat.create: a preset of two stations says them, one of one station none" {
@@ -57,7 +57,7 @@ test "newChat.create: a preset of two stations says them, one of one station non
   }
   let body = st1.body_of("POST", "/sessions")
   ch_must(ncs_said(body, "stations") == "[\"st1\",\"st2\"]", "the preset's two: " + body)
-  ch_must(ncs_said(body, "autoStation") == "false", "explicit stations subset sets autoStation false: " + body)
+  ch_must(ncs_top(body, "autoStation").is_none() || ncs_said(body, "autoStation") == "false", "explicit stations subset not autoStation: " + body)
   let st1b = ChStation::new()
   let core_b = ch_core(rt, st1b)
   let _ = store::put_workspace_pref(core_b.db, CH_WS, "presetRecords", records)

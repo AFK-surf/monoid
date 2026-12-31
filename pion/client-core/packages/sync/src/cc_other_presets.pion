@@ -74,17 +74,12 @@ fn ClientCore::read_other_presets_station(self : ClientCore, ws : String, st : S
     read.records = records
     let key = "ws:" + ws + ":preset"
     if let Some(kept) = self.choose_record(key) {
-      let is_legacy_record = !present::cj_true(kept, "recordTargets")
-      let was_raw = present::cj_at(kept, "record")
-      let was = if is_legacy_record { views::preset_mark_target_legacy(was_raw) } else { was_raw }
-      if let Some(id) = present::cj_text(was_raw, "id") {
+      let was = present::cj_at(kept, "record")
+      if let Some(id) = present::cj_text(was, "id") {
         for r in records {
-          if present::cj_text(r, "id") == Some(id) {
-            let merged = views::merge_preset_record_json(was, r, incoming_legacy=false)
-            if is_legacy_record || views::preset_records_canonical(merged) != views::preset_records_canonical(was_raw) {
-              let next_kept = present::cj_with(present::cj_with(kept, "record", merged), "recordTargets", base_codec::json_bool(true))
-              self.choose_put(key, Some(next_kept))
-            }
+          if present::cj_text(r, "id") == Some(id) && !protocol::json_equal(was, r) &&
+          physical_equal(views::newer_record_json(was, r), r) {
+            self.choose_put(key, Some(present::cj_with(kept, "record", r)))
             break
           }
         }
@@ -95,15 +90,8 @@ fn ClientCore::read_other_presets_station(self : ClientCore, ws : String, st : S
   let sent = self.station_get_k(st, "/presets/others", "other-presets", fn(got : StationGot) {
     if !current() { return }
     match got {
-      StationGot::Answered(status, body) if status >= 200 && status < 300 => {
-        let peer_supports = present::cj_true(body, "presetStationTargets")
-        let parsed = self.other_presets_parse(present::cj_at(body, "records"))
-        let normalized : Array[base_codec::Json] = []
-        for r in parsed {
-          normalized.push(if peer_supports { r } else { views::preset_mark_target_legacy(r) })
-        }
-        heard(normalized)
-      }
+      StationGot::Answered(status, body) if status >= 200 && status < 300 =>
+      heard(self.other_presets_parse(present::cj_at(body, "records")))
       _ => heard([])
     }
   }, on_drop=finish, may=current, require_json=true)
@@ -129,7 +117,7 @@ fn ClientCore::other_presets_all(self : ClientCore, ws : String, stations : Arra
       reading = reading || held.reading
       for r in held.records {
         let id = present::cj_text(r, "id").unwrap_or("")
-        match out.get(id) { Some(was) => out.set(id, views::merge_preset_record_json(was, r, incoming_legacy=false)); None => out.set(id, r) }
+        match out.get(id) { Some(was) => out.set(id, views::newer_record_json(was, r)); None => out.set(id, r) }
       }
     }
   }

@@ -72,198 +72,12 @@ fn js_sorted(items : Array[String]) -> Array[String] {
 fn record_rev(r : base_codec::Json) -> Int64 { json_count(prop(r,"rev"),0L).unwrap_or(0L) }
 fn record_at(r : base_codec::Json) -> Int64 { json_count(prop(r,"updatedAt"),0L).unwrap_or(0L) }
 
-fn preset_has_station_targets(r : base_codec::Json) -> Bool {
-  if prop(r, "allStations") is Bool(true) { return true }
-  match base_codec::json_get(r, "stationLabels") {
-    Some(Obj(fs)) => fs.length() > 0
-    _ => false
-  }
-}
-
-fn preset_mentions_station_targets(r : base_codec::Json) -> Bool {
-  base_codec::json_get(r, "allStations").is_some() || base_codec::json_get(r, "stationLabels").is_some()
-}
-
-fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
-  prop(r, "targetLegacy") is Bool(true)
-}
-
-fn effective_new_target_reg(r : base_codec::Json, is_legacy_input : Bool = false) -> (Int64, Bool, Int64, String) {
-  if is_gone_record(r) {
-    return (record_rev(r), true, record_at(r), "")
-  }
-  let has_new = preset_has_station_targets(r)
-  let nt_canon = if has_new {
-    let parts : Array[(String, base_codec::Json)] = []
-    if prop(r, "allStations") is Bool(true) { parts.push(("allStations", base_codec::json_bool(true))) }
-    match base_codec::json_get(r, "stationLabels") {
-      Some(Obj(ls)) if ls.length() > 0 => parts.push(("stationLabels", base_codec::json_obj(ls)))
-      _ => ()
-    }
-    canonical_json(base_codec::json_obj(parts))
-  } else {
-    ""
-  }
-  match json_count(prop(r, "targetRev"), 0L) {
-    Some(tr) => {
-      let tg = prop(r, "targetGone") is Bool(true)
-      let ta = json_count(prop(r, "targetAt"), 0L).unwrap_or(0L)
-      return (tr, tg, ta, nt_canon)
-    }
-    None => ()
-  }
-  if (is_legacy_input || preset_is_target_legacy(r)) && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
-    return (0L, false, 0L, "")
-  }
-  let ta = json_count(prop(r, "targetAt"), 0L).unwrap_or(record_at(r))
-  (record_rev(r), false, ta, nt_canon)
-}
-
-fn canonical_doc_body(r : base_codec::Json) -> String {
-  match r {
-    Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs {
-        let k = kv.0
-        if k != "allStations" && k != "stationLabels" && k != "targetLegacy" && k != "targetRev" && k != "targetGone" && k != "targetAt" {
-          out.push(kv)
-        }
-      }
-      canonical_json(base_codec::json_obj(out))
-    }
-    _ => canonical_json(r)
-  }
-}
-
-fn preset_has_any_station_target(r : base_codec::Json) -> Bool {
-  if preset_has_station_targets(r) { return true }
-  if prop(r, "autoStation") is Bool(true) { return true }
-  if field(r, "station").trim() != "" { return true }
-  match base_codec::json_get(r, "stations") {
-    Some(Arr(xs)) => xs.length() > 0
-    _ => false
-  }
-}
-
-fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if !preset_is_target_legacy(r) && base_codec::json_get(r, "targetRev").is_none() && base_codec::json_get(r, "targetGone").is_none() && base_codec::json_get(r, "targetAt").is_none() { return r }
-  match r {
-    Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs {
-        if kv.0 != "targetLegacy" && kv.0 != "targetRev" && kv.0 != "targetGone" && kv.0 != "targetAt" { out.push(kv) }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => r
-  }
-}
-
-fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if is_gone_record(r) || preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
-  match r {
-    Obj(fs) => {
-      let out = fs.copy()
-      base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
-      if record_rev(r) > 0L {
-        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(0L))
-      }
-      base_codec::json_obj(out)
-    }
-    _ => r
-  }
-}
-
-fn merge_preset_record(existing : base_codec::Json, incoming : base_codec::Json, incoming_legacy~ : Bool = false) -> base_codec::Json {
-  let (ra, ga_nt, aa, ca) = effective_new_target_reg(existing, false)
-  let (rb, gb_nt, ab, cb) = effective_new_target_reg(incoming, incoming_legacy)
-  let win = {
-    if record_rev(existing) != record_rev(incoming) {
-      if record_rev(existing) > record_rev(incoming) { existing } else { incoming }
-    } else if is_gone_record(existing) != is_gone_record(incoming) {
-      if is_gone_record(existing) { existing } else { incoming }
-    } else if record_at(existing) != record_at(incoming) {
-      if record_at(existing) > record_at(incoming) { existing } else { incoming }
-    } else if js_json::js_less(canonical_doc_body(existing), canonical_doc_body(incoming)) {
-      incoming
-    } else {
-      existing
-    }
-  }
-  if is_gone_record(win) {
-    return base_codec::json_obj([
-      ("id", base_codec::json_str(field(win, "id"))),
-      ("owner", base_codec::json_str(field(win, "owner"))),
-      ("rev", base_codec::json_int64(record_rev(win))),
-      ("gone", base_codec::json_bool(true)),
-      ("updatedAt", base_codec::json_int64(record_at(win))),
-    ])
-  }
-  let a_nt_wins = if ra != rb {
-    ra > rb
-  } else if ga_nt != gb_nt {
-    ga_nt
-  } else if aa != ab {
-    aa > ab
-  } else {
-    !js_json::js_less(ca, cb)
-  }
-  let (nt_src, nt_rev, nt_gone, nt_at, nt_has_new) = if a_nt_wins {
-    (existing, ra, ga_nt, aa, ca.length() > 0)
-  } else {
-    (incoming, rb, gb_nt, ab, cb.length() > 0)
-  }
-  match win {
-    Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs {
-        let k = kv.0
-        if k == "allStations" || k == "stationLabels" || k == "targetLegacy" || k == "targetRev" || k == "targetGone" || k == "targetAt" {
-          continue
-        }
-        if nt_has_new && (k == "station" || k == "stations" || k == "autoStation") {
-          continue
-        }
-        out.push(kv)
-      }
-      if nt_has_new {
-        for k in ["allStations", "stationLabels"] {
-          match base_codec::json_get(nt_src, k) {
-            Some(v) => base_codec::json_obj_set(out, k, v)
-            None => ()
-          }
-        }
-      }
-      let win_rev = record_rev(win)
-      let win_at = record_at(win)
-      if nt_rev < win_rev {
-        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(nt_rev))
-        if nt_gone {
-          base_codec::json_obj_set(out, "targetGone", base_codec::json_bool(true))
-        }
-        if nt_rev > 0L {
-          base_codec::json_obj_set(out, "targetAt", base_codec::json_int64(nt_at))
-        } else if !nt_gone && !preset_has_any_station_target(base_codec::json_obj(out)) {
-          base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
-        }
-      } else if nt_rev == win_rev && nt_at != win_at {
-        base_codec::json_obj_set(out, "targetAt", base_codec::json_int64(nt_at))
-      }
-      base_codec::json_obj(out)
-    }
-    _ => win
-  }
-}
-
 // The newer of two records of one preset (`newerRecord`): the higher `rev`; then the deleted one; then the later
-// `updatedAt`; then intact station target fields; then the larger as canonical text.
+// `updatedAt`; then the larger as canonical text.
 fn newer_record(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   if record_rev(a) != record_rev(b) { return if record_rev(a) > record_rev(b) { a } else { b } }
   if is_gone_record(a) != is_gone_record(b) { return if is_gone_record(a) { a } else { b } }
   if record_at(a) != record_at(b) { return if record_at(a) > record_at(b) { a } else { b } }
-  let ha = preset_has_station_targets(a)
-  let hb = preset_has_station_targets(b)
-  if ha != hb { return if ha { a } else { b } }
   if js_json::js_less(canonical_json(a),canonical_json(b)) { b } else { a }
 }
 
@@ -437,7 +251,7 @@ fn preset_station_labels_lenient(v : base_codec::Json) -> Array[(String, String)
 }
 
 // Where a preset's chats are opened, as given (`stationsOf`).
-// Precedence: stationLabels -> stations (1 => station, >=2 => stations) -> station -> allStations -> autoStation.
+// Precedence: stationLabels -> stations (1 => station, >=2 => stations) -> station -> legacy autoStation (whitelist label) -> All ([]).
 fn preset_stations_of(o : base_codec::Json) -> Array[(String,base_codec::Json)] {
   match base_codec::json_get(o, "stationLabels") {
     Some(lv) => {
@@ -461,8 +275,7 @@ fn preset_stations_of(o : base_codec::Json) -> Array[(String,base_codec::Json)] 
   }
   let s = trimmed_text(prop(o,"station"))
   if s != "" { return [("station",base_codec::json_str(s))] }
-  if prop(o,"allStations") is Bool(true) { return [("allStations",base_codec::json_bool(true))] }
-  if prop(o,"autoStation") is Bool(true) { return [("autoStation",base_codec::json_bool(true))] }
+  if prop(o,"autoStation") is Bool(true) { return [("stationLabels",preset_labels_json([(host_upkeep::WHITELIST_LABEL,"true")]))] }
   []
 }
 
@@ -529,24 +342,5 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
   for f in preset_stations_of(raw) { out.push(f) }
   match preset_model_of(prop(raw,"model")) { Some(m) => out.push(("model",m)); None => () }
   for f in [("createdBy",base_codec::json_str(created_by)),("createdAt",base_codec::json_int64(created_at)),("updatedAt",base_codec::json_int64(updated)),("owner",base_codec::json_str(owner)),("rev",base_codec::json_int64(rev)),("home",base_codec::json_str(home))] { out.push(f) }
-  if preset_is_target_legacy(raw) { out.push(("targetLegacy", base_codec::json_bool(true))) }
-  match json_count(prop(raw, "targetRev"), 0L) {
-    Some(tr) if tr < rev => {
-      out.push(("targetRev", base_codec::json_int64(tr)))
-      if prop(raw, "targetGone") is Bool(true) {
-        out.push(("targetGone", base_codec::json_bool(true)))
-      }
-      if tr > 0L {
-        match json_count(prop(raw, "targetAt"), 0L) {
-          Some(ta) => out.push(("targetAt", base_codec::json_int64(ta)))
-          None => ()
-        }
-      }
-    }
-    _ => match json_count(prop(raw, "targetAt"), 0L) {
-      Some(ta) if ta != updated => out.push(("targetAt", base_codec::json_int64(ta)))
-      _ => ()
-    }
-  }
   Ok(base_codec::json_obj(out))
 }

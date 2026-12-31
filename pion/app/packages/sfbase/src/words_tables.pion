@@ -1629,9 +1629,6 @@ let words_keys : String =
 "web-main.newChat.allStationsHint\u{1e}" +
 "web-main.newChat.allStationsShort\u{1e}" +
 "web-main.newChat.autoEmptyTitle\u{1e}" +
-"web-main.newChat.autoStation\u{1e}" +
-"web-main.newChat.autoStationHint\u{1e}" +
-"web-main.newChat.autoStationShort\u{1e}" +
 "web-main.newChat.byTag\u{1e}" +
 "web-main.newChat.byTagMatched\u{1e}" +
 "web-main.newChat.confirmSelection\u{1e}" +
@@ -1641,6 +1638,7 @@ let words_keys : String =
 "web-main.newChat.hereStopped\u{1e}" +
 "web-main.newChat.labelsEmptyTitle\u{1e}" +
 "web-main.newChat.machineLead\u{1e}" +
+"web-main.newChat.multiSelect\u{1e}" +
 "web-main.newChat.noModels\u{1e}" +
 "web-main.newChat.noModelsLead\u{1e}" +
 "web-main.newChat.notShared\u{1e}" +
@@ -1671,7 +1669,6 @@ let words_keys : String =
 "web-main.newChat.stationsLimit\u{1e}" +
 "web-main.newChat.sub\u{1e}" +
 "web-main.newChat.subAll\u{1e}" +
-"web-main.newChat.subAuto\u{1e}" +
 "web-main.newChat.subLabels\u{1e}" +
 "web-main.newChat.subStations\u{1e}" +
 "web-main.newChat.switchStation\u{1e}" +
@@ -1710,14 +1707,7 @@ let words_keys : String =
 "web-main.people.in\u{1e}" +
 "web-main.pick.failed\u{1e}" +
 "web-main.preset.add\u{1e}" +
-"web-main.preset.allStationsShort\u{1e}" +
 "web-main.preset.anyModel\u{1e}" +
-"web-main.preset.anyStation\u{1e}" +
-"web-main.preset.anyStationHint\u{1e}" +
-"web-main.preset.autoStation\u{1e}" +
-"web-main.preset.autoStationAllowlistHint\u{1e}" +
-"web-main.preset.autoStationEmptyHint\u{1e}" +
-"web-main.preset.autoStationHint\u{1e}" +
 "web-main.preset.browse\u{1e}" +
 "web-main.preset.chats\u{1e}" +
 "web-main.preset.choose\u{1e}" +
@@ -7535,9 +7525,6 @@ let zh_packed : String =
 "在工作区全部在线 {n} 台 station 间按负载分配\u{1e}" +
 "全部\u{1e}" +
 "自动分配白名单中暂无在线 station\u{1e}" +
-"自动分配\u{1e}" +
-"在白名单 {n} 台 station 间按负载分配\u{1e}" +
-"自动\u{1e}" +
 "按标签分配\u{1e}" +
 "按标签分配（匹配 {n} 台）\u{1e}" +
 "完成\u{1e}" +
@@ -7547,6 +7534,7 @@ let zh_packed : String =
 "这台机器上的 station「{name}」已停止，启动后就能开始对话。\u{1e}" +
 "暂无匹配所选标签的在线 station\u{1e}" +
 "{name} 上已登录下面的账号，点「使用此账号」就能开始对话。\u{1e}" +
+"多选\u{1e}" +
 "没有可用模型 · 查看 Profile\u{1e}" +
 "{name} 的 Profile 尚未列出模型，检查后即可开始对话\u{1e}" +
 "{name} 尚无可用于此 workspace 的 Profile\u{1e}" +
@@ -7577,7 +7565,6 @@ let zh_packed : String =
 "最多可选择 64 台 station\u{1e}" +
 "描述要做的事。将在 {name} 上使用所选模型开启新会话。\u{1e}" +
 "描述要做的事。它会在工作区全部在线 {n} 台 station 中按负载分配并新建会话。\u{1e}" +
-"描述要做的事。它会在白名单 {n} 台 station 中按负载分配并新建会话。\u{1e}" +
 "描述要做的事。它会在匹配「{tags}」的 {n} 台 station 中按负载分配并新建会话。\u{1e}" +
 "描述要做的事。它会在所选 {n} 台 station 中按负载分配并新建会话。\u{1e}" +
 "切换 station\u{1e}" +
@@ -7616,14 +7603,7 @@ let zh_packed : String =
 "参与：{names}\u{1e}" +
 "无法选择：{error}\u{1e}" +
 "添加目录\u{1e}" +
-"全部\u{1e}" +
 "不限模型\u{1e}" +
-"不限 Station\u{1e}" +
-"保持新对话当前选中的 station\u{1e}" +
-"自动分配\u{1e}" +
-"仅在工作区白名单 {n} 台 station 间按负载分配\u{1e}" +
-"当前白名单为 0 台，请先在 station 设置中开启「加入自动分配白名单」\u{1e}" +
-"仅在工作区白名单 station 间按负载自动分配\u{1e}" +
 "浏览文件夹\u{1e}" +
 "{n} 个对话用过\u{1e}" +
 "选择「{name}」\u{1e}" +
@@ -7671,7 +7651,7 @@ let zh_packed : String =
 "Station 与模型\u{1e}" +
 "搜仓库或目录\u{1e}" +
 "搜预设\u{1e}" +
-"{n} 台 station\u{1e}" +
+"已选 {n} 台\u{1e}" +
 "原始大小（1）\u{1e}" +
 "二进制文件\u{1e}" +
 "检查失败 {count}\u{1e}" +
@@ -13441,9 +13421,6 @@ let zh_tw_packed : String =
 "在工作區全部在線 {n} 台 station 間按負載分配\u{1e}" +
 "全部\u{1e}" +
 "自動分配白名單中尚無線上 station\u{1e}" +
-"自動分配\u{1e}" +
-"在白名單 {n} 台 station 間按負載分配\u{1e}" +
-"自動\u{1e}" +
 "按標籤分配\u{1e}" +
 "依標籤分配（符合 {n} 台）\u{1e}" +
 "完成\u{1e}" +
@@ -13453,6 +13430,7 @@ let zh_tw_packed : String =
 "這台機器上的 station「{name}」已停止，啟動後就能開始對話。\u{1e}" +
 "暫無符合所選標籤的在線 station\u{1e}" +
 "{name} 上已登入下面的帳號，點「使用此帳號」就能開始對話。\u{1e}" +
+"多選\u{1e}" +
 "沒有可用模型 · 查看 Profile\u{1e}" +
 "{name} 的 Profile 尚未列出模型，檢查後即可開始對話\u{1e}" +
 "{name} 尚無可用於此 workspace 的 Profile\u{1e}" +
@@ -13483,7 +13461,6 @@ let zh_tw_packed : String =
 "最多可選擇 64 台 station\u{1e}" +
 "描述要做的事。將在 {name} 上使用所選模型開啟新會話。\u{1e}" +
 "描述要做的事。它會在工作區全部線上 {n} 台 station 中依負載分配並新建會話。\u{1e}" +
-"描述要做的事。它會在白名單 {n} 台 station 中依負載分配並新建會話。\u{1e}" +
 "描述要做的事。它會在符合「{tags}」的 {n} 台 station 中依負載分配並新建會話。\u{1e}" +
 "描述要做的事。它會在所選 {n} 台 station 中依負載分配並新建會話。\u{1e}" +
 "切換 station\u{1e}" +
@@ -13522,14 +13499,7 @@ let zh_tw_packed : String =
 "參與：{names}\u{1e}" +
 "無法選擇：{error}\u{1e}" +
 "新增目錄\u{1e}" +
-"全部\u{1e}" +
 "不限模型\u{1e}" +
-"不限 Station\u{1e}" +
-"保持新對話目前選中的 station\u{1e}" +
-"自動分配\u{1e}" +
-"僅在工作區白名單 {n} 台 station 間按負載分配\u{1e}" +
-"目前白名單為 0 台，請先在 station 設定中開啟「加入自動分配白名單」\u{1e}" +
-"僅在工作區白名單 station 間按負載自動分配\u{1e}" +
 "瀏覽資料夾\u{1e}" +
 "{n} 個對話用過\u{1e}" +
 "選擇「{name}」\u{1e}" +
@@ -13577,7 +13547,7 @@ let zh_tw_packed : String =
 "Station 與模型\u{1e}" +
 "搜尋儲存庫或目錄\u{1e}" +
 "搜尋預設\u{1e}" +
-"{n} 台 station\u{1e}" +
+"已選 {n} 台\u{1e}" +
 "原始大小（1）\u{1e}" +
 "二進位檔案\u{1e}" +
 "檢查失敗 {count}\u{1e}" +
@@ -19347,9 +19317,6 @@ let en_packed : String =
 "Balance by load across all {n} online stations\u{1e}" +
 "All\u{1e}" +
 "No online station in automatic assignment allowlist\u{1e}" +
-"Auto\u{1e}" +
-"Balance by load across {n} allowlisted stations\u{1e}" +
-"Auto\u{1e}" +
 "By tag\u{1e}" +
 "By tag ({n} matched)\u{1e}" +
 "Done\u{1e}" +
@@ -19359,6 +19326,7 @@ let en_packed : String =
 "The station {name} on this machine is stopped. Start it to begin chatting.\u{1e}" +
 "No online station matches selected tags\u{1e}" +
 "{name} is already signed in with the account below. Click Use this account to start chatting.\u{1e}" +
+"Select\u{1e}" +
 "No models available · View profiles\u{1e}" +
 "Profiles on {name} list no models yet. Check them to start chatting.\u{1e}" +
 "{name} has no profile for this workspace yet\u{1e}" +
@@ -19389,7 +19357,6 @@ let en_packed : String =
 "You can select up to 64 stations\u{1e}" +
 "Describe the task. A new session starts on {name} with the chosen model.\u{1e}" +
 "Describe what to do. It will load-balance across all {n} online stations and start a new chat.\u{1e}" +
-"Describe what to do. It will load-balance across {n} allowlisted stations and start a new chat.\u{1e}" +
 "Describe what to do. It will load-balance across {n} stations matching \"{tags}\" and start a new chat.\u{1e}" +
 "Describe what to do. It will load-balance across the {n} selected stations and start a new chat.\u{1e}" +
 "Switch station\u{1e}" +
@@ -19428,14 +19395,7 @@ let en_packed : String =
 "In chat: {names}\u{1e}" +
 "Couldn't select: {error}\u{1e}" +
 "Add folder\u{1e}" +
-"All\u{1e}" +
 "Any model\u{1e}" +
-"Any station\u{1e}" +
-"Keep the station picked in the new chat\u{1e}" +
-"Auto station\u{1e}" +
-"Balance by load across {n} allowlisted stations\u{1e}" +
-"0 allowlisted stations; turn on “Join automatic assignment allowlist” in station settings first\u{1e}" +
-"Balance automatically across allowlisted stations\u{1e}" +
 "Browse folders\u{1e}" +
 "Used in {n} chats\u{1e}" +
 "Choose “{name}”\u{1e}" +
@@ -19483,7 +19443,7 @@ let en_packed : String =
 "Station & model\u{1e}" +
 "Search repositories and folders\u{1e}" +
 "Search presets\u{1e}" +
-"{n} stations\u{1e}" +
+"{n} selected\u{1e}" +
 "Actual size (1)\u{1e}" +
 "Binary file\u{1e}" +
 "{count} checks failed\u{1e}" +
@@ -25253,9 +25213,6 @@ let ja_packed : String =
 "オンラインの {n} 台すべての station で負荷分散\u{1e}" +
 "すべて\u{1e}" +
 "自動割り当ての許可リストにオンラインの station がありません\u{1e}" +
-"自動割り当て\u{1e}" +
-"許可リストの {n} 台の station 間で負荷に応じて割り当てます\u{1e}" +
-"自動\u{1e}" +
 "タグで割り当て\u{1e}" +
 "タグで割り当て（{n} 台一致）\u{1e}" +
 "完了\u{1e}" +
@@ -25265,6 +25222,7 @@ let ja_packed : String =
 "このマシンの station「{name}」は停止しています。起動するとチャットを始められます。\u{1e}" +
 "選択したタグに一致するオンライン station がありません\u{1e}" +
 "{name} では次のアカウントでサインイン済みです。「このアカウントを使う」をクリックするとチャットを始められます。\u{1e}" +
+"複数選択\u{1e}" +
 "利用可能なモデルがありません · Profile を表示\u{1e}" +
 "{name} の Profile にまだモデルがありません。確認するとチャットを始められます。\u{1e}" +
 "{name} にはこのワークスペースで使える Profile がまだありません\u{1e}" +
@@ -25295,7 +25253,6 @@ let ja_packed : String =
 "選択できる station は最大 64 台です\u{1e}" +
 "やりたいことを入力してください。選択したモデルで {name} 上に新しいセッションを開始します。\u{1e}" +
 "やりたいことを入力してください。オンラインの {n} 台すべての station に負荷に応じて割り当てて新しいチャットを作成します。\u{1e}" +
-"やりたいことを入力してください。許可リストの {n} 台の station に負荷に応じて割り当てて新しいチャットを作成します。\u{1e}" +
 "やりたいことを入力してください。「{tags}」に一致する {n} 台の station に負荷に応じて割り当てて新しいチャットを作成します。\u{1e}" +
 "やりたいことを入力してください。選択した {n} 台の station に負荷に応じて割り当てて新しいチャットを作成します。\u{1e}" +
 "station を切り替え\u{1e}" +
@@ -25334,14 +25291,7 @@ let ja_packed : String =
 "参加中：{names}\u{1e}" +
 "選択できませんでした：{error}\u{1e}" +
 "フォルダを追加\u{1e}" +
-"すべて\u{1e}" +
 "モデル指定なし\u{1e}" +
-"Station 指定なし\u{1e}" +
-"新規チャットで選択中の station をそのまま使います\u{1e}" +
-"自動割り当て\u{1e}" +
-"ワークスペースの許可リストにある {n} 台の station 間で負荷に応じて割り当てます\u{1e}" +
-"許可リストの station が 0 台です。先に station 設定で「自動割り当ての許可リストに追加」をオンにしてください\u{1e}" +
-"ワークスペースの許可リストにある station 間で負荷に応じて自動割り当てします\u{1e}" +
 "フォルダを参照\u{1e}" +
 "{n} 件のチャットで使用\u{1e}" +
 "「{name}」を選択\u{1e}" +
@@ -25389,7 +25339,7 @@ let ja_packed : String =
 "Station とモデル\u{1e}" +
 "リポジトリやフォルダを検索\u{1e}" +
 "プリセットを検索\u{1e}" +
-"{n} 台の station\u{1e}" +
+"{n} 台を選択\u{1e}" +
 "実際のサイズ（1）\u{1e}" +
 "バイナリファイル\u{1e}" +
 "チェック失敗 {count}\u{1e}" +
@@ -31159,9 +31109,6 @@ let ko_packed : String =
 "온라인 station {n}대 전체에 부하 분산\u{1e}" +
 "전체\u{1e}" +
 "자동 배정 허용 목록에 온라인 상태인 station이 없습니다\u{1e}" +
-"자동 배정\u{1e}" +
-"허용 목록의 station {n}대 간 부하에 따라 배정\u{1e}" +
-"자동\u{1e}" +
 "태그별 배정\u{1e}" +
 "태그로 배정 ({n}대 일치)\u{1e}" +
 "완료\u{1e}" +
@@ -31171,6 +31118,7 @@ let ko_packed : String =
 "이 기기의 station '{name}'이(가) 중지되었습니다. 시작하면 대화를 시작할 수 있습니다.\u{1e}" +
 "선택한 태그와 일치하는 온라인 station이 없습니다\u{1e}" +
 "{name}에 아래 계정으로 이미 로그인되어 있습니다. '이 계정 사용'을 클릭하면 대화를 시작할 수 있습니다.\u{1e}" +
+"다중 선택\u{1e}" +
 "사용 가능한 모델 없음 · Profile 보기\u{1e}" +
 "{name}의 Profile에 아직 모델이 없습니다. 확인 후 대화를 시작할 수 있습니다.\u{1e}" +
 "{name}에 이 워크스페이스용 Profile이 아직 없습니다\u{1e}" +
@@ -31201,7 +31149,6 @@ let ko_packed : String =
 "최대 64대의 station을 선택할 수 있습니다\u{1e}" +
 "할 일을 설명하세요. 선택한 모델로 {name}에서 새 세션을 시작합니다.\u{1e}" +
 "할 일을 설명하세요. 온라인 상태인 {n}대의 모든 station에 부하에 따라 배정해 새 대화를 시작합니다.\u{1e}" +
-"할 일을 설명하세요. 허용 목록의 {n}대 station에 부하에 따라 배정해 새 대화를 시작합니다.\u{1e}" +
 "할 일을 설명하세요. \"{tags}\"와 일치하는 {n}대의 station에 부하에 따라 배정해 새 대화를 시작합니다.\u{1e}" +
 "할 일을 설명하세요. 선택한 {n}대의 station에 부하에 따라 배정해 새 대화를 시작합니다.\u{1e}" +
 "station 전환\u{1e}" +
@@ -31240,14 +31187,7 @@ let ko_packed : String =
 "참여: {names}\u{1e}" +
 "선택할 수 없음: {error}\u{1e}" +
 "폴더 추가\u{1e}" +
-"전체\u{1e}" +
 "모든 모델\u{1e}" +
-"모든 Station\u{1e}" +
-"새 대화에서 현재 선택된 station 유지\u{1e}" +
-"자동 배정\u{1e}" +
-"허용 목록에 있는 station {n}대 간 부하에 따라 배정\u{1e}" +
-"허용 목록에 등록된 station이 0대입니다. 먼저 station 설정에서 “자동 배정 허용 목록에 추가”를 켜세요\u{1e}" +
-"허용 목록에 있는 station 간 부하에 따라 자동 배정\u{1e}" +
 "폴더 찾아보기\u{1e}" +
 "{n}개의 대화에서 사용됨\u{1e}" +
 "“{name}” 선택\u{1e}" +
@@ -31295,7 +31235,7 @@ let ko_packed : String =
 "Station 및 모델\u{1e}" +
 "저장소 및 폴더 검색\u{1e}" +
 "프리셋 검색\u{1e}" +
-"station {n}대\u{1e}" +
+"{n}대 선택됨\u{1e}" +
 "실제 크기 (1)\u{1e}" +
 "바이너리 파일\u{1e}" +
 "검사 실패 {count}\u{1e}" +

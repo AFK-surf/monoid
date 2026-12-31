@@ -240,9 +240,11 @@ fn normalize_preset_for_save(copy : base_codec::Json, here_station : String, is_
   let stations = prop(copy, "stations")
   if stations is Arr(_) { fields.push(("stations", stations)) }
   let sl = prop(copy, "stationLabels")
-  if sl is Obj(_) { fields.push(("stationLabels", sl)) }
-  if prop(copy, "allStations") is Bool(true) { fields.push(("allStations", base_codec::json_bool(true))) }
-  if prop(copy, "autoStation") is Bool(true) { fields.push(("autoStation", base_codec::json_bool(true))) }
+  if sl is Obj(_) {
+    fields.push(("stationLabels", sl))
+  } else if prop(copy, "autoStation") is Bool(true) {
+    fields.push(("stationLabels", preset_labels_json([(host_upkeep::WHITELIST_LABEL, "true")])))
+  }
   Ok(base_codec::json_obj(fields))
 }
 

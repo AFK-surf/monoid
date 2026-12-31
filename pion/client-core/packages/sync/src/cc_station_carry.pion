@@ -282,55 +282,24 @@ fn ClientCore::station_send_reply_k(
   true
 }
 
-/// Older clients counted missing routes as meetings and lacked `presetStationTargets`.
-/// Normalize on read; the next ordinary write drops `before` and sets `presetStationTargets: true`.
+/// Older clients counted missing routes as meetings (`before`).
+/// Drop `before` from `met` and `metStars` on read; the next ordinary write omits `before`.
 fn normalized_presets(held : base_codec::Json) -> base_codec::Json {
-  let has_before = present::cj_get(held, "before").is_some()
-  let legacy_doc = !(present::cj_true(held, "presetStationTargets"))
-  if !has_before && !legacy_doc {
+  if present::cj_get(held, "before").is_none() {
     return held
   }
-  let mut out = if has_before {
-    let before = present::ch_strings(present::cj_arr(held, "before"))
-    let mut cleaned = present::cj_without(held, "before")
-    for key in ["met", "metStars"] {
-      let ids = present::ch_strings(present::cj_arr(held, key))
-      let kept : Array[String] = []
-      for id in ids {
-        if !present::ch_has(before, id) {
-          kept.push(id)
-        }
-      }
-      if kept.length() != ids.length() {
-        cleaned = present::cj_with(cleaned, key, present::ch_str_arr(kept))
+  let before = present::ch_strings(present::cj_arr(held, "before"))
+  let mut out = present::cj_without(held, "before")
+  for key in ["met", "metStars"] {
+    let ids = present::ch_strings(present::cj_arr(held, key))
+    let kept : Array[String] = []
+    for id in ids {
+      if !present::ch_has(before, id) {
+        kept.push(id)
       }
     }
-    cleaned
-  } else {
-    held
-  }
-  if legacy_doc {
-    match present::cj_get(out, "records") {
-      Some(base_codec::Json::Obj(fs)) => {
-        let marked : Array[(String, base_codec::Json)] = []
-        let mut changed = false
-        for kv in fs {
-          let next_r = views::preset_mark_target_legacy(kv.1)
-          if views::preset_is_target_legacy(next_r) != views::preset_is_target_legacy(kv.1) {
-            changed = true
-          }
-          marked.push((kv.0, next_r))
-        }
-        if changed {
-          out = present::cj_with(out, "records", base_codec::json_obj(marked))
-          let met_ids = present::ch_strings(present::cj_arr(out, "met"))
-          match preset_marks(out, "owed", met_ids, true) {
-            Some(next) => out = next
-            None => ()
-          }
-        }
-      }
-      _ => ()
+    if kept.length() != ids.length() {
+      out = present::cj_with(out, key, present::ch_str_arr(kept))
     }
   }
   out
@@ -386,8 +355,7 @@ fn ClientCore::stars_mark_many(self : ClientCore, ws : String, ids : Array[Strin
 
 fn ClientCore::write_preset_state(self : ClientCore, ws : String, held : base_codec::Json) -> Unit {
   if !self.choose_ws_held(ws) { return }
-  let marked = present::cj_with(held, "presetStationTargets", base_codec::json_bool(true))
-  let _ = self.put_workspace_pref_soon_staged(ws, "presetRecords", base_codec::json_stringify(marked))
+  let _ = self.put_workspace_pref_soon_staged(ws, "presetRecords", base_codec::json_stringify(held))
 }
 
 /// `starsHeld` of what is kept (`ws:<ws>:liked`) as a star map: a list from before as each starred once; none where
@@ -624,12 +592,12 @@ fn preset_json_ownerless(r : base_codec::Json, records : Array[(String, base_cod
 }
 
 /// `views/presets.ts` `take`: merge validated station records into `presetRecords` for `ws`; return true if changed.
-fn ClientCore::presets_take(self : ClientCore, ws : String, given : Array[base_codec::Json], legacy_peer : Bool = false) -> Bool {
+fn ClientCore::presets_take(self : ClientCore, ws : String, given : Array[base_codec::Json]) -> Bool {
   if !self.choose_ws_held(ws) {
     return false
   }
   if let Ok(held) = self.preset_state(ws) {
-    if let Some(next) = self.presets_merged(held, given, legacy_peer=legacy_peer) {
+    if let Some(next) = self.presets_merged(held, given) {
       self.write_preset_state(ws, next)
       self.choose_changed()
       return true
@@ -638,7 +606,7 @@ fn ClientCore::presets_take(self : ClientCore, ws : String, given : Array[base_c
   false
 }
 
-fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given : Array[base_codec::Json], legacy_peer : Bool = false) -> Option[base_codec::Json] {
+fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given : Array[base_codec::Json]) -> Option[base_codec::Json] {
   let who_sub = self.membership.effective_sub()
   let who_email = self.viewer_marks.me
   let existing = if present::cj_is_obj(present::cj_at(held, "records")) {
@@ -671,16 +639,15 @@ fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given 
     match idx.get(id) {
       Some(pos) => {
         let was = existing[pos].1
-        let candidate = views::merge_preset_record_json(was, adopted, incoming_legacy=legacy_peer)
+        let candidate = views::newer_record_json(was, adopted)
         if views::preset_records_canonical(was) == views::preset_records_canonical(candidate) {
           continue
         }
         existing[pos] = (id, candidate)
       }
       None => {
-        let added = if legacy_peer { views::preset_mark_target_legacy(adopted) } else { adopted }
         idx.set(id, existing.length())
-        existing.push((id, added))
+        existing.push((id, adopted))
       }
     }
     changed = true
@@ -732,25 +699,23 @@ fn ClientCore::carry_presets_put_turns(
   address : String,
   chunks : Array[Array[base_codec::Json]],
   idx : Int,
-  keep_owed : Bool = false,
 ) -> Unit {
   if idx >= chunks.length() {
-    self.stars_mark(ws, id, "owed", keep_owed)
+    self.stars_mark(ws, id, "owed", false)
     return
   }
   let sent = self.station_send_k(
     address,
     "PUT",
     "/presets/kept",
-    base_codec::json_obj([("records", base_codec::json_arr(chunks[idx])), ("presetStationTargets", base_codec::json_bool(true))]),
+    base_codec::json_obj([("records", base_codec::json_arr(chunks[idx]))]),
     "presets-kept-put",
     fn(put : StationGot) -> Unit {
       match put {
         StationGot::Answered(s2, back) =>
         if s2 >= 200 && s2 < 300 && (present::cj_at(back, "records") is base_codec::Json::Arr(_)) {
-          let peer_supports = present::cj_true(back, "presetStationTargets")
-          let _ = self.presets_take(ws, presets_records_of(present::cj_at(back, "records")), legacy_peer=!peer_supports)
-          self.carry_presets_put_turns(ws, id, address, chunks, idx + 1, keep_owed=keep_owed)
+          let _ = self.presets_take(ws, presets_records_of(present::cj_at(back, "records")))
+          self.carry_presets_put_turns(ws, id, address, chunks, idx + 1)
         } else {
           self.stars_mark(ws, id, "owed", true)
         }
@@ -784,13 +749,8 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
         if !self.choose_ws_held(ws) { return }
         let held = match self.preset_state(ws) { Ok(v) => v; Err(_) => return }
         let met = preset_marks(held, "met", [id], true)
-        let peer_supports_targets = present::cj_true(said, "presetStationTargets")
         let there = presets_records_of(present::cj_at(said, "records"))
-        let there_norm : Array[base_codec::Json] = []
-        for r in there {
-          there_norm.push(if peer_supports_targets { r } else { views::preset_mark_target_legacy(r) })
-        }
-        let merged = self.presets_merged(met.unwrap_or(held), there_norm, legacy_peer=!peer_supports_targets)
+        let merged = self.presets_merged(met.unwrap_or(held), there)
         let current = match merged {
           Some(next) => {
             self.write_preset_state(ws, next)
@@ -802,41 +762,27 @@ fn ClientCore::carry_presets(self : ClientCore, address : String) -> Unit {
         }
         let by_id : Array[(String, base_codec::Json)] = []
         let by_id_idx : Map[String, Int] = Map::new()
-        for i in 0..<there_norm.length() {
-          let rid = cj_string(there_norm[i], "id").unwrap_or("")
+        for i in 0..<there.length() {
+          let rid = cj_string(there[i], "id").unwrap_or("")
           if rid.length() > 0 {
             match by_id_idx.get(rid) {
-              Some(pos) => by_id[pos] = (rid, there_norm[i])
+              Some(pos) => by_id[pos] = (rid, there[i])
               None => {
                 by_id_idx.set(rid, by_id.length())
-                by_id.push((rid, there_norm[i]))
+                by_id.push((rid, there[i]))
               }
             }
           }
         }
         let held_recs = present::cj_at(current, "records")
-        let all_lacking = views::records_lacking_json(held_recs, base_codec::json_obj(by_id), who_sub, peer_supports_targets=peer_supports_targets)
-        let lacking : Array[base_codec::Json] = []
-        let mut skipped_targets = false
-        for r in all_lacking {
-          if !peer_supports_targets && views::preset_has_station_targets(r) {
-            skipped_targets = true
-          } else {
-            lacking.push(r)
-          }
-        }
+        let lacking = views::records_lacking_json(held_recs, base_codec::json_obj(by_id), who_sub)
         if lacking.length() == 0 {
-          if skipped_targets {
-            if merged.is_none() && met.is_some() { self.write_preset_state(ws, current) }
-            self.stars_mark(ws, id, "owed", true)
-            return
-          }
           let owed = preset_marks(current, "owed", [id], false)
           if owed.is_some() || (merged.is_none() && met.is_some()) { self.write_preset_state(ws, owed.unwrap_or(current)) }
           return
         }
         if merged.is_none() && met.is_some() { self.write_preset_state(ws, current) }
-        self.carry_presets_put_turns(ws, id, address, preset_record_turns(lacking), 0, keep_owed=skipped_targets)
+        self.carry_presets_put_turns(ws, id, address, preset_record_turns(lacking), 0)
       }
     }
   })

@@ -88,7 +88,7 @@ test "newChat.place asks the station shown once with the draft's key; a station 
   ch_must(cp_at(cp_place(rt, core, oak, 2, "st3", "new:k1", 200, CP_OFF)) == ch_st("st3"), "off")
   ch_must(oak.count("POST", "/scheduling/place") == 1, "asked once")
   let asked = oak.asked[0].2
-  ch_must(asked == "{\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"key\":\"new:k1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"stickyStation\":\"st3\",\"stationOrder\":[\"st1\",\"st2\",\"st3\"]}}", "what it asked: " + asked)
+  ch_must(asked == "{\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"key\":\"new:k1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"require\":{\"labels\":{\"" + views::WHITELIST_LABEL + "\":\"true\"}},\"stickyStation\":\"st3\",\"stationOrder\":[\"st1\",\"st2\",\"st3\"]}}", "what it asked: " + asked)
   let mut id = 3
   for status in [404, 405, 501] {
     // (each by a key of its own on a stream of its own: what a station from before answered stands for its stream,

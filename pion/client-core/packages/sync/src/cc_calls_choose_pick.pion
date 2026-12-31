@@ -1249,12 +1249,12 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let emit = fn(plan : ChooseCreatePlan) -> Unit {
         let ev = match plan {
           ChooseCreatePlan::AsyncPlace(a, k, pa) => self.choose_create_async_commit(id, station, key, a, k, pa)
-          ChooseCreatePlan::Ready(a, m, eff_placed) => self.choose_create_made(
+          ChooseCreatePlan::Ready(a, _, _) => self.choose_create_made(
             id,
             station,
             of_name,
             key,
-            self.choose_create_finish_for(station, of_name, a, m, eff_placed),
+            a,
             project=project,
             folder=folder,
             cwd=cwd,
@@ -1267,7 +1267,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         if self.choose_assert_create_station(station, of_name, placed, target_override=match placed { Some(p) => p.target; None => None }) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
         if placed is Some(p) {
           deliver(match self.choose_create_plan_for(station, of_name, Some(p)) {
-            Ok((a, m)) => ChooseCreatePlan::Ready(a, m, Some(p))
+            Ok((a, m)) => ChooseCreatePlan::Ready(self.choose_create_finish_for(station, of_name, a, m, Some(p)), m, Some(p))
             Err(e) => ChooseCreatePlan::Fail(e)
           })
           return
@@ -1282,7 +1282,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
           deliver(match here {
             Ok(at) => match self.choose_create_plan_for(station, of_name, at) {
-              Ok((a, m)) => ChooseCreatePlan::Ready(a, m, at)
+              Ok((a, m)) => ChooseCreatePlan::Ready(self.choose_create_finish_for(station, of_name, a, m, at), m, at)
               Err(e) => ChooseCreatePlan::Fail(e)
             }
             Err(e) => ChooseCreatePlan::Fail(e)

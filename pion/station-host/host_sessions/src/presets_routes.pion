@@ -72,12 +72,7 @@ fn presets_put(at : PresetsAt, id : String, input : base_codec::Json, sub : Stri
   let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
   for f in given { fields.push(f) }
   for f in [("createdBy",prop(prev,"createdBy")),("createdAt",prop(prev,"createdAt")),("updatedAt",base_codec::json_int64(now)),("owner",base_codec::json_str(preset_owner_after(prev,sub,email))),("rev",base_codec::json_int64(json_count(prop(prev,"rev"),1L).unwrap_or(1L) + 1L)),("home",prop(prev,"home"))] { fields.push(f) }
-  let p_raw = base_codec::json_obj(fields)
-  let p = if prop(input, "presetStationTargets") is Bool(true) {
-    strip_target_legacy(p_raw)
-  } else {
-    merge_preset_record(prev, p_raw, incoming_legacy=true)
-  }
+  let p = base_codec::json_obj(fields)
   presets[found] = p
   match write_presets(at,presets,gone) { Ok(_) => Ok(p); Err(e) => Err((400,e)) }
 }
@@ -209,21 +204,15 @@ fn presets_route(at : PresetsAt, data : String, method : String, path : String, 
       None => return Some((presets_error(404,"no clone " + parts[3]),false))
     }
   }
-  if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email))),("presetStationTargets",base_codec::json_bool(true))]))),false)) }
-  if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_others(at,sub,email))),("presetStationTargets",base_codec::json_bool(true))]))),false)) }
+  if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email)))]))),false)) }
+  if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_others(at,sub,email)))]))),false)) }
   if method == "PUT" && path == "/presets/kept" {
     if body.to_bytes().length() > 1000000 { return Some((presets_error(413,"request too large: at most 100 records and a megabyte at a time"),false)) }
-    let (given, peer_supports_targets) = match json_body() {
-      Ok(v) => match prop(v,"records") {
-        Arr(xs) => (xs, prop(v,"presetStationTargets") is Bool(true))
-        _ => return Some((presets_error(400,"records: a list of presets' records"),false))
-      }
-      Err(e) => return Some((presets_error(400,e),false))
-    }
+    let given = match json_body() { Ok(v) => match prop(v,"records") { Arr(xs) => xs; _ => return Some((presets_error(400,"records: a list of presets' records"),false)) }; Err(e) => return Some((presets_error(400,e),false)) }
     if given.length() > 100 { return Some((presets_error(413,"at most 100 records at a time"),false)) }
     if sub == "" { return Some((presets_error(403,"records are taken only from a person's own devices"),false)) }
-    return Some(match presets_carry(at,sub,email,given,peer_supports_targets~) {
-      Ok((records,refused,changed)) => (reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused)),("presetStationTargets",base_codec::json_bool(true))]))),changed)
+    return Some(match presets_carry(at,sub,email,given) {
+      Ok((records,refused,changed)) => (reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused))]))),changed)
       Err(e) => (presets_error(400,e),false)
     })
   }

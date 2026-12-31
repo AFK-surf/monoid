@@ -133,11 +133,10 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   ]
   // Only pool/automatic assignment depends on the pool. With a fixed station the background
   // refresh updates the displayed count without reading every online station on reopen.
-  if !(target is present::StationTarget::Single(_)) {
+  if present::station_target_is_pool(target) {
     let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
     let (candidates, auto) = match (target, self.overview_cache.page_pool) {
-      (present::StationTarget::Unrestricted, Some((ws, pool))) if ws == scope_ws => (pool, pool.length() > 0)
-      (present::StationTarget::AutoWhitelist, Some((ws, pool))) if ws == scope_ws => (pool, true)
+      (present::StationTarget::All, Some((ws, pool))) if ws == scope_ws => (pool, true)
       _ => self.choose_target_pool(scope_ws, target, up)
     }
     chosen.push(base_codec::json_bool(auto))
@@ -195,7 +194,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       // With no choice and no automatic assignment the first online station wins.
       chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
     }
-  } else if (match target { present::StationTarget::Single(s) => s != id; _ => kept != id }) {
+  } else if (match present::station_target_single(target) { Some(s) if s.length() > 0 => s != id; Some(_) => false; None => kept != id }) {
     // A fixed choice that no longer resolves falls back to the first online station.
     // Do not reuse that fallback without checking the current order.
     return None

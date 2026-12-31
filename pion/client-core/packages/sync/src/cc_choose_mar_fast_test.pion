@@ -480,12 +480,12 @@ test "mar fast: preset.add with autoStation refuses when no station has a matchi
       ch_must(ash.count("POST", "/sessions") == 0 && elm.count("POST", "/sessions") == 0 && oak.count("POST", "/sessions") == 0, scenario + " target=" + target + " must not POST /sessions")
     }
   }
-  // Empty allowlist keeps the original auto_empty problem unchanged.
+  // Empty whitelist label selector surfaces labels_empty problem cleanly.
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
   let empty = core.choose_new_chat(CH_WS)
-  ch_must(ch_s(empty, "problem") == i18n::tr("zh", "core-logic.choose.problem.auto_empty"), "empty allowlist keeps auto_empty: " + ch_s(empty, "problem"))
+  ch_must(ch_s(empty, "blocked") == "labels_empty" && ch_s(empty, "problem") == i18n::tr("zh", "core-logic.choose.problem.labels_empty"), "empty whitelist maps to labels_empty: " + ch_s(empty, "blocked") + " " + ch_s(empty, "problem"))
 }
 
 test "mar fast: bound preset keeps profile and profiles on same-station sync and async create" {
@@ -567,7 +567,7 @@ test "mar fast: bound preset omitting runtime enforces marFast when candidate on
         "denied-list" => ",\"profiles\":[\"k\",\"x\"]"
         _ => ""
       }
-      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
+      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
       let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
       let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
       let page = core.choose_new_chat(CH_WS)
@@ -729,7 +729,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
         "denied-list" => ",\"profiles\":[\"k\",\"x\"]"
         _ => ""
       }
-      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
+      let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\"," + bit + extra + "}}},\"before\":[]}"
       let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
       let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
       let page = core.choose_new_chat(CH_WS)
@@ -783,7 +783,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
     ch_overview(core, "st2", ov)
     core.choose_keep_choice(CH_WS, "st3", cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\"}"))
     union_choose(core, "{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\"}")
-    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
     let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
     let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
     if async_create {
@@ -813,7 +813,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
     let api = "{\"id\":\"k\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"api-provider\"}}"
     ch_overview(core, "st1", "{\"modelSpeeds\":true,\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[" + api + "]}")
     core.choose_keep_choice(CH_WS, "st1", cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\"}"))
-    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+    let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"station\":\"st1\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
     let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
     let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
     let _ = ch_refused(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:fixed-direct-mixed\"}")
@@ -828,7 +828,7 @@ test "mar fast: mixed codex+mar stations with prior MAR choice enforce marFast o
   let ov_far = "{\"autoChats\":{\"enabled\":true},\"modelSpeeds\":true,\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":4,\"warm\":0},\"profiles\":[" + api + "]}"
   ch_overview(core, "st3", ov_near)
   ch_overview(core, "st2", ov_far)
-  let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
+  let records = "{\"records\":{\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Ship\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true,\"model\":{\"model\":\"gpt-6-astra\",\"speed\":\"fast\"}}},\"before\":[]}"
   let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st3") + "\"}")
   let page = core.choose_new_chat(CH_WS)

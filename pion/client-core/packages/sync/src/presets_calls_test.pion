@@ -157,8 +157,12 @@ test "presets resume: an old pick still opens with the saved station's cached pr
   let _ = store::put_workspace_pref(core.db, CH_WS, "choice:preset", "{\"id\":\"pr1\",\"station\":\"" + at + "\"}")
   let p = base_codec::json_obj([("id", base_codec::json_str("pr1")), ("name", base_codec::json_str("Saved")), ("instructions", base_codec::json_str("first"))])
   core.set_station_presets(at, base_codec::json_obj([("presets", base_codec::json_arr([p]))]))
-  let _ = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + at + "\"}")
+  let _ = ch_call(core, 1, "newChat.create", "{\"station\":\"" + at + "\"}")
   let _ = rt.run_ready()
+  if st.count("POST", "/scheduling/place") > 0 {
+    st.answer("POST", "/scheduling/place", 200, CP_OFF)
+    let _ = rt.run_ready()
+  }
   let body = st.body_of("POST", "/sessions")
   ch_must(!body.contains("\"preset\":") && body.contains("\"presetCopy\":{\"id\":\"pr1\"") && body.contains("\"instructions\":\"first\""), "saved copy: " + body)
 }
@@ -194,7 +198,7 @@ test "preset.copy: one's own copied anew as one's own, named as asked; one nothi
   let copy = pcl_ok(pcl_call(core, 2, "preset.copy", "\"id\":\"" + id + "\",\"name\":\"App copy\""))
   let cid = present::cj_text(copy, "id").unwrap_or("")
   ch_must(cid != id && cid.starts_with("p-"), "a new id: " + cid)
-  ch_must(present::cj_text(pcl_record(core, cid), "name") == Some("App copy") && present::cj_true(pcl_record(core, cid), "autoStation"), "kept as asked: " + base_codec::json_stringify(pcl_record(core, cid)))
+  ch_must(present::cj_text(pcl_record(core, cid), "name") == Some("App copy") && base_codec::json_stringify(present::cj_at(pcl_record(core, cid), "stationLabels")) == "{\"" + views::WHITELIST_LABEL + "\":\"true\"}", "kept as asked: " + base_codec::json_stringify(pcl_record(core, cid)))
   match pcl_call(core, 3, "preset.copy", "\"id\":\"p-none\"") {
     Some(f) => ch_must(base_codec::json_stringify(f).contains("http_404"), "none: " + base_codec::json_stringify(f))
     None => ch_must(false, "answered at once")
@@ -226,8 +230,12 @@ test "a new chat opened in a folder asks for it beside its preset's copy, before
   let _ = store::put_workspace_pref(core.db, CH_WS, "choice:preset", "{\"id\":\"pr1\",\"station\":\"" + at + "\"}")
   let p = base_codec::json_obj([("id", base_codec::json_str("pr1")), ("name", base_codec::json_str("Saved")), ("instructions", base_codec::json_str("first"))])
   core.set_station_presets(at, base_codec::json_obj([("presets", base_codec::json_arr([p]))]))
-  let _ = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + at + "\",\"project\":\" Ops \"}")
+  let _ = ch_call(core, 1, "newChat.create", "{\"station\":\"" + at + "\",\"project\":\" Ops \"}")
   let _ = rt.run_ready()
+  if st.count("POST", "/scheduling/place") > 0 {
+    st.answer("POST", "/scheduling/place", 200, CP_OFF)
+    let _ = rt.run_ready()
+  }
   let body = st.body_of("POST", "/sessions")
   ch_must(body.contains("\"project\":\"Ops\"") && body.contains("\"presetCopy\":{\"id\":\"pr1\""), "opened in a folder: " + body)
 }

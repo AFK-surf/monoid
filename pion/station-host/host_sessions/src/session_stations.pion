@@ -1,5 +1,5 @@
 // Which stations a native chat (`chat`, `stillfail`, `ember`) may be handed to by itself, as its opener chose it in the
-// new chat's control: automatic assignment (`autoStation` / `allStations`), two or more stations (`stations`, a preset's
+// new chat's control: all online stations (empty target), dynamic label selector (`stationLabels`, with legacy `autoStation` mapped to `工作区白名单: "true"`), two or more stations (`stations`, a preset's
 // or multi-select), or a dynamic label selector (`stationLabels`, stored as `{"labels":{...}}` inside the existing
 // `session_stations.stations` TEXT column with zero SQLite DDL change). Kept in `session_stations` (station_store
 // core_ddl), carried to every station it is handed to (`stationScope` of `session.handoff.chat.prepare`), so a chat
@@ -67,14 +67,14 @@ fn session_stations_labels_stored(j : base_codec::Json) -> Array[(String, String
   }
 }
 
-/// What a new chat's ask (`stationLabels`, `allStations`, `autoStation`, `stations`) leaves to automatic handoff.
+/// What a new chat's ask (`stationLabels`, `autoStation`, `stations`) leaves to automatic handoff.
 /// Only where it says no `autoStation` (an app from before says only its preset's) is the preset it was opened with
 /// read; `false` keeps it off whatever the preset says (unless `stationLabels` or `stations` are explicitly set).
 fn session_stations_asked(asked : base_codec::Json, preset : Option[base_codec::Json]) -> SessionStations {
   let ls = preset_station_labels_lenient(prop(asked, "stationLabels"))
   if ls.length() > 0 { return SessionStations::{ auto: false, stations: [], labels: ls } }
   let said = prop(asked, "autoStation")
-  if said is Bool(true) || prop(asked, "allStations") is Bool(true) {
+  if said is Bool(true) {
     return SessionStations::{ auto: true, stations: [], labels: [] }
   }
   let listed = session_stations_list(prop(asked, "stations"))
@@ -89,13 +89,13 @@ fn session_stations_asked(asked : base_codec::Json, preset : Option[base_codec::
 fn session_stations_of_preset(p : base_codec::Json) -> SessionStations {
   let ls = preset_station_labels_lenient(prop(p, "stationLabels"))
   if ls.length() > 0 { return SessionStations::{ auto: false, stations: [], labels: ls } }
-  if prop(p, "allStations") is Bool(true) || prop(p, "autoStation") is Bool(true) {
-    return SessionStations::{ auto: true, stations: [], labels: [] }
+  if prop(p, "autoStation") is Bool(true) {
+    return SessionStations::{ auto: false, stations: [], labels: [(host_upkeep::WHITELIST_LABEL, "true")] }
   }
   // (a preset bound to one station names it alone: `station`)
   if field(p, "station").trim() != "" { return session_stations_none() }
   let listed = session_stations_list(prop(p, "stations"))
-  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed, labels: [] } } else { session_stations_none() }
+  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed, labels: [] } } else { SessionStations::{ auto: true, stations: [], labels: [] } }
 }
 
 /// What a peer's `stationScope` says (`session.handoff.chat.prepare`); none from a station from before.
