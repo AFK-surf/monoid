@@ -458,6 +458,7 @@ fn live_rebase_prewrite_loop(
       return Ok(Converged(cur_plan, cur_pw, cur_chk))
     }
     if new_pw.put_err.is_some() && catalog_mod_seq(target, ws, origin) == fresh.mod_seq {
+      release_current(cur_plan, cur_pw)
       return live_rebase_abort(RetryKeepPacks, cur_pw, tracked_paths, init_plan, cur_plan.sweep_seq, target, ws, origin, carry, "pre_mod")
     }
   }

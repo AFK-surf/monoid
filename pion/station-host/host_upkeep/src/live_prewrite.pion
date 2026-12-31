@@ -585,6 +585,10 @@ fn live_prewrite_pass(
       Err(e)
     }
     Err(e) => {
+      for p in snap.dirty.keys() {
+        let _ = snap.loaded.remove(p)
+        let _ = snap.shared_leaves.remove(p)
+      }
       if live_is_stale_read_error(e) { pw.stale_read_err = Some(e) }
       pw.aborted = true
       Ok(pw)

@@ -524,3 +524,145 @@ test "T-CompactBundleRepackRebase: unlocked rebase reverifies repacked bundle on
   let _ = v_neg
   brd_rm_rf(rig.root)
 }
+
+test "T-CompactBundleRepackRebase: hot vp and opened caches never mask deleted, corrupt, or expired-vp missing B_new" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr4-hotcache")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let small_bytes = "hotcache-small-file-payload".to_bytes()
+  let h_small = crypto::sha256_hex(small_bytes)
+  let c_seed = w10j4_open(plain_client, pin_ref)
+  live_ok(c_seed.pack([station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(small_bytes) } }]))
+  live_ok(c_seed.set("c:" + h_small, Some("b:s:" + h_small)))
+  let old_loc = live_ok(c_seed.get("b:s:" + h_small)).unwrap_or("")
+  let old_bp = live_ok(live_bundle_path(c_seed, old_loc))
+  live_ok(c_seed.commit([], 1700000010000L))
+
+  // Repack h_small into B_new and point b:s:<h_small> at B_new.
+  let c_repack = w10j4_open(plain_client, pin_ref)
+  live_ok(c_repack.pack([station_replica::BundleItem::{ hash: h_small, stored: true, raw_size: 0, tier: "small", expiry: "", session: "", load: fn() { Ok(small_bytes) } }]))
+  let new_loc = live_ok(c_repack.get("b:s:" + h_small)).unwrap_or("")
+  debug_assert(new_loc != "" && new_loc != old_loc, "distinct B_new locator")
+  let new_bp = live_ok(live_bundle_path(c_repack, new_loc))
+  let orig_new_bytes = rig.bucket.objects_in(rig.target.bucket)[new_bp]
+  live_ok(c_repack.commit([], 1700000011000L))
+
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_small, small_bytes.length().to_int64())
+  let head = w8b_make_head(1L, files, [S3_BATCH])
+  let prev_old : Map[String, Bool] = Map::new()
+  prev_old.set(old_bp, true)
+  let mk_plan = fn(c : Catalog, v : LiveView) -> LivePlan {
+    let vs : Map[String, String] = Map::new()
+    vs.set(h_small, old_loc)
+    let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+    inv.present.set(h_small, true)
+    let meta : Map[String, station_replica::FileMeta] = Map::new()
+    meta.set(h_small, station_replica::FileMeta::{ orig_sha256: h_small, orig_size: small_bytes.length().to_int64(), stored_sha256: h_small, stored_size: small_bytes.length().to_int64(), codec: "raw" })
+    LivePlan::{ ..lpr_r2_plan(c, v), inv: inv, meta: meta, verified_small: vs }
+  }
+  let mk_warm_vp = fn(mono : Int64, wall : Int64) -> LiveVerifiedPacks {
+    let vp = LiveVerifiedPacks::new()
+    let entries : Map[String, Bool] = Map::new()
+    entries.set("b:s:" + h_small, true)
+    debug_assert(vp.record(new_loc, entries, mono, now_wall_ms=wall), "seed warm vp")
+    vp
+  }
+  let mut new_bp_gets = 0
+  let metered = station_replica::S3Client::new(rig.target, fn() { 1700000012000L }, fn(m, u, hs, b) {
+    if m == "GET" && dcu_url_key(rig.target.bucket, u) == new_bp { new_bp_gets += 1 }
+    base_send(m, u, hs, b)
+  })
+
+  // Case 0: cat.retired.contains(new_bp) -> Ok(None) with 0 GETs.
+  let c0 = w10j4_open(metered, pin_ref)
+  let v0 = live_ok(LiveView::new(metered, "w1", ORIGIN, c0))
+  c0.retired.set(new_bp, true)
+  new_bp_gets = 0
+  let r0 = live_ok(live_verify_contended_deps(
+    c0, v0, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c0, v0), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+  ))
+  debug_assert(r0.is_none() && new_bp_gets == 0, "retired B_new must fail closed with 0 GETs")
+
+  // Case 1: warm vp + warm cat.opened + deleted remote B_new -> GET + None + both caches evicted.
+  let c1 = w10j4_open(metered, pin_ref)
+  let v1 = live_ok(LiveView::new(metered, "w1", ORIGIN, c1))
+  let _ = live_ok(c1.open_pack(new_loc))
+  c1.opened_replay_slot = new_loc
+  let vp1 = mk_warm_vp(1000L, 1700000012000L)
+  debug_assert(c1.opened.contains(new_loc) && vp1.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L), "case 1 warm")
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(new_bp)
+  new_bp_gets = 0
+  let r1 = live_ok(live_verify_contended_deps(
+    c1, v1, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c1, v1), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp1),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r1.is_none() && new_bp_gets == 1, "case 1 must remote GET and return None: is_none=" + r1.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp1.packs.contains(new_loc) && !c1.opened.contains(new_loc) && !c1.opened_used.contains(new_loc) && c1.opened_replay_slot == "", "case 1 must evict vp and opened")
+
+  // Case 2: warm vp + warm cat.opened + same-length corrupt remote B_new -> GET + None + both caches evicted.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c2 = w10j4_open(metered, pin_ref)
+  let v2 = live_ok(LiveView::new(metered, "w1", ORIGIN, c2))
+  let _ = live_ok(c2.open_pack(new_loc))
+  c2.opened_replay_slot = new_loc
+  let vp2 = mk_warm_vp(1000L, 1700000012000L)
+  debug_assert(c2.opened.contains(new_loc) && vp2.covers(new_loc, [h_small], 1000L, now_wall_ms=1700000012000L), "case 2 warm")
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, Bytes::new(orig_new_bytes.length()))
+  new_bp_gets = 0
+  let r2 = live_ok(live_verify_contended_deps(
+    c2, v2, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c2, v2), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp2),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r2.is_none() && new_bp_gets == 1, "case 2 must remote GET and return None: is_none=" + r2.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp2.packs.contains(new_loc) && !c2.opened.contains(new_loc) && !c2.opened_used.contains(new_loc) && c2.opened_replay_slot == "", "case 2 must evict vp and opened")
+
+  // Case 3: expired vp + warm cat.opened + deleted remote B_new -> must NOT reuse opened or renew vp.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c3 = w10j4_open(metered, pin_ref)
+  let v3 = live_ok(LiveView::new(metered, "w1", ORIGIN, c3))
+  let _ = live_ok(c3.open_pack(new_loc))
+  c3.opened_replay_slot = new_loc
+  let vp3 = mk_warm_vp(1000L, 1700000012000L)
+  let expired_mono = 1000L + LIVE_VERIFIED_PACKS_TTL_MS + 1L
+  debug_assert(c3.opened.contains(new_loc) && vp3.packs.contains(new_loc), "case 3 expired vp entry still present + warm opened")
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(new_bp)
+  new_bp_gets = 0
+  let r3 = live_ok(live_verify_contended_deps(
+    c3, v3, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c3, v3), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp3),
+    now_mono_ms=fn() { expired_mono },
+  ))
+  debug_assert(r3.is_none() && new_bp_gets == 1, "case 3 must remote GET and return None: is_none=" + r3.is_none().to_string() + " gets=" + new_bp_gets.to_string())
+  debug_assert(!vp3.packs.contains(new_loc) && !c3.opened.contains(new_loc) && !c3.opened_used.contains(new_loc) && c3.opened_replay_slot == "", "case 3 must not retain vp or opened")
+
+  // Sanity check: restoring valid B_new succeeds with exactly 1 remote GET and refreshes vp + opened.
+  rig.bucket.objects_in(rig.target.bucket).set(new_bp, orig_new_bytes)
+  let c4 = w10j4_open(metered, pin_ref)
+  let v4 = live_ok(LiveView::new(metered, "w1", ORIGIN, c4))
+  let vp4 = LiveVerifiedPacks::new()
+  new_bp_gets = 0
+  let r4 = live_ok(live_verify_contended_deps(
+    c4, v4, Map::new(), head, true, Map::new(), Map::new(),
+    mk_plan(c4, v4), Map::new(), prev_old, Map::new(),
+    allow_unlocked_bundle_reverify=true,
+    verified_packs=Some(vp4),
+    now_mono_ms=fn() { 1000L },
+  ))
+  debug_assert(r4.is_some() && new_bp_gets == 1, "valid B_new must succeed with 1 remote GET")
+  debug_assert(vp4.packs.contains(new_loc) && c4.opened.contains(new_loc), "valid B_new refreshes vp and opened")
+
+  brd_rm_rf(rig.root)
+}

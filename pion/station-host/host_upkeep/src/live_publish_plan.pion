@@ -402,6 +402,12 @@ fn live_same_page(cat : Catalog, key : String, pages : Map[String, String], hash
 
 // Verify Phase 1B-relied entries under the contended Phase 2 write lock without bulk S3 LIST/HEAD/verify_small.
 // Skips leaf reads whose content-addressed SHA-256 page ID is unchanged. Any path/locator change or
+fn live_evict_opened_pack(cat : Catalog, locator : String) -> Unit {
+  let _ = cat.opened.remove(locator)
+  let _ = cat.opened_used.remove(locator)
+  if cat.opened_replay_slot == locator { cat.opened_replay_slot = "" }
+}
+
 fn live_reverify_moved_bundles(
   cat : Catalog,
   reverify_by_loc : Map[String, Array[String]],
@@ -414,27 +420,32 @@ fn live_reverify_moved_bundles(
   for new_loc in reverify_by_loc.keys() {
     if stop() { return Err(S3_STOPPED) }
     let hashes = reverify_by_loc[new_loc]
+    // Always bypass vp.covers and cat.opened so moved locators do 1 remote Range GET
+    // (existence + exact length + ETag + AEAD directory integrity) and fail closed on loss/corruption.
+    live_evict_opened_pack(cat, new_loc)
+    let pack = match cat.open_pack(new_loc) {
+      Ok(p) => p
+      Err(e) if stop() || e == S3_STOPPED => return Err(S3_STOPPED)
+      Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Ok(false)
+      }
+      Err(e) => return Err(e)
+    }
+    let entries : Map[String, Bool] = Map::new()
+    for e in pack.dir.entries { entries.set(catalog_logical(e.hash, e.stored), true) }
+    for h in hashes {
+      if !entries.contains("b:s:" + h) {
+        if let Some(vp) = verified_packs { vp.remove(new_loc) }
+        live_evict_opened_pack(cat, new_loc)
+        return Ok(false)
+      }
+    }
     let mono = now_mono_ms()
     let wall = cat.client.catalog_time()
-    let cached = match verified_packs {
-      Some(vp) => vp.covers(new_loc, hashes, mono, now_wall_ms=wall)
-      None => false
-    }
-    if !cached {
-      let pack = match cat.open_pack(new_loc) {
-        Ok(p) => p
-        Err(e) if stop() || e == S3_STOPPED => return Err(S3_STOPPED)
-        Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => return Ok(false)
-        Err(e) => return Err(e)
-      }
-      let entries : Map[String, Bool] = Map::new()
-      for e in pack.dir.entries { entries.set(catalog_logical(e.hash, e.stored), true) }
-      for h in hashes {
-        if !entries.contains("b:s:" + h) { return Ok(false) }
-      }
-      if let Some(vp) = verified_packs {
-        let _ = vp.record(new_loc, entries, mono, now_wall_ms=wall)
-      }
+    if let Some(vp) = verified_packs {
+      let _ = vp.record(new_loc, entries, mono, now_wall_ms=wall)
     }
     for h in hashes {
       inv.present.set(h, true)
@@ -583,7 +594,7 @@ fn live_verify_contended_deps(
       match cur_loc {
         Some(new_loc) if new_loc != "" => {
           let new_bp = live_bundle_path(cat, new_loc)?
-          if prev_set.contains(new_bp) { return Ok(None) }
+          if prev_set.contains(new_bp) || cat.retired.contains(new_bp) { return Ok(None) }
           match reverify_by_loc.get(new_loc) {
             Some(arr) => arr.push(hash)
             None => reverify_by_loc.set(new_loc, [hash])
