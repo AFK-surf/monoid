@@ -86,17 +86,6 @@ pub fn ConnectsHandle::register_channel(
       None => [].to_imm()
     }
     let rec = ChannelRecord::new(id, kind, enabled, bot_token, base_url)
-    if pending.length() == 0 {
-      if let Some(prev) = st.links.get(id) {
-        if prev.kind == kind && prev.enabled == enabled && prev.bot_token == bot_token && prev.base_url == base_url {
-          rec.connected = prev.connected
-          rec.status = prev.status
-          rec.bot_user_id = prev.bot_user_id
-          rec.last_error = prev.last_error
-          rec.auth_stopped = prev.auth_stopped
-        }
-      }
-    }
     for ev in pending {
       let _ = rec.on_socket_event(ev, fn() -> Unit { stopped = true })
     }

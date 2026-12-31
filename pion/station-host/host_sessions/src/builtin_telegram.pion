@@ -10,9 +10,15 @@
 // Hold-offset album (`media_group_id`) aggregation runs inside `connect_telegram.wasm` (`limit: 10` in host mode,
 // 500ms idle / 1500ms max hold without advancing `tg:offset` until settled and accepted).
 //
-// Remaining known protocol gap:
+// Remaining known protocol gaps:
 // - `plugin_proto::ConnectHttpReq.body_file` supports one file per HTTP request, so multi-photo outbound posts
-//   currently upload sequentially via `sendPhoto` inside Wasm rather than a single multipart `sendMediaGroup`.
+//   currently upload sequentially via `sendPhoto` inside Wasm rather than a single multipart `sendMediaGroup`
+//   (bounded by `limits.maxAsyncSteps: 16`).
+// - Local card close (`telegram_shown.pion`) still calls `host_connects::telegram_card_ended` directly with the
+//   stored full body; cross-station card close (`connects_telegram_out.pion`) routes through `connect_telegram.wasm`
+//   (`body_text` / `body_v2` from `tg_card_end_plan`). Both share `TG_MAX_CHUNK` (3500) so the edited last chunk matches.
+// - Reconnect race: `register_channel` no longer copies stale status fields from a previous `ChannelRecord`, so a
+//   rare same-credential reconnect may briefly clear last status until the driver emits its next status event.
 //
 // State transition table (verified by `builtin_telegram_diff_test.pion`, `builtin_telegram_r4_test.pion`,
 // `builtin_telegram_parity_test.pion`, and `blackbox-http-telegram.test.ts`):
@@ -458,7 +464,9 @@ pub fn builtin_tg_handle_event(w : World, data : String, cfg : host_connects::Li
   } else if ev.event_type == "card.answered" {
     let card_id = proto::jstr_or(ev.payload, "cardId", "")
     let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
-    if card_id != "" && host_connects::telegram_was_answered(cfg.id, chat_s, card_id) { return Ok(()) }
+    if card_id != "" && host_connects::telegram_was_answered(cfg.id, chat_s, card_id) {
+      return Err(("delivery_dropped", "answered before"))
+    }
     let choices : Array[String] = []
     for c in proto::jarr(ev.payload, "choices") {
       match c { proto::Json::Str(s) if s != "" => choices.push(s); _ => () }
@@ -597,6 +605,7 @@ fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connect
     async_transport=eff_async,
     async_wake=if eff_async.is_some() { -1 } else { wake },
     media_dir=media_dir,
+    media_op_ms=120000L,
     enforce_emit_rate_limit=false,
     kv_hook=Some(builtin_tg_kv_hook(data, bot_key, connect_id=cfg.id, handle=handle, words=Some(host_upkeep::config_lang(w, data)))),
     refresh_config=Some(fn() {

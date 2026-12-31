@@ -716,7 +716,7 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(da.edit("c1", "m1", "new") is Ok(_), "edit allowed")
   ck(da.delete("c1", "m1") is Ok(_), "delete allowed")
   ck(da.typing("c1") is Ok(_), "typing allowed")
-  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "t1", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "Alice" }) is Ok(_), "card_v2 ended allowed")
+  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "t1", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "Alice", body_text: "", body_v2: false }) is Ok(_), "card_v2 ended allowed")
   match da.media_download("{\"id\":\"f1\"}", "1024") {
     Ok(r) => ck(r.media_handle == "mh-1" && r.size == 12L && r.content_type == "image/png", "media_download ok")
     Err(e) => panic("media_download failed: " + e)
@@ -728,7 +728,7 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(dm.edit("c1", "m1", "new") is Err(e) && e.contains("capability_missing"), "edit rejected")
   ck(dm.delete("c1", "m1") is Err(e) && e.contains("capability_missing"), "delete rejected")
   ck(dm.typing("c1") is Err(e) && e.contains("capability_missing"), "typing rejected")
-  ck(dm.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "", by_name: "" }) is Err(e) && e.contains("capability_missing"), "card_v2 ended rejected")
+  ck(dm.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "", by_name: "", body_text: "", body_v2: false }) is Err(e) && e.contains("capability_missing"), "card_v2 ended rejected")
   ck(dm.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("capability_missing"), "media_download rejected")
   // Multi-instance KV isolation.
   let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
@@ -1022,7 +1022,7 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   ck(da.edit("c1", "m1", "x") is Err(e) && e.contains("auth_stopped"), "edit blocked after stopped_auth")
   ck(da.delete("c1", "m1") is Err(e) && e.contains("auth_stopped"), "delete blocked after stopped_auth")
   ck(da.typing("c1") is Err(e) && e.contains("auth_stopped"), "typing blocked after stopped_auth")
-  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "answered", card: "{}", choice: "ok", reason: "", by_name: "" }) is Err(e) && e.contains("auth_stopped"), "card_v2 blocked after stopped_auth")
+  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "answered", card: "{}", choice: "ok", reason: "", by_name: "", body_text: "", body_v2: false }) is Err(e) && e.contains("auth_stopped"), "card_v2 blocked after stopped_auth")
   ck(da.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("auth_stopped"), "media_download blocked after stopped_auth")
   let before_timers = da.pending_timers()
   da.fire_due()

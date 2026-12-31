@@ -573,7 +573,7 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   ck(lp.is_done() && hh_long.sent.length() == 2, "long text + attachment sent in 2 calls")
   ck(hh_long.sent[0].url == tg_url("sendMessage") && hh_long.sent[1].url == tg_url("sendPhoto"), "full text precedes photo")
 
-  // 5) cards.close (`action: "ended"`) clears inline_keyboard without sending a follow-up message.
+  // 5) cards.close (`action: "ended"`) without replacement text clears inline_keyboard ONLY without wiping message body.
   let hh_close = new_harness()
   hh_close.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
   hh_close.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
@@ -587,9 +587,84 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
       ("choice", proto::js("")),
     ])),
   ]))
-  ck(cr.is_done() && hh_close.sent.length() == 2, "card close sends editMessageReplyMarkup and editMessageText")
+  ck(cr.is_done() && hh_close.sent.length() == 1, "card close without text sends only editMessageReplyMarkup")
   ck(hh_close.sent[0].url == tg_url("editMessageReplyMarkup") && hh_close.sent[0].body.contains("\"inline_keyboard\":[]"), "card close clears inline_keyboard")
-  ck(hh_close.sent[1].url == tg_url("editMessageText") && hh_close.sent[1].body.contains("superseded"), "card close edits text with reason")
+
+  // 5b) Text card close without replacement text sends zero HTTP calls (never wipes original text).
+  let hh_tclose = new_harness()
+  let tcr = hh_tclose.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("messageId", proto::js("906")),
+      ("action", proto::js("ended")),
+      ("reason", proto::js("superseded")),
+      ("card", proto::obj([("type", proto::js("text"))])),
+      ("choice", proto::js("")),
+    ])),
+  ]))
+  ck(tcr.is_done() && hh_tclose.sent.length() == 0, "text card close without text leaves body untouched")
+
+  // 5c) P1-3: chunk #2 hits 429 -> returns progress; retry skips chunk #1 (no duplicate).
+  let big2 = StringBuilder::new()
+  for _ in 0..<2500 { big2.write_byte(97 as Byte) }
+  big2.write_string("\n\n")
+  for _ in 0..<400 { big2.write_byte(98 as Byte) }
+  let long_two = big2.to_string()
+  let hh_rlc = new_harness()
+  hh_rlc.route_asked("POST", tg_url("sendMessage"), "aaaa", 200, "{\"ok\":true,\"result\":{\"message_id\":701}}")
+  hh_rlc.route_asked("POST", tg_url("sendMessage"), "bbbb", 429, "{\"ok\":false,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":2}}")
+  let rlc1 = hh_rlc.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(long_two))]))]))
+  ck(!rlc1.is_done() && rlc1.error_code() == "rate_limited:2:1:0:701", "chunk #2 429 reports progress: " + rlc1.error_code())
+  let hh_rlc2 = new_harness()
+  hh_rlc2.route_asked("POST", tg_url("sendMessage"), "bbbb", 200, "{\"ok\":true,\"result\":{\"message_id\":702}}")
+  let rlc2 = hh_rlc2.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(long_two)), ("skipChunks", proto::ji(1L)), ("firstId", proto::js("701"))]))]))
+  ck(rlc2.is_done() && hh_rlc2.sent.length() == 1 && hh_rlc2.sent[0].body.contains("bbbb") && !hh_rlc2.sent[0].body.contains("aaaa"), "retry skips chunk #1")
+  ck(proto::jstr_or(rlc2.data(), "messageId", "") == "701", "retry preserves firstId 701")
+
+  // 5d) P1-3: text + attachment where attachment hits 429 -> retry skips text and succeeds with attachment.
+  let hh_rla = new_harness()
+  hh_rla.stage_file("f_rl", "DATA", filename="doc.bin", content_type="application/octet-stream")
+  hh_rla.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":801}}")
+  hh_rla.route("POST", tg_url("sendDocument"), 429, "{\"ok\":false,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":3}}")
+  let att_rl = proto::Json::Arr([proto::obj([("fileId", proto::js("f_rl")), ("name", proto::js("doc.bin")), ("contentType", proto::js("application/octet-stream")), ("size", proto::ji(4L))])])
+  let rla1 = hh_rla.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(sb.to_string())), ("attachments", att_rl)]))]))
+  ck(!rla1.is_done() && rla1.error_code() == "rate_limited:3:1:0:801", "att 429 reports text sent progress: " + rla1.error_code())
+  let hh_rla2 = new_harness()
+  hh_rla2.stage_file("f_rl", "DATA", filename="doc.bin", content_type="application/octet-stream")
+  hh_rla2.route("POST", tg_url("sendDocument"), 200, "{\"ok\":true,\"result\":{\"message_id\":802}}")
+  let rla2 = hh_rla2.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(sb.to_string())), ("attachments", att_rl), ("skipChunks", proto::ji(1L)), ("firstId", proto::js("801"))]))]))
+  ck(rla2.is_done() && hh_rla2.sent.length() == 1 && hh_rla2.sent[0].url == tg_url("sendDocument"), "att retry skips text and uploads file")
+  ck(proto::jstr_or(rla2.data(), "messageId", "") == "801", "att retry preserves firstId 801")
+
+  // 5e) P1-7: 4,000-char text card & 4,000-char options card use unified TG_MAX_CHUNK, return last chunk id,
+  //     and preserve every character of the last chunk when closed with full body.
+  let c4k_sb = StringBuilder::new()
+  for _ in 0..<3500 { c4k_sb.write_byte(120 as Byte) }
+  let tail_500_sb = StringBuilder::new()
+  for _ in 0..<500 { tail_500_sb.write_byte(121 as Byte) }
+  let body_4k = c4k_sb.to_string() + tail_500_sb.to_string()
+  let hh_c4t = new_harness()
+  hh_c4t.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":911}}")
+  hh_c4t.route_asked("POST", tg_url("sendMessage"), "yyyy", 200, "{\"ok\":true,\"result\":{\"message_id\":912}}")
+  let tc_post = hh_c4t.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(body_4k)), ("card", proto::obj([("type", proto::js("text"))]))]))]))
+  ck(tc_post.is_done() && proto::jstr_or(tc_post.data(), "messageId", "") == "912", "4k text card returns last chunk id 912")
+  ck(hh_c4t.sent.length() == 2 && hh_c4t.sent[1].body.contains(tail_500_sb.to_string()), "4k text card last chunk holds all 500 tail chars")
+  let hh_c4te = new_harness()
+  hh_c4te.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  let full_end = tail_500_sb.to_string() + "\n\nEnded"
+  let tce = hh_c4te.call(proto::OP_CONNECT_CARD, proto::obj([("card", proto::obj([("thread", proto::js("tg_42")), ("messageId", proto::js("912")), ("action", proto::js("ended")), ("reason", proto::js("Ended")), ("card", proto::obj([("type", proto::js("text"))])), ("choice", proto::js("")), ("text", proto::js(full_end))]))]))
+  ck(tce.is_done() && hh_c4te.sent.length() == 1 && hh_c4te.sent[0].url == tg_url("editMessageText") && hh_c4te.sent[0].body.contains(tail_500_sb.to_string()), "4k text card close preserves full body")
+
+  let hh_c4o = new_harness()
+  hh_c4o.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":921}}")
+  hh_c4o.route_asked("POST", tg_url("sendMessage"), "yyyy", 200, "{\"ok\":true,\"result\":{\"message_id\":922}}")
+  let oc_post = hh_c4o.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("tg_42")), ("text", proto::js(body_4k)), ("card", proto::obj([("type", proto::js("options")), ("options", proto::Json::Arr([proto::obj([("label", proto::js("OK"))])]))]))]))]))
+  ck(oc_post.is_done() && proto::jstr_or(oc_post.data(), "messageId", "") == "922", "4k options card returns last chunk id 922")
+  let hh_c4oe = new_harness()
+  hh_c4oe.route("POST", tg_url("editMessageReplyMarkup"), 200, "{\"ok\":true,\"result\":true}")
+  hh_c4oe.route("POST", tg_url("editMessageText"), 200, "{\"ok\":true,\"result\":true}")
+  let oce = hh_c4oe.call(proto::OP_CONNECT_CARD, proto::obj([("card", proto::obj([("thread", proto::js("tg_42")), ("messageId", proto::js("922")), ("action", proto::js("ended")), ("reason", proto::js("Ended")), ("card", proto::obj([("type", proto::js("options"))])), ("choice", proto::js("")), ("text", proto::js(full_end))]))]))
+  ck(oce.is_done() && hh_c4oe.sent.length() == 2 && hh_c4oe.sent[0].url == tg_url("editMessageReplyMarkup") && hh_c4oe.sent[1].body.contains(tail_500_sb.to_string()), "4k options card close clears kb and preserves full body")
 
   // 6) Unbound user sending /start CODE or /start gets user-ID guidance, emits NO connect_event (no allowlist bypass);
   //    bound user sending /start CODE is ignored without replying or emitting a message.
@@ -609,7 +684,7 @@ test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry
   let mut bound_replies = 0
   for s in hh_pair.sent {
     if s.url == tg_url("sendMessage") {
-      if (s.body.contains("999") || s.body.contains("998")) && s.body.contains("Telegram ID") {
+      if (s.body.contains("999") || s.body.contains("998")) && s.body.contains("Telegram ID") && s.body.contains("allowedUserIds") {
         pair_replies = pair_replies + 1
       }
       if s.body.contains("\"chat_id\":42") {

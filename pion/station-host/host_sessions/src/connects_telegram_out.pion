@@ -129,7 +129,7 @@ fn telegram_peer_card_ended(w : World, stop0 : host_runtime::CancelToken, data :
   let name = if why == "message" && by != "" { host_connects::telegram_known_person(data, connect_id, by).unwrap_or("") } else { "" }
   if host_connects::telegram_plugin_enabled() {
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name)
+      return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name, orig_text=text, data=data, words=Some(words))
     }
   }
   let cfg = match telegram_config_of(data, connect_id) {

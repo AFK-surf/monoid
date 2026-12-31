@@ -413,7 +413,7 @@ async function runTelegramBlackbox(mode: "plugin-default" | "native-rollback"): 
   }
 }
 
-test("blackbox HTTP: /telegram (default built-in plugin) verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
+test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
   await runTelegramBlackbox("plugin-default");
 });
 

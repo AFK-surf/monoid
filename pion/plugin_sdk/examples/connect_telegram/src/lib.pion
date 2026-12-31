@@ -37,6 +37,11 @@ struct PostState {
   mut first_id : String
   mut plain : Bool
   mut moved : Bool
+  mut has_card : Bool
+  mut chunk_pos : Int
+  mut atts_sent : Int
+  mut skip_chunks : Int
+  mut skip_atts : Int
   mut thread_out : String
   mut chunks : Array[TgChunk]
   mut options : Array[TgOptionLine]
@@ -56,6 +61,11 @@ fn empty_post() -> PostState {
     first_id: "",
     plain: false,
     moved: false,
+    has_card: false,
+    chunk_pos: 0,
+    atts_sent: 0,
+    skip_chunks: 0,
+    skip_atts: 0,
     thread_out: "",
     chunks: [],
     options: [],
@@ -156,16 +166,16 @@ pub fn reset_state() -> Unit {
   ST.last_status = ""
   ST.poll_id = 1L
   ST.unread_next = 0L
-  ST.pending_ack = []
+  ST.pending_ack.clear()
   ST.host_pair = false
   ST.album_key = ""
   ST.album_first = 0L
   ST.album_count = 0
   ST.album_since = 0L
   ST.hold_ms = 0L
-  ST.rl_until = []
-  ST.picks = []
-  ST.answered = []
+  ST.rl_until.clear()
+  ST.picks.clear()
+  ST.answered.clear()
   ST.post = empty_post()
   ST.edit = EditState::{ chat_id: "", message_id: 0L, text: "", moved: false }
 }
@@ -390,7 +400,13 @@ fn parse_tg_err(status : Int, body : String) -> (String, Option[Int64], Option[S
   }
 }
 
-fn http_err(method : String, status : Int, body : String) -> proto::InvokeResult {
+fn post_progress() -> String {
+  let p = ST.post
+  if p.chunk_pos == 0 && p.atts_sent == 0 && p.first_id.length() == 0 { return "" }
+  p.chunk_pos.to_string() + ":" + p.atts_sent.to_string() + ":" + p.first_id
+}
+
+fn http_err(method : String, status : Int, body : String, progress~ : String = "") -> proto::InvokeResult {
   let (desc, ra, _) = parse_tg_err(status, body)
   if tg_token_refused(method, status) {
     let fx = sdk::effects()
@@ -401,7 +417,8 @@ fn http_err(method : String, status : Int, body : String) -> proto::InvokeResult
   }
   if status == 429 {
     let secs = match ra { Some(r) if r > 0L => r; _ => 1L }
-    return sdk::fail("rate_limited:" + secs.to_string(), desc)
+    let tail = if progress.length() > 0 { ":" + progress } else { "" }
+    return sdk::fail("rate_limited:" + secs.to_string() + tail, desc)
   }
   sdk::fail("telegram_http", desc)
 }
@@ -608,6 +625,7 @@ fn emit_tg_upload(
     filename,
     ct,
     fields,
+    timeout_ms=90000L,
   )
 }
 
@@ -639,24 +657,30 @@ fn send_chunk_step(idx : Int, first_id : String, plain : Bool) -> proto::InvokeR
 
 fn send_next_raw_step(remaining : String, open_fence : String, first_id : String) -> proto::InvokeResult {
   let p = ST.post
+  let lim = if p.has_card { TG_MAX_CHUNK } else { TG_RAW_SLICE_LIMIT }
   let mut cur_rem = remaining
   let mut cur_open = open_fence
   while cur_rem.length() > 0 {
-    let (raw_head, rest) = tg_next_raw_slice(cur_rem, TG_RAW_SLICE_LIMIT)
+    let (raw_head, rest) = tg_next_raw_slice(cur_rem, lim, allow_space=!p.has_card)
     let text = if cur_open.length() > 0 { cur_open + "\n" + raw_head } else { raw_head }
     let next_open = tg_open_fence(text).unwrap_or("")
     let piece = if next_open.length() > 0 { text + "\n```" } else { text }
     let chunks = tg_markdown_chunks(piece, TG_MAX_CHUNK)
-    if chunks.length() > 0 {
+    let mut ci = 0
+    while ci < chunks.length() && p.chunk_pos < p.skip_chunks {
+      p.chunk_pos = p.chunk_pos + 1
+      ci = ci + 1
+    }
+    if ci < chunks.length() {
       p.chunks = chunks
       p.rest = rest
       p.next_open = next_open
-      return send_chunk_step(0, first_id, false)
+      return send_chunk_step(ci, first_id, false)
     }
     cur_rem = rest
     cur_open = next_open
   }
-  if p.atts.length() > 0 { return send_attachment_step(0, first_id) }
+  if p.atts.length() > p.skip_atts { return send_attachment_step(p.skip_atts, first_id) }
   sdk::connect_post_done(first_id, thread_id=p.thread_out)
 }
 
@@ -694,14 +718,23 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   for att in proto::jarr(msg, "attachments") {
     if att_file_id(att).length() > 0 { upload_atts.push(att) }
   }
+  let sc = { let v = proto::jint_or(msg, "skipChunks", 0L).to_int(); if v < 0 { 0 } else { v } }
+  let sa = { let v = proto::jint_or(msg, "skipAtts", 0L).to_int(); if v < 0 { 0 } else { v } }
+  let fid0 = proto::jstr_or(msg, "firstId", "")
   let p = ST.post
   p.chat_id = chat_id
   p.topic = topic
   p.reply_to = reply_to
   p.moved = false
+  p.has_card = card_opt.is_some()
+  p.chunk_pos = 0
+  p.atts_sent = sa
+  p.skip_chunks = sc
+  p.skip_atts = sa
+  p.first_id = fid0
   p.thread_out = thread_id
   p.atts = upload_atts
-  if upload_atts.length() == 1 && card_opt.is_none() && tg_utf16_len(text) <= TG_MAX_CAPTION {
+  if upload_atts.length() == 1 && card_opt.is_none() && sa == 0 && tg_utf16_len(text) <= TG_MAX_CAPTION {
     let cap_v2 = if text.length() > 0 { tg_to_markdown_v2(text) } else { "" }
     let use_md = cap_v2.length() > 0 && tg_utf16_len(cap_v2) <= TG_MAX_CAPTION
     let fx = sdk::effects()
@@ -714,15 +747,15 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let formatted = tg_format_card(text, card_opt)
   if tg_trim(formatted.text).length() == 0 {
-    if upload_atts.length() > 0 { return send_attachment_step(0, "") }
-    return sdk::connect_post_done("", thread_id=thread_id)
+    if upload_atts.length() > sa { return send_attachment_step(sa, fid0) }
+    return sdk::connect_post_done(fid0, thread_id=thread_id)
   }
   p.keyboard = formatted.keyboard
   p.options = match card_opt {
     Some(c) => tg_numbered_options(c)
     None => []
   }
-  send_next_raw_step(formatted.text, "", "")
+  send_next_raw_step(formatted.text, "", fid0)
 }
 
 fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -776,15 +809,23 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
   }
   let choice = proto::jstr_or(c, "choice", "")
   let reason = proto::jstr_or(c, "reason", "")
+  let body = proto::jstr_or(c, "text", "")
   let card_type = match proto::jget(c, "card") { Some(cj) => proto::jstr_or(cj, "type", ""); None => "" }
   let fx = sdk::effects()
-  if card_type != "text" { tg_clear_kb(fx, chat_id, message_id) }
-  let suffix = if choice.length() > 0 { "✓ " + choice } else if reason.length() > 0 { reason } else { "Closed" }
+  let mut sent = false
+  if card_type != "text" { tg_clear_kb(fx, chat_id, message_id); sent = true }
   if proto::jstr_or(c, "action", "answered") == "ended" {
-    let _ = tg_edit_text(fx, chat_id, message_id, suffix, "")
+    if body.length() > 0 {
+      let extra = if proto::jbool(c, "v2") == Some(true) { ",\"parse_mode\":\"MarkdownV2\"" } else { "" }
+      let _ = tg_edit_text(fx, chat_id, message_id, body, extra)
+      sent = true
+    }
   } else {
+    let suffix = if choice.length() > 0 { "✓ " + choice } else if reason.length() > 0 { reason } else { "Closed" }
     let _ = tg_post(fx, "sendMessage", tg_chat_hdr(chat_id, "", message_id.to_string()) + ",\"text\":" + j_q(suffix) + "}")
+    sent = true
   }
+  if !sent { return sdk::done(proto::Json::Null) }
   fx.then("http_ok")
 }
 
@@ -831,6 +872,14 @@ fn parse_bot_info(body : String) -> Option[(String, String)] {
   }
 }
 
+fn clean_copy(sb : StringBuilder, s : String, from : Int, to : Int, file : Bool, allow_nl : Bool) -> Unit {
+  for i in from..<to {
+    let b = s.code_unit_at(i) & 0xFF
+    let bad = (b < 32 && !(allow_nl && b == 10)) || b == 127 || (file && (b == 47 || b == 92))
+    sb.write_byte((if bad { if file { 95 } else { 32 } } else { b }) as Byte)
+  }
+}
+
 fn clean_utf8(s : String, max_b : Int, file : Bool, keep_nl~ : Bool = false) -> String {
   let n = s.length()
   let mut dot = -1
@@ -845,15 +894,8 @@ fn clean_utf8(s : String, max_b : Int, file : Bool, keep_nl~ : Bool = false) -> 
   let bound = if dot > 0 { dot } else { n }
   while lim > 0 && lim < bound && (s.code_unit_at(lim) & 0xC0) == 0x80 { lim = lim - 1 }
   let sb = StringBuilder::new()
-  let put = fn(from : Int, to : Int, allow_nl : Bool) -> Unit {
-    for i in from..<to {
-      let b = s.code_unit_at(i) & 0xFF
-      let bad = (b < 32 && !(allow_nl && b == 10)) || b == 127 || (file && (b == 47 || b == 92))
-      sb.write_byte((if bad { if file { 95 } else { 32 } } else { b }) as Byte)
-    }
-  }
-  put(0, lim, keep_nl)
-  if dot > 0 { put(dot, n, false) }
+  clean_copy(sb, s, 0, lim, file, keep_nl)
+  if dot > 0 { clean_copy(sb, s, dot, n, true, false) }
   sb.to_string()
 }
 
@@ -893,17 +935,16 @@ fn edit_cb_answered(fx : sdk::Effects, p : CbPending, ctx : sdk::Ctx) -> Unit {
   let _ = tg_edit_text(fx, ch, p.msg, new_text, extra)
 }
 
-fn cb_ev_base(cb : TgCallback) -> Array[(String, proto::Json)] {
-  let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
-  fs.push(("cardId", proto::js(cb.message.to_string())))
-  fs
+fn parse_upd(ctx : sdk::Ctx, upd : proto::Json, fwd : String) -> TgParsed {
+  tg_parse_update(upd, ST.bot_id, ST.bot_username, allowed_users_for(ctx, upd), forwarded_from=fwd)
 }
 
-fn emit_card_ans(fx : sdk::Effects, cb : TgCallback, labels : Array[String]) -> Int64 {
-  let fs = cb_ev_base(cb)
+fn emit_cb_ans(fx : sdk::Effects, cb : TgCallback, labels : Array[String], label_text : String) -> (Int64, Option[CbPending]) {
+  let fs = ev_base("card.answered", cb.channel, cb.thread_ts, cb.user.id, cb.id)
+  fs.push(("cardId", proto::js(cb.message.to_string())))
   push_user_meta(fs, cb.user)
   push_card_answer(fs, labels)
-  fx.connect_event(proto::obj(fs))
+  (fx.connect_event(proto::obj(fs)), Some(CbPending::{ cb_id: cb.id, chat: cb.chat, msg: cb.message, text: cb.text, entities: cb.entities, user_name: cb.user.name, label: label_text }))
 }
 
 fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit {
@@ -1164,7 +1205,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           let upd = upds[i]
           let uid = upd_uid(upd)
           let grp = upd_album_grp(upd)
-          let p0 = tg_parse_update(upd, ST.bot_id, ST.bot_username, allowed_users_for(ctx, upd), forwarded_from=fwd)
+          let p0 = parse_upd(ctx, upd, fwd)
           let mut eid = 0L
           let mut chat_out = ""
           let mut cb_out : Option[CbPending] = None
@@ -1187,7 +1228,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 while next_i < upds.length() && next_i - i < TG_MAX_ALBUM_ITEMS {
                   let u2 = upds[next_i]
                   if upd_album_grp(u2) != grp { break }
-                  match tg_parse_update(u2, ST.bot_id, ST.bot_username, allowed_users_for(ctx, u2), forwarded_from=fwd) {
+                  match parse_upd(ctx, u2, fwd) {
                     TgParsed::Event(TgEvent::Message(m2), _, _) if m2.channel == m.channel && m2.thread_ts == m.thread_ts && m2.user == m.user => {
                       if m2.addressed { addr_acc = true }
                       if q_id.is_none() && m2.quoted.is_some() {
@@ -1259,16 +1300,16 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                     if picked.length() == 0 {
                       ack_cb(fx, cb.id, choose_w)
                     } else {
-                      eid = emit_card_ans(fx, cb, picked)
-                      cb_out = Some(CbPending::{ cb_id: cb.id, chat: cb.chat, msg: cb.message, text: cb.text, entities: cb.entities, user_name: cb.user.name, label: picked.join(", ") })
+                      let (ne, nc) = emit_cb_ans(fx, cb, picked, picked.join(", "))
+                      eid = ne; cb_out = nc
                     }
                   }
                 }
               } else {
                 match cb.label {
                   Some(l) if l.length() > 0 => {
-                    eid = emit_card_ans(fx, cb, [l])
-                    cb_out = Some(CbPending::{ cb_id: cb.id, chat: cb.chat, msg: cb.message, text: cb.text, entities: cb.entities, user_name: cb.user.name, label: l })
+                    let (ne, nc) = emit_cb_ans(fx, cb, [l], l)
+                    eid = ne; cb_out = nc
                   }
                   _ => ack_cb(fx, cb.id, "")
                 }
@@ -1291,7 +1332,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 eid = fx.connect_event(proto::obj(fs))
                 stop_batch = true
               } else {
-                let _ = tg_post(fx, "sendMessage", "{\"chat_id\":" + tg_cid(chat_num.to_string()) + ",\"text\":" + j_q("Pairing unsupported. Your Telegram ID: " + user.id) + "}")
+                let _ = tg_post(fx, "sendMessage", "{\"chat_id\":" + tg_cid(chat_num.to_string()) + ",\"text\":" + j_q("Pairing is not supported here. Ask an admin to add your Telegram ID (" + user.id + ") to allowedUserIds, or claim it in workspace settings.") + "}")
               }
             }
             TgParsed::Ignore => ()
@@ -1406,7 +1447,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         emit_tg_upload(fx, p.chat_id, p.topic, p.reply_to, p.atts[0], p.cap_text, false)
         return fx.then("pd")
       }
-      Ok((status, body)) => return http_err("sendPhoto", status, body)
+      Ok((status, body)) => return http_err("sendPhoto", status, body, progress=post_progress())
       Err(r) => return r
     }
   }
@@ -1415,10 +1456,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     match http1(results) {
       Ok((status, body)) if status >= 200 && status < 300 => {
         let first_id = if state == "pa" && p.first_id.length() > 0 { p.first_id } else { extracted_message_id(body) }
+        if state == "pa" { p.atts_sent = p.atts_sent + 1 }
         if state == "pa" && p.idx + 1 < p.atts.length() { return send_attachment_step(p.idx + 1, first_id) }
         return sdk::connect_post_done(first_id, thread_id=p.thread_out)
       }
-      Ok((status, body)) => return http_err("sendDocument", status, body)
+      Ok((status, body)) => return http_err("sendDocument", status, body, progress=post_progress())
       Err(r) => return r
     }
   }
@@ -1426,12 +1468,13 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     let p = ST.post
     match http1(results) {
       Ok((status, body)) if status >= 200 && status < 300 => {
-        let first_id = if p.first_id.length() > 0 { p.first_id } else { extracted_message_id(body) }
+        let cur_id = extracted_message_id(body)
+        let first_id = if p.first_id.length() > 0 { p.first_id } else { cur_id }
+        p.chunk_pos = p.chunk_pos + 1
         if p.idx + 1 < p.chunks.length() { return send_chunk_step(p.idx + 1, first_id, false) }
         if p.rest.length() > 0 { return send_next_raw_step(p.rest, p.next_open, first_id) }
-        let cur_id = extracted_message_id(body)
-        let ret_id = if p.keyboard.is_some() && cur_id.length() > 0 { cur_id } else { first_id }
-        if p.atts.length() > 0 { return send_attachment_step(0, ret_id) }
+        let ret_id = if p.has_card && cur_id.length() > 0 { cur_id } else { first_id }
+        if p.atts.length() > p.skip_atts { return send_attachment_step(p.skip_atts, ret_id) }
         return sdk::connect_post_done(ret_id, thread_id=p.thread_out)
       }
       Ok((400, body)) => {
@@ -1459,9 +1502,9 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             return send_chunk_step(0, p.first_id, false)
           }
         }
-        return http_err("sendMessage", 400, body)
+        return http_err("sendMessage", 400, body, progress=post_progress())
       }
-      Ok((status, body)) => return http_err("sendMessage", status, body)
+      Ok((status, body)) => return http_err("sendMessage", status, body, progress=post_progress())
       Err(r) => return r
     }
   }
@@ -1501,7 +1544,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         }
         if !tg_safe_file_path(fp) { return sdk::fail("bad_file_path", "bad file_path") }
         let fx = sdk::effects()
-        let _ = fx.connect_http_download_media(TG_FILE_BASE + "/" + fp, [], "bot_token")
+        let _ = fx.connect_http_download_media(TG_FILE_BASE + "/" + fp, [], "bot_token", timeout_ms=90000L)
         return fx.then("media_stage")
       }
       Ok((status, body)) => return http_err("getFile", status, body)

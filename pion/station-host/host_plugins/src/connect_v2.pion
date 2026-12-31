@@ -51,6 +51,8 @@ pub struct ConnectCardReq {
   pub choice : String
   pub reason : String
   pub by_name : String
+  pub body_text : String
+  pub body_v2 : Bool
 }
 
 /// Typing indicator request for `OP_CONNECT_TYPING` (`v1alpha2`).
@@ -621,7 +623,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
 }
 
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.
-pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None) -> Result[ConnectPostResult, String] {
+pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None, resume~ : Option[(Int, Int, String)] = None) -> Result[ConnectPostResult, String] {
   if self.auth_stopped {
     return Err(self.stopped_err())
   }
@@ -676,8 +678,16 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
     }
     msg.push(("attachments", proto::Json::Arr(atts)))
   }
+  match resume {
+    Some((skip_chunks, skip_atts, first_id)) => {
+      if skip_chunks > 0 { msg.push(("skipChunks", proto::ji(skip_chunks.to_int64()))) }
+      if skip_atts > 0 { msg.push(("skipAtts", proto::ji(skip_atts.to_int64()))) }
+      if first_id != "" { msg.push(("firstId", proto::js(first_id))) }
+    }
+    None => ()
+  }
   let fs = self.with_instance_id([("message", proto::obj(msg))])
-  let op_ms = if req.attachments.length() > 0 { 120000L } else { CONNECT_OP_MS }
+  let op_ms = if req.attachments.length() > 0 { self.media_op_ms } else { CONNECT_OP_MS }
   let j = self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(fs), op_ms, bg, allow_bg=false)?
   let (message_id, out_tid) = proto::check_connect_post_result(j)?
   Ok(ConnectPostResult::{
@@ -778,6 +788,10 @@ pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : 
   if req.by_name != "" {
     body.push(("byName", proto::js(req.by_name)))
   }
+  if req.body_text != "" {
+    body.push(("text", proto::js(req.body_text)))
+    if req.body_v2 { body.push(("v2", proto::Json::Bool(true))) }
+  }
   let _ = self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj(body))])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
@@ -807,7 +821,7 @@ pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, m
     }
   }
   let fs = self.with_instance_id([("file", file_j), ("maxBytes", proto::ji(max_bytes))])
-  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), 120000L, bg, allow_bg=false, max_media_bytes=max_bytes)?
+  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), self.media_op_ms, bg, allow_bg=false, max_media_bytes=max_bytes)?
   let (media_handle, size, sha256, content_type) = proto::check_connect_media_result(j, max_bytes)?
   Ok(ConnectMediaResult::{
     media_handle,

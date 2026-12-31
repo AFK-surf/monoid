@@ -41,15 +41,8 @@ pub fn tg_token_refused(method : String, status : Int) -> Bool {
 
 pub fn tg_retry_after_header(v : String) -> Option[Int64] {
   let t = tg_trim(v)
-  let n = t.length()
-  if n < 1 || n > 9 { return None }
-  let mut acc = 0L
-  for i in 0..<n {
-    let c = t.code_unit_at(i) & 0xFF
-    if c < 48 || c > 57 { return None }
-    acc = acc * 10L + (c - 48).to_int64()
-  }
-  Some(acc)
+  if !tg_digits(t, 1, 9) { return None }
+  parse_i64(t)
 }
 
 pub fn tg_poll_action(status : Int, description : String, retry_after : Option[Int64]) -> TgPollAction {
@@ -180,10 +173,13 @@ fn j_get(j : proto::Json, key : String) -> Option[proto::Json] {
   }
 }
 
-fn j_is_obj(j : Option[proto::Json]) -> Bool {
-  match j {
-    Some(proto::Json::Obj(_)) => true
-    _ => false
+fn tg_msg_obj(update : proto::Json) -> (Option[proto::Json], Bool) {
+  match j_get(update, "message") {
+    Some(m) => (Some(m), false)
+    None => match j_get(update, "edited_message") {
+      Some(m) => (Some(m), true)
+      None => (None, false)
+    }
   }
 }
 
@@ -344,13 +340,11 @@ fn tg_handle_of(from : Option[proto::Json]) -> String {
 fn tg_name_of(from : Option[proto::Json]) -> String {
   match from {
     Some(f) => {
-      let parts : Array[String] = []
       let first = j_str_or(f, "first_name")
       let last = j_str_or(f, "last_name")
-      if first != "" { parts.push(first) }
-      if last != "" { parts.push(last) }
-      let full = tg_join_strs(parts, " ")
-      if full != "" { return full }
+      if first != "" && last != "" { return first + " " + last }
+      if first != "" { return first }
+      if last != "" { return last }
       let u = j_str_or(f, "username")
       if u != "" { return "@" + u }
       match j_get(f, "id") {
@@ -469,9 +463,12 @@ fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username :
   }
   for e in entities {
     let kind = j_str_or(e, "type")
-    if kind == "mention" && proto::ascii_lower(tg_entity_text(units, e)) == at { return true }
-    if kind == "text_mention" && tg_from_obj_check(e, bot_id) { return true }
-    if kind == "bot_command" && proto::ascii_lower(tg_entity_text(units, e)).ends_with(at) { return true }
+    if kind == "text_mention" {
+      if tg_from_obj_check(e, bot_id) { return true }
+    } else if kind == "mention" || kind == "bot_command" {
+      let et = proto::ascii_lower(tg_entity_text(units, e))
+      if (kind == "mention" && et == at) || (kind == "bot_command" && et.ends_with(at)) { return true }
+    }
   }
   let from_id = match j_get(msg, "reply_to_message") {
     Some(r) => match j_get(r, "from") { Some(f) => j_js_string(j_get(f, "id")); None => "undefined" }
@@ -519,18 +516,18 @@ fn tg_files_of(msg : proto::Json) -> Array[TgFile] {
   let photos = proto::jarr(msg, "photo")
   if photos.length() > 0 {
     let mut best = photos[0]
-    let mut best_area = j_int(best, "width").unwrap_or(0L) * j_int(best, "height").unwrap_or(0L)
-    for k in 1..<photos.length() {
-      let a = j_int(photos[k], "width").unwrap_or(0L) * j_int(photos[k], "height").unwrap_or(0L)
-      if a >= best_area {
-        best = photos[k]
-        best_area = a
+    let mut best_area = -1L
+    let mut bw = 0L
+    let mut bh = 0L
+    for p in photos {
+      let pw = j_int(p, "width").unwrap_or(0L)
+      let ph = j_int(p, "height").unwrap_or(0L)
+      if pw * ph >= best_area {
+        best = p; best_area = pw * ph; bw = pw; bh = ph
       }
     }
-    let w = j_int(best, "width").unwrap_or(0L)
-    let h = j_int(best, "height").unwrap_or(0L)
-    let sized = w != 0L && h != 0L
-    out.push(tg_file(best, "photo-" + id + ".jpg", if sized { Some(w) } else { None }, if sized { Some(h) } else { None }))
+    let sized = bw != 0L && bh != 0L
+    out.push(tg_file(best, "photo-" + id + ".jpg", if sized { Some(bw) } else { None }, if sized { Some(bh) } else { None }))
   }
   add_tg_media(out, msg, id, "animation", "animation-", ".mp4", true, true)
   add_tg_media(out, msg, id, "document", "file-", "", true, false)
@@ -755,7 +752,7 @@ fn tg_parse_callback(q : proto::Json, users : Array[String]) -> TgParsed {
   }
   let user = TgUser::{ id: from_id, name: tg_name_of(from), handle: tg_handle_of(from) }
   let data = j_str_or(q, "data")
-  if !j_is_obj(j_get(msg, "chat")) || !j_is_num(msg, "message_id") { return TgParsed::Ignore }
+  if j_truthy_obj(msg, "chat").is_none() || !j_is_num(msg, "message_id") { return TgParsed::Ignore }
   match j_int(msg, "date") {
     Some(d) if d == 0L => return TgParsed::Ignore
     _ => ()
@@ -765,12 +762,11 @@ fn tg_parse_callback(q : proto::Json, users : Array[String]) -> TgParsed {
   let chat = j_int(chat_obj, "id").unwrap_or(0L)
   let topic = tg_topic_of(msg)
   let index = tg_sf_index(data)
-  let mut label : Option[String] = None
+  let mut best_btn = ""
   for bt in tg_keyboard_buttons(msg) {
-    if bt.0 == data && bt.1 != "" {
-      label = Some(bt.1)
-    }
+    if bt.0 == data && bt.1 != "" { best_btn = bt.1 }
   }
+  let mut label : Option[String] = if best_btn != "" { Some(best_btn) } else { None }
   let text = j_str_or(msg, "text")
   match (label, index) {
     (Some(l), Some(n)) => {
@@ -810,15 +806,8 @@ pub fn tg_parse_update(
     Some(proto::Json::Obj(fs)) => return tg_parse_callback(proto::Json::Obj(fs), users)
     _ => ()
   }
-  let edited = proto::jget(update, "message").is_none() && proto::jget(update, "edited_message").is_some()
-  let msg = match j_get(update, "message") {
-    Some(m) => m
-    None =>
-    match j_get(update, "edited_message") {
-      Some(m) => m
-      None => return TgParsed::Ignore
-    }
-  }
+  let (msg_opt, edited) = tg_msg_obj(update)
+  let msg = match msg_opt { Some(m) => m; None => return TgParsed::Ignore }
   let from = match j_get(msg, "from") {
     Some(f) => f
     None => return TgParsed::Ignore
@@ -982,43 +971,39 @@ pub fn tg_format_card(
       let options = tg_options_of(c)
       if kind == "options" && options.length() > 0 {
         let is_multiple = j_bool(c, "multiple")
-        if is_multiple && options.length() > TG_MAX_PICKS {
-          let all_lines : Array[String] = []
-          for o in tg_numbered_options(c) { all_lines.push(o.line) }
-          let hint = if multi_hint != "" { multi_hint } else { reply_hint }
-          return TgCard::{ text: tg_join_nonempty([body, tg_join_strs(all_lines, "\n"), hint]), keyboard: None }
-        }
+        let numbered = tg_numbered_options(c)
         let lines : Array[String] = []
-        for o in tg_numbered_options(c) {
-          if o.printed { lines.push(o.line) }
+        let all_m = is_multiple && options.length() > TG_MAX_PICKS
+        for o in numbered {
+          if all_m || o.printed { lines.push(o.line) }
+        }
+        let opt_txt = tg_p2(body, tg_join_strs(lines, "\n"))
+        if all_m {
+          return TgCard::{ text: tg_p2(opt_txt, if multi_hint != "" { multi_hint } else { reply_hint }), keyboard: None }
         }
         if is_multiple {
           let picks : Array[TgPickOption] = []
           for o in options { picks.push(TgPickOption::{ label: o.label, recommended: o.recommended }) }
           return TgCard::{
-            text: tg_join_nonempty([body, tg_join_strs(lines, "\n")]),
+            text: opt_txt,
             keyboard: Some(tg_pick_keyboard(picks, 0, confirm)),
           }
         }
         let rows : Array[proto::Json] = []
+        let rec_rows : Array[proto::Json] = []
         for o in options {
-          if !o.recommended {
-            rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
-          }
+          let btn = tg_btn(tg_clip(o.label), "sf:" + o.i.to_string())
+          if o.recommended { rec_rows.push(btn) } else { rows.push(btn) }
         }
-        for o in options {
-          if o.recommended {
-            rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
-          }
-        }
+        for r in rec_rows { rows.push(r) }
         return TgCard::{
-          text: tg_join_nonempty([body, tg_join_strs(lines, "\n")]),
+          text: opt_txt,
           keyboard: Some(proto::obj([("inline_keyboard", proto::Json::Arr(rows))])),
         }
       }
       if kind == "text" {
         let ph = tg_trim(j_str_or(c, "placeholder"))
-        return TgCard::{ text: tg_join_nonempty([body, reply_hint + (if ph != "" { " · " + ph } else { "" })]), keyboard: None }
+        return TgCard::{ text: tg_p2(body, reply_hint + (if ph != "" { " · " + ph } else { "" })), keyboard: None }
       }
       TgCard::{ text: body, keyboard: None }
     }
