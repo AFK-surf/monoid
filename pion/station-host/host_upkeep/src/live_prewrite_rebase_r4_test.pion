@@ -280,7 +280,7 @@ test "T-MarkOnlySweepNoMislabel: mark-only sweep during exhausted rebase reports
   brd_rm_rf(rig.root)
 }
 
-test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_releases frees temp check_cat" (w : World) {
+test "T-MemDrop: live_prewrite_pass clears snap_edits keeping read-only base and live_precheck_releases frees temp check_cat" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpr4-mem-drop")
   let (_, _) = w8b_seed_split_live_16(rig)
@@ -307,9 +307,12 @@ test "T-MemDrop: live_prewrite_pass drops dirty snap.loaded and live_precheck_re
   match pw.snap {
     Some(sp) => {
       debug_assert(sp.dirty.length() > 0, "T-MemDrop expected dirty leaves on snapshot")
+      debug_assert(sp.snap_edits.length() == 0, "T-MemDrop snap_edits must be cleared after live_prewrite_pass")
       for p in sp.dirty.keys() {
-        debug_assert(!sp.loaded.contains(p), "T-MemDrop dirty leaf must be dropped from snap.loaded: " + p)
-        debug_assert(!sp.shared_leaves.contains(p), "T-MemDrop dirty leaf must be dropped from snap.shared_leaves: " + p)
+        if cat.loaded.contains(p) {
+          debug_assert(sp.loaded.contains(p) && physical_equal(sp.loaded[p], cat.loaded[p]),
+            "T-MemDrop dirty leaf base must stay read-only shared with plan.cat: " + p)
+        }
       }
       sp.release_caches()
     }

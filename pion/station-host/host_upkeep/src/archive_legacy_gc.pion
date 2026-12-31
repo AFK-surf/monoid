@@ -329,7 +329,7 @@ fn Catalog::visible_legacy(self : Catalog,keys : Array[String]) -> Result[Array[
   let hidden : Map[String,Bool] = Map::new()
   for bucket in batches.keys() {
     let rows = self.page(bucket)?
-    for id in batches[bucket] { if rows.contains("x:"+id) { hidden.set(id,true) } }
+    for id in batches[bucket] { if self.snap_row_contains(bucket,rows,"x:"+id) { hidden.set(id,true) } }
   }
   let out : Array[String] = []
   for id in ids { if !hidden.contains(id) { out.push(id) } }

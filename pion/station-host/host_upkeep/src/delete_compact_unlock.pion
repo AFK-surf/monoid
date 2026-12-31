@@ -67,6 +67,8 @@ struct CompactWarmup {
   skip_noop : Bool
   mark_verified : Bool
   receipts_watermark : String
+  bounded_leaves : Bool
+  prepared_sweep : Option[PreparedSweep]
 }
 
 fn dcu_empty_compact() -> CompactWarmup {
@@ -75,7 +77,7 @@ fn dcu_empty_compact() -> CompactWarmup {
     staged: [], prewritten: Map::new(), prewritten_root: None,
     prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "",
     warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false, skip_noop: false,
-    mark_verified: false, receipts_watermark: "",
+    mark_verified: false, receipts_watermark: "", bounded_leaves: false, prepared_sweep: None,
   }
 }
 
@@ -191,7 +193,20 @@ fn dcu_warm_roots_and_leaves(
   cat : Catalog,
   warm_sweep_leaves : Bool,
   allow_yield : Bool = true,
+  bound_loaded : Bool = false,
+  skip_sweep_scans : Bool = false,
 ) -> Result[(Option[Map[String,LiveHead]],Bool,Bool,String,String),String] {
+  let saved_limit = cat.loaded_limit
+  if bound_loaded {
+    cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
+    cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
+  }
+  let finish_bound = fn() -> Unit {
+    if bound_loaded {
+      cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
+      cat.loaded_limit = saved_limit
+    }
+  }
   let roots_res = fn() -> Result[(Map[String,LiveHead],Bool),String] {
     if allow_yield { (arch.cfg.yield_asks)() }
     let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
@@ -210,25 +225,28 @@ fn dcu_warm_roots_and_leaves(
   }()
   let (cached_heads, has_legacy_head) = match roots_res {
     Ok((native_only, has_legacy)) => (Some(native_only), has_legacy)
-    Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-    Err(e) => return Ok((None, false, true, "roots", e))
+    Err(e) if dcu_is_cancel(arch, e) => { finish_bound(); return Err(e) }
+    Err(e) => { finish_bound(); return Ok((None, false, true, "roots", e)) }
   }
   let prefixes : Array[String] = ["a:", "m:"]
-  if warm_sweep_leaves {
-    prefixes.push("p:")
-    prefixes.push("z:")
-  } else if cat.root_rows.contains("v:pending") {
-    prefixes.push("w:")
+  if !skip_sweep_scans {
+    if warm_sweep_leaves {
+      prefixes.push("p:")
+      prefixes.push("z:")
+    } else if cat.root_rows.contains("v:pending") {
+      prefixes.push("w:")
+    }
   }
   for pfx in prefixes {
     if allow_yield { (arch.cfg.yield_asks)() }
-    if arch.is_stopping() { return Err("Archive cancelled") }
+    if arch.is_stopping() { finish_bound(); return Err("Archive cancelled") }
     match cat.scan(pfx, fn(_, _) { Ok(()) }) {
       Ok(_) => ()
-      Err(e) if dcu_is_cancel(arch, e) => return Err(e)
-      Err(e) => return Ok((cached_heads, has_legacy_head, true, "scan", e))
+      Err(e) if dcu_is_cancel(arch, e) => { finish_bound(); return Err(e) }
+      Err(e) => { finish_bound(); return Ok((cached_heads, has_legacy_head, true, "scan", e)) }
     }
   }
+  finish_bound()
   Ok((cached_heads, has_legacy_head, false, "none", ""))
 }
 
@@ -264,7 +282,17 @@ fn dcu_warm_delete_batch(
       return Err(e)
     }
   }
-  let (cached_heads, has_legacy_head, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false) {
+  // Skip unlocked prewrite when any job references a legacy `/conv/` manifest so we never
+  // double-GET legacy manifests outside and inside the write lock.
+  let mut has_legacy_job = false
+  for job in jobs {
+    if job.manifest_key != "" && job.manifest_key != "a:" + job.archive_id {
+      has_legacy_job = true
+      break
+    }
+  }
+  let bound_native = !has_legacy_job && !cat.root_rows.contains("v:pending")
+  let (cached_heads, has_legacy_head, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, false, bound_loaded=bound_native) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
   }
@@ -293,24 +321,16 @@ fn dcu_warm_delete_batch(
       }
     }
   }
-  // Skip unlocked prewrite when any job references a legacy `/conv/` manifest so we never
-  // double-GET legacy manifests outside and inside the write lock.
-  let mut has_legacy_job = false
-  for job in jobs {
-    if job.manifest_key != "" && job.manifest_key != "a:" + job.archive_id {
-      has_legacy_job = true
-      break
-    }
-  }
   // Replay withdraw marks + `flush_bundles` on a read-only snapshot to warm shared bundle packs
   // (`seed_packs`) and prewrite dirty P1 leaves outside `with_catalog_write_lock`.
   let snap = cat.clone_readonly_snapshot()
+  if bound_native { snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT }
   let all_uploaded : Array[String] = []
   let mut prewritten : Map[String,PrewrittenLeaf] = Map::new()
   let mut prewritten_root : Option[PrewrittenRoot] = None
   let mut prepared : Option[DeletePreparedMark] = None
   let mut put_err : Option[String] = None
-  let can_prepare = !has_legacy_job && !has_legacy_head && !cat.root_rows.contains("v:pending")
+  let can_prepare = bound_native && !has_legacy_head
   let pre_res = if has_legacy_job { Ok(()) } else { fn() -> Result[Unit,String] {
     let texts : Map[String,String] = Map::new()
     let sim_failed : Map[Int64,String] = Map::new()
@@ -361,6 +381,10 @@ fn dcu_warm_delete_batch(
     let needs_root = snap.root_dirty || snap.dirty.length() > 0 || snap.retired.length() > 0
     if can_prepare && !prewrite_aborted && (!needs_root || prewritten_root.is_some()) {
       prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out)
+    }
+    if bound_native {
+      snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT)
+      snap.snap_edits.clear()
     }
     Ok(())
   }() }
@@ -572,7 +596,11 @@ fn dcu_warm_compact(
     })
   }
   if prelist_abort != "" { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, prelist_abort) }
-  let (cached_heads, _, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(arch, cat, sweep, allow_yield=allow_yield) {
+  let can_prewrite_compact = (!sweep || prelisted.is_some()) && !cat.root_rows.contains("v:pending")
+  let (cached_heads, has_legacy_head, warm_aborted, warm_reason, warm_err) = match dcu_warm_roots_and_leaves(
+    arch, cat, sweep, allow_yield=allow_yield,
+    bound_loaded=can_prewrite_compact, skip_sweep_scans=can_prewrite_compact,
+  ) {
     Ok(h) => h
     Err(e) => { cat.release_caches(); return Err(e) }
   }
@@ -638,14 +666,16 @@ fn dcu_warm_compact(
   }
   // Prewrite dirty P1 leaves for sweep (only when prelisted so we never double-LIST) + staged compactions.
   // Skip when `v:pending` is set so rare legacy v1 `prove_legacy` never double-reads `/conv/` manifests.
+  if can_prewrite_compact { cat.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT) }
   let snap = cat.clone_readonly_snapshot()
+  if can_prewrite_compact { snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT }
   let mut prewritten : Map[String,PrewrittenLeaf] = Map::new()
   let mut prewritten_root : Option[PrewrittenRoot] = None
+  let mut prepared_sweep : Option[PreparedSweep] = None
   let mut put_err : Option[String] = None
-  let can_prewrite_compact = (!sweep || prelisted.is_some()) && !cat.root_rows.contains("v:pending")
   let mut mark_verified = false
   let mut receipts_watermark = ""
-  if can_prewrite_compact && !sweep && !cat.root_rows.contains("v:pending") {
+  if can_prewrite_compact {
     match dcu_receipts_watermark(db, t, ws, origin) {
       Ok(wm) => receipts_watermark = wm
       Err(e) if dcu_is_cancel(arch, e) => {
@@ -658,16 +688,38 @@ fn dcu_warm_compact(
     }
   }
   let pre_res = if !can_prewrite_compact { Ok(()) } else { fn() -> Result[Unit,String] {
+    let warm_sweep_complete : Array[Bool] = [true]
+    let warm_sweep_cursor : Array[String] = [""]
     arch.mark_archives(db, snap, [], sweep_at=if sweep { Some(now) } else { None },
       cached_heads=cached_heads, prelisted=prelisted, prewrite_only=true,
       sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES },
-      sweep_start_after=sweep_start_after, ignore_unheld=Some(all_uploaded))?
-    if !sweep && !cat.root_rows.contains("v:pending") && receipts_watermark != "" {
+      sweep_complete_out=Some(warm_sweep_complete),
+      sweep_start_after=sweep_start_after,
+      sweep_next_cursor_out=Some(warm_sweep_cursor),
+      ignore_unheld=Some(all_uploaded))?
+    if sweep {
+      prepared_sweep = dcu_capture_prepared_sweep(snap, cached_heads, has_legacy_head, sweep_start_after, warm_sweep_complete[0], warm_sweep_cursor[0])
+      if receipts_watermark != "" { mark_verified = true }
+    } else if receipts_watermark != "" {
       mark_verified = true
     }
     if arch.is_stopping() { return Err("Backup cleanup stopped") }
+    let staged_keep : Map[String, Bool] = Map::new()
+    for s in staged {
+      staged_keep.set(snap.bucket(s.d_key), true)
+      for b in s.new_bundles {
+        staged_keep.set(snap.bucket("z:" + b.path), true)
+        for logical in b.logicals { staged_keep.set(snap.bucket(logical), true) }
+      }
+      for e in s.old_dir.entries {
+        staged_keep.set(snap.bucket(if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }), true)
+      }
+    }
+    if staged_keep.length() > 0 { snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT + staged_keep.length() }
     let dummy_adopted : Array[String] = []
     dcu_apply_staged_compacts(snap, staged, dummy_adopted)?
+    snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT, keep=Some(staged_keep))
+    snap.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
     let leaves = snap.prewrite_dirty_leaves(
       fn(p : String) { all_uploaded.push(p) },
       fn() { arch.is_stopping() },
@@ -694,6 +746,8 @@ fn dcu_warm_compact(
         )?
       }
     }
+    snap.trim_clean_leaves(LIVE_INVENTORY_LOADED_LIMIT, keep=Some(staged_keep))
+    snap.snap_edits.clear()
     Ok(())
   }() }
   match pre_res {
@@ -723,5 +777,6 @@ fn dcu_warm_compact(
     prewrite_aborted: prewrite_aborted, warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "",
     warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false, skip_noop: false,
     mark_verified: mark_verified, receipts_watermark: receipts_watermark,
+    bounded_leaves: can_prewrite_compact && cat.pages.length() > LIVE_INVENTORY_LOADED_LIMIT, prepared_sweep: prepared_sweep,
   })
 }

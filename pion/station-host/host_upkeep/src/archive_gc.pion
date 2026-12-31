@@ -409,12 +409,11 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
             let unwarmed_work = (!pending && warm.snap.is_none()) || (skip_sweep && pending) || prelist_miss || has_unwarmed_dirty
-            if cmp_contended && unwarmed_work {
-              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
+            if cmp_contended && (unwarmed_work || (!pending && !sweep && warm.bounded_leaves)) {
+              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else if unwarmed_work { "unwarmed_work" } else { "contended_bounded" }
               cat.release_caches()
               if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
-              cmp_skip_reason = cmp_skip_reason + "_exhausted"
-              return Err(DCU_YIELD_BUSY)
+              if unwarmed_work || !force { cmp_skip_reason = cmp_skip_reason + "_exhausted"; return Err(DCU_YIELD_BUSY) }
             }
             if dcu_staged_has_changed_due(cat, warm.staged, now, force)? {
               cmp_skip_reason = "staged_changed"
@@ -423,10 +422,14 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               cmp_skip_reason = "staged_changed_exhausted"
               return Err(DCU_YIELD_BUSY)
             }
-            let skip_mark = !cmp_contended && !pending && !sweep && warm.mark_verified &&
-            warm.receipts_watermark != "" &&
-            dcu_receipts_watermark(db, t, pair.0, pair.1)? == warm.receipts_watermark
+            let mut skip_mark = !cmp_contended && !pending && !sweep && warm.mark_verified &&
+            warm.receipts_watermark != "" && dcu_receipts_watermark(db, t, pair.0, pair.1)? == warm.receipts_watermark
             let sweep_complete : Array[Bool] = [true]
+            if sweep && !pending && !cmp_contended {
+              if let Some(ps) = dcu_select_prepared_sweep(db, cat, cmp_contended, swept, sweep, pending, warm.prelisted, warm.mark_verified, warm.receipts_watermark, warm.prepared_sweep, cursor0, cmp_mark_stats)? {
+                dcu_apply_prepared_sweep(cat, ps, sweep_complete, sweep_next_cursor); skip_mark = true
+              }
+            }
             if !skip_mark {
               let t_mark0 = clock_monotonic_us() / 1000L
               let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
