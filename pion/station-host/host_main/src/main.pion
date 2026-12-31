@@ -465,6 +465,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
                     mcp_fd: mcp, api_fd: api, signals_fd: signals, watch: watch,
                   }
                 })
+                if role != "rig" { host_upkeep::flush_unsaved_catalog_pins_at(data + "/stillfail.db") }
                 // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
                 // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
                 stop_run(hold, pid, channel, close, fn() -> Unit {

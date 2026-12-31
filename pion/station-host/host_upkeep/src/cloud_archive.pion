@@ -283,7 +283,7 @@ fn CloudArchive::sink_of(self : CloudArchive, t : station_replica::NormalizedS3T
     self.client_of(t),
     self.cfg.now,
     self.cfg.send,
-    abort_send=Some(fn() { self.is_stopping() }),
+    abort_send=Some(fn() { match self.store_stop { Some(s) if s.is_held() => host_runtime::cancelled(s.late); _ => self.is_stopping() } }),
     pace=(self.cfg.pace)(),
   )
 }

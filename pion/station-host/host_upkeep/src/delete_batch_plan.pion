@@ -580,6 +580,7 @@ fn dcu_try_commit_prepared_compact(
   sweep_complete_out : Array[Bool],
   sweep_next_cursor_out : Array[String],
   mark_stats : ArchiveMarkStats,
+  publish : (() -> Result[Unit, String]) -> Result[Unit, String] = fn(step) { step() },
 ) -> Result[Option[(Result[Unit, String], Bool)], String] {
   let pw_now = cat.client.catalog_time()
   let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, pw_now, swept=swept)
@@ -594,7 +595,7 @@ fn dcu_try_commit_prepared_compact(
   let finish = if cat.changed() {
     cat.commit([], now_ms, prewritten=Some(valid_pw), prewritten_empty=Some(pc.empty_dirty),
       on_adopt_prewritten=fn(p) { adopted_uploads.push(p) }, defer_delete=true,
-      prewritten_root=valid_pw_root, skip_flush_bundles=true)
+      prewritten_root=valid_pw_root, skip_flush_bundles=true, publish=publish)
   } else {
     dcu_arm_deferred_if_needed(cat)
     Ok(())

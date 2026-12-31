@@ -25,6 +25,13 @@ fn parse_s3_headers(raw : String) -> Result[Map[String, String], String] {
   Ok(out)
 }
 
+fn s3_effective_stop(stop : host_runtime::CancelToken, store : Option[CloudStoreStop]) -> host_runtime::CancelToken {
+  match store {
+    Some(s) if s.is_held() => s.late
+    _ => stop
+  }
+}
+
 fn s3_pace_sleep(w : World, stop : host_runtime::CancelToken, ms : Double) -> Bool {
   if host_runtime::cancelled(stop) { return false }
   if !(ms > 0.0) { return true }
@@ -138,6 +145,7 @@ pub fn s3_pace(
   rtts : () -> Array[station_replica::RttSample],
   now_ms : Option[() -> Double] = None,
   log : (String) -> Unit = fn(line) { host_runtime::log_out(line + "\n") },
+  store~ : () -> Option[CloudStoreStop] = fn() { None },
 ) -> station_replica::S3Pace {
   let observe_slow = fn(rate_opt : Option[Double], ceiling : Double, now : Double, delay : Double, most : Double, samples_n : Int) -> Unit {
     let word = match rate_opt {
@@ -163,10 +171,11 @@ pub fn s3_pace(
       wait
     },
     reserve: fn(n : Int, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Result[station_replica::PaceTicket, station_replica::S3ErrorKind] {
-      if host_runtime::cancelled(stop) { return Err(station_replica::S3ErrorKind::Cancelled) }
+      let eff = s3_effective_stop(stop, store())
+      if host_runtime::cancelled(eff) { return Err(station_replica::S3ErrorKind::Cancelled) }
       let (ticket_res, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
         let live_ceiling = station_replica::bytes_per_second(mbps())
-        if host_runtime::cancelled(stop) {
+        if host_runtime::cancelled(eff) {
           let (delay, most, samples_n) = p.last_delay_stats()
           return (Err(station_replica::S3ErrorKind::Cancelled), live_ceiling, p.current_rate(), delay, most, samples_n)
         }
@@ -194,9 +203,10 @@ pub fn s3_pace(
     now_ms: now_ms.unwrap_or(fn() -> Double { clock_monotonic_us().to_double() / 1000.0 }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
+      let eff = s3_effective_stop(stop, store())
       match w {
-        Some(ww) => s3_pace_sleep(ww, stop, ms)
-        None => !host_runtime::cancelled(stop)
+        Some(ww) => s3_pace_sleep(ww, eff, ms)
+        None => !host_runtime::cancelled(eff)
       }
     },
   }
@@ -255,6 +265,20 @@ fn s3_send_with_timeout(
 
 pub fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
   s3_send_with_timeout(w, stop, s3_request_timeout_ms(method, body.length()), method, url, headers, body)
+}
+
+/// Sends an S3 HTTP request using `s.late` while inside `CloudStoreStop::held`, so a handover stop does not cut an
+/// in-flight publish request before its bounded settle window; outside `held`, cancels immediately on `stop`.
+pub fn s3_send_settled(
+  w : World,
+  stop : host_runtime::CancelToken,
+  store : Option[CloudStoreStop],
+  method : String,
+  url : String,
+  headers : Map[String, String],
+  body : Bytes,
+) -> Result[station_replica::S3HttpResponse, String] {
+  s3_send(w, s3_effective_stop(stop, store), method, url, headers, body)
 }
 
 struct S3BatchJob {
