@@ -590,7 +590,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::T
     latest_reset_device_text: None,
     reset_step: None,
   }
-  let shape_err = fn() { Err(vault_err("shape", "the value does not fit VaultsView")) }
+  let shape_err = vault_err("shape", "the value does not fit VaultsView")
   let finish = fn(v : core_bus::TypedVaultsView, here_opt : Option[VaultHere], vs : ImmArray[core_bus::TypedVaultRow], req_n : Int) -> Result[core_bus::TypedVaultsView, protocol::CoreError] {
     let a = self.vault_apply_reset_view_fields(ws, v, h, locked, here_opt, vs, safe, lang)
     let counts : Array[Option[Int]] = []
@@ -600,7 +600,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::T
       Some("orphaned") | Some("resetting") | Some("partial") => core_bus::TypedVaultsView::{ ..a, status_bad: true }
       _ => core_bus::TypedVaultsView::{ ..a, status_text: st, status_bad: sb }
     }
-    if core_bus::typed_vaults_valid(out) { Ok(out) } else { shape_err() }
+    if core_bus::typed_vaults_valid(out) { Ok(out) } else { Err(shape_err) }
   }
   let lock = match locked {
     Ok(l) => l
@@ -649,7 +649,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::T
       let n = c.items_count()
       let q = match vault_core::vault_request_row(lang, r, None, personal_word, "chat", station) {
         Some(x) => x
-        None => return shape_err()
+        None => return Err(shape_err)
       }
       core_bus::TypedVaultRequest::{
         ..q,
@@ -662,7 +662,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::T
       let listing = self.vault_listing_of(src, vid, vj_text(r, "item"))
       let q = match vault_core::vault_request_row(lang, r, if listing is Some(l) { vj_field(l, "name") } else { None }, vj_text(c, "vaultName"), self.vault_lasts_of(src, vid, vj_text(r, "item")), station) {
         Some(x) => x
-        None => return shape_err()
+        None => return Err(shape_err)
       }
       if (here.me.is_none() && !self.vault_lock_unread(src)) || self.vault_cross_no_key(src, Some(r)) {
         core_bus::TypedVaultRequest::{ ..q, no_key: Some(true) }
@@ -685,7 +685,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[core_bus::T
       let device = if here.me is Some((d, _)) { Some(d) } else { None }
       let q = match vault_core::vault_request_row(lang, r, item_name, if target is Some(t) { vj_text(t, "name") } else { personal_word }, lasts, station) {
         Some(x) => x
-        None => return shape_err()
+        None => return Err(shape_err)
       }
       core_bus::TypedVaultRequest::{
         ..q,

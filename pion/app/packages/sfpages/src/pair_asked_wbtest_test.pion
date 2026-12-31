@@ -491,7 +491,7 @@ test "a page moved to an account, or a workspace, whose approval is being asked 
       sfbase::Topic::{ ..v, value: Some(value) }
     } }), rig_workspace)
     let here = fn() { settings::Here::{ workspace: who.get(), name: "", sub: who.get(), email: "lin@example.com", person: "林", picture: "" } }
-    let nothing = fn() { None }
+    let nothing = fn() -> Option[core_bus::TypedVaultsView] { None }
     let t = station_part_tester(fn(p) {
       match c {
         "密钥, locked" => vault_locked_node(p, shown, here, nothing)
