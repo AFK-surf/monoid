@@ -13,22 +13,26 @@ pub struct TypedOpenChat {
 
 #derive(Eq, Json)
 pub struct TypedBadgeKinds {
-  #json(default = true)
+  #json(default = false)
   pub on : Bool
-  #json(default = true)
+  #json(default = false)
   pub wait : Bool
-  #json(default = true)
+  #json(default = false)
   pub failed : Bool
-  #json(default = true)
+  #json(default = false)
   pub done : Bool
-  #json(default = true)
+  #json(default = false)
   pub message : Bool
-  #json(default = true)
+  #json(default = false)
   pub services : Bool
 }
 
 pub fn TypedBadgeKinds::all() -> TypedBadgeKinds {
   TypedBadgeKinds::{ on: true, wait: true, failed: true, done: true, message: true, services: true }
+}
+
+pub fn TypedBadgeKinds::none() -> TypedBadgeKinds {
+  TypedBadgeKinds::{ on: false, wait: false, failed: false, done: false, message: false, services: false }
 }
 
 #derive(Eq, Json)
@@ -64,31 +68,31 @@ pub struct TypedMarkItem {
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMark {
-  #json(default = 0)
-  pub alert : Int
-  #json(default = 0)
-  pub unread : Int
-  pub wait : Option[Int]
+  #json(default = 0L)
+  pub alert : Int64
+  #json(default = 0L)
+  pub unread : Int64
+  pub wait : Option[Int64]
   pub tone : Option[String]
   pub label : Option[String]
   pub chat : Option[TypedOpenChat]
-  #json(default = 0)
-  pub badge : Int
+  #json(default = 0L)
+  pub badge : Int64
   pub workspace_name : Option[String]
   pub workspace_emoji : Option[String]
   pub workspace_icon : Option[String]
   #json(default = ImmArray::new())
   pub items : ImmArray[TypedMarkItem]
-  pub item_count : Option[Int]
+  pub item_count : Option[Int64]
   pub item_tone : Option[String]
-  pub action_count : Option[Int]
-  pub elsewhere : Option[Int]
+  pub action_count : Option[Int64]
+  pub elsewhere : Option[Int64]
   pub mine_tone : Option[String]
   pub watching_tone : Option[String]
   pub others : Option[String]
   pub others_label : Option[String]
   pub muted : Option[Bool]
-  pub snoozed_count : Option[Int]
+  pub snoozed_count : Option[Int64]
   pub snoozed_items : Option[ImmArray[TypedMarkItem]]
 }
 
@@ -135,8 +139,11 @@ pub impl json::FromJson for TypedWorkspaceMarksMap {
 #json(rename_all = "camelCase")
 pub struct TypedWorkspaceMarksView {
   pub workspaces : TypedWorkspaceMarksMap
-  #json(default = 0)
-  pub badge : Int
-  #json(default = TypedBadgeKinds::all())
+  pub badge : Option[Int64]
+  #json(default = TypedBadgeKinds::none())
   pub badge_kinds : TypedBadgeKinds
 }
+
+pub fn mark_to_json(m : TypedWorkspaceMark) -> String { strip_null_fields(json::to_string(m)) }
+
+pub fn mark_item_to_json(it : TypedMarkItem) -> String { strip_null_fields(json::to_string(it)) }

@@ -222,7 +222,7 @@ fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
 ///|
 fn attention_mark_count(mark : core_bus::TypedWorkspaceMark) -> Int {
   match mark.item_count {
-    Some(n) => n
+    Some(n) => n.to_int()
     Option::None => {
       let mut n = 0
       for i in mark.items {
@@ -239,7 +239,7 @@ fn attention_mark_count(mark : core_bus::TypedWorkspaceMark) -> Int {
 ///|
 fn attention_mark_tone(mark : core_bus::TypedWorkspaceMark) -> String {
   match mark.item_count {
-    Some(n) => if n <= 0 { "" } else { mark.item_tone.unwrap_or("") }
+    Some(n) => if n <= 0L { "" } else { mark.item_tone.unwrap_or("") }
     Option::None => {
       let mut urgent = 3
       for i in mark.items {
@@ -401,8 +401,8 @@ pub fn bell_count(src : sfbase::Source) -> Int {
         }
       } else {
         n += match m.action_count {
-          Some(c) => c
-          Option::None => m.alert + m.wait.unwrap_or(0)
+          Some(c) => c.to_int()
+          Option::None => (m.alert + m.wait.unwrap_or(0L)).to_int()
         }
       }
     }

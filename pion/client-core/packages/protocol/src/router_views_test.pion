@@ -465,6 +465,104 @@ test "view_as_json_from reuses unchanged row Json pointers and matches view_as_j
   rv_must(json_equal(gj1, view_as_json(g1)), "group rename equals fresh")
 }
 
+fn rv_mark_item(i : Int, what : String) -> core_bus::TypedMarkItem {
+  core_bus::TypedMarkItem::{
+    kind: "done", workspace: "ws1", station: "ws1/st1", station_name: "Willow",
+    session: Some("s-\{i}"), thread: Some(i.to_int64()), title: "Chat \{i}", what,
+    seq: Some(1L), failure: None, login: None, login_ends: None, options: None,
+    option_details: None, source: None, dismiss_key: Some("k-\{i}"), snoozed_until: None,
+    target: None, at: 1700000000000L + i.to_int64(), read: None, last_seq: None,
+  }
+}
+
+fn rv_ws_items(j : base_codec::Json, ws : String) -> Array[base_codec::Json] {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let wi = obj_find_key(fields, "workspaces")
+      if wi >= 0 && fields[wi].1 is base_codec::Json::Obj(wf) {
+        let mi = obj_find_key(wf, ws)
+        if mi >= 0 && wf[mi].1 is base_codec::Json::Obj(mf) {
+          let ii = obj_find_key(mf, "items")
+          if ii >= 0 && mf[ii].1 is base_codec::Json::Arr(arr) { return arr }
+        }
+      }
+      []
+    }
+    _ => []
+  }
+}
+
+fn rv_ws_node(j : base_codec::Json, ws : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let wi = obj_find_key(fields, "workspaces")
+      if wi >= 0 && fields[wi].1 is base_codec::Json::Obj(wf) {
+        let mi = obj_find_key(wf, ws)
+        if mi >= 0 { return wf[mi].1 }
+      }
+      base_codec::Json::Null
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+test "view_as_json_from reuses unchanged WorkspaceMarks workspaces and items across 400 chats" {
+  let base_items : Array[core_bus::TypedMarkItem] = []
+  for i in 0..<400 { base_items.push(rv_mark_item(i, "orig")) }
+  let items0 = base_items.copy().take_imm()
+  let mk_mark = fn(items : ImmArray[core_bus::TypedMarkItem], badge : Int64) {
+    core_bus::TypedWorkspaceMark::{
+      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some("\{badge} unread"), chat: None, badge,
+      workspace_name: Some("Home"), workspace_emoji: None, workspace_icon: None, items,
+      item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+      watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+    }
+  }
+  let m0 = mk_mark(items0, 400L)
+  let ws2 = mk_mark(ImmArray::new(), 0L)
+  let v0 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m0), ("ws2", ws2)].take_imm() },
+    badge: Some(400L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j0 = view_as_json(v0)
+  // Unchanged view returns exact root Json pointer.
+  rv_must(physical_equal(view_as_json_from(Some((v0, j0)), v0), j0), "same marks view pointer")
+  // Single-row edit updates row + root badge while reusing ws2 and all 399 unchanged items.
+  let next_items = base_items.copy()
+  next_items[17] = rv_mark_item(17, "edited")
+  let m1 = mk_mark(next_items.take_imm(), 401L)
+  let v1 = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m1), ("ws2", ws2)].take_imm() },
+    badge: Some(401L),
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  let fresh1 = view_as_json(v1)
+  rv_must(json_equal(j1, fresh1), "single-row edit equals fresh view_as_json")
+  rv_must(base_codec::json_stringify(j1) == base_codec::json_stringify(fresh1), "single-row edit matches exact key order")
+  rv_must(physical_equal(rv_ws_node(j0, "ws2"), rv_ws_node(j1, "ws2")), "unchanged ws2 reused")
+  let i0 = rv_ws_items(j0, "ws1")
+  let i1 = rv_ws_items(j1, "ws1")
+  rv_must(i0.length() == 400 && i1.length() == 400, "item count 400")
+  let mut reused = 0
+  for k in 0..<400 {
+    if physical_equal(i0[k], i1[k]) { reused += 1 }
+  }
+  rv_must(reused == 399 && !physical_equal(i0[17], i1[17]), "399/400 items reused by pointer")
+  // Omitted badge -> Some(0L) and back matches fresh JSON and key order.
+  let v_none = core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("ws1", m0), ("ws2", ws2)].take_imm() },
+    badge: None,
+    badge_kinds: core_bus::TypedBadgeKinds::all(),
+  })
+  let j_none = view_as_json(v_none)
+  let j_added = view_as_json_from(Some((v_none, j_none)), v0)
+  rv_must(base_codec::json_stringify(j_added) == base_codec::json_stringify(j0), "None -> Some badge matches fresh")
+  let j_dropped = view_as_json_from(Some((v0, j0)), v_none)
+  rv_must(base_codec::json_stringify(j_dropped) == base_codec::json_stringify(j_none), "Some -> None badge matches fresh")
+}
+
 fn rv_pm_row(id : String, name : String, named : Bool) -> core_bus::TypedProfileModel {
   core_bus::TypedProfileModel::{ id, name, maker: "anthropic", series: "Claude", named, added: false, disabled: false, saving: false }
 }

@@ -52,38 +52,48 @@ pub fn view_as_json(view : core_bus::TypedView) -> base_codec::Json {
   parse_json_or_str(core_bus::view_text(view).1)
 }
 
+fn rv_share_by_key[T](
+  old : ImmArray[T],
+  pj : Array[base_codec::Json],
+  now : ImmArray[T],
+  key : (T) -> String,
+  map_same : (T, base_codec::Json, T) -> Option[base_codec::Json],
+  fresh : (T) -> base_codec::Json,
+) -> Array[base_codec::Json] {
+  if physical_equal(old, now) { return pj }
+  let out : Array[base_codec::Json] = []
+  let by_key : Map[String, (T, base_codec::Json)] = Map::new()
+  let mut indexed = false
+  for i in 0..<now.length() {
+    let n = now[i]
+    if i < old.length() && map_same(old[i], pj[i], n) is Some(j) {
+      out.push(j)
+      continue
+    }
+    if !indexed {
+      for k in 0..<old.length() { by_key.set(key(old[k]), (old[k], pj[k])) }
+      indexed = true
+    }
+    let hit = match by_key.get(key(n)) {
+      Some((o, oj)) => map_same(o, oj, n)
+      None => None
+    }
+    out.push(match hit { Some(j) => j; None => fresh(n) })
+  }
+  out
+}
+
 fn rv_share_items(
   old_items : core_bus::Rows[core_bus::TypedChatItem],
   pj_items : Array[base_codec::Json],
   new_items : core_bus::Rows[core_bus::TypedChatItem],
 ) -> base_codec::Json {
-  if physical_equal(old_items.items, new_items.items) { return base_codec::Json::Arr(pj_items) }
-  let out : Array[base_codec::Json] = []
-  let mut by_id : Option[Map[String, (core_bus::TypedChatItem, base_codec::Json)]] = None
-  for j in 0..<new_items.length() {
-    let ni = new_items.items[j]
-    if j < old_items.length() && physical_equal(old_items.items[j], ni) {
-      out.push(pj_items[j])
-      continue
-    }
-    let m = match by_id {
-      Some(have) => have
-      None => {
-        let built : Map[String, (core_bus::TypedChatItem, base_codec::Json)] = Map::new()
-        for k in 0..<old_items.length() {
-          let oi = old_items.items[k]
-          built.set(oi.station + "\u{0}" + oi.id, (oi, pj_items[k]))
-        }
-        by_id = Some(built)
-        built
-      }
-    }
-    match m.get(ni.station + "\u{0}" + ni.id) {
-      Some((oi, oj)) if physical_equal(oi, ni) => out.push(oj)
-      _ => out.push(parse_json_or_str(core_bus::chat_item_to_json(ni)))
-    }
-  }
-  base_codec::Json::Arr(out)
+  base_codec::Json::Arr(rv_share_by_key(
+    old_items.items, pj_items, new_items.items,
+    fn(x) { x.station + "\u{0}" + x.id },
+    fn(o, oj, n) { if physical_equal(o, n) { Some(oj) } else { None } },
+    fn(n) { parse_json_or_str(core_bus::chat_item_to_json(n)) },
+  ))
 }
 
 fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, nv : core_bus::TypedChatsView) -> base_codec::Json {
@@ -155,11 +165,80 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   base_codec::Json::Obj(out)
 }
 
-/// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (for `Chats`),
+fn rv_mark_key(it : core_bus::TypedMarkItem) -> String {
+  if it.dismiss_key is Some(dk) && dk != "" { return dk }
+  it.kind + "\u{0}" + it.workspace + "\u{0}" + it.station + "\u{0}" + it.session.unwrap_or("") +
+  "\u{0}" + it.thread.unwrap_or(-1L).to_string() + "\u{0}" + it.seq.unwrap_or(-1L).to_string() +
+  "\u{0}" + it.source.unwrap_or("")
+}
+
+fn rv_ws_mark_from(pm : core_bus::TypedWorkspaceMark, pj : base_codec::Json, nm : core_bus::TypedWorkspaceMark) -> base_codec::Json {
+  if physical_equal(pm, nm) { return pj }
+  let fresh = fn() { parse_json_or_str(core_bus::mark_to_json(nm)) }
+  guard pj is base_codec::Json::Obj(pf) && nm.snoozed_items == pm.snoozed_items else { return fresh() }
+  let pii = obj_find_key(pf, "items")
+  guard pii >= 0 && pf[pii].1 is base_codec::Json::Arr(oj) && oj.length() == pm.items.length() else { return fresh() }
+  let sm = core_bus::TypedWorkspaceMark::{ ..nm, items: ImmArray::new(), snoozed_items: None }
+  guard parse_json_or_str(core_bus::mark_to_json(sm)) is base_codec::Json::Obj(sf) else { return fresh() }
+  let out = sf.copy()
+  let ii = obj_find_key(out, "items")
+  guard ii >= 0 else { return fresh() }
+  let items = rv_share_by_key(
+    pm.items, oj, nm.items, rv_mark_key,
+    fn(o, j, n) { if physical_equal(o, n) { Some(j) } else { None } },
+    fn(n) { parse_json_or_str(core_bus::mark_item_to_json(n)) },
+  )
+  out[ii] = ("items", base_codec::Json::Arr(items))
+  if nm.snoozed_items.is_some() {
+    let psi = obj_find_key(pf, "snoozedItems")
+    if psi < 0 { return fresh() }
+    out.push(pf[psi])
+  }
+  base_codec::Json::Obj(out)
+}
+
+fn rv_workspace_marks_as_json_from(
+  pv : core_bus::TypedWorkspaceMarksView,
+  pj : base_codec::Json,
+  nv : core_bus::TypedWorkspaceMarksView,
+) -> base_codec::Json {
+  if physical_equal(pv, nv) { return pj }
+  let ws_same = physical_equal(pv.workspaces.items, nv.workspaces.items)
+  if ws_same && pv.badge == nv.badge && pv.badge_kinds == nv.badge_kinds { return pj }
+  let fresh = fn() { view_as_json(core_bus::TypedView::WorkspaceMarks(nv)) }
+  guard pv.badge_kinds == nv.badge_kinds && pj is base_codec::Json::Obj(pfields) else { return fresh() }
+  let wi = obj_find_key(pfields, "workspaces")
+  guard wi >= 0 && pfields[wi].1 is base_codec::Json::Obj(pwf) && pwf.length() == pv.workspaces.items.length() else { return fresh() }
+  let out = pfields.copy()
+  if !ws_same {
+    let pvals : Array[base_codec::Json] = []
+    for p in pwf { pvals.push(p.1) }
+    let vals = rv_share_by_key(
+      pv.workspaces.items, pvals, nv.workspaces.items, fn(e) { e.0 },
+      fn(o, j, n) { if o.0 == n.0 { Some(rv_ws_mark_from(o.1, j, n.1)) } else { None } },
+      fn(n) { parse_json_or_str(core_bus::mark_to_json(n.1)) },
+    )
+    let next_ws : Array[(String, base_codec::Json)] = []
+    for i in 0..<vals.length() { next_ws.push((nv.workspaces.items[i].0, vals[i])) }
+    out[wi] = ("workspaces", base_codec::Json::Obj(next_ws))
+  }
+  if pv.badge == nv.badge { return base_codec::Json::Obj(out) }
+  let bi = obj_find_key(out, "badge")
+  if nv.badge is Some(b) && bi >= 0 { out[bi] = ("badge", base_codec::json_int64(b)); return base_codec::Json::Obj(out) }
+  let res : Array[(String, base_codec::Json)] = []
+  for k in 0..<out.length() {
+    if k != bi { res.push(out[k]) }
+    if k == wi && nv.badge is Some(b) { res.push(("badge", base_codec::json_int64(b))) }
+  }
+  base_codec::Json::Obj(res)
+}
+
+/// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (for `Chats` and `WorkspaceMarks`),
 /// keeping off-bus `SharedValue::next` and `diff_keyed` proportional to changed rows.
 pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)], now : core_bus::TypedView) -> base_codec::Json {
   match (prev, now) {
     (Some((core_bus::TypedView::Chats(pv), pj)), core_bus::TypedView::Chats(nv)) => rv_chats_as_json_from(pv, pj, nv)
+    (Some((core_bus::TypedView::WorkspaceMarks(pv), pj)), core_bus::TypedView::WorkspaceMarks(nv)) => rv_workspace_marks_as_json_from(pv, pj, nv)
     _ => view_as_json(now)
   }
 }

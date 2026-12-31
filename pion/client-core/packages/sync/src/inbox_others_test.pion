@@ -9,7 +9,7 @@ test "marks reuse copies sibling fields in order and rejects other changes" {
   let items = [item_a].take_imm()
   let slept = Some([item_b].take_imm())
   let base_mark = core_bus::TypedWorkspaceMark::{
-    alert: 0, unread: 0, wait: None, tone: None, label: None, chat: None, badge: 0,
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
     workspace_name: Some("Main"), workspace_emoji: None, workspace_icon: None,
     items, item_count: None, item_tone: None, action_count: None,
     elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
@@ -26,12 +26,12 @@ test "marks reuse copies sibling fields in order and rejects other changes" {
     imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, items: fresh }, out, empty) is None, "different list")
   }
   imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, muted: Some(true) }, out, empty) is None, "muted")
-  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, alert: 1 }, out, empty) is None, "alert")
-  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, wait: Some(1) }, out, empty) is None, "wait")
-  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, unread: 1 }, out, empty) is None, "unread")
-  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, badge: 1 }, out, empty) is None, "badge")
+  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, alert: 1L }, out, empty) is None, "alert")
+  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, wait: Some(1L) }, out, empty) is None, "wait")
+  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, unread: 1L }, out, empty) is None, "unread")
+  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, badge: 1L }, out, empty) is None, "badge")
   imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, workspace_name: Some("Other") }, out, empty) is None, "workspaceName")
-  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, elsewhere: Some(2) }, out, empty) is None, "elsewhere")
+  imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, elsewhere: Some(2L) }, out, empty) is None, "elsewhere")
   imt_must(inbox_update_others(base_mark, core_bus::TypedWorkspaceMark::{ ..base_mark, chat: Some(core_bus::TypedOpenChat::{ station: "s", key: "k" }) }, out, empty) is None, "chat")
 }
 

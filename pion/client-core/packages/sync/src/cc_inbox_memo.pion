@@ -85,7 +85,7 @@ struct InboxMarkHeld {
   made_at : Int64
   next_until : Option[Int64]
   out : core_bus::TypedWorkspaceMark
-  badge : Int
+  badge : Int64
   muted : Bool
   /// The items of the full list given `dismissKey` as made (`inbox_item_with_dismiss_key`), in order: those they were
   /// made of and those made, each taken again while the input and effective time agree (none for a summary).
@@ -130,7 +130,7 @@ struct InboxKeptHeld {
 
 struct InboxRootHeld {
   marks : Array[(String, core_bus::TypedWorkspaceMark)]
-  badge : Int
+  badge : Int64
   badge_kinds : core_bus::TypedBadgeKinds
   out : core_bus::TypedWorkspaceMarksView
 }
@@ -542,7 +542,7 @@ fn ClientCore::inbox_root_held(
   mode : String,
   badge_kinds : core_bus::TypedBadgeKinds,
   marks : Array[(String, core_bus::TypedWorkspaceMark)],
-  badge : Int,
+  badge : Int64,
   made : () -> core_bus::TypedWorkspaceMarksView,
 ) -> core_bus::TypedWorkspaceMarksView {
   if self.inbox_memo.roots.get(mode) is Some(h) && h.badge == badge && h.badge_kinds == badge_kinds && inbox_marks_same(h.marks, marks) {

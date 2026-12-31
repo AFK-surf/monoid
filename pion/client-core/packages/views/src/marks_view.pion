@@ -562,21 +562,21 @@ fn build_workspace_mark(
   }
   let (others, others_label) = marks_others(o_alert, o_wait, o_unread, lang)
   let out = core_bus::TypedWorkspaceMark::{
-    alert: built.alert,
-    unread: built.unread,
-    wait: if built.wait > 0 { Some(built.wait) } else { None },
+    alert: built.alert.to_int64(),
+    unread: built.unread.to_int64(),
+    wait: if built.wait > 0 { Some(built.wait.to_int64()) } else { None },
     tone: built.tone,
     label: built.label,
     chat,
-    badge: built.badge,
+    badge: built.badge.to_int64(),
     workspace_name: Some(built.ws_name),
     workspace_emoji: built.ws_emoji,
     workspace_icon: built.ws_icon,
     items: if summary && !built.has_items { empty_items } else { built.items },
-    item_count: if summary { Some(built.item_count) } else { None },
+    item_count: if summary { Some(built.item_count.to_int64()) } else { None },
     item_tone: if summary && built.item_count > 0 { built.item_tone } else { None },
-    action_count: if summary { Some(built.alert + built.wait) } else { None },
-    elsewhere: if built.elsewhere > 0 { Some(built.elsewhere) } else { None },
+    action_count: if summary { Some((built.alert + built.wait).to_int64()) } else { None },
+    elsewhere: if built.elsewhere > 0 { Some(built.elsewhere.to_int64()) } else { None },
     mine_tone: built.mine_tone,
     watching_tone: built.watching_tone,
     others,
@@ -648,7 +648,7 @@ pub fn project_workspace_marks(
   }
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
-  let mut total_badge = 0
+  let mut total_badge = 0L
 
   for wr in merged {
     let st_rows = wr.stations
@@ -757,7 +757,7 @@ pub fn project_workspace_marks(
     let ws_key = if ws_summary { ws_id + "\u{1}s" } else { ws_id }
     match kept.workspaces.get(ws_key) {
       Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
-        if !ws_muted { total_badge += was.badge }
+        if !ws_muted { total_badge += was.badge.to_int64() }
         ws_built.push((ws_id, was))
         continue
       }
@@ -879,7 +879,7 @@ pub fn project_workspace_marks(
     }
 
     let badge = marks_badge_of(bk, alert_n, wait_n, unread_n, said_n)
-    if !ws_muted { total_badge += badge }
+    if !ws_muted { total_badge += badge.to_int64() }
     let tone = marks_counts_tone(alert_n, wait_n, unread_n)
     let label = match tone {
       Some(_) => Some(marks_counts_label(alert_n, wait_n, unread_n, lang))
@@ -941,7 +941,7 @@ pub fn project_workspace_marks(
 
   sql::SqlResult::Ok(core_bus::TypedWorkspaceMarksView::{
     workspaces: core_bus::TypedWorkspaceMarksMap::{ items: ws_entries.take_imm() },
-    badge: total_badge,
+    badge: Some(total_badge),
     badge_kinds: bk,
   })
 }
@@ -954,20 +954,20 @@ pub fn merge_workspace_marks(
   badge_kinds : core_bus::TypedBadgeKinds,
   lang : String = "zh",
 ) -> core_bus::TypedWorkspaceMarksView {
-  let mut alerts = 0
-  let mut waits = 0
-  let mut unread = 0
-  let mut total_badge = 0
+  let mut alerts = 0L
+  let mut waits = 0L
+  let mut unread = 0L
+  let mut total_badge = 0L
   for p in parts {
     alerts += p.1.alert
-    waits += p.1.wait.unwrap_or(0)
+    waits += p.1.wait.unwrap_or(0L)
     unread += p.1.unread
     if p.1.muted != Some(true) { total_badge += p.1.badge }
   }
   let ws_entries : Array[(String, core_bus::TypedWorkspaceMark)] = []
   for p in parts {
     let (ws_id, m) = p
-    let (others, others_label) = marks_others(alerts - m.alert, waits - m.wait.unwrap_or(0), unread - m.unread, lang)
+    let (others, others_label) = marks_others((alerts - m.alert).to_int(), (waits - m.wait.unwrap_or(0L)).to_int(), (unread - m.unread).to_int(), lang)
     let out = if m.others == others && m.others_label == others_label {
       m
     } else {
@@ -977,7 +977,7 @@ pub fn merge_workspace_marks(
   }
   core_bus::TypedWorkspaceMarksView::{
     workspaces: core_bus::TypedWorkspaceMarksMap::{ items: ws_entries.take_imm() },
-    badge: total_badge,
+    badge: Some(total_badge),
     badge_kinds,
   }
 }

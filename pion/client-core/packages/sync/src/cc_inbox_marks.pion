@@ -334,7 +334,7 @@ fn ClientCore::apply_inbox_phase2_marks(
   let mode = if summary { "\u{1}s" } else if inbox_on { "\u{1}f" } else { "\u{1}o" }
   let mut any_changed = false
   let next_ws : Array[(String, core_bus::TypedWorkspaceMark)] = []
-  let mut total_badge = 0
+  let mut total_badge = 0L
   // (each workspace's system items as listed now: those gone since are kept handled and listed so in this same view,
   // `inbox_sys_note`)
   let sys_lists : Array[(String, Array[core_bus::TypedMarkItem], InboxState)] = []
@@ -409,7 +409,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     let items_to_drop = summary && mark.items.length() > 0
     let muted = mark.muted == Some(true)
     // Even before the first inbox write, failures and cards need the chat read position.
-    let read_positions = inbox_on && !summary && (mark.alert > 0 || mark.wait.unwrap_or(0) > 0)
+    let read_positions = inbox_on && !summary && (mark.alert > 0L || mark.wait.unwrap_or(0L) > 0L)
     if !read_positions && !has_state && sys_items.length() == 0 && !items_to_drop && kept_items.length() == 0 && handled.length() == 0 {
       memo.marks.remove(ws + mode)
       next_ws.push((ws, mark))
@@ -495,7 +495,7 @@ fn ClientCore::apply_inbox_phase2_marks(
     }
     core_bus::TypedWorkspaceMarksView::{
       workspaces: core_bus::TypedWorkspaceMarksMap::{ items: next_ws.copy().take_imm() },
-      badge: total_badge,
+      badge: Some(total_badge),
       badge_kinds: bk,
     }
   })
@@ -536,7 +536,7 @@ fn ClientCore::inbox_overlay_mark(
   summary_items~ : Option[Array[views::MarksSummaryItem]] = None,
   keyed~ : Option[InboxKeyed] = None,
   inbox_on~ : Bool,
-) -> ((core_bus::TypedWorkspaceMark, Option[Int64]), Int) {
+) -> ((core_bus::TypedWorkspaceMark, Option[Int64]), Int64) {
   let base_items = mark.items
   // (the chats listed for something else, or snoozed: a chat kept read is not listed again beside them; none made
   // where nothing is kept)
@@ -699,34 +699,34 @@ fn ClientCore::inbox_overlay_mark(
   if !summary && (sys_items.length() > 0 || added_kept > 0 || handled.length() > 0 || raised) && kept.length() > 1 {
     inbox_sort_items(kept, rank=fn(st : String) -> Int { self.workspace_marks.kept_station_rank(ws, st) })
   }
-  let alert = if mark.alert + d_alert > 0 { mark.alert + d_alert } else { 0 }
-  let wait_n = if mark.wait.unwrap_or(0) + d_wait > 0 { mark.wait.unwrap_or(0) + d_wait } else { 0 }
-  let unread = if mark.unread + d_unread > 0 { mark.unread + d_unread } else { 0 }
-  let tone = if alert > 0 { Some("alert") } else if wait_n > 0 { Some("wait") } else if unread > 0 { Some("done") } else { None }
-  let badge = if mark.badge + d_badge > 0 { mark.badge + d_badge } else { 0 }
+  let alert = if mark.alert + d_alert.to_int64() > 0L { mark.alert + d_alert.to_int64() } else { 0L }
+  let wait_n = if mark.wait.unwrap_or(0L) + d_wait.to_int64() > 0L { mark.wait.unwrap_or(0L) + d_wait.to_int64() } else { 0L }
+  let unread = if mark.unread + d_unread.to_int64() > 0L { mark.unread + d_unread.to_int64() } else { 0L }
+  let tone = if alert > 0L { Some("alert") } else if wait_n > 0L { Some("wait") } else if unread > 0L { Some("done") } else { None }
+  let badge = if mark.badge + d_badge.to_int64() > 0L { mark.badge + d_badge.to_int64() } else { 0L }
   let label : Option[String] = match tone {
     Some(_) => {
       let parts : Array[String] = []
-      if alert > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.alert", args=[("n", alert.to_string())])) }
-      if wait_n > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.wait", args=[("n", wait_n.to_string())])) }
-      if unread > 0 { parts.push(i18n::tr(self.lang, "core-views.marks.unread", args=[("n", unread.to_string())])) }
+      if alert > 0L { parts.push(i18n::tr(self.lang, "core-views.marks.alert", args=[("n", alert.to_string())])) }
+      if wait_n > 0L { parts.push(i18n::tr(self.lang, "core-views.marks.wait", args=[("n", wait_n.to_string())])) }
+      if unread > 0L { parts.push(i18n::tr(self.lang, "core-views.marks.unread", args=[("n", unread.to_string())])) }
       Some(parts.join(" · "))
     }
     None => None
   }
   let (item_count, action_count, item_tone) = if summary {
-    let old_ic = mark.item_count.unwrap_or(base_items.length())
-    let ic = if old_ic + d_alert + d_wait + d_unread > 0 { old_ic + d_alert + d_wait + d_unread } else { 0 }
-    (Some(ic), Some(alert + wait_n), if ic > 0 { tone } else { None })
+    let old_ic = mark.item_count.unwrap_or(base_items.length().to_int64())
+    let ic = if old_ic + (d_alert + d_wait + d_unread).to_int64() > 0L { old_ic + (d_alert + d_wait + d_unread).to_int64() } else { 0L }
+    (Some(ic), Some(alert + wait_n), if ic > 0L { tone } else { None })
   } else {
     (mark.item_count, mark.action_count, mark.item_tone)
   }
-  let total_snoozed = snoozed.length() + snoozed_n
+  let total_snoozed = (snoozed.length() + snoozed_n).to_int64()
   let out = core_bus::TypedWorkspaceMark::{
     ..mark,
     alert,
     unread,
-    wait: if wait_n > 0 { Some(wait_n) } else { None },
+    wait: if wait_n > 0L { Some(wait_n) } else { None },
     tone,
     label,
     badge,
@@ -734,8 +734,8 @@ fn ClientCore::inbox_overlay_mark(
     item_count,
     item_tone,
     action_count,
-    snoozed_count: if total_snoozed > 0 { Some(total_snoozed) } else { None },
-    snoozed_items: if total_snoozed > 0 && !summary { Some(snoozed.take_imm()) } else { None },
+    snoozed_count: if total_snoozed > 0L { Some(total_snoozed) } else { None },
+    snoozed_items: if total_snoozed > 0L && !summary { Some(snoozed.take_imm()) } else { None },
   }
   ((out, next_until), badge)
 }

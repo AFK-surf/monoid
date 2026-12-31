@@ -705,9 +705,9 @@ test "merge_workspace_marks: every account's marks put together, what the others
   }
   assert_eq(text(base_codec::json_get(v, "badge")), "6")
   assert_eq(text(base_codec::json_get(v, "badgeKinds")), base_codec::json_stringify(base_codec::json_obj([
-    ("on", base_codec::json_bool(true)), ("wait", base_codec::json_bool(true)),
-    ("failed", base_codec::json_bool(true)), ("done", base_codec::json_bool(true)),
-    ("message", base_codec::json_bool(true)), ("services", base_codec::json_bool(true)),
+    ("on", base_codec::json_bool(true)), ("wait", base_codec::json_bool(false)),
+    ("failed", base_codec::json_bool(false)), ("done", base_codec::json_bool(false)),
+    ("message", base_codec::json_bool(false)), ("services", base_codec::json_bool(false)),
   ])))
   let ws = base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null)
   let w1 = base_codec::json_get(ws, "w1").unwrap_or(base_codec::Json::Null)

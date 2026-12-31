@@ -71,7 +71,7 @@ fn wmt_bk(j : base_codec::Json) -> core_bus::TypedBadgeKinds {
 
 fn wmt_item_json(it : core_bus::TypedMarkItem) -> base_codec::Json {
   let m = core_bus::TypedWorkspaceMark::{
-    alert: 0, unread: 0, wait: None, tone: None, label: None, chat: None, badge: 0,
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
     workspace_name: None, workspace_emoji: None, workspace_icon: None,
     items: [it].take_imm(), item_count: None, item_tone: None, action_count: None,
     elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
@@ -79,7 +79,7 @@ fn wmt_item_json(it : core_bus::TypedMarkItem) -> base_codec::Json {
   }
   let v = core_bus::TypedWorkspaceMarksView::{
     workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", m)].take_imm() },
-    badge: 0,
+    badge: Some(0L),
     badge_kinds: core_bus::TypedBadgeKinds::all(),
   }
   let ws = base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "w").unwrap_or(base_codec::Json::Null)

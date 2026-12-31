@@ -138,8 +138,27 @@ test "ingress: a system item handled is kept listed read until taken out (Ã—, æ¸
   let _ = rt.run_ready()
   bp_must(core.inbox_handled_kept(OPS_WS).length() == 1 && core.inbox_memo.handled_pending.get(OPS_WS) is None, "written after, let go of in memory")
   bp_must(ig_marks(core) == kept, "the same once written")
-  bp_must(kept.contains("\"kind\":\"done\"") && kept.contains("\"source\":\"lock_pair\"") && kept.contains("\"workspace\":\"" + OPS_WS + "\"") && kept.contains("\"station\":\"\"") && kept.contains("\"stationName\":\"\"") && kept.contains("\"title\":\"MacBook Pro\""), "listed handled: " + kept)
-  bp_must(kept.contains("\"dismissKey\":\"" + key + "\"") && kept.contains("\"read\":true") && kept.contains("\"badge\":0") && !kept.contains("\"wait\":1"), "read, counted nowhere: " + kept)
+  match core.own_workspace_marks() {
+    Ok(v) => {
+      bp_must(v.badge == Some(0L), "badge 0: " + kept)
+      match v.workspaces.get(OPS_WS) {
+        Some(m) => {
+          bp_must(m.wait.unwrap_or(0L) == 0L && m.badge == 0L, "counted nowhere: " + kept)
+          let mut matched = false
+          for it in m.items {
+            if it.kind == "done" && it.source == Some("lock_pair") && it.workspace == OPS_WS &&
+            it.station == "" && it.station_name == "" && it.title == "MacBook Pro" &&
+            it.dismiss_key == Some(key) && it.read == Some(true) && it.at == 1700000000000L {
+              matched = true
+            }
+          }
+          bp_must(matched, "all handled fields on same item: " + kept)
+        }
+        None => bp_must(false, "missing ws mark: " + kept)
+      }
+    }
+    Err(e) => bp_must(false, e)
+  }
   match core.own_workspace_marks(summary=true) {
     Ok(j) => bp_must(!base_codec::json_stringify(wmt_json(j)).contains("\"read\":true"), "never in a summary")
     Err(e) => bp_must(false, e)

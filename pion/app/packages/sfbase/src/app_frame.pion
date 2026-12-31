@@ -1050,10 +1050,18 @@ pub fn workspace_among(src : Source, id : String) -> Option[Workspace] {
 /// wrong and what waits in every workspace; told as it changes, once the frame's builds are over.
 pub fn badge_frame(c : ui::Ctx, src : Source) -> Unit {
   guard marks_view_of(src.topic("workspaceMarks", marks_asked()).get().value) is Some(m) else { return }
-  if m.badge != badge_told.get() {
+  let badge = match m.badge {
+    Some(n) => n.to_int()
+    Option::None => {
+      let mut sum = 0L
+      for kv in m.workspaces.items { sum += kv.1.alert + kv.1.wait.unwrap_or(0L) }
+      sum.to_int()
+    }
+  }
+  if badge != badge_told.get() {
     c.after_build("badge", fn() {
-      badge_told.set(m.badge)
-      ui::set_badge(m.badge)
+      badge_told.set(badge)
+      ui::set_badge(badge)
     })
   }
 }

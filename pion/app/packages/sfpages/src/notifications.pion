@@ -515,7 +515,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
   let look = notice_look()
   let mark = fn() -> sf::IconMark {
     if ui::badge_shown() {
-      let n = match sfbase::marks_view_of((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value) { Some(mv) => mv.badge; Option::None => 0 }
+      let n = match sfbase::marks_view_of((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value) { Some(mv) => mv.badge.unwrap_or(0L).to_int(); Option::None => 0 }
       if badge_kind(core, "on") && n > 0 {
         .Count(n)
       } else {
