@@ -762,15 +762,13 @@ fn ultra_cache_drop(db : sql::Sql, rb : Int64, key : String) -> Unit {
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
 /// query: as much whatever else the overview holds. Cached per `Sql` handle with bounded FIFO eviction and fail-closed
 /// invalidation on local table/field/rollback changes and external WAL commits (`PRAGMA data_version` read before
-/// lookup/SELECT). Read-only, untrusted, savepoint, or non-`soon` transaction handles (`!in_savepoint() &&
-/// (has_soon_open() || confirmed_autocommit())`) bypass cache reads and writes completely so bare `BEGIN`/`SAVEPOINT`
-/// rollbacks via `db.all`/`db.query_each` can never leave dirty values cached; top-level deferred `soon` batches
-/// (`HISTORY_FLUSH_MS` = 4s coalescing window) stay cached because `tx_owner` rejects unmanaged `ROLLBACK` and tracks
-/// managed `soon` rollbacks via `soon_rollback_count()` and `any_table_gen` (unmanaged `SAVEPOINT` inside a `soon`
-/// batch waits on the `sql` rollback-invalidation follow-up).
+/// lookup/SELECT). Enabled only on trusted, non-closed handles in `confirmed_autocommit()` (and outside savepoints):
+/// read-only, untrusted, savepoint, bare transaction, and deferred `soon` batch handles bypass cache reads and writes
+/// completely so `ROLLBACK`/`ROLLBACK TO` via `db.all`/`db.query_each` (including user savepoints inside `in_soon_tx`)
+/// can never leave dirty values cached; relaxing the 4s `soon` write window waits on global `sql` rollback invalidation.
 pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
   let has_fields = has_overview_fields(db)
-  let can_cache = !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && (db.has_soon_open() || db.confirmed_autocommit())
+  let can_cache = !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && db.confirmed_autocommit()
   let dv_opt = if can_cache { ultra_data_version(db) } else { None }
   if can_cache && dv_opt.is_none() {
     db.row_caches.remove(ULTRA_OVERVIEW_CACHE)
@@ -807,7 +805,7 @@ pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Js
     "'ultraRuntimes', CASE WHEN json_type(raw.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(raw.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM raw WHERE raw.jb IS NOT NULL"
   }
   let store_ok = fn() -> Bool {
-    !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && (db.has_soon_open() || db.confirmed_autocommit()) && db.soon_rollback_count() == rb && has_overview_fields(db) == has_fields && station_overview_row_gen_sync(db, station) == gen
+    !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && db.confirmed_autocommit() && db.soon_rollback_count() == rb && has_overview_fields(db) == has_fields && station_overview_row_gen_sync(db, station) == gen
   }
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Ok(Some(text)) =>

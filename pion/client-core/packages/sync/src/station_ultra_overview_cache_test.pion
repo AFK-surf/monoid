@@ -311,6 +311,44 @@ test "station_ultra_overview cache: transaction rollbacks never retain dirty unc
       suo_must(suo_ultra_queries(sh, at2) == 0 && suo_dv_queries(sh, at2) == 1, "post-rollback 2nd read hits cache " + mode)
     }
   }
+
+  // 8-9. User savepoint rollback inside db.in_soon_tx via db.all and db.query_each (with and without prior clean cache).
+  for pre_warm in [true, false] {
+    for mode in ["soon_all_rb_to", "soon_qe_rb_to"] {
+      db.row_caches.remove("station_ultra_overview")
+      if pre_warm {
+        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "pre-warm " + mode)
+      }
+      let _ = pcb_ok(db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        mt_exec(b.db, "SAVEPOINT user_sp")
+        match b.run_typed("UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[sql::SqlParam::Text(dirty)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        let at_dirty = sh.ran.length()
+        suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == dirty, "dirty in user_sp " + mode)
+        suo_must(suo_ultra_queries(sh, at_dirty) == 1 && suo_dv_queries(sh, at_dirty) == 0, "bypassed dirty read in user_sp " + mode)
+        if mode == "soon_all_rb_to" {
+          let _ = pcb_ok(b.db.all("ROLLBACK TO user_sp"))
+        } else {
+          let _ = pcb_ok(b.db.query_each("ROLLBACK TO user_sp", [], noop_row))
+        }
+        // Before releasing user_sp: live read sees clean and bypasses cache (1 SELECT, 0 dv).
+        let at_sp = sh.ran.length()
+        suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == clean, "clean in user_sp after rollback_to " + mode)
+        suo_must(suo_ultra_queries(sh, at_sp) == 1 && suo_dv_queries(sh, at_sp) == 0, "bypassed clean read in user_sp " + mode)
+        mt_exec(b.db, "RELEASE SAVEPOINT user_sp")
+        sql::SqlResult::Ok(())
+      }))
+      let _ = pcb_ok(db.flush_soon())
+      let at1 = sh.ran.length()
+      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-flush 1st read clean " + mode)
+      suo_must(suo_ultra_queries(sh, at1) == 1, "post-flush 1st read runs 1 SELECT " + mode + ", got " + suo_ultra_queries(sh, at1).to_string())
+      let at2 = sh.ran.length()
+      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-flush 2nd read clean " + mode)
+      suo_must(suo_ultra_queries(sh, at2) == 0 && suo_dv_queries(sh, at2) == 1, "post-flush 2nd read hits cache " + mode)
+    }
+  }
   sh.dispose()
 }
 
@@ -560,6 +598,7 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
   suo_set_field(db, DL_ST, "updates", 1, Some("[{\"id\":\"pi\"}]"))
   core.pc_station_written(OPS_WS)
   ppa_settle(core, rt)
+  let _ = pcb_ok(db.flush_soon())
   let topic = protocol::Topic::{
     name: "profileDetail",
     params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-ultra"))],
@@ -583,7 +622,7 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
   let base_runs : Array[Int64] = []
   let mut base_sel = 0
   let mut base_dv = 0
-  for _ in 0..<3 {
+  for iter in 0..<3 {
     let at = sh.ran.length()
     let t0 = clock_monotonic_us()
     for _ in 0..<10 {
@@ -594,6 +633,7 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
     base_runs.push(clock_monotonic_us() - t0)
     base_sel = suo_ultra_queries(sh, at)
     base_dv = suo_dv_queries(sh, at)
+    suo_must(base_sel == 10 && base_dv == 10, "pd base SQL counts iter " + iter.to_string() + ": sel=" + base_sel.to_string() + " dv=" + base_dv.to_string())
   }
 
   // Cached N=10 + warm single on the same writable DB.
@@ -603,7 +643,7 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
   let mut cached_dv = 0
   let mut warm1_sel = 0
   let mut warm1_dv = 0
-  for _ in 0..<3 {
+  for iter in 0..<3 {
     db.row_caches.remove("station_ultra_overview")
     let at_c = sh.ran.length()
     let t_c = clock_monotonic_us()
@@ -614,6 +654,7 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
     cached_runs.push(clock_monotonic_us() - t_c)
     cached_sel = suo_ultra_queries(sh, at_c)
     cached_dv = suo_dv_queries(sh, at_c)
+    suo_must(cached_sel == 1 && cached_dv == 10, "pd cached SQL counts iter " + iter.to_string() + ": sel=" + cached_sel.to_string() + " dv=" + cached_dv.to_string())
 
     let at_w = sh.ran.length()
     let t_w = clock_monotonic_us()
@@ -622,12 +663,12 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
     warm1_sel = suo_ultra_queries(sh, at_w)
     warm1_dv = suo_dv_queries(sh, at_w)
     suo_must(ppa_text(d, "state") == "fresh" && base_codec::json_stringify(d) == want_pd, "pd warm output matches")
+    suo_must(warm1_sel == 0 && warm1_dv == 1, "pd warm SQL counts iter " + iter.to_string() + ": sel=" + warm1_sel.to_string() + " dv=" + warm1_dv.to_string())
   }
   io_println(world, "[SUO_BENCH] profileDetail 1.5MB bytes=" + ov.length().to_string() +
     " base10_us=" + suo_median(base_runs).to_string() + " base_sel=" + base_sel.to_string() + " base_dv=" + base_dv.to_string() +
     " cached10_us=" + suo_median(cached_runs).to_string() + " cached_sel=" + cached_sel.to_string() + " cached_dv=" + cached_dv.to_string() +
     " warm1_us=" + suo_median(warm1_runs).to_string() + " warm1_sel=" + warm1_sel.to_string() + " warm1_dv=" + warm1_dv.to_string())
-  suo_must(base_sel == 10 && base_dv == 10 && cached_sel == 1 && cached_dv == 10 && warm1_sel == 0 && warm1_dv == 1, "profileDetail SQL counts")
 
   // Tombstone deleting `updates` invalidates cache and removes the ultra entry from profileDetail.
   suo_set_field(db, DL_ST, "updates", 0, None)
