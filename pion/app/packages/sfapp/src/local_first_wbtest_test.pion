@@ -433,3 +433,40 @@ test "the first page and a new chat with no profile read the machine's logins on
     core::client.reset()
   }
 }
+
+test "stations JSON Delta reuses 31 of 32 Station objects through core::receive and sfbase::stations_of" {
+  new_run()
+  core::serve(fn(_) { }) |> ignore
+  let was_once = sfbase::json_read_once.v
+  sfbase::json_read_once.v = core::json_read_once
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", Option::None)
+  let parts : Array[String] = []
+  for i in 0..<32 {
+    parts.push("{\"station\":\"ws/st" + i.to_string() + "\",\"id\":\"st" + i.to_string() + "\",\"name\":\"St " + i.to_string() + "\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":true,\"mine\":false,\"acceptAutoChats\":false,\"overview\":{\"viewer\":{\"via\":\"owner\"},\"counts\":{\"sessions\":5,\"running\":" + (i % 3).to_string() + ",\"warm\":1}}}")
+  }
+  let sub = core::client.subscribe("stations")
+  core::receive("{\"id\":" + sub.id.to_string() + ",\"value\":[" + parts.join(",") + "],\"conn\":7,\"authGen\":2}", Option::None)
+  let s0 = sfbase::stations_of(sub.value)
+  if s0.length() != 32 { panic("expected 32 stations") }
+  core::receive("{\"id\":" + sub.id.to_string() + ",\"delta\":[{\"path\":[7,\"name\"],\"set\":\"Renamed 7\"}],\"conn\":7,\"authGen\":2}", Option::None)
+  let s1 = sfbase::stations_of(sub.value)
+  let mut reused = 0
+  for i in 0..<32 { if physical_equal(s0[i], s1[i]) { reused += 1 } }
+  if reused != 31 || s1[7].name != "Renamed 7" { panic("rename Station reuse mismatch: " + reused.to_string()) }
+  core::receive("{\"id\":" + sub.id.to_string() + ",\"delta\":[{\"path\":[12,\"overview\",\"counts\",\"running\"],\"set\":9}],\"conn\":7,\"authGen\":2}", Option::None)
+  let s2 = sfbase::stations_of(sub.value)
+  let mut reused2 = 0
+  for i in 0..<32 { if physical_equal(s1[i], s2[i]) { reused2 += 1 } }
+  let r2_run = match sfbase::stations_view_of(sub.value) {
+    Some(rows) => match rows[12].overview {
+      Some(ov) => match ov.counts { Some(c) => c.running; None => -1L }
+      None => -1L
+    }
+    None => -1L
+  }
+  if reused2 != 31 || physical_equal(s1[12], s2[12]) || r2_run != 9L { panic("status Station reuse mismatch: " + reused2.to_string() + " run=" + r2_run.to_string()) }
+  core::client.unsubscribe(sub)
+  sfbase::json_read_once.v = was_once
+  core::serve_end()
+  core::client.reset()
+}

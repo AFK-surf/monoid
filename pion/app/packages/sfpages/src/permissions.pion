@@ -118,17 +118,10 @@ pub fn permissions_node(v : view::View, core : settings::Core, here : () -> sett
 fn this_machine_grants(core : settings::Core, here : () -> settings::Here) -> (() -> Option[core_bus::TypedStationPermissions], () -> String, () -> Bool) {
   let address = signals::computed(fn(_) {
     let id = settings::this_machine_id()
-    match settings::stations_rows_of(core, here()) {
-      Some(a) =>
-      if id == "" {
-        ""
-      } else {
-        match collections::arr_search_by(a.to_array(), fn(x) { settings::station_row_is_this(x, id) }) {
-          Some(i) => a[i].station
-          Option::None => ""
-        }
-      }
-      None => ""
+    guard id != "" && settings::stations_rows_of(core, here()) is Some(a) else { return "" }
+    match collections::arr_search_by(a.to_array(), fn(x) { settings::station_row_is_this(x, id) }) {
+      Some(i) => a[i].station
+      Option::None => ""
     }
   }, loc="src/sfpages/permissions.pion@stillfail")
   let station = signals::computed(fn(_) {

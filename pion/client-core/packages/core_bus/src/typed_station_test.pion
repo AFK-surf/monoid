@@ -341,4 +341,14 @@ test "stations view_read isolates invalid and null rows while rejecting non-arra
   if view_read("stations", "{}") is Some(_) { panic("non-array must return None") }
   if view_read("stations", "[null") is Some(_) { panic("truncated array must return None") }
   if view_read("stations", "[null," + good + ",]") is Some(_) { panic("trailing comma must return None") }
+  for bad in ["[null," + good + "]oops", "[" + good + "][null]", "[null," + good + "]]", "[" + good + "],", "[null," + good + "],"] {
+    if view_read("stations", bad) is Some(_) { panic("trailing garbage must return None: " + bad) }
+  }
+  match station_row_read(good) {
+    Some(r) => if r.station != "ws/b" || r.name != "Willow" { panic("station_row_read mismatch") }
+    None => panic("station_row_read rejected valid row")
+  }
+  for bad_row in ["null", "{}", "{\"bad\":1}", "{oops"] {
+    if station_row_read(bad_row) is Some(_) { panic("station_row_read must reject: " + bad_row) }
+  }
 }

@@ -639,10 +639,6 @@ pub fn station_rows_same(a : Array[core_bus::TypedStationRow], b : Array[core_bu
   true
 }
 
-pub fn station_row_opt_same(a : Option[core_bus::TypedStationRow], b : Option[core_bus::TypedStationRow]) -> Bool {
-  a == b
-}
-
 pub fn station_row_sample(station : String, name : String, online : Bool = true, overview : Option[core_bus::TypedOverviewRow] = None) -> core_bus::TypedStationRow {
   core_bus::TypedStationRow::{
     station, id: "", name, emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,

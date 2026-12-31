@@ -40,7 +40,7 @@ fn waiting_apps_same(a : Array[(core_bus::TypedMadeSlackApp, Option[core_bus::Ty
     return false
   }
   for i, x in a {
-    if x.0 != b[i].0 || x.2 != b[i].2 || !settings::station_row_opt_same(x.1, b[i].1) {
+    if x.0 != b[i].0 || x.2 != b[i].2 || x.1 != b[i].1 {
       return false
     }
   }

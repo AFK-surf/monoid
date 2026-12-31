@@ -422,6 +422,12 @@ fn rows_as[T : json::FromJson](text : String, view : (Rows[T]) -> TypedView, unr
   read_said(got, fn(items : Array[T]) -> TypedView { view(Rows::of(items)) }, unread)
 }
 
+/// Decode one `"stations"` row JSON object (`None` on invalid JSON or empty `station`).
+pub fn station_row_read(text : String) -> Option[TypedStationRow] {
+  let row : Result[TypedStationRow, json::DecodeError] = json::from_str(normalize_exact_json_ints(text))
+  if row is Ok(r) && r.station != "" { Some(r) } else { None }
+}
+
 /// Decode `"stations"` array while isolating invalid/null rows so remaining valid rows stay readable.
 fn read_stations_view(text : String, unread : (String) -> Unit) -> Option[TypedView] {
   let norm = normalize_exact_json_ints(text)
@@ -437,8 +443,7 @@ fn read_stations_view(text : String, unread : (String) -> Unit) -> Option[TypedV
         while p < n && norm.code_unit_at(p) != 93 {
           let end = jc_skip(norm, p, n, 0)
           if end < 0 { break }
-          let row : Result[TypedStationRow, json::DecodeError] = json::from_str(norm.slice(p, end))
-          if row is Ok(r) && r.station != "" { out.push(r) }
+          if station_row_read(norm.slice(p, end)) is Some(r) { out.push(r) }
           p = jc_ws(norm, end, n)
           if p < n && norm.code_unit_at(p) == 44 {
             p = jc_ws(norm, p + 1, n)
@@ -447,7 +452,9 @@ fn read_stations_view(text : String, unread : (String) -> Unit) -> Option[TypedV
             break
           }
         }
-        if p >= 0 && p < n && norm.code_unit_at(p) == 93 { return Some(TypedView::Stations(Rows::of(out))) }
+        if p >= 0 && p < n && norm.code_unit_at(p) == 93 && jc_ws(norm, p + 1, n) == n {
+          return Some(TypedView::Stations(Rows::of(out)))
+        }
       }
       unread(unread_field(e))
       None

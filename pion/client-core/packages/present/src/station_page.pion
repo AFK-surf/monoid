@@ -359,8 +359,8 @@ fn sp_drive_roots(j : base_codec::Json) -> Option[core_bus::TypedDriveRoots] {
 }
 
 fn sp_overview_row(o : base_codec::Json) -> Option[core_bus::TypedOverviewRow] {
-  guard pq_field(o, "viewer") is Some(v) && cj_is_obj(v) else { return None }
-  guard pq_field(o, "counts") is Some(c) && cj_is_obj(c) else { return None }
+  guard pq_field(o, "viewer") is Some(v) else { return None }
+  guard pq_field(o, "counts") is Some(c) else { return None }
   guard (pq_str(v, "via"), pq_opt_i64(c, "sessions"), pq_opt_i64(c, "running"), pq_opt_i64(c, "warm")) is (Some(via), Some(sessions), Some(running), Some(warm)) else { return None }
   let disk = match pq_field(o, "disk") {
     Some(d) => match (pq_opt_i64(d, "freeBytes"), pq_opt_i64(d, "totalBytes")) {
@@ -481,7 +481,10 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> core_bus::Typ
     profile_mode,
     console_managed,
     mode: None,
-    host: host_row_typed(p.host),
+    host: match p.host {
+      Some(h) => Some(core_bus::TypedHostRow::{ identity: h.identity, os: h.os, meters: h.meters, egress_text: h.egress_text })
+      None => None
+    },
     overview: shown,
   }
 }

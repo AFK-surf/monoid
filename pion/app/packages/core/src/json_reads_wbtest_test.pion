@@ -120,3 +120,91 @@ fn jr_name(s : Sub) -> String {
     _ => ""
   }
 }
+
+fn jr_station_json(i : Int, name : String, running : Int) -> String {
+  "{\"station\":\"ws/st" + i.to_string() + "\",\"id\":\"st" + i.to_string() + "\",\"name\":\"" + name +
+  "\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":true,\"mine\":false,\"acceptAutoChats\":false," +
+  "\"overview\":{\"viewer\":{\"via\":\"owner\"},\"counts\":{\"sessions\":5,\"running\":" + running.to_string() + ",\"warm\":1}}}"
+}
+
+fn jr_stations_rows(v : codec::Json, decode_count : Array[Int]) -> ImmArray[core_bus::TypedStationRow] {
+  match json_read_once(v, "stations", fn() {
+    decode_count[0] += 1
+    core_bus::view_read("stations", v.stringify())
+  }) {
+    Some(core_bus::TypedView::Stations(rs)) => rs.items
+    _ => panic("expected stations view")
+  }
+}
+
+test "stations JSON Delta reuses unchanged TypedStationRow pointers across rename, status, insert, delete, isolates bad rows, and frees on unsubscribe" {
+  jr_fresh()
+  let decodes = [0]
+  let parts : Array[String] = []
+  for i in 0..<32 { parts.push(jr_station_json(i, "Station " + i.to_string(), i % 3)) }
+  let sub = client.subscribe("stations")
+  jr_say(sub.id, "\"value\":[" + parts.join(",") + "]")
+  let v0 = jr_value(sub)
+  let r0 = jr_stations_rows(v0, decodes)
+  if decodes[0] != 1 || r0.length() != 32 { panic("initial stations read mismatch") }
+
+  // 1. Single-row rename Delta -> 31/32 pointers reused, zero full view_read re-decode
+  jr_say(sub.id, "\"delta\":[{\"path\":[7,\"name\"],\"set\":\"Renamed 7\"}]")
+  let v1 = jr_value(sub)
+  let r1 = jr_stations_rows(v1, decodes)
+  if decodes[0] != 1 { panic("rename Delta fell back to full view_read: " + decodes[0].to_string()) }
+  let mut reused1 = 0
+  for i in 0..<32 { if physical_equal(r0[i], r1[i]) { reused1 += 1 } }
+  if reused1 != 31 || r1[7].name != "Renamed 7" || jr_holds(v0) { panic("rename reuse mismatch: " + reused1.to_string()) }
+
+  // 2. Single-row overview status Delta -> 31/32 pointers reused
+  jr_say(sub.id, "\"delta\":[{\"path\":[12,\"overview\",\"counts\",\"running\"],\"set\":9}]")
+  let v2 = jr_value(sub)
+  let r2 = jr_stations_rows(v2, decodes)
+  if decodes[0] != 1 { panic("status Delta fell back to full view_read") }
+  let mut reused2 = 0
+  for i in 0..<32 { if physical_equal(r1[i], r2[i]) { reused2 += 1 } }
+  let r2_run = match r2[12].overview {
+    Some(ov) => match ov.counts { Some(c) => c.running; None => -1L }
+    None => -1L
+  }
+  if reused2 != 31 || r2_run != 9L { panic("status reuse mismatch: " + reused2.to_string() + " run=" + r2_run.to_string()) }
+
+  // 3. Insert row before ws/st3 -> all 32 old rows reused
+  jr_say(sub.id, "\"delta\":[{\"path\":[],\"key\":[\"station\"],\"put\":" + jr_station_json(99, "New 99", 0) + ",\"before\":\"ws/st3\"}]")
+  let v3 = jr_value(sub)
+  let r3 = jr_stations_rows(v3, decodes)
+  if decodes[0] != 1 || r3.length() != 33 || r3[3].station != "ws/st99" { panic("insert Delta mismatch: len=" + r3.length().to_string() + " decodes=" + decodes[0].to_string()) }
+  let mut reused3 = 0
+  for i in 0..<3 { if physical_equal(r2[i], r3[i]) { reused3 += 1 } }
+  for i in 3..<32 { if physical_equal(r2[i], r3[i + 1]) { reused3 += 1 } }
+  if reused3 != 32 { panic("insert reuse mismatch: " + reused3.to_string()) }
+
+  // 4. Delete ws/st99 -> all 32 remaining rows reused (0 row decodes)
+  jr_say(sub.id, "\"delta\":[{\"path\":[],\"key\":[\"station\"],\"drop\":\"ws/st99\"}]")
+  let v4 = jr_value(sub)
+  let r4 = jr_stations_rows(v4, decodes)
+  if decodes[0] != 1 || r4.length() != 32 { panic("delete Delta mismatch") }
+  let mut reused4 = 0
+  for i in 0..<32 { if physical_equal(r2[i], r4[i]) { reused4 += 1 } }
+  if reused4 != 32 { panic("delete reuse mismatch: " + reused4.to_string()) }
+
+  // 5. Bad row inserted -> delta cache drops so next view_read isolates null and keeps valid rows
+  jr_say(sub.id, "\"delta\":[{\"path\":[0],\"set\":null}]")
+  let v5 = jr_value(sub)
+  if jr_holds(v5) { panic("bad row Delta must not cache invalid view") }
+  let r5 = jr_stations_rows(v5, decodes)
+  if decodes[0] != 2 || r5.length() != 31 { panic("bad row fallback mismatch: decodes=" + decodes[0].to_string() + " len=" + r5.length().to_string()) }
+
+  // 6. Unsubscribe releases json_reads immediately
+  client.unsubscribe(sub)
+  if !json_reads.is_empty() { panic("unsubscribe leaked json_reads: " + json_reads.length().to_string()) }
+
+  // 7. Never-read stations topic does zero eager work on Delta
+  let unread = client.subscribe("stations")
+  jr_say(unread.id, "\"value\":[" + jr_station_json(0, "Unread", 0) + "]")
+  jr_say(unread.id, "\"delta\":[{\"path\":[0,\"name\"],\"set\":\"Still unread\"}]")
+  if !json_reads.is_empty() { panic("unread stations topic cached eagerly") }
+  client.unsubscribe(unread)
+  jr_end()
+}

@@ -78,7 +78,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let one_now = signals::computed(fn(_) -> Option[core_bus::TypedStationRow] {
     if only == "" { return Option::None }
     settings::station_row_find(settings::stations_rows(stations_topic().value), only)
-  }, same=settings::station_row_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
   let one_online = fn() { settings::sr_bool(one(), fn(s) { s.online }) }
   let one_name = fn() { settings::sr_str(one(), fn(s) { s.name }) }
