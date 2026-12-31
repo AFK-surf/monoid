@@ -352,3 +352,20 @@ test "stations view_read isolates invalid and null rows while rejecting non-arra
     if station_row_read(bad_row) is Some(_) { panic("station_row_read must reject: " + bad_row) }
   }
 }
+
+test "stations view_read_or keeps exact-int .0 row beside depth-128 element" {
+  let sb = StringBuilder::new()
+  for _ in 0..<128 { sb.write_char('[') }
+  sb.write_char('0')
+  for _ in 0..<128 { sb.write_char(']') }
+  let deep = sb.to_string()
+  let unread : Array[String] = []
+  let raw = "[{\"station\":\"a\",\"lastSeen\":1.0}," + deep + "]"
+  let kept = match view_read_or("stations", raw, fn(msg) { unread.push(msg) }) {
+    Some(TypedView::Stations(rs)) => rs
+    _ => panic("must return Stations view")
+  }
+  if kept.length() != 1 || kept.items[0].station != "a" || kept.items[0].last_seen != Some(1L) || !unread.is_empty() {
+    panic("expected [a(lastSeen=1)] with unread=0, got len=" + kept.length().to_string() + " unread=" + unread.length().to_string())
+  }
+}
