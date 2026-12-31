@@ -36,27 +36,33 @@ let DJN_CURSOR_DROP : String = "DELETE FROM meta WHERE key = ?1"
 // Only rows other than `'s'` and `'[]'` copy their payload out of SQLite.
 let DJN_PHASE1_FIRST : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN jobs END FROM session_detail_jobs WHERE station >= '' ORDER BY station, key LIMIT ?1"
 let DJN_PHASE1_NEXT : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN jobs END FROM session_detail_jobs WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT ?3"
-let DJN_PHASE1_FIRST_PK : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN octet_length(jobs) ELSE -1 END FROM session_detail_jobs WHERE station >= '' ORDER BY station, key LIMIT 1"
-let DJN_PHASE1_NEXT_PK : String = "SELECT station, key, CASE WHEN jobs <> 's' AND jobs <> '[]' THEN octet_length(jobs) ELSE -1 END FROM session_detail_jobs WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT 1"
+let DJN_PHASE1_PK_FIRST : String = "SELECT station, key FROM session_detail_jobs WHERE station >= '' ORDER BY station, key LIMIT 1"
+let DJN_PHASE1_PK_NEXT : String = "SELECT station, key FROM session_detail_jobs WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT 1"
 let DJN_PHASE1_CHECK_EXACT : String = "SELECT 1 FROM session_detail_jobs WHERE station = ?1 AND key = ?2 AND jobs <> 's' AND jobs <> '[]' AND jobs = ?3 LIMIT 1"
-let DJN_PHASE1_CHECK_LEN : String = "SELECT 1 FROM session_detail_jobs WHERE station = ?1 AND key = ?2 AND jobs <> 's' AND jobs <> '[]' AND octet_length(jobs) = ?3 LIMIT 1"
 
 // Conditional CAS update prevents overwriting a concurrent write between SELECT and write-back.
 let DJN_CAS_SPLIT : String = "UPDATE session_detail_jobs SET jobs = 's' WHERE station = ?1 AND key = ?2 AND jobs = ?3"
 
 // Phase 2: strictly monotonic PK walk over `session_detail_meta` (`WITHOUT ROWID`).
 // Only `'11'/'14'/'17'` rows missing `sdj` with split `s.detail IS NULL` read `sd.detail` once into a coroutine register.
-let DJN_PHASE2_PROJ : String = "SELECT m.station, m.key, " +
-"CASE WHEN substr(m.meta, 1, 2) IN ('11', '14', '17') " +
+let DJN_PHASE2_COND : String = "substr(m.meta, 1, 2) IN ('11', '14', '17') " +
 "AND NOT EXISTS (SELECT 1 FROM session_detail_jobs sdj WHERE sdj.station = m.station AND sdj.key = m.key) " +
-"AND EXISTS (SELECT 1 FROM session s WHERE s.station = m.station AND s.key = m.key AND s.detail IS NULL) " +
+"AND EXISTS (SELECT 1 FROM session s WHERE s.station = m.station AND s.key = m.key AND s.detail IS NULL)"
+let DJN_PHASE2_PROJ : String = "SELECT m.station, m.key, " +
+"CASE WHEN " + DJN_PHASE2_COND + " " +
 "THEN (SELECT " + SDM_ARRAY + " FROM (SELECT d.detail AS dt FROM session_detail d WHERE d.station = m.station AND d.key = m.key LIMIT -1 OFFSET 0)) " +
 "END FROM session_detail_meta m"
 let DJN_PHASE2_FIRST : String = DJN_PHASE2_PROJ + " WHERE m.station >= '' ORDER BY m.station, m.key LIMIT ?1"
 let DJN_PHASE2_NEXT : String = DJN_PHASE2_PROJ + " WHERE (m.station, m.key) > (?1, ?2) ORDER BY m.station, m.key LIMIT ?3"
-let DJN_PHASE2_FIRST_PK : String = "SELECT station, key FROM session_detail_meta WHERE station >= '' ORDER BY station, key LIMIT 1"
-let DJN_PHASE2_NEXT_PK : String = "SELECT station, key FROM session_detail_meta WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT 1"
-let DJN_PHASE2_CHECK_PENDING : String = "SELECT 1 FROM session_detail_meta m WHERE m.station = ?1 AND m.key = ?2 AND substr(m.meta, 1, 2) IN ('11', '14', '17') AND NOT EXISTS (SELECT 1 FROM session_detail_jobs sdj WHERE sdj.station = m.station AND sdj.key = m.key) AND EXISTS (SELECT 1 FROM session s WHERE s.station = m.station AND s.key = m.key AND s.detail IS NULL) LIMIT 1"
+let DJN_PHASE2_PROBE_PROJ : String = "SELECT m.station, m.key, " +
+"CASE WHEN " + DJN_PHASE2_COND + " THEN m.meta END, " +
+"CASE WHEN " + DJN_PHASE2_COND + " THEN (SELECT sd.detail FROM session_detail sd WHERE sd.station = m.station AND sd.key = m.key) END " +
+"FROM session_detail_meta m"
+let DJN_PHASE2_PROBE_FIRST : String = DJN_PHASE2_PROBE_PROJ + " WHERE m.station >= '' ORDER BY m.station, m.key LIMIT 1"
+let DJN_PHASE2_PROBE_NEXT : String = DJN_PHASE2_PROBE_PROJ + " WHERE (m.station, m.key) > (?1, ?2) ORDER BY m.station, m.key LIMIT 1"
+let DJN_PHASE2_PK_FIRST : String = "SELECT station, key FROM session_detail_meta WHERE station >= '' ORDER BY station, key LIMIT 1"
+let DJN_PHASE2_PK_NEXT : String = "SELECT station, key FROM session_detail_meta WHERE (station, key) > (?1, ?2) ORDER BY station, key LIMIT 1"
+let DJN_PHASE2_CHECK_EXACT : String = "SELECT 1 FROM session_detail_meta m WHERE m.station = ?1 AND m.key = ?2 AND m.meta = ?3 AND " + DJN_PHASE2_COND + " AND EXISTS (SELECT 1 FROM session_detail sd WHERE sd.station = m.station AND sd.key = m.key AND sd.detail = ?4) LIMIT 1"
 
 // Conditional INSERT OR IGNORE never overwrites a concurrent `sdj` row and rechecks `sdm` + `s.detail IS NULL`.
 let DJN_INSERT_MISSING : String = "INSERT OR IGNORE INTO session_detail_jobs (station, key, jobs) " +
@@ -71,23 +77,21 @@ pub struct DetailJobsNormState {
   mut phase : String
   mut st : String
   mut key : String
+  mut meta : String
   mut fingerprint : String
-  mut has_fp : Bool
-  mut byte_len : Int64
   mut strikes : Int
 }
 
 pub fn DetailJobsNormState::new() -> DetailJobsNormState {
-  DetailJobsNormState::{ phase: "", st: "", key: "", fingerprint: "", has_fp: false, byte_len: -1L, strikes: 0 }
+  DetailJobsNormState::{ phase: "", st: "", key: "", meta: "", fingerprint: "", strikes: 0 }
 }
 
 fn DetailJobsNormState::reset(self : DetailJobsNormState) -> Unit {
   self.phase = ""
   self.st = ""
   self.key = ""
+  self.meta = ""
   self.fingerprint = ""
-  self.has_fp = false
-  self.byte_len = -1L
   self.strikes = 0
 }
 
@@ -95,9 +99,8 @@ struct DjnCandidate {
   phase : String
   st : String
   key : String
+  meta : String
   fingerprint : String
-  has_fp : Bool
-  byte_len : Int64
 }
 
 fn djn_done_state(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -142,19 +145,18 @@ fn djn_is_real_budget_out(out : base_codec::Json) -> Bool {
     Some(base_codec::Json::Str(s)) => s
     _ => return false
   }
-  if by == "steps" {
-    return match base_codec::json_get(out, "steps") {
-      Some(base_codec::Json::Num(v, _)) => v > 0.0
-      _ => false
-    }
+  if by != "steps" && by != "ms" {
+    return false
   }
-  if by == "ms" {
-    return match base_codec::json_get(out, "ms") {
-      Some(base_codec::Json::Num(v, _)) => v > 0.0
-      _ => false
-    }
+  let steps = match base_codec::json_get(out, "steps") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => 0.0
   }
-  false
+  let ms = match base_codec::json_get(out, "ms") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => 0.0
+  }
+  steps > 0.0 || ms > 0.0
 }
 
 fn djn_set_cursor(d : sql::Sql, phase : String, after : Option[(String, String)]) -> sql::SqlResult[Unit] {
@@ -217,42 +219,46 @@ fn djn_deferred_add(d : sql::Sql, phase : String, st : String, key : String) -> 
   }
 }
 
-fn djn_probe_pk_candidate(db : sql::Sql, b : sql::Budget) -> Option[(Option[String], DjnCandidate)] {
-  let raw_cur = match db.all_within(b, DJN_CURSOR_READ, [base_codec::json_str(DJN_CURSOR_KEY)]) {
-    sql::Within::Done(rows) => if rows.length() > 0 { sql::col_opt_text(rows[0], 0) } else { None }
-    _ => return None
-  }
+fn djn_probe_pk_candidate(db : sql::Sql, b : sql::Budget, raw_cur : Option[String]) -> Option[DjnCandidate] {
   let (phase, after) = djn_parse_cursor(raw_cur)
   if phase == "m" {
     let (q, params) = match after {
-      Some((st, key)) => (DJN_PHASE2_NEXT_PK, [base_codec::json_str(st), base_codec::json_str(key)])
-      None => (DJN_PHASE2_FIRST_PK, [])
+      Some((st, key)) => (DJN_PHASE2_PROBE_NEXT, [base_codec::json_str(st), base_codec::json_str(key)])
+      None => (DJN_PHASE2_PROBE_FIRST, [])
     }
     return match db.all_within(b, q, params) {
-      sql::Within::Done(rows) if rows.length() == 1 =>
-      Some((raw_cur, DjnCandidate::{ phase: "m", st: sql::col_text(rows[0], 0), key: sql::col_text(rows[0], 1), fingerprint: "", has_fp: false, byte_len: -1L }))
+      sql::Within::Done(rows) if rows.length() == 1 => {
+        let meta = match sql::col_opt_text(rows[0], 2) {
+          Some(s) => s
+          None => return None
+        }
+        let fp = match sql::col_opt_text(rows[0], 3) {
+          Some(s) => s
+          None => return None
+        }
+        Some(DjnCandidate::{ phase: "m", st: sql::col_text(rows[0], 0), key: sql::col_text(rows[0], 1), meta, fingerprint: fp })
+      }
       _ => None
     }
   }
   let (q, params) = match after {
-    Some((st, key)) => (DJN_PHASE1_NEXT_PK, [base_codec::json_str(st), base_codec::json_str(key)])
-    None => (DJN_PHASE1_FIRST_PK, [])
+    Some((st, key)) => (DJN_PHASE1_NEXT, [base_codec::json_str(st), base_codec::json_str(key), base_codec::json_int(1)])
+    None => (DJN_PHASE1_FIRST, [base_codec::json_int(1)])
   }
   match db.all_within(b, q, params) {
     sql::Within::Done(rows) if rows.length() == 1 => {
-      let blen = sql::col_int64(rows[0], 2)
-      if blen < 0L { return None }
-      Some((raw_cur, DjnCandidate::{ phase: "a", st: sql::col_text(rows[0], 0), key: sql::col_text(rows[0], 1), fingerprint: "", has_fp: false, byte_len: blen }))
+      let fp = match sql::col_opt_text(rows[0], 2) {
+        Some(s) => s
+        None => return None
+      }
+      Some(DjnCandidate::{ phase: "a", st: sql::col_text(rows[0], 0), key: sql::col_text(rows[0], 1), meta: "", fingerprint: fp })
     }
     _ => None
   }
 }
 
 fn djn_same_candidate(s : DetailJobsNormState, c : DjnCandidate) -> Bool {
-  if s.strikes < 1 || s.phase != c.phase || s.st != c.st || s.key != c.key || s.has_fp != c.has_fp {
-    return false
-  }
-  if c.has_fp { s.fingerprint == c.fingerprint } else { s.byte_len == c.byte_len }
+  s.strikes >= 1 && s.phase == c.phase && s.st == c.st && s.key == c.key && s.meta == c.meta && s.fingerprint == c.fingerprint
 }
 
 fn djn_defer_candidate(db : sql::Sql, budget : Option[sql::Budget], expected_cursor : Option[String], cand : DjnCandidate) -> sql::Within[Bool] {
@@ -267,42 +273,34 @@ fn djn_defer_candidate(db : sql::Sql, budget : Option[sql::Budget], expected_cur
     if cand.phase == "m" {
       if !has_session_detail_meta(d) || !has_session_detail(d) { return sql::SqlResult::Ok(false) }
       let (pq, pparams) = match after {
-        Some((st, key)) => (DJN_PHASE2_NEXT_PK, [sql::SqlParam::Text(st), sql::SqlParam::Text(key)])
-        None => (DJN_PHASE2_FIRST_PK, [])
+        Some((st, key)) => (DJN_PHASE2_PK_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key)])
+        None => (DJN_PHASE2_PK_FIRST, [])
       }
       let first = match row_typed(d, pq, pparams, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
       }
       if first != Some((cand.st, cand.key)) { return sql::SqlResult::Ok(false) }
-      let ok = match any_row(d, DJN_PHASE2_CHECK_PENDING, [sql::SqlParam::Text(cand.st), sql::SqlParam::Text(cand.key)]) {
+      let ok = match any_row(d, DJN_PHASE2_CHECK_EXACT, [sql::SqlParam::Text(cand.st), sql::SqlParam::Text(cand.key), sql::SqlParam::Text(cand.meta), sql::SqlParam::Text(cand.fingerprint)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
       }
       if !ok { return sql::SqlResult::Ok(false) }
     } else {
       let (pq, pparams) = match after {
-        Some((st, key)) => (DJN_PHASE1_NEXT_PK, [sql::SqlParam::Text(st), sql::SqlParam::Text(key)])
-        None => (DJN_PHASE1_FIRST_PK, [])
+        Some((st, key)) => (DJN_PHASE1_PK_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key)])
+        None => (DJN_PHASE1_PK_FIRST, [])
       }
-      let first = match row_typed(d, pq, pparams, fn(r : sql::SqlRow) -> (String, String, Int64) { (r.col_text(0), r.col_text(1), r.col_int64(2)) }) {
+      let first = match row_typed(d, pq, pparams, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v
       }
-      match first {
-        Some((fst, fkey, _)) if fst == cand.st && fkey == cand.key => ()
-        _ => return sql::SqlResult::Ok(false)
-      }
-      let ok = if cand.has_fp {
-        any_row(d, DJN_PHASE1_CHECK_EXACT, [sql::SqlParam::Text(cand.st), sql::SqlParam::Text(cand.key), sql::SqlParam::Text(cand.fingerprint)])
-      } else {
-        any_row(d, DJN_PHASE1_CHECK_LEN, [sql::SqlParam::Text(cand.st), sql::SqlParam::Text(cand.key), sql::SqlParam::Int64(cand.byte_len)])
-      }
-      match ok {
+      if first != Some((cand.st, cand.key)) { return sql::SqlResult::Ok(false) }
+      let ok = match any_row(d, DJN_PHASE1_CHECK_EXACT, [sql::SqlParam::Text(cand.st), sql::SqlParam::Text(cand.key), sql::SqlParam::Text(cand.fingerprint)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(false)
-        sql::SqlResult::Ok(true) => ()
+        sql::SqlResult::Ok(v) => v
       }
+      if !ok { return sql::SqlResult::Ok(false) }
     }
     if djn_deferred_add(d, cand.phase, cand.st, cand.key) is sql::SqlResult::Err(e) {
       return sql::SqlResult::Err(e)
@@ -314,22 +312,15 @@ fn djn_defer_candidate(db : sql::Sql, budget : Option[sql::Budget], expected_cur
   })
 }
 
-fn djn_phase1_step(d : sql::Sql, after : Option[(String, String)], limit : Int, on_cand : (DjnCandidate) -> Unit) -> sql::SqlResult[Bool] {
+fn djn_phase1_step(d : sql::Sql, after : Option[(String, String)], limit : Int, on_query : () -> Unit) -> sql::SqlResult[Bool] {
   let rows : Array[(String, String, Option[String])] = []
   let (q, params) = match after {
     Some((st, key)) => (DJN_PHASE1_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(limit)])
     None => (DJN_PHASE1_FIRST, [sql::SqlParam::Int(limit)])
   }
+  on_query()
   if sql::Burst::in_step(d).query_each(q, params, fn(r : sql::SqlRow) -> Bool {
-    let st = r.col_text(0)
-    let key = r.col_text(1)
-    let raw = r.col_opt_text(2)
-    if limit == 1 {
-      if raw is Some(s) {
-        on_cand(DjnCandidate::{ phase: "a", st, key, fingerprint: s, has_fp: true, byte_len: -1L })
-      }
-    }
-    rows.push((st, key, raw))
+    rows.push((r.col_text(0), r.col_text(1), r.col_opt_text(2)))
     true
   }) is sql::SqlResult::Err(e) {
     return sql::SqlResult::Err(e)
@@ -376,7 +367,7 @@ fn djn_phase1_step(d : sql::Sql, after : Option[(String, String)], limit : Int, 
   sql::SqlResult::Ok(has_session_detail_meta(d) && has_session_detail(d))
 }
 
-fn djn_phase2_step(d : sql::Sql, after : Option[(String, String)], limit : Int, on_cand : (DjnCandidate) -> Unit) -> sql::SqlResult[Bool] {
+fn djn_phase2_step(d : sql::Sql, after : Option[(String, String)], limit : Int, on_query : () -> Unit) -> sql::SqlResult[Bool] {
   if !has_session_detail_meta(d) || !has_session_detail(d) {
     return sql::SqlResult::Ok(false)
   }
@@ -385,16 +376,9 @@ fn djn_phase2_step(d : sql::Sql, after : Option[(String, String)], limit : Int, 
     Some((st, key)) => (DJN_PHASE2_NEXT, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(limit)])
     None => (DJN_PHASE2_FIRST, [sql::SqlParam::Int(limit)])
   }
+  on_query()
   if sql::Burst::in_step(d).query_each(q, params, fn(r : sql::SqlRow) -> Bool {
-    let st = r.col_text(0)
-    let key = r.col_text(1)
-    let raw = r.col_opt_text(2)
-    if limit == 1 {
-      if raw is Some(s) {
-        on_cand(DjnCandidate::{ phase: "m", st, key, fingerprint: s, has_fp: true, byte_len: -1L })
-      }
-    }
-    rows.push((st, key, raw))
+    rows.push((r.col_text(0), r.col_text(1), r.col_opt_text(2)))
     true
   }) is sql::SqlResult::Err(e) {
     return sql::SqlResult::Err(e)
@@ -479,9 +463,9 @@ pub fn maint_detail_jobs_norm(
   }
   let limit = if n < 1 { 1 } else { n }
   let mut cursor_seen = false
+  let mut query_entered = false
   let mut cur_cursor_raw : Option[String] = None
-  let mut cand : Option[DjnCandidate] = None
-  let on_cand = fn(c : DjnCandidate) -> Unit { cand = Some(c) }
+  let on_query = fn() -> Unit { query_entered = true }
   let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
     let raw_cursor = match row_typed(d, DJN_CURSOR_READ, [sql::SqlParam::Text(DJN_CURSOR_KEY)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -492,23 +476,22 @@ pub fn maint_detail_jobs_norm(
     cur_cursor_raw = raw_cursor
     let (phase, after) = djn_parse_cursor(raw_cursor)
     if phase == "m" {
-      djn_phase2_step(d, after, limit, on_cand)
+      djn_phase2_step(d, after, limit, on_query)
     } else {
-      djn_phase1_step(d, after, limit, on_cand)
+      djn_phase1_step(d, after, limit, on_query)
     }
   })
   match (w, state) {
-    (sql::Within::Out(out_json), Some(st_ref)) if limit == 1 && djn_is_real_budget_out(out_json) => {
-      let resolved = match cand {
-        Some(c) => Some((cur_cursor_raw, c))
-        None => match budget {
-          Some(b) => djn_probe_pk_candidate(db, b)
-          None => None
+    (sql::Within::Out(out_json), Some(st_ref)) if limit == 1 && cursor_seen && query_entered && djn_is_real_budget_out(out_json) => {
+      let c = match budget {
+        Some(b) => match djn_probe_pk_candidate(db, b, cur_cursor_raw) {
+          Some(cand) => cand
+          None => {
+            st_ref.reset()
+            return MaintStepped::Out
+          }
         }
-      }
-      let (expected_cur, c) = match resolved {
-        Some(pair) if cursor_seen || cand.is_none() => pair
-        _ => {
+        None => {
           st_ref.reset()
           return MaintStepped::Out
         }
@@ -517,13 +500,12 @@ pub fn maint_detail_jobs_norm(
         st_ref.phase = c.phase
         st_ref.st = c.st
         st_ref.key = c.key
+        st_ref.meta = c.meta
         st_ref.fingerprint = c.fingerprint
-        st_ref.has_fp = c.has_fp
-        st_ref.byte_len = c.byte_len
         st_ref.strikes = 1
         return MaintStepped::Out
       }
-      match djn_defer_candidate(db, budget, expected_cur, c) {
+      match djn_defer_candidate(db, budget, cur_cursor_raw, c) {
         sql::Within::Done(true) => {
           st_ref.reset()
           MaintStepped::More(true)
