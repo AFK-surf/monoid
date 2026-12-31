@@ -6,8 +6,8 @@ import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
 let CATALOG_WARM_LOADED_MAX : Int = 4096
-let CATALOG_WARM_OPENED_LIMIT : Int = 128
-let CATALOG_WARM_OPENED_MAX : Int = 256
+let CATALOG_WARM_OPENED_LIMIT : Int = 512
+let CATALOG_WARM_OPENED_MAX : Int = 2048
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
 let CATALOG_SWEEP_RETIRE_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 

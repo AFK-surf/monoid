@@ -57,7 +57,9 @@ fn S3Client::retry_put_after_first(
 
 /// Uploads immutable objects with caller-thread `UploadPace` reservation and SigV4 signing,
 /// dispatching single-shot PUTs (`0 < len <= multipart_threshold`) concurrently through
-/// `self.send_batch` and retrying retryable failures serially with `self.retry_sleep`.
+/// `self.send_batch`, overlapping network transfer with token-bucket recovery by waiting
+/// on the final reservation ticket after `send_batch` returns, and retrying retryable
+/// failures serially with `self.retry_sleep` when the batch was not cancelled.
 /// Returns results strictly in input order.
 pub fn S3Client::put_tracked_batch(
   self : S3Client,
@@ -74,109 +76,130 @@ pub fn S3Client::put_tracked_batch(
     }
   }
   for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
-  let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
-  let req_idx : Array[Int] = []
-  let req_extra : Array[Map[String, String]] = []
+  let put_indices : Array[Int] = []
   let fallback_idx : Array[Int] = []
-  let mut cancelled = false
   for i in 0..<n {
-    if cancelled {
-      out[i] = Err(S3ErrorKind::Cancelled)
-      continue
-    }
-    let (key, body) = items[i]
+    let body = items[i].1
     if body.length() == 0 || body.length() > self.multipart_threshold {
       fallback_idx.push(i)
-      continue
+    } else {
+      put_indices.push(i)
     }
-    match pace_wait_prior_body(self.pace, "PUT", body.length()) {
+  }
+  let mut batch_cancelled = false
+  if put_indices.length() > 0 {
+    // Drain prior pacing debt once before signing/dispatching the batch.
+    match pace_wait_prior_body(self.pace, "PUT", items[put_indices[0]].1.length()) {
       Ok(()) => ()
       Err(e) => {
-        out[i] = Err(e)
-        if e is S3ErrorKind::Cancelled { cancelled = true }
-        continue
+        for idx in 0..<n { out[idx] = Err(e) }
+        return out
       }
     }
-    let ticket = match pace_reserve_body(self.pace, "PUT", body.length()) {
-      Ok(t) => t
-      Err(e) => {
-        out[i] = Err(e)
-        if e is S3ErrorKind::Cancelled { cancelled = true }
-        continue
+    let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+    let req_idx : Array[Int] = []
+    let req_extra : Array[Map[String, String]] = []
+    let mut last_ticket = PaceTicket::none()
+    let mut have_ticket = false
+    for idx in put_indices {
+      let (key, body) = items[idx]
+      let extra : Map[String, String] = Map::new()
+      extra.set("content-type", "application/octet-stream")
+      extra.set("accept-encoding", "identity")
+      extra.set("content-length", body.length().to_string())
+      let signed = sign_s3_request(self.target, "PUT", key, Map::new(), body, extra, (self.now_ms)())
+      signed.headers.set(":response-limit", "65536")
+      match pace_reserve_body(self.pace, "PUT", body.length()) {
+        Ok(t) => {
+          last_ticket = t
+          have_ticket = true
+        }
+        Err(e) => {
+          if e is S3ErrorKind::Cancelled {
+            for k in 0..<n { out[k] = Err(S3ErrorKind::Cancelled) }
+            return out
+          }
+          out[idx] = Err(e)
+          continue
+        }
       }
+      reqs.push(("PUT", signed.url, headers_to_imm(signed.headers), body))
+      req_idx.push(idx)
+      req_extra.push(extra)
     }
-    match pace_wait_ticket_body(self.pace, ticket) {
-      Ok(()) => ()
-      Err(e) => {
-        out[i] = Err(e)
-        if e is S3ErrorKind::Cancelled { cancelled = true }
-        continue
+    if reqs.length() > 0 {
+      let raw_replies = batch_send(reqs)
+      for j in 0..<raw_replies.length() {
+        if raw_replies[j] is Err("S3 request cancelled") {
+          batch_cancelled = true
+          break
+        }
       }
-    }
-    let extra : Map[String, String] = Map::new()
-    extra.set("content-type", "application/octet-stream")
-    extra.set("accept-encoding", "identity")
-    extra.set("content-length", body.length().to_string())
-    let signed = sign_s3_request(self.target, "PUT", key, Map::new(), body, extra, (self.now_ms)())
-    signed.headers.set(":response-limit", "65536")
-    reqs.push(("PUT", signed.url, headers_to_imm(signed.headers), body))
-    req_idx.push(i)
-    req_extra.push(extra)
-  }
-  if cancelled {
-    for idx in req_idx { out[idx] = Err(S3ErrorKind::Cancelled) }
-    for idx in fallback_idx { out[idx] = Err(S3ErrorKind::Cancelled) }
-    return out
-  }
-  if reqs.length() > 0 {
-    let raw_replies = batch_send(reqs)
-    for j in 0..<req_idx.length() {
-      let orig_i = req_idx[j]
-      let (key, body) = items[orig_i]
-      if j >= raw_replies.length() {
-        out[orig_i] = Err(S3ErrorKind::Offline)
-        continue
+      if !batch_cancelled && have_ticket {
+        match pace_wait_ticket_body(self.pace, last_ticket) {
+          Ok(()) => ()
+          Err(S3ErrorKind::Cancelled) => batch_cancelled = true
+          Err(_) => ()
+        }
       }
-      match raw_replies[j] {
-        Ok(res) => {
-          if s3_is_retryable_status(res.status) && self.retry_max > 0 && self.can_retry_now() {
-            out[orig_i] = self.retry_put_after_first(key, body, req_extra[j], 65536)
-          } else {
-            let checked = if res.status >= 200 && res.status < 300 {
-              check_version_headers(res.headers)
+      for j in 0..<req_idx.length() {
+        let orig_i = req_idx[j]
+        let (key, body) = items[orig_i]
+        if j >= raw_replies.length() {
+          out[orig_i] = Err(if batch_cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
+          continue
+        }
+        match raw_replies[j] {
+          Ok(res) => {
+            if s3_is_retryable_status(res.status) && self.retry_max > 0 && self.can_retry_now() {
+              out[orig_i] = if batch_cancelled {
+                Err(S3ErrorKind::Cancelled)
+              } else {
+                self.retry_put_after_first(key, body, req_extra[j], 65536)
+              }
             } else {
-              Ok(())
-            }
-            out[orig_i] = match checked {
-              Err(e) => Err(e)
-              Ok(()) => match put_result(res) {
-                Ok(tag) => Ok(S3Write::{ size: body.length().to_int64(), sha256: host_shim::sha256_hex(body), etag: write_tag(tag) })
+              let checked = if res.status >= 200 && res.status < 300 {
+                check_version_headers(res.headers)
+              } else {
+                Ok(())
+              }
+              out[orig_i] = match checked {
                 Err(e) => Err(e)
+                Ok(()) => match put_result(res) {
+                  Ok(tag) => Ok(S3Write::{ size: body.length().to_int64(), sha256: host_shim::sha256_hex(body), etag: write_tag(tag) })
+                  Err(e) => Err(e)
+                }
               }
             }
           }
-        }
-        Err(msg) => {
-          if msg == "S3 request cancelled" {
-            out[orig_i] = Err(S3ErrorKind::Cancelled)
-          } else if self.retry_max > 0 && self.can_retry_now() {
-            out[orig_i] = self.retry_put_after_first(key, body, req_extra[j], 65536)
-          } else {
-            out[orig_i] = Err(S3ErrorKind::Offline)
+          Err(msg) => {
+            if msg == "S3 request cancelled" || batch_cancelled {
+              out[orig_i] = Err(S3ErrorKind::Cancelled)
+            } else if self.retry_max > 0 && self.can_retry_now() {
+              out[orig_i] = self.retry_put_after_first(key, body, req_extra[j], 65536)
+            } else {
+              out[orig_i] = Err(S3ErrorKind::Offline)
+            }
           }
         }
       }
     }
   }
   for idx in fallback_idx {
-    let (key, body) = items[idx]
-    out[idx] = self.put_tracked(key, body)
+    if batch_cancelled {
+      out[idx] = Err(S3ErrorKind::Cancelled)
+    } else {
+      let (key, body) = items[idx]
+      out[idx] = self.put_tracked(key, body)
+    }
   }
   out
 }
 
-/// Uploads immutable objects via Cloud Broker by presigning, validating grants, and pacing
-/// serially on the caller thread, then dispatching presigned PUT bodies through `self.send_batch`.
+/// Uploads immutable objects via Cloud Broker by draining prior pace debt once, presigning
+/// and validating grants serially on the caller thread, re-checking grant expiry and reserving
+/// pace tickets before dispatch, sending presigned PUT bodies through `self.send_batch`, and
+/// waiting on the final ticket after `send_batch` returns so network transfer overlaps recovery.
 pub fn BrokerClient::put_immutable_batch(
   self : BrokerClient,
   items : Array[(String, Bytes)],
@@ -192,83 +215,142 @@ pub fn BrokerClient::put_immutable_batch(
     }
   }
   for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
-  let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
-  let req_idx : Array[Int] = []
-  let req_sha : Array[String] = []
-  let req_size : Array[Int64] = []
+  match self.abort_send {
+    Some(aborted) if aborted() => {
+      for i in 0..<n { out[i] = Err(S3ErrorKind::Cancelled) }
+      return out
+    }
+    _ => ()
+  }
+  // Complete prior pacing debt once before minting presigned PUT grants.
+  match pace_wait_prior_body(self.pace, "PUT", items[0].1.length(), abort_send=self.abort_send) {
+    Ok(()) => ()
+    Err(e) => {
+      for i in 0..<n { out[i] = Err(e) }
+      return out
+    }
+  }
+  let prepared : Array[(Int, String, Map[String, String], String, Int64, Int64)] = []
   let mut cancelled = false
   for i in 0..<n {
-    if cancelled {
-      out[i] = Err(S3ErrorKind::Cancelled)
-      continue
+    match self.abort_send {
+      Some(aborted) if aborted() => {
+        cancelled = true
+        break
+      }
+      _ => ()
     }
     let (key, body) = items[i]
-    match self.prepare_presigned_put(key, body) {
+    match self.prepare_presigned_put(key, body, wait=false) {
       Ok((url, hdrs, sha, size, expires_at_ms)) => {
-        if (self.now_ms)() >= expires_at_ms {
-          out[i] = Err(S3ErrorKind::Auth)
-          continue
-        }
-        let ticket = match pace_reserve_body(self.pace, "PUT", body.length(), abort_send=self.abort_send) {
-          Ok(t) => t
-          Err(e) => {
-            out[i] = Err(e)
-            if e is S3ErrorKind::Cancelled { cancelled = true }
-            continue
-          }
-        }
-        match pace_wait_ticket_body(self.pace, ticket, abort_send=self.abort_send) {
-          Ok(()) => ()
-          Err(e) => {
-            out[i] = Err(e)
-            if e is S3ErrorKind::Cancelled { cancelled = true }
-            continue
-          }
-        }
-        if (self.now_ms)() >= expires_at_ms {
-          out[i] = Err(S3ErrorKind::Auth)
-          continue
-        }
-        hdrs.set(":response-limit", "65536")
-        reqs.push(("PUT", url, headers_to_imm(hdrs), body))
-        req_idx.push(i)
-        req_sha.push(sha)
-        req_size.push(size)
+        prepared.push((i, url, hdrs, sha, size, expires_at_ms))
       }
       Err(e) => {
         out[i] = Err(e)
-        if e is S3ErrorKind::Cancelled { cancelled = true }
+        if e is S3ErrorKind::Cancelled {
+          cancelled = true
+          break
+        }
       }
     }
   }
   if cancelled {
-    for idx in req_idx { out[idx] = Err(S3ErrorKind::Cancelled) }
+    for p in prepared { out[p.0] = Err(S3ErrorKind::Cancelled) }
+    for i in 0..<n {
+      match out[i] {
+        Err(S3ErrorKind::Offline) => out[i] = Err(S3ErrorKind::Cancelled)
+        _ => ()
+      }
+    }
     return out
+  }
+  match self.abort_send {
+    Some(aborted) if aborted() => {
+      for i in 0..<n { out[i] = Err(S3ErrorKind::Cancelled) }
+      return out
+    }
+    _ => ()
+  }
+  let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+  let req_idx : Array[Int] = []
+  let req_sha : Array[String] = []
+  let req_size : Array[Int64] = []
+  let mut last_ticket = PaceTicket::none()
+  let mut have_ticket = false
+  for p in prepared {
+    let (orig_i, url, hdrs, sha, size, expires_at_ms) = p
+    if (self.now_ms)() >= expires_at_ms {
+      out[orig_i] = Err(S3ErrorKind::Auth)
+      continue
+    }
+    let body = items[orig_i].1
+    match pace_reserve_body(self.pace, "PUT", body.length(), abort_send=self.abort_send) {
+      Ok(t) => {
+        last_ticket = t
+        have_ticket = true
+      }
+      Err(e) => {
+        if e is S3ErrorKind::Cancelled {
+          for i in 0..<n { out[i] = Err(S3ErrorKind::Cancelled) }
+          return out
+        }
+        out[orig_i] = Err(e)
+        continue
+      }
+    }
+    hdrs.set(":response-limit", "65536")
+    reqs.push(("PUT", url, headers_to_imm(hdrs), body))
+    req_idx.push(orig_i)
+    req_sha.push(sha)
+    req_size.push(size)
   }
   if reqs.length() == 0 { return out }
   let raw_replies = batch_send(reqs)
+  let mut batch_cancelled = match self.abort_send {
+    Some(aborted) => aborted()
+    None => false
+  }
+  if !batch_cancelled {
+    for j in 0..<raw_replies.length() {
+      if raw_replies[j] is Err("S3 request cancelled") {
+        batch_cancelled = true
+        break
+      }
+    }
+  }
+  if !batch_cancelled && have_ticket {
+    match pace_wait_ticket_body(self.pace, last_ticket, abort_send=self.abort_send) {
+      Ok(()) => ()
+      Err(S3ErrorKind::Cancelled) => batch_cancelled = true
+      Err(_) => ()
+    }
+  }
   for j in 0..<req_idx.length() {
     let orig_i = req_idx[j]
     if j >= raw_replies.length() {
-      out[orig_i] = Err(S3ErrorKind::Offline)
+      out[orig_i] = Err(if batch_cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
       continue
     }
     out[orig_i] = match raw_replies[j] {
-      Ok(res) => match check_version_headers(res.headers) {
-        Err(e) => Err(e)
-        Ok(()) => match put_result(res) {
-          Ok(tag) => Ok(S3Write::{ size: req_size[j], sha256: req_sha[j], etag: write_tag(tag) })
+      Ok(res) => {
+        let checked = if res.status >= 200 && res.status < 300 {
+          check_version_headers(res.headers)
+        } else {
+          Ok(())
+        }
+        match checked {
           Err(e) => Err(e)
+          Ok(()) => match put_result(res) {
+            Ok(tag) => Ok(S3Write::{ size: req_size[j], sha256: req_sha[j], etag: write_tag(tag) })
+            Err(e) => Err(e)
+          }
         }
       }
       Err(msg) => {
-        if msg == "S3 request cancelled" {
+        if msg == "S3 request cancelled" || batch_cancelled {
           Err(S3ErrorKind::Cancelled)
         } else {
-          match self.abort_send {
-            Some(aborted) if aborted() => Err(S3ErrorKind::Cancelled)
-            _ => Err(S3ErrorKind::Offline)
-          }
+          Err(S3ErrorKind::Offline)
         }
       }
     }

@@ -51,7 +51,8 @@ fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] 
       ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export", "live_retry"].contains(v) => Some(StrAttr(v))
       ("stillfail.sub_reason", Str(v)) if [
         "copy_changed", "live_stale", "newer_gen",
-        "pre_mod", "pre_swept", "lock_mod", "lock_swept",
+        "plan_retry", "legacy_retry", "precheck_retry", "upload_retry",
+        "z_defer", "lock_retry", "pre_mod", "pre_swept",
         "rebase_exhausted", "heads_changed", "deps_stale",
         "staged_stale", "put_err", "other",
       ].contains(v) => Some(StrAttr(v))

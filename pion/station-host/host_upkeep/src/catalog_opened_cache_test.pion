@@ -328,21 +328,21 @@ test "hotfix6: stacked seed_packs sums self.opened + other.opened and never clea
   let a = open()
   a.opened_limit = CATALOG_WARM_OPENED_LIMIT
   let _ = live_ok(a.open_pack(loc_a0))
-  let _ = coc_fill_synthetic(a, 1000, 99)
-  debug_assert(a.opened.length() == 100, "a holds 100 packs")
+  let _ = coc_fill_synthetic(a, 1000, 299)
+  debug_assert(a.opened.length() == 300, "a holds 300 packs")
 
   let b = open()
   b.opened_limit = CATALOG_WARM_OPENED_LIMIT
-  let _ = coc_fill_synthetic(b, 2000, 100)
-  debug_assert(b.opened.length() == 100, "b holds 100 packs")
+  let _ = coc_fill_synthetic(b, 2000, 300)
+  debug_assert(b.opened.length() == 300, "b holds 300 packs")
 
   let cat = open()
   cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
   cat.seed_packs(a)
-  debug_assert(cat.opened.length() == 100 && cat.opened_limit >= CATALOG_WARM_OPENED_LIMIT,
+  debug_assert(cat.opened.length() == 300 && cat.opened_limit >= CATALOG_WARM_OPENED_LIMIT,
     "after seed_packs(a): len=" + cat.opened.length().to_string() + " limit=" + cat.opened_limit.to_string())
   cat.seed_packs(b)
-  debug_assert(cat.opened.length() == 200, "after seed_packs(b): expected 200, got " + cat.opened.length().to_string())
+  debug_assert(cat.opened.length() == 600, "after seed_packs(b): expected 600, got " + cat.opened.length().to_string())
   debug_assert(cat.opened_limit > cat.opened.length(),
     "stacked seed_packs must keep opened_limit > opened.length(), got limit=" +
     cat.opened_limit.to_string() + " len=" + cat.opened.length().to_string())
@@ -351,7 +351,7 @@ test "hotfix6: stacked seed_packs sums self.opened + other.opened and never clea
   let _ = live_ok(cat.open_pack(loc_extra))
   debug_assert(range_gets == 1,
     "opening extra pack must be a real miss (1 Range GET), got " + range_gets.to_string())
-  debug_assert(cat.opened.length() == 201,
+  debug_assert(cat.opened.length() == 601,
     "opening extra pack must not clear seeded packs, got len=" + cat.opened.length().to_string())
   debug_assert(cat.opened.contains(loc_a0), "seeded loc_a0 must remain cached")
 
@@ -375,15 +375,15 @@ test "hotfix6: flush_bundles expands warm opened_limit above CATALOG_WARM_OPENED
   cold.ensure_warm_opened_capacity(100)
   debug_assert(cold.opened_limit == cold_limit, "cold catalog opened_limit unchanged")
 
-  // 2) Warm catalog expands above CATALOG_WARM_OPENED_LIMIT, never shrinks, and clamps at CATALOG_WARM_OPENED_MAX.
+  // 2) Warm catalog expands above 512, never shrinks, and clamps at CATALOG_WARM_OPENED_MAX.
   let c = open()
   c.opened_limit = CATALOG_WARM_OPENED_LIMIT
-  c.ensure_warm_opened_capacity(150)
-  debug_assert(c.opened_limit == 166, "expected 166, got " + c.opened_limit.to_string())
-  c.ensure_warm_opened_capacity(10)
-  debug_assert(c.opened_limit == 166, "must never shrink opened_limit")
-  let _ = coc_fill_synthetic(c, 3000, 1000)
   c.ensure_warm_opened_capacity(600)
+  debug_assert(c.opened_limit == 616, "expected 616, got " + c.opened_limit.to_string())
+  c.ensure_warm_opened_capacity(10)
+  debug_assert(c.opened_limit == 616, "must never shrink opened_limit")
+  let _ = coc_fill_synthetic(c, 3000, 1000)
+  c.ensure_warm_opened_capacity(1500)
   debug_assert(c.opened_limit == CATALOG_WARM_OPENED_MAX,
     "must clamp to CATALOG_WARM_OPENED_MAX, got " + c.opened_limit.to_string())
   let over = open()
@@ -404,7 +404,7 @@ test "hotfix6: flush_bundles expands warm opened_limit above CATALOG_WARM_OPENED
   debug_assert(d.opened.length() == CATALOG_WARM_OPENED_MAX,
     "seed_packs broke at cap without overflowing, got " + d.opened.length().to_string())
 
-  // 4) Real `flush_bundles` expands warm `opened_limit` above CATALOG_WARM_OPENED_LIMIT and preserves prior cached packs.
+  // 4) Real `flush_bundles` expands warm `opened_limit` above 512 and preserves prior cached packs.
   let writer = open()
   let rel_hashes : Array[String] = []
   let fake_d_locs : Array[String] = []
@@ -421,15 +421,15 @@ test "hotfix6: flush_bundles expands warm opened_limit above CATALOG_WARM_OPENED
 
   let cf = open()
   cf.opened_limit = CATALOG_WARM_OPENED_LIMIT
-  let _ = coc_fill_synthetic(cf, 9000, 120)
+  let _ = coc_fill_synthetic(cf, 9000, 500)
   for h in rel_hashes { live_ok(cf.release_cas(h)) }
   live_ok(cf.flush_bundles(1700000000001L))
-  debug_assert(cf.opened_limit == 156,
-    "flush_bundles must expand opened_limit to 120+20+16=156, got " + cf.opened_limit.to_string())
-  debug_assert(cf.opened.length() == 140,
-    "flush_bundles must retain all 120 prior + 20 opened packs, got " + cf.opened.length().to_string())
+  debug_assert(cf.opened_limit == 536,
+    "flush_bundles must expand opened_limit to 500+20+16=536, got " + cf.opened_limit.to_string())
+  debug_assert(cf.opened.length() == 520,
+    "flush_bundles must retain all 500 prior + 20 opened packs, got " + cf.opened.length().to_string())
 
-  // 5) Real `compact_bundles` expands warm `opened_limit` above CATALOG_WARM_OPENED_LIMIT and retains opened packs alongside prior cache entries.
+  // 5) Real `compact_bundles` expands warm `opened_limit` above 512 and retains opened packs alongside prior cache entries.
   let cc = open()
   cc.opened_limit = CATALOG_WARM_OPENED_LIMIT
   for i in 0..<10 {
@@ -437,12 +437,12 @@ test "hotfix6: flush_bundles expands warm opened_limit above CATALOG_WARM_OPENED
     let bid = loc.split(" ")[1]
     live_ok(cc.set("d:" + bid, Some("1700000000000 0 " + loc)))
   }
-  let _ = coc_fill_synthetic(cc, 10000, 125)
+  let _ = coc_fill_synthetic(cc, 10000, 505)
   live_ok(cc.compact_bundles(1700000001000L, true))
-  debug_assert(cc.opened_limit == 151,
-    "compact_bundles must expand opened_limit to 125+10+16=151, got " + cc.opened_limit.to_string())
-  debug_assert(cc.opened.length() == 135,
-    "compact_bundles must retain all 125 prior + 10 opened packs, got " + cc.opened.length().to_string())
+  debug_assert(cc.opened_limit == 531,
+    "compact_bundles must expand opened_limit to 505+10+16=531, got " + cc.opened_limit.to_string())
+  debug_assert(cc.opened.length() == 515,
+    "compact_bundles must retain all 505 prior + 10 opened packs, got " + cc.opened.length().to_string())
   for i in 0..<10 {
     debug_assert(cc.opened.contains(fake_d_locs[i]), "compact_bundles kept opened pack " + i.to_string())
   }

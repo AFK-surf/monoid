@@ -119,7 +119,8 @@ fn stale_export_sub_reason(why : String) -> String {
 
 fn live_retry_sub_reason(reason : String) -> String {
   match reason {
-    "pre_mod" | "pre_swept" | "lock_mod" | "lock_swept" |
+    "plan_retry" | "legacy_retry" | "precheck_retry" | "upload_retry" |
+    "z_defer" | "lock_retry" | "pre_mod" | "pre_swept" |
     "rebase_exhausted" | "heads_changed" | "deps_stale" |
     "staged_stale" | "put_err" => reason
     _ => "other"

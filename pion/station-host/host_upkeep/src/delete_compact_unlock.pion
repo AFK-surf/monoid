@@ -227,7 +227,7 @@ fn dcu_warm_roots_and_leaves(
       // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
       if h.legacy { has_legacy = true } else { native.set(h.key, h) }
     }
-    if native.length() > 0 { arch.head_cache.put_native(scope_key, native) }
+    arch.head_cache.replace_scope(scope_key, native)
     let effective_bound = bound_loaded && !has_legacy
     if let Some(out) = effective_bound_out { out[0] = effective_bound }
     if effective_bound {

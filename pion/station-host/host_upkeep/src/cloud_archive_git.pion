@@ -107,15 +107,37 @@ fn CloudArchiveHeadCache::snapshot_for_scope(
   out
 }
 
-fn CloudArchiveHeadCache::put_native(
+fn CloudArchiveHeadCache::replace_scope(
   self : CloudArchiveHeadCache,
   scope_key : String,
   heads : Map[String, LiveHead],
 ) -> Unit {
   let prefix = scope_key + "\n"
+  let keep : Map[String, Bool] = Map::new()
   for k in heads.keys() {
     let h = heads[k]
     // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
+    if !h.legacy { keep.set(prefix + h.key, true) }
+  }
+  let drop : Array[String] = []
+  for ck in self.entries.keys() {
+    if ck.starts_with(prefix) && !keep.contains(ck) {
+      drop.push(ck)
+    }
+  }
+  for ck in drop {
+    let _ = self.entries.remove(ck)
+    let mut i = 0
+    while i < self.order.length() {
+      if self.order[i] == ck {
+        let _ = self.order.remove(i)
+        break
+      }
+      i += 1
+    }
+  }
+  for k in heads.keys() {
+    let h = heads[k]
     if h.legacy { continue }
     let ck = prefix + h.key
     if self.entries.contains(ck) {

@@ -369,15 +369,21 @@ test "stillfail.sub_reason maps full closed enum through host_mesh and rejects u
     debug_assert(attrs.length() == 3, "stale_export sub_reason retained for " + sub)
   }
   let retry_cases = [
+    ("plan_retry", "plan_retry"),
+    ("legacy_retry", "legacy_retry"),
+    ("precheck_retry", "precheck_retry"),
+    ("upload_retry", "upload_retry"),
+    ("z_defer", "z_defer"),
+    ("lock_retry", "lock_retry"),
     ("pre_mod", "pre_mod"),
     ("pre_swept", "pre_swept"),
-    ("lock_mod", "lock_mod"),
-    ("lock_swept", "lock_swept"),
     ("rebase_exhausted", "rebase_exhausted"),
     ("heads_changed", "heads_changed"),
     ("deps_stale", "deps_stale"),
     ("staged_stale", "staged_stale"),
     ("put_err", "put_err"),
+    ("lock_mod", "other"),
+    ("lock_swept", "other"),
     ("something_else", "other"),
   ]
   for pair in retry_cases {

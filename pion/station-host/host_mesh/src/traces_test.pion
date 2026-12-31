@@ -518,7 +518,8 @@ test "parity(traces): replica.level payloads keep only allowed enums, flags and 
   // Closed-enum `stillfail.sub_reason` accepts every documented value and drops unknown/PII strings.
   let valid_sub = [
     "copy_changed", "live_stale", "newer_gen",
-    "pre_mod", "pre_swept", "lock_mod", "lock_swept",
+    "plan_retry", "legacy_retry", "precheck_retry", "upload_retry",
+    "z_defer", "lock_retry", "pre_mod", "pre_swept",
     "rebase_exhausted", "heads_changed", "deps_stale",
     "staged_stale", "put_err", "other",
   ]

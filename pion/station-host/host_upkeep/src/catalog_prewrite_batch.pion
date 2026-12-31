@@ -84,19 +84,6 @@ fn PrewriteBatchState::flush(self : PrewriteBatchState) -> Result[Unit, String] 
     self.pending_bytes = 0
     return Err(CATALOG_PREWRITE_EARLY_STOP)
   }
-  for _ in 0..<n {
-    (self.before_put)()
-  }
-  if (self.stop)() {
-    self.pending.clear()
-    self.pending_bytes = 0
-    return Err(self.stopped_err)
-  }
-  if (self.should_abort)() {
-    self.pending.clear()
-    self.pending_bytes = 0
-    return Err(CATALOG_PREWRITE_EARLY_STOP)
-  }
   let cancelled_text = s3_error_text(station_replica::S3ErrorKind::Cancelled)
   let mut cancel_err : Option[String] = None
   let mut first_err : Option[String] = None
@@ -105,6 +92,17 @@ fn PrewriteBatchState::flush(self : PrewriteBatchState) -> Result[Unit, String] 
     _ => false
   }
   if use_batch {
+    (self.before_put)()
+    if (self.stop)() {
+      self.pending.clear()
+      self.pending_bytes = 0
+      return Err(self.stopped_err)
+    }
+    if (self.should_abort)() {
+      self.pending.clear()
+      self.pending_bytes = 0
+      return Err(CATALOG_PREWRITE_EARLY_STOP)
+    }
     // Track every queued path BEFORE issuing any concurrent PUT so partial failure or cancel leaves zero orphans.
     for i in 0..<n {
       (self.track_path)(self.pending[i].path)
@@ -154,9 +152,11 @@ fn PrewriteBatchState::flush(self : PrewriteBatchState) -> Result[Unit, String] 
       }
     }
   } else {
-    // Serial fallback checks stop/should_abort before every single PUT so abort signals stop immediately.
+    // Serial fallback yields (`before_put`) and checks stop/should_abort before every single PUT
+    // so interactive requests and abort signals are honored between items.
     let mut early_stopped = false
     for i in 0..<n {
+      (self.before_put)()
       if (self.stop)() {
         cancel_err = Some(self.stopped_err)
         break
@@ -245,6 +245,11 @@ fn catalog_prewrite_collect_split(
   if !oversized && catalog_leaf_fits(rows) {
     let wire = catalog_pack_page(catalog_encode("P1", rows))?
     if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
+      // Flush existing pending ciphertext BEFORE sealing the next leaf so peak live ciphertext
+      // stays <= CATALOG_PREWRITE_BATCH_MAX_BYTES (a single leaf > 2 MiB is flushed alone in an empty batch).
+      if st.pending.length() > 0 && st.pending_bytes + wire.length() + 128 > CATALOG_PREWRITE_BATCH_MAX_BYTES {
+        st.flush()?
+      }
       if (st.stop)() { return Err(st.stopped_err) }
       if (st.should_abort)() { return Err(CATALOG_PREWRITE_EARLY_STOP) }
       let ctx = station_replica::Sfb1Context::{ ws: st.ws, origin: st.origin, logical_path: "catalog/P1" }

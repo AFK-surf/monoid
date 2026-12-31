@@ -240,28 +240,6 @@ fn live_precheck_adopt_small_priors(
   Ok(checked_broken)
 }
 
-fn live_prewrite_put_head_bytes(
-  snap : Catalog,
-  snap_view : LiveView,
-  cand_key : String,
-  gen : String,
-  pub_head : station_replica::Head,
-  pub_meta : Map[String, station_replica::FileMeta],
-  logs : Map[String, String],
-  reused_head_opt : Option[PrewrittenHead],
-  computed_sha : String,
-  head_bytes : Bytes,
-) -> (Result[Unit, String], Int64) {
-  match reused_head_opt {
-    Some(rh) => (Ok(()), rh.uploaded_at_ms)
-    None => {
-      let t_put = snap.client.catalog_time()
-      let _ = computed_sha
-      (snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true), t_put)
-    }
-  }
-}
-
 fn live_prewrite_encode_and_put_head(
   snap : Catalog,
   snap_view : LiveView,
@@ -271,8 +249,7 @@ fn live_prewrite_encode_and_put_head(
   logs : Map[String, String],
   prior_objects : Map[String, Bool],
   prev_set : Map[String, Bool],
-  plan_heads : Map[String, LiveHead],
-  retire_arg : Bool,
+  kept : Map[String, LiveHead],
   chunks : Map[String, Bool],
   reuse_head : Option[PrewrittenHead],
   stop : () -> Bool,
@@ -294,15 +271,11 @@ fn live_prewrite_encode_and_put_head(
     Some(rh) => rh.key
     None => snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
   }
-  let kept_tmp : Map[String, LiveHead] = Map::new()
-  for g in plan_heads.keys() {
-    if !live_replaces(g, gen, retire_arg) { kept_tmp.set(g, plan_heads[g]) }
-  }
-  kept_tmp.set(gen, LiveHead::{
+  kept.set(gen, LiveHead::{
     has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
     legacy: false, digest: computed_sha, logs: logs, chunks: chunks, manifests: Map::new(),
   })
-  let kept_objects = live_head_objects(kept_tmp)?
+  let kept_objects = live_head_objects(kept)?
   let mut bad_obj = prior_objects.contains(cand_key) || prev_set.contains(cand_key) || snap.retired.contains(cand_key)
   if !bad_obj {
     for path in snap.previous { if prior_objects.contains(path) || kept_objects.contains(path) { bad_obj = true; break } }
@@ -310,14 +283,21 @@ fn live_prewrite_encode_and_put_head(
   if !bad_obj {
     for path in snap.retired.keys() { if kept_objects.contains(path) { bad_obj = true; break } }
   }
-  if bad_obj { return Ok(None) }
+  if bad_obj {
+    let _ = kept.remove(gen)
+    return Ok(None)
+  }
   on_begin_put()
   if stop() { return Err(S3_STOPPED) }
   // Track before PUT so a lost response still gets cleaned up if unadopted.
   on_track(cand_key)
-  let (put_res, head_put_ms) = live_prewrite_put_head_bytes(
-    snap, snap_view, cand_key, gen, pub_head, pub_meta, logs, reused_head_opt, computed_sha, head_bytes,
-  )
+  let (put_res, head_put_ms) = match reused_head_opt {
+    Some(rh) => (Ok(()), rh.uploaded_at_ms)
+    None => {
+      let t_put = snap.client.catalog_time()
+      (snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true), t_put)
+    }
+  }
   Ok(Some((cand_key, computed_sha, kept_objects, put_res, head_put_ms)))
 }
 
@@ -458,15 +438,11 @@ fn live_prewrite_pass(
     match pub_head.transcript_files { Some(tmap) => { for hash in tmap.keys() { chunks.set(hash, true) } }; None => () }
     if let Some(logs) = pub_logs {
       let head_res = live_prewrite_encode_and_put_head(
-        snap, snap_view, gen, pub_head, pub_meta, logs, prior_objects, prev_set, plan.heads, retire_arg, chunks, reuse_head, stop,
+        snap, snap_view, gen, pub_head, pub_meta, logs, prior_objects, prev_set, kept, chunks, reuse_head, stop,
         fn() { pw_phase = 2; t_phase0 = clock_monotonic_us() / 1000L },
         fn(k : String) { pw.all_paths.push(k) },
       )?
       if let Some((cand_key, computed_sha, kept_objects, put_res, head_put_ms)) = head_res {
-        kept.set(gen, LiveHead::{
-          has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
-          legacy: false, digest: computed_sha, logs: logs, chunks: chunks, manifests: Map::new(),
-        })
         match put_res {
           Ok(()) => {
             head_ok = true
