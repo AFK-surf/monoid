@@ -419,6 +419,7 @@ pub struct ConnectFx {
   perform : (proto::Effect) -> proto::AsyncResult
   conns : () -> Array[Int64]
   kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64) -> Option[proto::AsyncResult]]
 }
 
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
@@ -642,8 +643,23 @@ fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) 
     }
   }
   match e {
-    proto::Effect::ConnectHttp(_, creq) =>
-    connect_http_fetch(self.m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=self.max_media_bytes)
+    proto::Effect::ConnectHttp(_, creq) => {
+      if creq.response_mode == "stage_media" || creq.body_file.is_some() {
+        match self.fx {
+          Some(fx) =>
+          match fx.media_hook {
+            Some(mh) =>
+            match mh(id, creq, self.max_media_bytes) {
+              Some(res) => return res
+              None => ()
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      connect_http_fetch(self.m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=self.max_media_bytes)
+    }
     proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc) =>
     match begin_fetch(self.m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc) {
       Ok(f) =>

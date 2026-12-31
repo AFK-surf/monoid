@@ -659,6 +659,71 @@ pub fn weixin_resolve_media_download_url(
   }
 }
 
+/// Uploads plaintext bytes via WeChat iLink (`getuploadurl` -> AES-128-ECB encrypt -> CDN POST)
+/// and returns the JSON `item_list` entry ready for `/ilink/bot/sendmessage`.
+/// Keeps raw plaintext and ciphertext completely outside Wasm linear memory.
+pub fn weixin_upload_media_for_plugin(
+  cfg : LiveConnectConfig,
+  to_user_id : String,
+  name : String,
+  plain : Bytes,
+) -> Result[String, String] {
+  if cfg.weixin_bot_token.trim() == "" {
+    return Err("weixin connect has no botToken")
+  }
+  match station_connects::weixin_validate_plaintext_size(plain.length().to_int64()) {
+    Ok(_) => ()
+    Err(_) => return Err("weixin outbound file exceeds max size: " + name)
+  }
+  let base_url = match weixin_resolve_base_url(cfg.weixin_base_url) {
+    Ok(u) => u
+    Err(e) => return Err(e)
+  }
+  let file_name = if name.trim() != "" { name.trim() } else { "file.bin" }
+  let file = WeixinOutboundFile::{
+    name: file_name,
+    path: "",
+    content_type: wx_content_type_for_name(file_name),
+    media_type: wx_media_type_for_name(file_name),
+    plain,
+  }
+  let hdrs = weixin_auth_headers(cfg.weixin_bot_token, cfg.weixin_route_tag)
+  let (enc_param, aes_key_b64, raw_size, cipher_size, raw_md5) = weixin_upload_media_preflighted(base_url, cfg, hdrs, to_user_id, file)?
+  let media_obj = base_codec::json_obj([
+    ("encrypt_query_param", base_codec::json_str(enc_param)),
+    ("aes_key", base_codec::json_str(aes_key_b64)),
+    ("encrypt_type", base_codec::json_num(1.0)),
+  ])
+  let item = if file.media_type == 1 {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(2.0)),
+      ("image_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("mid_size", base_codec::json_num(cipher_size.to_double())),
+      ])),
+    ])
+  } else if file.media_type == 2 {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(5.0)),
+      ("video_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("video_size", base_codec::json_num(cipher_size.to_double())),
+      ])),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("type", base_codec::json_num(4.0)),
+      ("file_item", base_codec::json_obj([
+        ("media", media_obj),
+        ("file_name", base_codec::json_str(file.name)),
+        ("md5", base_codec::json_str(raw_md5)),
+        ("len", base_codec::json_str(raw_size.to_string())),
+      ])),
+    ])
+  }
+  Ok(base_codec::json_stringify(item))
+}
+
 // Downloads and AES-128-ECB decrypts a media attachment referenced by a `weixin-cdn://...` descriptor.
 // Enforces trusted HTTPS CDN origin pinning (or exact stand-in origin match) and separates
 // ciphertext wire cap (`aes_ecb_padded_size(max_plain_bytes)`) from decrypted plaintext cap (`max_plain_bytes`).

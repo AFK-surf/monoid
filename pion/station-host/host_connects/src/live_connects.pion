@@ -657,7 +657,7 @@ fn run_connects(
     let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" && in_scope
     let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" && in_scope
     let (wx_in_scope, _) = if cfg.kind == "weixin" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
-    let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope
+    let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope && !weixin_plugin_active()
     let (tg_in_scope, _) = if cfg.kind == "telegram" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let telegram_want = cfg.enabled && cfg.kind == "telegram" && cfg.telegram_bot_token != "" && cfg.telegram_bot_id != "" && tg_in_scope
     let telegram = telegram_want && !plugin_handled_kinds.contains("telegram")

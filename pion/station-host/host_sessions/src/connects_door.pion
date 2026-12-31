@@ -455,6 +455,19 @@ fn telegram_run_ended_by(call : ConnectsCall) -> (String, Bool) {
   ("", false)
 }
 
+fn weixin_resave_id(call : ConnectsCall) -> String {
+  if call.method != "PUT" { return "" }
+  let parts : Array[String] = []
+  for p in call.path.split("/") { if p != "" { parts.push(p) } }
+  if parts.length() == 2 && parts[0] == "connects" {
+    match base_codec::json_parse(call.body) {
+      Ok(b) => match base_codec::json_get(b, "weixin") { Some(Obj(_)) => return seg(parts[1]); _ => () }
+      Err(_) => ()
+    }
+  }
+  ""
+}
+
 // What a route came to, on the actor (whether a chat was relayed, so what waits is delivered at once): the connects run as config.json says, the overview told, its asker answered.
 fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, done : ConnectsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, connects_reload : host_connects::ConnectsCtlQueue, publish : () -> Unit, pending : PendingOverviews) -> Bool {
   let kept = self.asks.get(done.token)
@@ -482,12 +495,14 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         host_connects::connect_run_cancel(self.data,id)
         if is_token { request_builtin_telegram_reconnect(id) }
       }
+      let wx_id = weixin_resave_id(call)
+      if wx_id != "" { request_builtin_weixin_reconnect(wx_id) }
     }
     _ => ()
   }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
-    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect) }
+    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect); request_builtin_weixin_reconnect(done.reconnect) }
     owner.comma_bridge.reconcile_connects()
     owner.group_bridge.reconcile_connects()
     host_plugins::connects_changed()

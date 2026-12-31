@@ -103,6 +103,8 @@ pub struct ConnectDriver {
   enforce_emit_rate_limit : Bool
   /// Optional KV override for host-managed built-in connects (e.g. syncing `tg:offset` directly with `telegram-state.json`).
   kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  /// Optional zero-copy media override for host-managed built-in connects (inbound decrypt / outbound encrypt upload outside Wasm).
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64) -> Option[proto::AsyncResult]]
   /// Optional live config refresher invoked before op/continuation requests (e.g. picking up newly paired Telegram users without restart).
   refresh_config : Option[() -> proto::Json]
   // (a signal provider, providers.pion: it holds no socket, so it lives by its timers)
@@ -161,6 +163,7 @@ pub fn ConnectDriver::new(
   media_dir~ : String = "",
   enforce_emit_rate_limit~ : Bool = true,
   kv_hook~ : Option[(proto::Effect) -> proto::AsyncResult] = None,
+  media_hook~ : Option[(Int64, proto::ConnectHttpReq, Int64) -> Option[proto::AsyncResult]] = None,
   refresh_config~ : Option[() -> proto::Json] = None,
 ) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
@@ -212,6 +215,7 @@ pub fn ConnectDriver::new(
     all_recent: [],
     enforce_emit_rate_limit,
     kv_hook,
+    media_hook,
     refresh_config,
     said: fn(_s) { () },
   }
