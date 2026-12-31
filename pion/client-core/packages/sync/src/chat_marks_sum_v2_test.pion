@@ -13,14 +13,14 @@ fn cv2_project(db : sql::Sql, memo : views::MarksMemo, keys : Option[Array[Strin
     None => None
   }
   match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", memo=Some(memo), summary=true, summary_keys=find) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }
 
 fn cv2_whole(db : sql::Sql, memo : views::MarksMemo) -> String {
   match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", memo=Some(memo)) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }

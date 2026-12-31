@@ -107,7 +107,7 @@ fn mbb_marks_db(name : String, n1 : Int, n2 : Int, per : Int) -> (sql::Sql, sqli
 fn mbb_marks(db : sql::Sql, memo : views::MarksMemo, summary : Bool, allow : Option[(String) -> Bool] = None) -> String {
   match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", memo=Some(memo), allow_station=allow,
     summary=summary, summary_need_items=if summary { Some(fn(w : String) -> Bool { w == OPS_WS }) } else { None }) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic("marks borrow batch: marks: " + e.message)
   }
 }

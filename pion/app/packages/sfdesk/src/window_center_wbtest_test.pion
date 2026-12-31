@@ -25,18 +25,18 @@ fn wc_item(session : String, kind : String, at : Double, read? : Bool) -> codec:
 }
 
 fn wc_row(session : String, kind : String, at : Double, read? : Bool) -> CenterRow {
-  let i = wc_item(session, kind, at, read?=read)
+  let i = tmi(wc_item(session, kind, at, read?=read))
   CenterRow::{ key: center_key(i), ws: "ws1", item: i, state: .Live, passed: false }
 }
 
 fn wc_key(session : String) -> String {
-  center_key(wc_item(session, "wait", 0.0))
+  center_key(tmi(wc_item(session, "wait", 0.0)))
 }
 
 /// The rows of a round, in order: each session, `-` gone, `~` put off, `<` put back.
 fn wc_said(rows : Array[CenterRow]) -> String {
   collections::arr_map(rows, fn(r) {
-    settings::text(Some(r.item), "session") + (match r.state { .Live => "", .Gone => "-", .Later => "~", .Back => "<" })
+    r.item.session.unwrap_or("") + (match r.state { .Live => "", .Gone => "-", .Later => "~", .Back => "<" })
   }).join(" ")
 }
 
@@ -120,7 +120,7 @@ test "notification center: back from the end after its last was put off is the l
 
 ///|
 test "notification center: its last page counts what waits and what was not looked at, not what was dealt with, put off or read" {
-  let left = fn(rows : Array[CenterRow]) { collections::arr_map(collections::arr_filter(rows, center_is_left), fn(r) { settings::text(Some(r.item), "session") }).join(" ") }
+  let left = fn(rows : Array[CenterRow]) { collections::arr_map(collections::arr_filter(rows, center_is_left), fn(r) { r.item.session.unwrap_or("") }).join(" ") }
   let live = [wc_row("a", "wait", 5.0), wc_row("b", "wait", 4.0), wc_row("c", "wait", 3.0), wc_row("d", "done", 2.0), wc_row("o", "done", 1.0, read=true)]
   let round = wc_put(center_merge([], live, wc_key("a")), "b", .Later)
   let round = center_merge(round, [live[2], live[3], live[4]], wc_key("c"))
@@ -141,7 +141,7 @@ fn wc_take(round : CenterRound, live : Array[CenterRow], now : String, off? : Ar
 fn wc_done(round : CenterRound) -> String {
   signals::untracked(fn() {
     collections::arr_map(center_done_rows(round), fn(r) {
-      settings::number(Some(r.item), "seq").to_int64().to_string() + " " + center_outcome(round, r)
+      r.item.seq.unwrap_or(0L).to_string() + " " + center_outcome(round, r)
     }).join(", ")
   })
 }

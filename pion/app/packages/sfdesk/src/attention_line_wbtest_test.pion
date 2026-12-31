@@ -17,12 +17,12 @@ test "a row's line says what the core says, a login's how long is left, never wi
   sf::set_words(sfbase::fill)
   for lang in ["zh", "en", "ja", "ko", "zh-TW"] {
     sf::set_language(Some(lang))
-    let line = fn(fields : Array[(String, String)]) { attention_line(al_item(fields), 0.0) }
+    let line = fn(fields : Array[(String, String)]) { attention_line(tmi(collections::opt_unwrap(al_item(fields))), 0.0) }
     let pair = line([("kind", "wait"), ("source", "lock_pair"), ("what", "Code 482-910")])
     if pair != "Code 482-910" { panic(lang + " pairing: " + pair) }
     let bare = line([("kind", "alert"), ("what", ""), ("stationName", "pvg-office-1")])
     if bare != "pvg-office-1" { panic(lang + " no what: " + bare) }
-    let login = attention_line(Some(codec::Json::Object(collections::ordered_map_from_array([
+    let login = attention_line(tmi(codec::Json::Object(collections::ordered_map_from_array([
       ("kind", codec::Json::String("wait")),
       ("what", codec::Json::String("gh")),
       ("loginEnds", codec::Json::Number(12.0 * 60000.0, Option::None)),
@@ -31,7 +31,7 @@ test "a row's line says what the core says, a login's how long is left, never wi
     if login.contains("·") { panic(lang + " a middle dot: " + login) }
   }
   sf::set_language(Some("zh"))
-  let zh = attention_line(Some(codec::Json::Object(collections::ordered_map_from_array([
+  let zh = attention_line(tmi(codec::Json::Object(collections::ordered_map_from_array([
     ("what", codec::Json::String("需要你登录 gh")),
     ("loginEnds", codec::Json::Number(12.0 * 60000.0, Option::None)),
   ]))), 0.0)
@@ -40,8 +40,8 @@ test "a row's line says what the core says, a login's how long is left, never wi
 
 ///|
 test "a row the core knows no time of shows none" {
-  let at = fn(j : codec::Json) { Some(codec::Json::Object(collections::ordered_map_from_array([("at", j)]))) }
+  let at = fn(j : codec::Json) { tmi(codec::Json::Object(collections::ordered_map_from_array([("at", j)]))) }
   if attention_timed(at(codec::Json::Number(0.0, Option::None))) { panic("at 0 shows a time") }
-  if attention_timed(al_item([("kind", "alert")])) { panic("no at shows a time") }
+  if attention_timed(tmi(collections::opt_unwrap(al_item([("kind", "alert")])))) { panic("no at shows a time") }
   if !attention_timed(at(codec::Json::Number(1700000000000.0, Option::None))) { panic("a time known is not shown") }
 }

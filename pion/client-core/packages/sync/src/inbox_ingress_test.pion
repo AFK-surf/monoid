@@ -23,7 +23,7 @@ fn ig_put_chat(core : ClientCore, id : String, thread : Int, json : String) -> U
 
 fn ig_marks(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=false) {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => e
   }
 }
@@ -138,10 +138,10 @@ test "ingress: a system item handled is kept listed read until taken out (Ã—, æ¸
   let _ = rt.run_ready()
   bp_must(core.inbox_handled_kept(OPS_WS).length() == 1 && core.inbox_memo.handled_pending.get(OPS_WS) is None, "written after, let go of in memory")
   bp_must(ig_marks(core) == kept, "the same once written")
-  bp_must(kept.contains("{\"kind\":\"done\",\"source\":\"lock_pair\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"\",\"stationName\":\"\",\"title\":\"MacBook Pro\""), "listed handled: " + kept)
+  bp_must(kept.contains("\"kind\":\"done\"") && kept.contains("\"source\":\"lock_pair\"") && kept.contains("\"workspace\":\"" + OPS_WS + "\"") && kept.contains("\"station\":\"\"") && kept.contains("\"stationName\":\"\"") && kept.contains("\"title\":\"MacBook Pro\""), "listed handled: " + kept)
   bp_must(kept.contains("\"dismissKey\":\"" + key + "\"") && kept.contains("\"read\":true") && kept.contains("\"badge\":0") && !kept.contains("\"wait\":1"), "read, counted nowhere: " + kept)
   match core.own_workspace_marks(summary=true) {
-    Ok(j) => bp_must(!base_codec::json_stringify(j).contains("\"read\":true"), "never in a summary")
+    Ok(j) => bp_must(!base_codec::json_stringify(wmt_json(j)).contains("\"read\":true"), "never in a summary")
     Err(e) => bp_must(false, e)
   }
   // (waiting again: listed once, waiting)

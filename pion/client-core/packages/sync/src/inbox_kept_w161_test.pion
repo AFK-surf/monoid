@@ -121,12 +121,22 @@ test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
 test "inbox_kept w161 winner compares ordered dots and optional sequences" {
   let a = InboxKept::{ at: 1L, seq: None, dots: [] }
   let dot = KeptDot::{ actor: "x", counter: 1L, at: 1L, seq: Some(2L), assigned: false }
-  let first = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("a"))])
-  let last = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("b"))])
+  let first = wmt_item(base_codec::json_obj([
+    ("kind", base_codec::json_str("done")), ("workspace", base_codec::json_str("w")),
+    ("station", base_codec::json_str("s")), ("stationName", base_codec::json_str("S")),
+    ("session", base_codec::json_str("same")), ("title", base_codec::json_str("a")),
+    ("what", base_codec::json_str("")), ("at", base_codec::json_int64(0L)),
+  ]))
+  let last = wmt_item(base_codec::json_obj([
+    ("kind", base_codec::json_str("done")), ("workspace", base_codec::json_str("w")),
+    ("station", base_codec::json_str("s")), ("stationName", base_codec::json_str("S")),
+    ("session", base_codec::json_str("same")), ("title", base_codec::json_str("b")),
+    ("what", base_codec::json_str("")), ("at", base_codec::json_int64(0L)),
+  ]))
   for b in [a, InboxKept::{ ..a, at: 2L }, InboxKept::{ ..a, seq: Some(0L) }, InboxKept::{ ..a, dots: [dot] }] {
     let n = inbox_newer_kept(a, b)
     let same = base_codec::json_stringify(inbox_kept_json(n)) == base_codec::json_stringify(inbox_kept_json(a))
     let got = inbox_kept_won([("id", a, first), ("alias", b, last)])
-    ikb_must(got.length() == 1 && j_str(got[0], "title") == (if same { "a" } else { "b" }), "winner")
+    ikb_must(got.length() == 1 && got[0].title == (if same { "a" } else { "b" }), "winner")
   }
 }

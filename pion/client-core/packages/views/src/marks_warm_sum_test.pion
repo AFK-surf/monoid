@@ -134,7 +134,7 @@ fn w200_put_chat(db : sql::Sql, st : String, id : String, th : Int, kind : Int, 
 fn w200_project(db : sql::Sql, memo : MarksMemo, summary : Bool, keys : Array[String] = []) -> String {
   let find : Option[(String) -> Array[String]] = if summary { Some(fn(_ : String) -> Array[String] { keys }) } else { None }
   let v = w200_ok(project_workspace_marks(db, W200_EMAIL, viewer_id=W200_VIEWER, memo=Some(memo), summary=summary, summary_keys=find))
-  base_codec::json_stringify(v)
+  base_codec::json_stringify(wmt_json(v))
 }
 
 fn w200_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {

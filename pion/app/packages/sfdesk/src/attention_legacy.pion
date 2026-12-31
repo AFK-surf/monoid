@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -158,7 +159,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
     }
     let keys : Array[AttentionBlock] = []
     let names : collections::OrderedMap[String, String] = collections::ordered_map_new()
-    let by_key : collections::OrderedMap[(String, String), codec::Json] = collections::ordered_map_new_pair()
+    let by_key : collections::OrderedMap[(String, String), core_bus::TypedMarkItem] = collections::ordered_map_new_pair()
     let top_gap : collections::OrderedMap[AttentionBlock, ui::Space] = collections::ordered_map_new()
     if tr != "" {
       keys.push(.AttTrouble)
@@ -230,7 +231,8 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }
             sf::panel_group_node(row, fn() { "Station" }, fn(rows) {
-              attention_item_legacy_node(rows, src, fn() { codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("alert")), ("title", codec::Json::String(tr_now()))])) }, fn() {
+              let empty = sfbase::mark_item_empty()
+              attention_item_legacy_node(rows, src, fn() { core_bus::TypedMarkItem::{ ..empty, kind: "alert", title: tr_now() } }, fn() {
                 close()
                 sfbase::go_place("stations", kept=true) |> ignore
               })
@@ -249,11 +251,18 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }
             sf::panel_group_node(row, ws_name, lead=fn(l) {
-              sf::workspace_badge_node(l, ws_name, fn() { settings::text(first_item(), "workspaceEmoji") }, fn() { settings::text(first_item(), "workspaceIcon") }, att_ws_mark, loc="src/sfdesk/attention_legacy.pion@stillfail")
+              sf::workspace_badge_node(
+                l,
+                ws_name,
+                fn() { match first_item() { Some(m) => m.workspace_emoji.unwrap_or(""); Option::None => "" } },
+                fn() { match first_item() { Some(m) => m.workspace_icon.unwrap_or(""); Option::None => "" } },
+                att_ws_mark,
+                loc="src/sfdesk/attention_legacy.pion@stillfail",
+              )
             }, fn(_) { }, loc="src/sfdesk/attention_legacy.pion@stillfail")
           }
           AttChatItem(ws_id, ik) => {
-            let last_item : signals::Ref[codec::Json] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(codec::Json::Object(collections::ordered_map_new())) }))
+            let last_item : signals::Ref[core_bus::TypedMarkItem] = signals::ref_new(signals::untracked(fn() { plan.get().2.get((ws_id, ik)).unwrap_or(sfbase::mark_item_empty()) }))
             let item_sig = signals::computed(fn(_) {
               match plan.get().2.get((ws_id, ik)) {
                 Option::Some(it) => {
@@ -262,7 +271,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
                 }
                 Option::None => last_item.v
               }
-            }, same=fn(a, b) { settings::json_same(a, b) }, loc="src/sfdesk/attention_legacy.pion@stillfail")
+            }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfdesk/attention_legacy.pion@stillfail")
             attention_item_legacy_node(row, src, fn() { item_sig.get() }, top_gap=gap, quick=reviews, fn() {
               let stops = if reviews { attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })) } else { [] }
               attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close, stops=stops)
@@ -292,17 +301,16 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 /// waiting on the viewer, red gone wrong, blue ring unread (chat_mark_node's), said as an image of its kind), its title (500) and its line; 忽略
 /// at its end where it can be let go, always shown so clearable rows stay reachable without hovering,
 /// its note its tip. Pressed, `go`.
-fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, go : () -> Unit) -> Unit {
+fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> core_bus::TypedMarkItem, top_gap? : () -> Option[ui::Space], quick? : Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let quick = match quick { Some(v2) => v2, None => false }
 
-  let v = fn() { Some(i()) }
   // the time, said again as each minute of a login's time left goes (attention_left's): armed as its end comes and
   // again as that changes (said anew, or the block given another row), never where there is none (attention_item_node's)
   let now_said = signals::signal((src.now)(), same=fn(a, b) { a == b })
   let ends_armed = signals::ref_new(0.0)
   let tick_stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  row.reacts(fn() { settings::number(v(), "loginEnds") }, fn(ends) {
+  row.reacts(fn() { i().login_ends.unwrap_or(0L).to_double() }, fn(ends) {
     (tick_stop.v)()
     tick_stop.v = fn() { }
     ends_armed.v = ends
@@ -313,7 +321,7 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
   })
   let now = fn() { now_said.get() }
   let title = fn() {
-    match settings::text(v(), "title") {
+    match i().title {
       "" => sf::t("web-main.attention.untitled")
       t => t
     }
@@ -335,7 +343,7 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
         sf::style_node(m, fn() { att_mark() }, loc="src/sfdesk/attention_legacy.pion@stillfail")
         m.box(fn(dot) {
           let look = fn() -> (ui::Color, String) {
-            match settings::text(v(), "kind") {
+            match i().kind {
               "alert" => (.Data(sf::theme().p.red), "web-main.attention.alertOne")
               "done" => (sf::mark_blue, "web-main.chatMark.done")
               _ => (.Warn, "web-main.attention.waitOne")
@@ -344,7 +352,7 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
           // (unread alone a ring, as a chat's mark is: chat_mark_node's)
           sf::style_node(dot, fn() {
             let (ground, _) = look()
-            if settings::text(v(), "kind") == "done" {
+            if i().kind == "done" {
               att_dot().then(ui::style(border=.B1_5, border_color=ground))
             } else {
               att_dot().then(ui::style(bg=ground))
@@ -379,7 +387,7 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
           })
           |> ignore
           match tips {
-            Some(layer) => sf::tip_node(layer, x, fn() { attention_note(v()) }) |> ignore
+            Some(layer) => sf::tip_node(layer, x, fn() { attention_note(i()) }) |> ignore
             Option::None => ()
           }
         }, loc="src/sfdesk/attention_legacy.pion@stillfail")
@@ -387,17 +395,17 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
       }, loc="src/sfdesk/attention_legacy.pion@stillfail")
     }, loc="src/sfdesk/attention_legacy.pion@stillfail")
     |> ignore
-    r.show(at_once=true, fn() { attention_line(v(), now()) != "" }, fn(u) {
+    r.show(at_once=true, fn() { attention_line(i(), now()) != "" }, fn(u) {
       // (att_mark width S4 + att_head gap S2_5: the line starts where the title does, without redundant wrapper boxes)
       u.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
-      sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line_legacy() }, loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
+      sf::words_node(u, fn() { attention_line(i(), now()) }, fn() { att_line_legacy() }, loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
     }, loc="src/sfdesk/attention_legacy.pion@stillfail")
     // (on a phone, a plain card's answers under its line, from where its title starts: one pressed answers it here,
     // the row gone as it is; any other is answered in its chat)
     if quick {
-      r.show(at_once=true, fn() { attention_quick(v()).length() > 0 }, fn(q) {
+      r.show(at_once=true, fn() { attention_quick(i()).length() > 0 }, fn(q) {
         q.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
-        q.pick(fn() { attention_quick(v()) }, fn(row, labels) {
+        q.pick(fn() { attention_quick(i()) }, fn(row, labels) {
           sf::style_node(row, fn() { att_quick_row() }, loc="src/sfdesk/attention_legacy.pion@stillfail")
           row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfdesk/attention_legacy.pion@stillfail") |> ignore
           for label in labels {
@@ -479,7 +487,8 @@ fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::
           }
           last_tr.v
         }
-        attention_item_legacy_node(b, src, fn() { codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("alert")), ("title", codec::Json::String(tr_now()))])) }, fn() {
+        let empty = sfbase::mark_item_empty()
+        attention_item_legacy_node(b, src, fn() { core_bus::TypedMarkItem::{ ..empty, kind: "alert", title: tr_now() } }, fn() {
           sfbase::go_place("stations", kept=true) |> ignore
         })
       }
@@ -512,13 +521,13 @@ fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::
 struct AttentionLegacyPageRow {
   key : String
   ws_id : String
-  item : codec::Json
+  item : core_bus::TypedMarkItem
 }
 
 ///|
 /// Whether two of a row's values say the same (View::keyed_by's `same`): its item the very one, else equal.
 fn attention_legacy_page_row_same(a : AttentionLegacyPageRow, b : AttentionLegacyPageRow) -> Bool {
-  a.key == b.key && a.ws_id == b.ws_id && settings::json_same(a.item, b.item)
+  a.key == b.key && a.ws_id == b.ws_id && (physical_equal(a.item, b.item) || a.item == b.item)
 }
 
 ///|
@@ -548,8 +557,8 @@ fn attention_legacy_page_row_kind(k : String) -> Option[Int] {
 /// and another comes: everything of it reads the key it shows now, never the one it was made for), what it was last
 /// while its row goes; woken only as its own row comes out otherwise (`rows_by`). Pressed, its chat opened over the
 /// page, the workspace's others gone through after it.
-fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String, read_marks : () -> Option[codec::Json]) -> Unit {
-  let last : signals::Ref[AttentionLegacyPageRow] = signals::ref_new(AttentionLegacyPageRow::{ key: "", ws_id: "", item: codec::Json::Object(collections::ordered_map_new()) })
+fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String, read_marks : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Unit {
+  let last : signals::Ref[AttentionLegacyPageRow] = signals::ref_new(AttentionLegacyPageRow::{ key: "", ws_id: "", item: sfbase::mark_item_empty() })
   let row_c = signals::computed(fn(_) {
     match rows_by.get(key()) {
       Some(r) => last.v = r
@@ -560,7 +569,7 @@ fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfba
   let item_c = signals::computed(fn(_) {
     let r = row_c.get()
     (r.ws_id, r.item)
-  }, same=fn(a, b) { a.0 == b.0 && settings::json_same(a.1, b.1) }, loc="src/sfdesk/attention_legacy.pion@stillfail")
+  }, same=fn(a, b) { a.0 == b.0 && (physical_equal(a.1, b.1) || a.1 == b.1) }, loc="src/sfdesk/attention_legacy.pion@stillfail")
   attention_item_legacy_node(b, src, fn() { item_c.get().1 }, quick=true, fn() {
     let (ws_id, it) = signals::untracked(fn() { item_c.get() })
     attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id, marks=read_marks) })), over=true)

@@ -53,12 +53,11 @@ fn attention_filtered(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 
 ///|
 /// Unread (`done`) items currently visible in the filtered inbox (eligible for bulk `chat.read`).
-fn attention_unread_in(flat : Array[(String, String, codec::Json)]) -> Array[codec::Json] {
-  let out : Array[codec::Json] = []
+fn attention_unread_in(flat : Array[(String, String, core_bus::TypedMarkItem)]) -> Array[core_bus::TypedMarkItem] {
+  let out : Array[core_bus::TypedMarkItem] = []
   for x in flat {
     let i = x.2
-    let v = Some(i)
-    if settings::text(v, "kind") == "done" && !attention_read_kept(i) && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) {
+    if i.kind == "done" && !attention_read_kept(i) && i.thread.unwrap_or(0L) > 0L && i.seq is Some(_) {
       out.push(i)
     }
   }
@@ -283,6 +282,12 @@ fn attention_active_filters_node(parent : view::View, src : sfbase::Source, w : 
 
 ///|
 /// 收件箱's sidebar in `s` (side_node's, for place "attention"): compact header + filters in effect + one stream, newest first.
+#derive(Eq)
+enum AttSideLine {
+  Row(String, String, core_bus::TypedMarkItem)
+  Count(Int)
+}
+
 fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   let list_at = side_list_at(signals::untracked(at))
@@ -342,8 +347,8 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       }
       rows
     }, fn(x) { x.0 }, same=fn(a, b) { a == b })
-    let lines = fn() -> Array[PlaceLine[codec::Json]] {
-      let out : Array[PlaceLine[codec::Json]] = []
+    let lines = fn() -> Array[PlaceLine[AttSideLine]] {
+      let out : Array[PlaceLine[AttSideLine]] = []
       let tab = wide.attention_tab.get()
       if tab == "history" {
         for key in history.keys() {
@@ -358,18 +363,16 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       let (flat, _) = flat_c.get()
       for x in flat {
         let (ws_id, ws_name, it) = x
-        let payload = codec::Json::Array([codec::Json::String(ws_id), codec::Json::String(ws_name), it])
-        out.push(PlaceLine::{ key: "i/" + ws_id + "\u{1}" + attention_key(it), data: Some(payload) })
+        out.push(PlaceLine::{ key: "i/" + ws_id + "\u{1}" + attention_key(it), data: Some(AttSideLine::Row(ws_id, ws_name, it)) })
       }
       // (已延后 under 全部 alone: a filter lists what it says, nothing put off besides)
       let snoozed = if tab == "all" { attention_snoozed_items(src, w) } else { [] }
       if snoozed.length() > 0 {
-        out.push(PlaceLine::{ key: "sn/head", data: Some(codec::Json::Number(snoozed.length().to_double(), Option::None)) })
+        out.push(PlaceLine::{ key: "sn/head", data: Some(AttSideLine::Count(snoozed.length())) })
         if wide.attention_snoozed_open.get() {
           for sx in snoozed {
             let (ws_id, ws_name, sit) = sx
-            let payload = codec::Json::Array([codec::Json::String(ws_id), codec::Json::String(ws_name), sit])
-            out.push(PlaceLine::{ key: "sn/i/" + ws_id + "\u{1}" + attention_key(sit), data: Some(payload) })
+            out.push(PlaceLine::{ key: "sn/i/" + ws_id + "\u{1}" + attention_key(sit), data: Some(AttSideLine::Row(ws_id, ws_name, sit)) })
           }
         }
       }
@@ -388,19 +391,13 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
             0 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
               let last_ws : signals::Ref[String] = signals::ref_new("")
-              let last_it : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_new()))
+              let last_it : signals::Ref[core_bus::TypedMarkItem] = signals::ref_new(sfbase::mark_item_empty())
               let triple = fn() {
                 match collections::opt_bind(line(), fn(pl) { pl.data }) {
-                  Some(codec::Json::Array(arr)) if arr.length() >= 3 => {
-                    match arr[0] {
-                      codec::Json::String(id) => last_ws_id.v = id
-                      _ => ()
-                    }
-                    match arr[1] {
-                      codec::Json::String(n) => last_ws.v = n
-                      _ => ()
-                    }
-                    last_it.v = arr[2]
+                  Some(AttSideLine::Row(id, n, it)) => {
+                    last_ws_id.v = id
+                    last_ws.v = n
+                    last_it.v = it
                   }
                   _ => ()
                 }
@@ -430,7 +427,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
             1 => {
               let sn_count = fn() {
                 match collections::opt_bind(line(), fn(pl) { pl.data }) {
-                  Some(codec::Json::Number(n, _)) => n.to_int().to_string()
+                  Some(AttSideLine::Count(n)) => n.to_string()
                   _ => "0"
                 }
               }
@@ -440,13 +437,13 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
             2 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
               let last_ws : signals::Ref[String] = signals::ref_new("")
-              let last_it : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_new()))
+              let last_it : signals::Ref[core_bus::TypedMarkItem] = signals::ref_new(sfbase::mark_item_empty())
               let triple = fn() {
                 match collections::opt_bind(line(), fn(pl) { pl.data }) {
-                  Some(codec::Json::Array(arr)) if arr.length() >= 3 => {
-                    match arr[0] { codec::Json::String(id) => last_ws_id.v = id, _ => () }
-                    match arr[1] { codec::Json::String(n) => last_ws.v = n, _ => () }
-                    last_it.v = arr[2]
+                  Some(AttSideLine::Row(id, n, it)) => {
+                    last_ws_id.v = id
+                    last_ws.v = n
+                    last_it.v = it
                   }
                   _ => ()
                 }
@@ -466,7 +463,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 if history.get(key()) is Some(pair) { last_n.v = pair.1 }
                 last_n.v
               }
-              attention_item_node(b, src, fn() { codec::Json::Null }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, fn() {
+              attention_item_node(b, src, fn() { sfbase::mark_item_empty() }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, fn() {
                 attention_open_history(src, w, signals::untracked(notice_now))
               })
             }
@@ -492,8 +489,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     q.reacts(fn() {
       sfbase::app.nav.top() == .Place("attention") &&
       collections::arr_iter(items_c.get()).any(fn(it) {
-        let kind = settings::text(Some(it.1), "kind")
-        !attention_is_system(it.1) && (kind == "alert" || kind == "wait")
+        !attention_is_system(it.1) && (it.1.kind == "alert" || it.1.kind == "wait")
       })
     }, fn(ready) {
       if ready {
@@ -517,7 +513,7 @@ fn attention_empty_words() -> String {
 ///|
 /// Compact single-row desktop header: `收件箱` title + right icons (filter, read-all, clear-read, settings), the filters
 /// in effect as pills under it (0px while unfiltered).
-fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, at : () -> SideAt, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
+fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, at : () -> SideAt, unread : () -> Array[core_bus::TypedMarkItem], read : () -> Array[core_bus::TypedMarkItem]) -> Unit {
   let band_at = fn() { side_band_at(at(), false) }
   q.box(fn(head) {
     sf::style_node(head, fn() {
