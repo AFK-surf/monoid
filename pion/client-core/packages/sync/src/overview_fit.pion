@@ -363,7 +363,7 @@ pub struct OverviewCache {
   ov_index_order : Array[String]
   pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
-  switch_chats : Map[String, Bool]
+  switch_chats : Map[String, (Bool, Bool)]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
   /// Each scope's `newChat`, the stations whose overview it read as it was last made (`new_chat_read`): an overview

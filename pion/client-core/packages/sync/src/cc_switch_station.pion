@@ -743,6 +743,8 @@ fn ClientCore::switch_station_apply(
     None => ()
   }
   let ranked : Array[(String, String, account_rules::SwitchFit, Bool)] = []
+  let cands : Array[(String, String, String)] = []
+  let cand_addrs : Array[String] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")
     if id == "" || id == here_id {
@@ -759,12 +761,28 @@ fn ClientCore::switch_station_apply(
     if self.station_link_shown(addr, host_link_up(host, addr)).down {
       continue
     }
-    if !self.station_switches_chats_cached(addr) {
+    cands.push((id, cj_string(s, "name").unwrap_or(id), addr))
+    cand_addrs.push(addr)
+  }
+  let caps_opt = self.preload_switch_caps(cand_addrs)
+  let switchable : Array[String] = []
+  let switch_cands : Array[(String, String, String, Bool)] = []
+  for c in cands {
+    let caps = match caps_opt {
+      Some(m) => m.get(c.2).unwrap_or((false, false))
+      None => self.station_switch_caps_cached(c.2)
+    }
+    if !caps.0 {
       continue
     }
-    let target_active_jobs = self.station_handoffs_active_jobs_of(addr)
-    let name = cj_string(s, "name").unwrap_or(id)
-    let fit = match self.choose_readable_profiles(addr) {
+    switchable.push(c.2)
+    switch_cands.push((c.0, c.1, c.2, caps.1))
+  }
+  if switchable.length() >= 2 {
+    self.preload_profiled_overviews(switchable, fit=true)
+  }
+  for c in switch_cands {
+    let fit = match self.choose_readable_profiles(c.2) {
       Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws, subscription_only~) {
         Some(f) => f
         None => {
@@ -778,7 +796,7 @@ fn ClientCore::switch_station_apply(
       }
       None => continue
     }
-    ranked.push((name, id, fit, target_active_jobs))
+    ranked.push((c.1, c.0, fit, c.3))
   }
   let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
     match present::cj_num(j, k) {
@@ -873,15 +891,26 @@ fn ClientCore::switch_station_apply(
   )
 }
 
-/// Read only whether `station` advertises `scheduling` (via `station_part.chat`, avoiding a full overview read
-/// and LRU churn). Cached per station on writable connections when `station_fit` is verified and invalidated by
-/// `drop_borrow_delta` (`row_changed` / `fit_changed`) and `reset_borrow`.
-fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -> Bool {
+fn switch_chat_caps(doc : base_codec::Json) -> (Bool, Bool) {
+  (store::station_switches_chats(doc), store::station_handoffs_active_jobs(doc))
+}
+
+fn OverviewCache::put_switch_chats(self : OverviewCache, addr : String, caps : (Bool, Bool)) -> Unit {
+  if self.switch_chats.length() >= 512 {
+    self.switch_chats.clear()
+  }
+  self.switch_chats.set(addr, caps)
+}
+
+/// Read `(scheduling, handoffActiveJobs)` from `station_part.chat`, avoiding a full overview read and LRU churn.
+/// Cached per station on writable connections when `station_fit` is verified and invalidated by `drop_borrow_delta`
+/// (`row_changed` / `fit_changed`), `drop_stations`, and `reset_borrow`.
+fn ClientCore::station_switch_caps_cached(self : ClientCore, addr : String) -> (Bool, Bool) {
   if !self.can_read_station(addr) {
-    return false
+    return (false, false)
   }
   if !self.db.verified_tables.contains("station_part") {
-    return store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+    return switch_chat_caps(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
   }
   let across = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
   if across {
@@ -892,33 +921,81 @@ fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -
   }
   match store::station_view_part_text_result(self.db, addr, "chat") {
     sql::SqlResult::Ok(Some(text)) => {
-      let v = store::station_switches_chats(store::station_part_parsed(text))
+      let caps = switch_chat_caps(store::station_part_parsed(text))
       if across {
-        if self.overview_cache.switch_chats.length() >= 512 {
-          self.overview_cache.switch_chats.clear()
-        }
-        self.overview_cache.switch_chats.set(addr, v)
+        self.overview_cache.put_switch_chats(addr, caps)
       }
-      v
+      caps
     }
-    sql::SqlResult::Ok(None) => store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Ok(None) => switch_chat_caps(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+    sql::SqlResult::Err(_) => (false, false)
   }
+}
+
+/// Batch-read `(scheduling, handoffActiveJobs)` for candidate stations via one `station_part_batch(..., "chat")` call
+/// for cold entries. Returns `None` when `station_part` is unverified or the batch read errors so callers fall back
+/// per station via `station_switch_caps_cached`.
+fn ClientCore::preload_switch_caps(self : ClientCore, addrs : Array[String]) -> Option[Map[String, (Bool, Bool)]] {
+  if !self.db.verified_tables.contains("station_part") {
+    return None
+  }
+  let across = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  if across {
+    self.sync_borrow_cache()
+  }
+  let out : Map[String, (Bool, Bool)] = Map::new()
+  let missing : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for addr in addrs {
+    if seen.contains(addr) {
+      continue
+    }
+    seen.set(addr, true)
+    if !self.can_read_station(addr) {
+      out.set(addr, (false, false))
+      continue
+    }
+    if across {
+      if self.overview_cache.switch_chats.get(addr) is Some(cached) {
+        out.set(addr, cached)
+        continue
+      }
+    }
+    missing.push(addr)
+  }
+  if missing.length() == 0 {
+    return Some(out)
+  }
+  match store::station_part_batch(self.db, missing, "chat") {
+    sql::SqlResult::Ok(rows) => {
+      for addr in missing {
+        match rows.get(addr) {
+          Some((raw, _)) => {
+            let caps = switch_chat_caps(store::station_part_parsed(raw))
+            if across {
+              self.overview_cache.put_switch_chats(addr, caps)
+            }
+            out.set(addr, caps)
+          }
+          None => out.set(addr, (false, false))
+        }
+      }
+      Some(out)
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// Read only whether `station` advertises `scheduling` (via `station_part.chat`, avoiding a full overview read
+/// and LRU churn). Cached per station on writable connections when `station_fit` is verified and invalidated by
+/// `drop_borrow_delta` (`row_changed` / `fit_changed`) and `reset_borrow`.
+fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -> Bool {
+  self.station_switch_caps_cached(addr).0
 }
 
 /// Read whether peer station `addr` advertises `handoffActiveJobs` (from `station_part.chat` or overview).
 fn ClientCore::station_handoffs_active_jobs_of(self : ClientCore, addr : String) -> Bool {
-  if !self.can_read_station(addr) {
-    return false
-  }
-  if !self.db.verified_tables.contains("station_part") {
-    return store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
-  }
-  match store::station_view_part_text_result(self.db, addr, "chat") {
-    sql::SqlResult::Ok(Some(text)) => store::station_handoffs_active_jobs(store::station_part_parsed(text))
-    sql::SqlResult::Ok(None) => store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
-    sql::SqlResult::Err(_) => false
-  }
+  self.station_switch_caps_cached(addr).1
 }
 
 /// `chat.dismissSwitchStation {station, session, at}`: dismiss the inline switch-station prompt
