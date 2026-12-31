@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
+import "station_common"
 
 fn mcp_br_repeat(s : String, n : Int) -> String {
   let sb = StringBuilder()
@@ -73,4 +75,109 @@ test "mcp.call bodyReply moves >256 KiB and multi-MiB replies to stream body whi
   debug_assert(mcp_call_decode_answer(missing) is Err(_), "missing body payload rejected")
   let corrupt = host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), Some("{bad".to_bytes()))
   debug_assert(mcp_call_decode_answer(corrupt) is Err(_), "corrupt body payload rejected")
+}
+
+fn mcp_br_reply(
+  result : Result[host_mesh::PeerAnswer, String],
+  refused~ : Bool = false,
+  unreached~ : Bool = false,
+  stopped~ : Bool = false,
+  stopping~ : Bool = false,
+) -> host_mesh::PeerReply {
+  host_mesh::PeerReply::{ token: 0L, result, refused, unreached, stopped, stopping, no_bytes: false }
+}
+
+test "mcp_call_with_wake wakes sleeping peers on pre-write dial failure and never replays written calls" {
+  let stop = host_runtime::CancelToken::new()
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("server", base_codec::json_str("monoid-console")),
+    ("tool", base_codec::json_str("list_machines")),
+    ("bodyReply", base_codec::json_bool(true)),
+  ])
+  let ok_ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("content", base_codec::json_arr([]))]), None)
+
+  // 1. Sleeping peer: first direct dial fails unreached+!stopped -> describe{wake:true} wakes -> single retry succeeds.
+  let seen1 : Array[String] = []
+  let mut calls1 = 0
+  let r1 = mcp_call_with_wake(
+    "ws1",
+    fn(r : base_codec::Json) -> host_mesh::PeerReply {
+      let m = station_common::json_str_field(r, "method").unwrap_or("")
+      seen1.push(m)
+      if m == "describe" {
+        debug_assert(station_common::json_bool_field(r, "wake") == Some(true), "wake probe sets wake:true")
+        debug_assert(station_common::json_str_field(r, "workspace") == Some("ws1"), "wake probe carries workspace")
+        return mcp_br_reply(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+      }
+      calls1 += 1
+      if calls1 == 1 {
+        mcp_br_reply(Err("dial timed out"), unreached=true)
+      } else {
+        mcp_br_reply(Ok(ok_ans))
+      }
+    },
+    stop,
+    req,
+  )
+  debug_assert(r1.result.is_ok(), "sleeping peer succeeds after wake + retry")
+  debug_assert(seen1 == ["mcp.call", "describe", "mcp.call"], "exact wake sequence: " + seen1.join(","))
+
+  // 2. Timed out after write (`stopped=true`): must NEVER replay mutating mcp.call.
+  let seen2 : Array[String] = []
+  let r2 = mcp_call_with_wake(
+    "ws1",
+    fn(r : base_codec::Json) -> host_mesh::PeerReply {
+      seen2.push(station_common::json_str_field(r, "method").unwrap_or(""))
+      mcp_br_reply(Err("answer timed out"), unreached=true, stopped=true)
+    },
+    stop,
+    req,
+  )
+  debug_assert(r2.result is Err("answer timed out") && seen2 == ["mcp.call"], "stopped=true never wakes or replays")
+
+  // 3. Wire refusal (`refused=true`, `unreached=false`): must NEVER wake or replay.
+  let seen3 : Array[String] = []
+  let r3 = mcp_call_with_wake(
+    "ws1",
+    fn(r : base_codec::Json) -> host_mesh::PeerReply {
+      seen3.push(station_common::json_str_field(r, "method").unwrap_or(""))
+      mcp_br_reply(Err("peer refused"), refused=true)
+    },
+    stop,
+    req,
+  )
+  debug_assert(r3.result is Err("peer refused") && seen3 == ["mcp.call"], "refusal never wakes or replays")
+
+  // 4. Local unsent error (e.g. station not on mesh yet): must NOT waste a Hub wake probe.
+  let seen4 : Array[String] = []
+  let r4 = mcp_call_with_wake(
+    "ws1",
+    fn(r : base_codec::Json) -> host_mesh::PeerReply {
+      seen4.push(station_common::json_str_field(r, "method").unwrap_or(""))
+      mcp_br_reply(Err("peer transport unavailable: the station is not on the mesh yet"), unreached=true)
+    },
+    stop,
+    req,
+  )
+  debug_assert(r4.result.is_err() && seen4 == ["mcp.call"], "local unsent error skips wake")
+
+  // 5. Offline resident peer (wake fails): returns original error without replaying mcp.call.
+  let seen5 : Array[String] = []
+  let r5 = mcp_call_with_wake(
+    "ws1",
+    fn(r : base_codec::Json) -> host_mesh::PeerReply {
+      let m = station_common::json_str_field(r, "method").unwrap_or("")
+      seen5.push(m)
+      if m == "describe" {
+        mcp_br_reply(Err("no_link"), unreached=true)
+      } else {
+        mcp_br_reply(Err("dial failed"), unreached=true)
+      }
+    },
+    stop,
+    req,
+  )
+  debug_assert(r5.result is Err("dial failed") && seen5 == ["mcp.call", "describe"], "failed wake keeps original error and does not replay")
 }

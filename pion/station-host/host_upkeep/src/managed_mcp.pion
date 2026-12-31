@@ -891,13 +891,11 @@ pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server
 }
 
 fn mcp_call_peer_answer(request : base_codec::Json, reply : base_codec::Json) -> host_mesh::PeerAnswer {
-  if station_common::json_bool_field(request, "bodyReply") == Some(true) {
-    let raw = base_codec::json_stringify(reply).to_bytes()
-    if raw.length() > MCP_INLINE_REPLY_MAX_BYTES {
-      return host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), Some(raw))
-    }
+  let text = base_codec::json_stringify(reply)
+  if station_common::json_bool_field(request, "bodyReply") == Some(true) && text.to_bytes().length() > MCP_INLINE_REPLY_MAX_BYTES {
+    return host_mesh::PeerAnswer::of(base_codec::json_obj([("bodyJson", base_codec::json_bool(true))]), Some(text.to_bytes()))
   }
-  host_mesh::PeerAnswer::of(reply, None)
+  host_mesh::PeerAnswer::{ result: text, raw: None }
 }
 
 fn mcp_call_decode_answer(a : host_mesh::PeerAnswer) -> Result[base_codec::Json, String] {
@@ -915,6 +913,36 @@ fn mcp_call_decode_answer(a : host_mesh::PeerAnswer) -> Result[base_codec::Json,
   }
 }
 
+// Only retry after a Hub wake when direct iroh failed before writing anything (`!r.stopped`) for a remote reachability
+// error, never after an executed or in-flight call or a local unsent error.
+fn can_wake_retry_mcp_call(r : host_mesh::PeerReply, stop : host_runtime::CancelToken, err : String) -> Bool {
+  !r.stopped && !host_mesh::is_local_unsent_peer_error(err) && is_peer_reply_unreached(r, stop, err)
+}
+
+fn mcp_call_with_wake(
+  ws : String,
+  ask_fn : (base_codec::Json) -> host_mesh::PeerReply,
+  stop : host_runtime::CancelToken,
+  request : base_codec::Json,
+) -> host_mesh::PeerReply {
+  let first = ask_fn(request)
+  match first.result {
+    Ok(_) => first
+    Err(e) if can_wake_retry_mcp_call(first, stop, e) => {
+      let wake_req = base_codec::json_obj([
+        ("method", base_codec::json_str("describe")),
+        ("workspace", base_codec::json_str(ws)),
+        ("wake", base_codec::json_bool(true)),
+      ])
+      match ask_fn(wake_req).result {
+        Ok(_) => ask_fn(request)
+        Err(_) => first
+      }
+    }
+    Err(_) => first
+  }
+}
+
 fn ManagedMcp::call_remote_entry(self : ManagedMcp, w : World, ws : String, peer_id : String, peer_name : String, srv_name : String, orig_tool : String, args : base_codec::Json) -> Option[base_codec::Json] {
   let p = match self.plane { Some(p) => p; None => return None }
   let request = base_codec::json_obj([
@@ -925,7 +953,12 @@ fn ManagedMcp::call_remote_entry(self : ManagedMcp, w : World, ws : String, peer
     ("arguments", args),
     ("bodyReply", base_codec::json_bool(true)),
   ])
-  let r = p.ask_reply(Some(ws), peer_id, request, None)
+  let r = mcp_call_with_wake(
+    ws,
+    fn(req : base_codec::Json) -> host_mesh::PeerReply { p.ask_reply(Some(ws), peer_id, req, None) },
+    self.stop,
+    request,
+  )
   Some(match r.result {
     Ok(a) => {
       self.mark_peer_reachable(ws, peer_id)

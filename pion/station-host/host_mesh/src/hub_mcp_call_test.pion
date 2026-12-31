@@ -57,4 +57,21 @@ test "hub-mcp-call: outbound mcp.call bypasses Hub onto direct iroh while inboun
   )
   let b_out = hp_drain_outbox(b)
   hp_must(b_out.length() == 1 && hub_text(b_out[0], "type") == "reply", "B sent Hub reply for legacy small mcp.call")
+
+  // A wake probe (`describe` with `wake: true`) goes through the Hub with `wake: true` (stripped from inner request)
+  // so sleeping serverless peers wake before a direct iroh retry of `mcp.call`.
+  let rq_wake = ReplyQueue::new(4)
+  let wake_req = base_codec::json_obj([
+    ("method", base_codec::json_str("describe")),
+    ("workspace", base_codec::json_str(ws)),
+    ("wake", base_codec::json_bool(true)),
+  ])
+  a.ask(Some(ws), id_b, wake_req, None, None, Reply::{ queue: rq_wake, token: 92L, wake: 0L }, 110L, 100L)
+  let a_wake = hp_drain_outbox(a)
+  hp_must(a_wake.length() == 1 && hub_text(a_wake[0], "type") == "ask", "wake probe goes through Hub")
+  hp_must(base_codec::json_get(a_wake[0], "wake") is Some(Bool(true)), "Hub frame sets wake:true")
+  match base_codec::json_get(a_wake[0], "request") {
+    Some(inner) => hp_must(base_codec::json_get(inner, "wake").is_none(), "inner describe request strips wake")
+    None => panic("wake ask missing inner request")
+  }
 }
