@@ -1,5 +1,4 @@
 import "collections"
-import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -42,8 +41,8 @@ fn composer_ready(w : sfbase::Writing, locked~ : Bool) -> Bool {
 ///|
 /// Whether a file of draft `w` failed to go up (its `error`): what holds its message back.
 fn composer_files_failed(w : sfbase::Writing) -> Bool {
-  collections::arr_iter(w.files.get()).any(fn(f) { settings::text(Some(f), "error") != "" }) ||
-  collections::arr_iter(w.quotes.get()).any(fn(q) { settings::text(settings::field(Some(q), "own"), "error") != "" })
+  collections::arr_iter(w.files.get()).any(fn(f) { f.error.unwrap_or("") != "" }) ||
+  collections::arr_iter(w.quotes.get()).any(fn(q) { match q.own { Some(o) => o.error.unwrap_or("") != ""; Option::None => false } })
 }
 
 ///|
@@ -65,12 +64,11 @@ fn composer_wrong(w : sfbase::Writing) -> String {
 /// the core: before the focus leaves that line (its session ending drops what was not committed), and again as it sends.
 fn composer_commit_quote_comments(src : sfbase::Source, w : sfbase::Writing) -> Unit {
   for q in signals::untracked(fn() { w.quotes.get() }) {
-    let id = settings::text(Some(q), "id")
-    match collections::ordered_map_get_mapkey(composing.comments, id) {
+    match collections::ordered_map_get_mapkey(composing.comments, q.id) {
       Some(f) if f.composing() => {
         let comment = f.commit_composing()
-        if comment != settings::text(Some(q), "comment") {
-          sfbase::writing_comment(src, w, id, comment)
+        if comment != q.comment {
+          sfbase::writing_comment(src, w, q.id, comment)
         }
       }
       _ => ()

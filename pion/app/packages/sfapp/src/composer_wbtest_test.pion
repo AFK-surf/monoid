@@ -487,7 +487,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     ], fn(i) { i.to_byte() }))
     let w = sfbase::writing(src, draft_key(r))
     sfbase::writing_add(src, w, r.station, "shot.png", png)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let shot = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id))
     let file = fn(path : String, upload : String) {
       sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("shot.png")), ("path", codec::Json::String(path)), ("size", codec::Json::Number(29.0, Option::None)), ("upload", codec::Json::String(upload))])))
@@ -496,7 +496,7 @@ test "a picture sent from here is drawn in its message as it was picked, up befo
     if !(sfbase::sent_picture(r.station, file("/w/s-c1/uploads/2026-10-23-c3-shot.png", id)) == Some(shot)) { panic("assert_eq failed at composer_wbtest.mbt:499") }
     // up (the core says where the station keeps it): its message's file by that name, wherever it is moved
     t.draw()
-    let up = settings::text(settings::field(Some(sfbase::writing(src, draft_key(r)).files.get()[0]), "done"), "path")
+    let up = (match sfbase::writing(src, draft_key(r)).files.get()[0].done { Some(d) => d.path; Option::None => "" })
     if !(up != "") { panic("assertion failed at composer_wbtest.mbt:503: expected true") }
     if !(sfbase::sent_picture(r.station, file("/w/s-c1/" + up, "")) == Some(shot)) { panic("assert_eq failed at composer_wbtest.mbt:504") }
     // not another station's of that name
@@ -519,7 +519,7 @@ test "a video picked shows as the host's still of it in its tile and its message
     sfbase::writing_add_picked(src, w, r.station, picked("短片.mp4", 0, "content://media/video/7"))
     sfbase::writing_add_picked(src, w, r.station, picked("长片.mov", 3, "content://media/video/8"))
     sfbase::writing_add_picked(src, w, r.station, picked("合同.pdf", 0, "content://docs/9"))
-    let ids = collections::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") })
+    let ids = collections::arr_map(w.files.get(), fn(f) { f.id })
     if !(ids.length() == 3) { panic("assert_eq failed at composer_wbtest.mbt:526") }
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[0]) == Some("content://media/video/7")) { panic("assert_eq failed at composer_wbtest.mbt:527") }
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, ids[1]) == Some("content://media/video/8")) { panic("assert_eq failed at composer_wbtest.mbt:528") }
@@ -545,7 +545,7 @@ test "a video picked or pasted that the host has no picture of shows its first f
     // next frame is built)
     let before = t.views().length()
     sfbase::writing_add(src, w, r.station, "录屏.mov", clip)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let seen = "ws1/st1//draft:" + id
     if !(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id) == Option::None) { panic("assert_eq failed at composer_wbtest.mbt:558") }
     // (its tile, 56 × 56, and the picture drawn in it: the old composer's as it noted it (thumb_of's), the one made as
@@ -590,7 +590,7 @@ test "a video picked or pasted that the host has no picture of shows its first f
     let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String(sfbase::upload_path(id))), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(id))])))
     if !(sfbase::sent_picture(r.station, file) == Some(still)) { panic("assert_eq failed at composer_wbtest.mbt:604") }
     // up before its first frame was ready: its message still draws it by the station's path
-    let up = settings::text(settings::field(Some(sfbase::writing(src, draft_key(r)).files.get()[0]), "done"), "path")
+    let up = (match sfbase::writing(src, draft_key(r)).files.get()[0].done { Some(d) => d.path; Option::None => "" })
     if !(up != "") { panic("assertion failed at composer_wbtest.mbt:607: expected true") }
     if !(sfbase::sent_picture(r.station, sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("录屏.mov")), ("path", codec::Json::String("/w/s-c1/" + up)), ("size", codec::Json::Number(clip.length().to_double(), Option::None)), ("upload", codec::Json::String(""))])))) == Some(still)) { panic("assert_eq failed at composer_wbtest.mbt:608") }
     // the player let go

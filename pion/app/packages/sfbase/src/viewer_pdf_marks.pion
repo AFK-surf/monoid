@@ -364,10 +364,10 @@ pub fn Viewer::pdf_notes(self : Viewer) -> Array[PdfMark] {
   let whose = self.pdf_mark_whose()
   let out : Array[PdfMark] = []
   for q in w.quotes.get() {
-    let mark = settings::text(Some(q), "mark")
-    guard settings::text(Some(q), "role") == "pdf" && mark.starts_with(whose) && out.length() < pdf_marks_most else { continue }
+    let mark = q.mark.unwrap_or("")
+    guard q.role.unwrap_or("") == "pdf" && mark.starts_with(whose) && out.length() < pdf_marks_most else { continue }
     match pdf_what_of(mark, from=utf16::len(whose)) {
-      Some(what) => out.push(PdfMark::{ id: settings::text(Some(q), "id"), what: what, text: settings::text(Some(q), "text"), comment: settings::text(Some(q), "comment") })
+      Some(what) => out.push(PdfMark::{ id: q.id, what: what, text: q.text, comment: q.comment })
       Option::None => ()
     }
   }
@@ -393,8 +393,8 @@ fn Viewer::pdf_mark_picked(self : Viewer) -> Unit {
   let quotes = signals::untracked(fn() { w.quotes.get() })
   let mut id = ""
   for let mut i = quotes.length() - 1; i >= 0; i = i - 1 {
-    if settings::text(Some(quotes[i]), "mark") == mark {
-      id = settings::text(Some(quotes[i]), "id")
+    if quotes[i].mark == Some(mark) {
+      id = quotes[i].id
       break
     }
   }
