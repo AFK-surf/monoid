@@ -3309,6 +3309,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
         done(Ok(settings::obj([])))
         return
       }
+      if settings::fixture_cloud_call(f.mode, name, params) is Some(reply) {
+        done(Ok(reply))
+        return
+      }
       match settings::fixture_call(name, params) {
         Some(r) => {
           done(r)

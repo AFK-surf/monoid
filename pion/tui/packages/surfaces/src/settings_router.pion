@@ -23,6 +23,8 @@ pub enum Route {
   Hub
   // the workspace's scheduling policy, read-only (settings_lists.pion scheduling_rows)
   Scheduling
+  CloudSlot(Int)
+  CloudPending(String)
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -91,6 +93,8 @@ pub fn Route::name(self : Route) -> String {
     Route::StationsOverview => "StationsOverview"
     Route::Hub => "Hub"
     Route::Scheduling => "Scheduling"
+    Route::CloudSlot(_) => "CloudSlot"
+    Route::CloudPending(_) => "CloudPending"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Profiles"
     Route::ProfilesOverview => "ProfilesOverview"
@@ -165,7 +169,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WorkspacePluginLayer(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WorkspacePluginLayer(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive | Route::CloudSlot(_) | Route::CloudPending(_) => SettingsPrototype::Doc
     Route::Home | Route::Tags | Route::Members | Route::Security | Route::Vault | Route::WsVault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -294,7 +298,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WorkspacePluginLayer(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => []
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WorkspacePluginLayer(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive | Route::CloudSlot(_) | Route::CloudPending(_) => []
   }
 }
 
@@ -671,6 +675,8 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "StationsOverview" => Some(Route::StationsOverview)
     "Hub" => Some(Route::Hub)
     "Scheduling" => Some(Route::Scheduling)
+    "CloudSlot" => Some(Route::CloudSlot(integer(get(params, "slot"), 1)))
+    "CloudPending" => Some(Route::CloudPending(id))
     "Station" => Some(Route::Station(station))
     "Profiles" => Some(Route::Profiles(station))
     "ProfilesOverview" => Some(Route::ProfilesOverview)

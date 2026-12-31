@@ -138,6 +138,9 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
   }
   core_bus::TypedCopyS3Target::{
     id,
+    kind: cj_string(s, "kind"),
+    broker_domain: cj_string(s, "brokerDomain"),
+    broker_token_mask: cj_string(s, "brokerTokenMask"),
     name,
     endpoint: pcp_str(s, "endpoint"),
     region: pcp_or(pcp_str(s, "region"), "auto"),

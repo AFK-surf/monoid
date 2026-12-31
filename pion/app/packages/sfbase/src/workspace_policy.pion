@@ -346,7 +346,7 @@ pub fn attention_allowed(src : Source) -> Bool {
 pub fn route_feature(r : settings::Route) -> String {
   match r {
     .Usage | .UsagePrices(_) => "usage"
-    .Stations | .StationsOverview | .Station(_) | .StationMove(_) | .Hub | .Scheduling => "stations"
+    .Stations | .StationsOverview | .Station(_) | .StationMove(_) | .Hub | .Scheduling | .CloudSlot(_) | .CloudPending(_) => "stations"
     .Archive => "archive"
     .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) => "profiles"
     .Vault | .VaultItems | .VaultItem(_, _, _) | .WsVault | .WsVaultItems | .WsVaultItem(_, _) | .VaultGrants => "vault"

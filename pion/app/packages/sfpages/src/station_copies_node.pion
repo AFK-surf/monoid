@@ -338,7 +338,7 @@ fn copies_s3_note(sv : core_bus::TypedCopyS3Target) -> String {
 
 ///|
 /// Format the note lines for an R2 / S3 target row on the workspace Backup page (bucket, station coverage, key fingerprint).
-fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total : Int, holder_names : Array[String]) -> String {
+fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total : Int, holder_names : Array[String], show_fingerprint~ : Bool = true) -> String {
   let lines : Array[String] = []
   if sv.bucket != "" {
     lines.push(sv.bucket)
@@ -352,7 +352,7 @@ fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total
       lines.push(sf::t("web-pages.backup.s3.partialCount", args=[("count", count.to_string()), ("n", total.to_string())]))
     }
   }
-  if sv.key_fingerprint != "" {
+  if show_fingerprint && sv.key_fingerprint != "" {
     lines.push(sf::t("web-pages.stations.copies.s3KeyFp", args=[("fp", sv.key_fingerprint)]))
   }
   lines.join("\n")
@@ -403,11 +403,20 @@ fn copies_s3_others(sv : core_bus::TypedCopyS3Target) -> String {
 ///|
 /// Stable deduplication key for an R2 / S3 target entry across stations.
 fn copies_s3_key(item : core_bus::TypedCopyS3Target) -> String {
-  if item.id != "" {
-    item.id
-  } else {
-    item.name + "/" + item.bucket + "/" + item.endpoint
+  if item.kind == Some("broker") {
+    return "broker:" + item.broker_domain.unwrap_or(item.id)
   }
+  if item.id != "" {
+    "s3:" + item.id
+  } else {
+    "legacy:" + item.name + "/" + item.bucket + "/" + item.endpoint
+  }
+}
+
+/// Sync and edits with complete credentials may add a personal bucket on a different station.
+/// A broker on that station can already own the id even though its list key is distinct.
+fn copies_broker_owns_id(bk : core_bus::TypedCopyBackup, id : String) -> Bool {
+  id != "" && collections::arr_iter(bk.s3.to_array()).any(fn(item) { item.kind == Some("broker") && item.id == id })
 }
 
 ///|
@@ -468,6 +477,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
   }
   let station_copies = fn(address : String) -> Option[core_bus::TypedStationCopies] { station_copies_state(address).1 }
+  let offline = fn() { collections::arr_iter(stations_list()).any(fn(s) { !s.online }) }
   let online_targets = fn() -> Array[(String, String, String, core_bus::TypedCopyBackup)] {
     let out : Array[(String, String, String, core_bus::TypedCopyBackup)] = []
     for s in stations_list() {
@@ -517,6 +527,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     for t in online_targets() {
       let seen_here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for item in t.3.s3.to_array() {
+        if item.kind == Some("broker") { continue }
         let k = copies_s3_key(item)
         if collections::ordered_map_contains_mapkey(seen_here, k) {
           continue
@@ -547,10 +558,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let sent = collections::arr_filter(targets, fn(t) { build_params(t.0, t.1, t.3).length() > 1 })
     let skipped = (if total > capable { total - capable } else { 0 }) + (targets.length() - sent.length())
     applying.set(true)
-    let ok_count = signals::ref_new(0)
-    let fail_count = signals::ref_new(0)
-    let first_err = signals::ref_new("")
-    backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped, sent, 0, s3_target)
+    backup_node_run_step(core, sent, s3_target, build_params, fn(ok, failed, error) {
+      applying.set(false)
+      backup_applied(core, ok, failed, error, skipped)
+    })
   }
   let apply_s3_upsert = fn(all_targets : Array[(String, String, String, core_bus::TypedCopyBackup)], entry : codec::Json, original : Option[core_bus::TypedCopyS3Target], edit_key : String, target_name : String, shut : () -> Unit) -> Unit {
     let is_edit = original is Some(_)
@@ -560,6 +571,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     // supplied; otherwise stations without the target would mint a divergent encryption key.
     let targets = if is_edit && !(has_creds && has_enc_key) {
       collections::arr_filter(all_targets, fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == edit_key }) })
+    } else if original is Some(source) {
+      collections::arr_filter(all_targets, fn(t) { !copies_broker_owns_id(t.3, source.id) })
     } else {
       all_targets
     }
@@ -569,7 +582,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     shut()
     let total = signals::untracked(stations_list).length()
-    let skipped = if total > all_targets.length() { total - all_targets.length() } else { 0 }
+    let capable = if is_edit && has_creds && has_enc_key { targets.length() } else { all_targets.length() }
+    let skipped = if total > capable { total - capable } else { 0 }
     applying.set(true)
     let initial_wire = copies_s3_draft_wire(entry)
     let wire_entry : signals::Ref[codec::Json] = signals::ref_new(if !is_edit && settings::text(Some(initial_wire), "id") == "" {
@@ -600,34 +614,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     } else {
       initial_wire
     },)
-    let generated_pairs : Array[(String, String)] = []
-    let generated_captured = signals::ref_new(false)
-    let ok_count = signals::ref_new(0)
-    let fail_count = signals::ref_new(0)
-    let first_err = signals::ref_new("")
-    backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, 0, target_name, original)
-  }
-  let sync_s3_to_missing = fn(holder : String, target_id : String, missing : Array[(String, String, String, core_bus::TypedCopyBackup)]) -> Unit {
-    if holder == "" || target_id == "" || missing.is_empty() || applying.untracked() {
-      return
-    }
-    let target_ids : Array[codec::Json] = collections::arr_map(missing, fn(t) { settings::str(t.1) })
-    applying.set(true)
-    (core.call)("copies.syncS3", settings::obj([("station", settings::str(holder)), ("id", settings::str(target_id)), ("targets", codec::Json::Array(target_ids))]), fn(res) {
+    backup_node_run_step_2(core, targets, wire_entry, original, edit_key, target_name, fn(ok, failed, error, keys) {
       applying.set(false)
-      match res {
-        Ok(val_) => {
-          let ok_n = settings::items(Some(val_), "ok").length()
-          let failed = settings::items(Some(val_), "failed")
-          if failed.length() > 0 {
-            let first_err = settings::text(Some(failed[0]), "error")
-            (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", failed.length().to_string()), ("error", first_err)]))
-          } else {
-            (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_n.to_string())]))
-          }
-        }
-        Err(e) => (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", missing.length().to_string()), ("error", settings::error_text(e))]))
-      }
+      backup_applied(core, ok, failed, error, skipped)
+      if !keys.is_empty() { copies_generated_key_dialog(core, keys) }
     })
   }
   let open_batch_dialog = fn() {
@@ -797,8 +787,17 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       |> ignore
     })
   }
-  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.backup.description") }, fn() { ["stations", "s3"] }, fn(b, key) {
+  let (replica, refresh) = replica_watch(v, core, here, stint)
+  let coverage = signals::computed(fn(_) {
+    let domain = settings::text(replica(), "domain")
+    replica_coverage(online_targets(), if domain == "" { here().workspace } else { domain })
+  }, loc="src/sfpages/station_copies_node.pion@stillfail")
+  v.owns(fn() { coverage.dispose() })
+  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t(if replica_visible(replica(), coverage) { "web-pages.backup.replica.description" } else { "web-pages.backup.description" }) }, fn() {
+    if replica_visible(replica(), coverage) { ["replica", "stations", "s3"] } else { ["stations", "s3"] }
+  }, fn(b, key) {
     match key {
+      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, offline, applying)
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.backup.stations.title") }, about=fn() { sf::t("web-pages.backup.stations.description") }, ends=fn(e) {
         e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {
@@ -881,7 +880,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                 collections::arr_filter(s3_targets(), fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
               }
               let item_missing = fn() {
-                collections::arr_filter(s3_targets(), fn(t) { !collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
+                collections::arr_filter(s3_targets(), fn(t) {
+                  !copies_broker_owns_id(t.3, sv().id) && !collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key })
+                })
               }
               let apply_missing_label = fn() { sf::t("web-pages.backup.s3.applyMissing", args=[("n", item_missing().length().to_string())]) }
               let on_apply_missing = fn() {
@@ -895,11 +896,16 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                   sf::t("web-pages.backup.s3.applyMissingNoteNoFp", args=[("n", missing.length().to_string())])
                 }
                 sf::confirm(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", cur.0.name)]), body, sf::t("web-pages.backup.s3.applyMissingSubmit"), fn() {
-                  sync_s3_to_missing(holder, cur.0.id, missing)
+                  if holder == "" || cur.0.id == "" || missing.is_empty() || applying.untracked() { return }
+                  applying.set(true)
+                  sync_s3_to_missing(core, holder, cur.0.id, missing, fn(ok, failed, error) {
+                    applying.set(false)
+                    backup_applied(core, ok, failed, error, 0)
+                  })
                 }, facts=[(sf::t("common.confirmFact.backupTarget"), cur.0.name)])
               }
               sf::row_box_node(row, fn() { sv().name }, fn(s) {
-                s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3), copies_s3_others(sv())) })
+                s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3, show_fingerprint=!replica_visible(replica(), coverage)), copies_s3_others(sv())) })
                 if s.narrow {
                   s.below(fn(c) {
                     c.show(fn() { manager() && !item_holders().is_empty() && !item_missing().is_empty() }, fn(apply_slot) {
@@ -1018,15 +1024,13 @@ fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s :
 
 ///|
 /// Format a byte count concisely (e.g. `18.4 MB`), or `""` when zero.
-fn copies_format_bytes(n : Double) -> String {
-  if n <= 0.0 {
-    return ""
-  }
+fn copies_format_bytes(n : Double, base~ : Double = 1000.0) -> String {
+  if n <= 0.0 { return "" }
   let units = ["B", "KB", "MB", "GB", "TB"]
   let mut i = 0
   let mut x = n
-  while x >= 1000.0 && i < units.length() - 1 {
-    x = x / 1000.0
+  while x >= base && i < units.length() - 1 {
+    x = x / base
     i += 1
   }
   if i == 0 {
@@ -1244,8 +1248,8 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
   let listed = fn() -> Option[ImmArray[core_bus::TypedStationRow]] {
     settings::stations_rows_of(core, settings::Here::{ ..here(), workspace: settings::workspace_of(station) })
   }
-  let s3_items = fn() { match backup() { Some(b) => b.s3.to_array(); Option::None => [] } }
-  let can_compact = fn() { can_edit() && (match backup() { Some(b) => b.can_compact == Some(true); Option::None => false }) && !s3_items().is_empty() }
+  let s3_items = fn() { match backup() { Some(b) => collections::arr_filter(b.s3.to_array(), fn(item) { item.kind != Some("broker") }); Option::None => [] } }
+  let can_compact = fn() { can_edit() && (match backup() { Some(b) => b.can_compact == Some(true) && !b.s3.to_array().is_empty(); Option::None => false }) }
   let compacting = signals::signal(false)
   let compact_busy = fn() { compacting.get() || settings::is_doing(core, ["copies.compact"], [("station", station)]) }
   let blocks = fn() {
@@ -1536,7 +1540,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                     let target = Some((sname, signals::untracked(station_name)))
                     sf::confirm(sf::t("web-pages.stations.copies.s3DeleteTitle"), sf::t("web-pages.stations.copies.s3DeleteBody"), sf::t("web-pages.stations.copies.s3Delete"), facts=[(sf::t("common.confirmFact.backupTarget"), sname)], fn() {
                       let kept = match snap_backup {
-                        Some(b) => collections::arr_filter(b.s3.to_array(), fn(item) { item.id != sid })
+                        Some(b) => collections::arr_filter(b.s3.to_array(), fn(item) { item.kind == Some("broker") || item.id != sid })
                         Option::None => []
                       }
                       let fields = copies_s3_settings_fields(station, snap_backup, collections::arr_map(kept, fn(it) { copies_s3_wire_item(it) }))
@@ -1578,8 +1582,13 @@ fn copies_s3_option(target : Option[codec::Json], key : String) -> codec::Json {
 
 ///|
 /// Existing S3 target encoded back for `copies.setSettings` (omitting secrets so the station keeps them).
+/// The station inherits secrets by id, and broker tokens only at the same endpoint and domain.
+/// Never turn a mask from the read view into a credential.
 fn copies_s3_wire_item(item : core_bus::TypedCopyS3Target) -> codec::Json {
-  settings::obj([("id", settings::str(item.id)), ("name", settings::str(item.name)), ("endpoint", settings::str(item.endpoint)), ("region", settings::str(item.region)), ("bucket", settings::str(item.bucket)), ("prefix", settings::str(item.prefix)), ("forcePathStyle", copies_bool(copies_bool_opt_default_true(item.force_path_style))), ("includeAttachments", copies_bool(copies_bool_opt_default_true(item.include_attachments))), ("includeTranscripts", copies_bool(copies_bool_opt_default_true(item.include_transcripts)))])
+  let out = [("id", settings::str(item.id)), ("name", settings::str(item.name)), ("endpoint", settings::str(item.endpoint)), ("region", settings::str(item.region)), ("bucket", settings::str(item.bucket)), ("prefix", settings::str(item.prefix)), ("forcePathStyle", copies_bool(copies_bool_opt_default_true(item.force_path_style))), ("includeAttachments", copies_bool(copies_bool_opt_default_true(item.include_attachments))), ("includeTranscripts", copies_bool(copies_bool_opt_default_true(item.include_transcripts)))]
+  if item.kind is Some(kind) { out.push(("kind", settings::str(kind))) }
+  if item.broker_domain is Some(domain) { out.push(("brokerDomain", settings::str(domain))) }
+  settings::obj(out)
 }
 
 ///|
@@ -1604,17 +1613,9 @@ fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
   if id != "" && !id.starts_with("s3-draft-") {
     out.push(("id", settings::str(id)))
   }
-  let ak = settings::text(v, "accessKeyId")
-  if ak != "" {
-    out.push(("accessKeyId", settings::str(ak)))
-  }
-  let sk = settings::text(v, "secretAccessKey")
-  if sk != "" {
-    out.push(("secretAccessKey", settings::str(sk)))
-  }
-  let ek = settings::text(v, "encryptionKey")
-  if ek != "" {
-    out.push(("encryptionKey", settings::str(ek)))
+  for key in ["kind", "brokerDomain", "brokerToken", "accessKeyId", "secretAccessKey", "encryptionKey"] {
+    let value = settings::text(v, key)
+    if value != "" { out.push((key, settings::str(value))) }
   }
   settings::obj(out)
 }
@@ -1628,6 +1629,7 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
   let on_saved = match on_saved { Some(x) => x, None => Option::None }
 
   let is_edit = editing is Some(_)
+  if editing is Some(item) && item.kind == Some("broker") { return }
   let edit_id = match editing { Some(e) => e.id; Option::None => "" }
   let force_path_style = copies_bool(match editing { Some(e) => copies_bool_opt_default_true(e.force_path_style); Option::None => true })
   let show_attachments = show_attachments.unwrap_or(copies_tiered(backup))
@@ -1818,7 +1820,7 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
           match backup {
             Some(b) => {
               for item in b.s3.to_array() {
-                if is_edit && item.id == edit_id {
+                if is_edit && item.kind != Some("broker") && item.id == edit_id {
                   next_s3.push(settings::obj(entry))
                   replaced = true
                 } else {
@@ -1863,12 +1865,17 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
 }
 
 ///|
-/// One-time recovery key dialog shown immediately after the station generates a new S3/R2 encryption key.
-fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)]) -> Unit {
+/// A Station returns the new recovery key once, when it first saves the encrypted target.
+fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)], cloud~ : Bool = false, workspace~ : String = "", warning~ : String = "") -> Unit {
   let first_key = if keys.length() > 0 { keys[0].1 } else { "" }
-  let all_text = collections::arr_map(keys, fn(p) { p.1 }).join("\n")
-  open_dialog_nodes(sf::t("web-pages.stations.copies.keyTitle"), fn(v, _) {
-    sf::words_node(v, fn() { sf::t("web-pages.stations.copies.keyBody") }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+  let all_text = collections::arr_map(keys, fn(p) { if cloud { replica_key_groups(p.1) } else { p.1 } }).join("\n")
+  open_dialog_nodes(sf::t(if cloud { "web-pages.backup.replica.saveKey" } else { "web-pages.stations.copies.keyTitle" }), fn(v, _) {
+    if warning != "" {
+      sf::words_node(v, fn() { warning }, fn() { me_warn }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    }
+    sf::words_node(v, fn() {
+      copies_said_lines(workspace, sf::t(if cloud { "web-pages.backup.replica.saveNote" } else { "web-pages.stations.copies.keyBody" }))
+    }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     v.box(fn(card) {
       sf::style_node(card, fn() { copies_key_card() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       sf::words_node(card, fn() { all_text }, fn() { copies_key_words }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
@@ -1981,130 +1988,131 @@ fn copies_s3_save(core : settings::Core, params : codec::Json, target : Option[(
   })
 }
 
-fn backup_node_run_step(applying : signals::Signal[Bool], build_params : (String, String, core_bus::TypedCopyBackup) -> Array[(String, codec::Json)], core : settings::Core, fail_count : signals::Ref[Int], first_err : signals::Ref[String], ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, core_bus::TypedCopyBackup)], idx : Int, s3_target : Option[String]) -> Unit {
-  if idx >= targets.length() {
-    applying.set(false)
-    if fail_count.v > 0 {
-      (core.say)(
-        sf::t("web-pages.backup.unified.failed", args=[("n", fail_count.v.to_string()), ("error", first_err.v)]),
-      )
-    } else if skipped > 0 {
-      (core.say)(
-        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", ok_count.v.to_string()), ("skipped", skipped.to_string())]),
-      )
-    } else {
-      (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_count.v.to_string())]))
+/// The source Station sends the settings and key directly. Callers handle
+/// progress and decide which errors are useful to the person who asked.
+fn sync_s3_to_missing(
+  core : settings::Core,
+  holder : String,
+  target_id : String,
+  missing : Array[(String, String, String, core_bus::TypedCopyBackup)],
+  finished : (Int, Int, String) -> Unit,
+) -> Unit {
+  let targets = collections::arr_map(missing, fn(t) { settings::str(t.1) })
+  (core.call)("copies.syncS3", settings::obj([
+    ("station", settings::str(holder)), ("id", settings::str(target_id)), ("targets", codec::Json::Array(targets)),
+  ]), fn(res) {
+    match res {
+      Ok(body) => {
+        let failed = settings::items(Some(body), "failed")
+        let error = if failed.is_empty() { "" } else { settings::text(Some(failed[0]), "error") }
+        finished(settings::items(Some(body), "ok").length(), failed.length(), error)
+      }
+      Err(e) => finished(0, missing.length(), settings::error_text(e))
     }
+  })
+}
+
+///|
+fn backup_applied(core : settings::Core, ok : Int, failed : Int, error : String, skipped : Int) -> Unit {
+  if failed > 0 {
+    (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", failed.to_string()), ("error", error)]))
+  } else if skipped > 0 {
+    (core.say)(sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", ok.to_string()), ("skipped", skipped.to_string())]))
+  } else {
+    (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok.to_string())]))
+  }
+}
+
+/// Every batch uses the same archive protection and waits for each answer, including a declined removal.
+fn backup_node_run_step(
+  core : settings::Core,
+  targets : Array[(String, String, String, core_bus::TypedCopyBackup)],
+  s3_target : Option[String],
+  build_params : (String, String, core_bus::TypedCopyBackup) -> Array[(String, codec::Json)],
+  finished : (Int, Int, String) -> Unit,
+  written? : (codec::Json) -> Unit,
+  idx~ : Int = 0,
+  failed~ : Int = 0,
+  error~ : String = "",
+) -> Unit {
+  if idx >= targets.length() {
+    finished(idx - failed, failed, error)
     return
   }
   let (addr, self_id, station, bk) = targets[idx]
   let target = match s3_target { Some(name) => Some((name, station)); None => None }
-  let params = build_params(addr, self_id, bk)
-  copies_settings_write(core, settings::obj(params), target, fn(r) {
-    match r {
-      Ok(_) => ok_count.v = ok_count.v + 1
-      Err(e) => {
-        fail_count.v = fail_count.v + 1
-        if first_err.v == "" {
-          first_err.v = settings::error_text(e)
-        }
+  copies_settings_write(core, settings::obj(build_params(addr, self_id, bk)), target, fn(r) {
+    let (count, reason) = match r {
+      Ok(value) => {
+        if written is Some(keep) { keep(value) }
+        (failed, error)
       }
+      Err(e) => (failed + 1, if error == "" { settings::error_text(e) } else { error })
     }
-    backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped, targets, idx + 1, s3_target)
+    backup_node_run_step(core, targets, s3_target, build_params, finished, written?=written, idx=idx + 1, failed=count, error=reason)
   })
 }
 
-fn backup_node_run_step_2(applying : signals::Signal[Bool], core : settings::Core, edit_key : String, fail_count : signals::Ref[Int], first_err : signals::Ref[String], generated_captured : signals::Ref[Bool], generated_pairs : Array[(String, String)], is_edit : Bool, ok_count : signals::Ref[Int], skipped : Int, targets : Array[(String, String, String, core_bus::TypedCopyBackup)], wire_entry : signals::Ref[codec::Json], idx : Int, target_name : String, original : Option[core_bus::TypedCopyS3Target]) -> Unit {
-  if idx >= targets.length() {
-    applying.set(false)
-    if fail_count.v > 0 {
-      (core.say)(
-        sf::t("web-pages.backup.unified.failed", args=[("n", fail_count.v.to_string()), ("error", first_err.v)]),
-      )
-    } else if skipped > 0 {
-      (core.say)(
-        sf::t("web-pages.backup.unified.appliedPartial", args=[("ok", ok_count.v.to_string()), ("skipped", skipped.to_string())]),
-      )
-    } else {
-      (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_count.v.to_string())]))
-    }
-    if generated_pairs.length() > 0 {
-      copies_generated_key_dialog(core, generated_pairs)
-    }
-    return
-  }
-  let (addr, _, station, bk) = targets[idx]
-  let target = if is_edit { Some((target_name, station)) } else { None }
-  let next_s3 : Array[codec::Json] = []
-  let replaced : collections::Cell[Bool] = collections::Cell::{ v: false }
-  for existing in bk.s3.to_array() {
-    if is_edit && edit_key != "" && copies_s3_key(existing) == edit_key {
-      let edited = match wire_entry.v {
-        codec::Json::Object(fields) => {
-          let copy = fields.copy()
-          copy.set("forcePathStyle", copies_bool(copies_bool_opt_default_true(existing.force_path_style)))
-          let orig_att = match original { Some(o) => copies_bool_opt_default_true(o.include_attachments); Option::None => true }
-          // Preserve each station’s choices when the shared form left that option alone.
-          if (copies_s3_option(Some(wire_entry.v), "includeAttachments") is codec::Json::True) == orig_att {
-            copy.set("includeAttachments", copies_bool(copies_bool_opt_default_true(existing.include_attachments)))
-          }
-          let orig_tr = match original { Some(o) => copies_bool_opt_default_true(o.include_transcripts); Option::None => true }
-          if (copies_s3_option(Some(wire_entry.v), "includeTranscripts") is codec::Json::True) == orig_tr {
-            copy.set("includeTranscripts", copies_bool(copies_bool_opt_default_true(existing.include_transcripts)))
-          }
-          codec::Json::Object(copy)
-        }
-        item => item
-      }
-      next_s3.push(edited)
-      replaced.v = true
-    } else {
-      next_s3.push(copies_s3_wire_item(existing))
-    }
-  }
-  if !replaced.v {
-    next_s3.push(wire_entry.v)
-  }
-  copies_settings_write(core, settings::obj(copies_s3_settings_fields(addr, Some(bk), next_s3)), target, fn(r) {
-    match r {
-      Ok(val_) => {
-        ok_count.v = ok_count.v + 1
-        if !generated_captured.v {
-          match settings::field(Some(val_), "generatedKeys") {
-            Some(codec::Json::Object(m)) =>
-            m.each(fn(k, gv) {
-              match gv {
-                String(s) if s != "" => generated_pairs.push((k, s))
-                _ => ()
-              }
-            })
-            _ => ()
-          }
-          if generated_pairs.length() > 0 {
-            generated_captured.v = true
-            // Share the generated id and recovery key from the first succeeding station with the rest
-            let (gk, ek) = generated_pairs[0]
-            match wire_entry.v {
-              codec::Json::Object(fields) => {
-                let copy : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-                fields.each(fn(fk, fv) { copy.set(fk, fv) })
-                copy.set("id", settings::str(gk))
-                copy.set("encryptionKey", settings::str(ek))
-                wire_entry.v = codec::Json::Object(copy)
-              }
-              _ => ()
+/// A new encrypted target shares the first station's recovery key with the rest, then shows it once.
+fn backup_node_run_step_2(
+  core : settings::Core,
+  targets : Array[(String, String, String, core_bus::TypedCopyBackup)],
+  wire_entry : signals::Ref[codec::Json],
+  original : Option[core_bus::TypedCopyS3Target],
+  edit_key : String,
+  target_name : String,
+  finished : (Int, Int, String, Array[(String, String)]) -> Unit,
+) -> Unit {
+  let generated_pairs : Array[(String, String)] = []
+  let is_edit = original is Some(_)
+  let target = if is_edit { Some(target_name) } else { None }
+  backup_node_run_step(core, targets, target, fn(addr, _, bk) {
+    let next_s3 : Array[codec::Json] = []
+    let replaced : collections::Cell[Bool] = collections::Cell::{ v: false }
+    for existing in bk.s3.to_array() {
+      if is_edit && edit_key != "" && copies_s3_key(existing) == edit_key {
+        let edited = match wire_entry.v {
+          codec::Json::Object(fields) => {
+            let copy = fields.copy()
+            copy.set("forcePathStyle", copies_bool(copies_bool_opt_default_true(existing.force_path_style)))
+            let orig_att = match original { Some(o) => copies_bool_opt_default_true(o.include_attachments); Option::None => true }
+            // Preserve each station’s choices when the shared form left that option alone.
+            if (copies_s3_option(Some(wire_entry.v), "includeAttachments") is codec::Json::True) == orig_att {
+              copy.set("includeAttachments", copies_bool(copies_bool_opt_default_true(existing.include_attachments)))
             }
+            let orig_tr = match original { Some(o) => copies_bool_opt_default_true(o.include_transcripts); Option::None => true }
+            if (copies_s3_option(Some(wire_entry.v), "includeTranscripts") is codec::Json::True) == orig_tr {
+              copy.set("includeTranscripts", copies_bool(copies_bool_opt_default_true(existing.include_transcripts)))
+            }
+            codec::Json::Object(copy)
           }
+          item => item
         }
-      }
-      Err(e) => {
-        fail_count.v = fail_count.v + 1
-        if first_err.v == "" {
-          first_err.v = settings::error_text(e)
-        }
+        next_s3.push(edited)
+        replaced.v = true
+      } else {
+        next_s3.push(copies_s3_wire_item(existing))
       }
     }
-    backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, idx + 1, target_name, original)
+    if !replaced.v {
+      next_s3.push(wire_entry.v)
+    }
+    copies_s3_settings_fields(addr, Some(bk), next_s3)
+  }, fn(ok, failed, error) {
+    finished(ok, failed, error, generated_pairs)
+  }, written=fn(answer) {
+    if !generated_pairs.is_empty() { return }
+    if settings::field(Some(answer), "generatedKeys") is Some(codec::Json::Object(keys)) {
+      keys.each(fn(id, value) {
+        if value is codec::Json::String(key) && key != "" { generated_pairs.push((id, key)) }
+      })
+    }
+    if !generated_pairs.is_empty() && wire_entry.v is codec::Json::Object(fields) {
+      let copy = fields.copy()
+      copy.set("id", settings::str(generated_pairs[0].0))
+      copy.set("encryptionKey", settings::str(generated_pairs[0].1))
+      wire_entry.v = codec::Json::Object(copy)
+    }
   })
 }
 

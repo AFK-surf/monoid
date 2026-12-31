@@ -281,7 +281,14 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let has_drive_now = signals::computed(fn(_) { station_has_drive(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let moving_shown_now = signals::computed(fn(_) { station_moving_shown(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let has_safe_mode_now = signals::computed(fn(_) { match s() { Some(sv) => sv.safe_mode_block is Some(_); Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let settings_keys_now = signals::computed(fn(_) { station_settings_keys(s(), manager) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let settings_keys_now = signals::computed(fn(_) {
+    let keys = station_settings_keys(s(), manager)
+    if manager && platform_station(core, here(), id_of()) is Some(_) && !settings::station_org_managed(core, here(), id_of()) {
+      collections::arr_concat(["cloudStation"], keys)
+    } else {
+      keys
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   // (a serverless one asleep or being woken: said so in the place of its connection diagnostics; in its bones nothing is read)
   let asleep_now = signals::computed(fn(_) { if bones is Option::None { station_asleep_read(core, here(), address, id_of(), online_of()) } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let term_offered = fn() { (core.terminals_on)() && has_terminal_now.get() }
@@ -442,6 +449,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
       "copies" => station_copies_node(b, core, address, fn() { copies_now.get() })
       "moving" => station_moving_node(b, core, here, s, manager)
       "move" => station_move_section(b, core, address)
+      "cloudStation" => station_cloud_switch_node(b, core, here, s)
       "cloudOrigin" => station_cloud_origin_node(b, core, address, s)
       "software" =>
       station_software_node(b, core, s, manager, online_of, tips)
@@ -2355,6 +2363,26 @@ fn station_workspaces_node(b : view::View, core : settings::Core, address : Stri
           }, loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
       })
+    }, loc="src/sfpages/station_node.pion@stillfail")
+  }, loc="src/sfpages/station_node.pion@stillfail")
+}
+
+///|
+/// Platform-managed cloud station toggle shown at the top of Settings: on while joined, toggling off confirms removal
+/// and calls `workspace.deleteServerless` via `station_remove_ask` (same confirmation flow as the `⋯` menu).
+fn station_cloud_switch_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[core_bus::TypedStationView]) -> Unit {
+  let id = fn() { match s() { Some(sv) => sv.id; Option::None => "" } }
+  let deleting = fn() { station_serverless_deleting(core, here(), id()) }
+  let title = fn() { sf::t("web-pages.settings.cloud.title") }
+  sf::group_node(b, fn(g) {
+    sf::control_row_node(g, title, fn(c) {
+      sf::switch_node(c, fn() { true }, fn(next) {
+        if !next && !signals::untracked(deleting) {
+          station_remove_ask(core, signals::untracked(here), signals::untracked(s))
+        }
+      }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/station_node.pion@stillfail")
+    }, note=fn() { sf::t("web-pages.settings.cloud.detailNote") }, lead=fn(ic) {
+      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
 }

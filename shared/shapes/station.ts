@@ -181,6 +181,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
   ], { doc: "Another station in the workspace that can be chosen as a backup target." }),
   CopyS3Target: struct([
     ["id", "String"],
+    ["kind", opt("String")],
+    ["brokerDomain", opt("String")],
+    ["brokerTokenMask", opt("String")],
     ["name", "String", { said: true }],
     ["endpoint", "String", { said: true }],
     ["region", "String"],
@@ -198,7 +201,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["statusLine", "String"],
     ["level", "Level"],
     ["othersHeld", opt("i64"), { client: opt("I54"), doc: "How many archived chats of other workspaces lie only in it: till they are back on the station it can be neither removed nor pointed elsewhere. Absent where none does." }],
-  ], { doc: "An external R2/S3 backup target with its formatted sync status." }),
+  ], { doc: "A broker or external R2/S3 backup target with its formatted sync status." }),
   CopyRetire: struct([
     ["steps", vec("CopyStep"), { doc: "Its steps in their order, a row each: 传文件, 暂停聊天，补传改动, {to} 接收聊天, 移账号 (where its accounts move), 移连接, 完成." }],
     ["left", opt("CopyLeft"), { doc: "The accounts that could not be moved with it, a row under the steps; none where all went." }],
