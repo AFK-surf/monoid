@@ -48,7 +48,6 @@ import "station_connects"
 import "station_sys"
 
 let BUILTIN_WX_PLUGIN_ID : String = "monoid.connect.weixin"
-let BUILTIN_WX_REPLY_SLICE_MS : Int64 = 100L
 
 let BUILTIN_WX_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.weixin\",\"version\":\"0.1.0\",\"name\":\"Weixin connect\"," +
@@ -62,38 +61,7 @@ let BUILTIN_WX_MANIFEST : String =
 "\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Weixin bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"ilinkai.weixin.qq.com\",\"ilink.weixin.qq.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}," +
 "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
 
-/// Mutable inbox slot swapped atomically across supervisor restarts (None during backoff/exit).
-pub struct WxInboxSlot {
-  mut inbox : Option[host_plugins::ConnectInbox]
-}
-
-/// Running handle for one built-in Weixin driver (keyed by `cfg.id`).
-pub struct BuiltinWxRun {
-  pub serial : Int64
-  pub connect_id : String
-  pub ws : String
-  pub bot_id : String
-  pub fingerprint : String
-  pub media_dir : String
-  pub inbox : Mutex[WxInboxSlot]
-  pub stop : host_runtime::CancelToken
-  pub ended : Channel[Bool]
-}
-
-fn BuiltinWxRun::current_inbox(self : BuiltinWxRun) -> Option[host_plugins::ConnectInbox] {
-  self.inbox.with_lock(fn(s) { s.inbox })
-}
-
-fn BuiltinWxRun::set_inbox(self : BuiltinWxRun, next : Option[host_plugins::ConnectInbox]) -> Unit {
-  self.inbox.with_lock(fn(s) { s.inbox = next })
-}
-
-fn BuiltinWxRun::nudge(self : BuiltinWxRun) -> Unit {
-  match self.current_inbox() {
-    Some(ib) => ib.nudge()
-    None => ()
-  }
-}
+let BUILTIN_WX_REGISTRY : BuiltinConnectRegistry = BuiltinConnectRegistry::new("weixin")
 
 fn weixin_resave_id(call : ConnectsCall) -> String {
   if call.method != "PUT" { return "" }
@@ -108,26 +76,14 @@ fn weixin_resave_id(call : ConnectsCall) -> String {
   ""
 }
 
-let BUILTIN_WX_SERIAL : AtomicInt = AtomicInt::new(1)
-let BUILTIN_WX_RUNS : Mutex[Map[String, BuiltinWxRun]] = Mutex::new(Map::new())
-let BUILTIN_WX_RECONNECT : Mutex[Array[String]] = Mutex::new([])
-
-pub fn builtin_wx_run(connect_id : String) -> Option[BuiltinWxRun] {
-  BUILTIN_WX_RUNS.with_lock(fn(m) {
-    match m.get(connect_id) {
-      Some(r) if !host_runtime::cancelled(r.stop) => Some(r)
-      _ => None
-    }
-  })
+pub fn builtin_wx_run(connect_id : String) -> Option[BuiltinConnectRun] {
+  BUILTIN_WX_REGISTRY.get(connect_id)
 }
 
 /// Queues a forced stop+start for built-in Weixin `connect_id` even if its config fingerprint is unchanged.
 pub fn request_builtin_weixin_reconnect(connect_id : String) -> Unit {
-  if connect_id == "" || !host_connects::weixin_plugin_enabled() { return }
-  BUILTIN_WX_RECONNECT.with_lock(fn(xs) {
-    if !xs.contains(connect_id) { xs.push(connect_id) }
-  })
-  host_plugins::connects_changed()
+  if !host_connects::weixin_plugin_enabled() { return }
+  BUILTIN_WX_REGISTRY.request_reconnect(connect_id, host_plugins::connects_changed)
 }
 
 pub fn load_builtin_weixin_wasm() -> Result[Bytes, String] {
@@ -199,34 +155,6 @@ fn builtin_wx_deferred_attachments(payload : proto::Json) -> Option[String] {
     ]))
   }
   if out.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_arr(out))) }
-}
-
-fn builtin_wx_wait_ack(ack : Channel[host_connects::InboundAck], stop : host_runtime::CancelToken, wait_ms : Int64) -> Option[host_connects::InboundAck] {
-  let until = clock_monotonic_us() / 1000L + wait_ms
-  while !host_runtime::cancelled(stop) {
-    let left = until - clock_monotonic_us() / 1000L
-    if left <= 0L { return None }
-    match ack.recv_timeout(if left > BUILTIN_WX_REPLY_SLICE_MS { BUILTIN_WX_REPLY_SLICE_MS } else { left }) {
-      Ok(Some(v)) => return Some(v)
-      Ok(None) => return None
-      Err(_) => ()
-    }
-  }
-  None
-}
-
-fn builtin_wx_wait_result[T](ch : Channel[Result[T, String]], stop : host_runtime::CancelToken, wait_ms : Int64) -> Result[T, String] {
-  let until = clock_monotonic_us() / 1000L + wait_ms
-  while !host_runtime::cancelled(stop) {
-    let left = until - clock_monotonic_us() / 1000L
-    if left <= 0L { return Err("Weixin connect did not answer in time") }
-    match ch.recv_timeout(if left > BUILTIN_WX_REPLY_SLICE_MS { BUILTIN_WX_REPLY_SLICE_MS } else { left }) {
-      Ok(Some(r)) => return r
-      Ok(None) => return Err("Weixin connect stopped")
-      Err(_) => ()
-    }
-  }
-  Err("Weixin connect stopped")
 }
 
 /// Runs one built-in Weixin plugin driver until cancelled or terminally stopped.
@@ -332,7 +260,7 @@ pub fn run_builtin_weixin_driver(
       card_choices: [],
     }
     let sent = inbound.send(move in_ev)
-    let ack_opt = if sent { builtin_wx_wait_ack(ack, stop, 30000L) } else { None }
+    let ack_opt = if sent { builtin_connect_wait_ack(ack, stop, 30000L) } else { None }
     match ack_opt {
       Some(host_connects::InboundAck::Taken) | Some(host_connects::InboundAck::Dropped) => Ok(())
       _ => Err(("delivery_failed", "weixin inbound delivery not durably accepted"))
@@ -396,226 +324,62 @@ fn builtin_wx_fingerprint(data : String, cfg : host_connects::LiveConnectConfig)
   crypto::sha256_hex((host_connects::connect_worker_fingerprint(data, cfg) + "\n" + cfg.weixin_route_tag + "\n" + cfg.weixin_base_url).to_bytes())
 }
 
-fn builtin_wx_supervisor_loop(
-  w : World,
-  data : String,
-  cid : String,
-  run : BuiltinWxRun,
-  tools : host_plugins::PluginTools,
-  wasm_imm : ImmBytes,
-  h_opt : Option[host_connects::ConnectsHandle],
-  on_change : Option[host_runtime::BoundedChan[Bool]],
-  inbound : Channel[host_connects::ConnectInboundEvent],
-) -> Unit {
-  let mut attempts = 0
-  while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && !host_runtime::cancelled(run.stop) {
-    if is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) {
-      break
-    }
-    let live_cfg = match host_connects::read_connects_config_path_strict(data) {
-      Ok(list) => {
-        let mut hit : Option[host_connects::LiveConnectConfig] = None
-        for c in list {
-          if c.id == cid && c.kind == "weixin" && c.enabled {
-            let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
-            if in_scope { hit = Some(c) }
-            break
+fn builtin_wx_run_supervisor(w : World, data : String, cid : String, run : BuiltinConnectRun, tools : host_plugins::PluginTools, wasm_imm : ImmBytes, h_opt : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
+  let paused = fn() { BUILTIN_WX_REGISTRY.is_move_paused(cid) || is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) }
+  run_builtin_connect_supervisor(
+    run, PLUGIN_CONNECTS_STOP, paused, host_plugins::ConnectInbox::new,
+    fn(cur_inbox) {
+      match host_connects::read_connects_config_path_strict(data) {
+        Ok(list) => {
+          for c in list {
+            if c.id == cid && c.kind == "weixin" && c.enabled {
+              let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+              if !in_scope { return BuiltinDriverExit::Stopped }
+              run_builtin_weixin_driver(w, data, c, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir)
+              return if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || host_runtime::cancelled(run.stop) { BuiltinDriverExit::Stopped } else { BuiltinDriverExit::Retryable }
+            }
           }
+          BuiltinDriverExit::Stopped
         }
-        match hit {
-          Some(c) => c
-          None => break
-        }
+        Err(e) => { io_eprintln(w, "builtin weixin " + cid + ": config unreadable: " + e); BuiltinDriverExit::Retryable }
       }
-      Err(e) => {
-        io_eprintln(w, "builtin weixin " + cid + ": config unreadable: " + e)
-        attempts = attempts + 1
-        let delay = builtin_stepped_backoff_ms(attempts)
-        sleep_watch_ms(w, run.stop, delay.to_int())
-        continue
-      }
-    }
-    let cur_inbox = host_plugins::ConnectInbox::new()
-    run.set_inbox(Some(cur_inbox))
-    let started_at = clock_monotonic_us() / 1000L
-    run_builtin_weixin_driver(w, data, live_cfg, tools, wasm_imm.to_bytes(), h_opt, on_change, inbound, cur_inbox, run.stop, run.media_dir)
-    run.set_inbox(None)
-    cur_inbox.close()
-    if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || host_runtime::cancelled(run.stop) {
-      break
-    }
-    if is_plugin_move_paused(cid) || host_upkeep::connect_move_pending(data, cid) {
-      break
-    }
-    let ran_ms = clock_monotonic_us() / 1000L - started_at
-    attempts = if ran_ms >= 30000L { 1 } else { attempts + 1 }
-    let delay = builtin_stepped_backoff_ms(attempts)
-    sleep_watch_ms(w, run.stop, delay.to_int())
-  }
-  run.set_inbox(None)
+    },
+    fn(ms) { builtin_connect_sleep_cancellable(w, run.stop, PLUGIN_CONNECTS_STOP, ms) },
+  )
 }
 
-fn settle_builtin_weixin_connects(
-  w : World,
-  s : Scope,
-  data : String,
-  tools : host_plugins::PluginTools,
-  connects : Option[host_connects::ConnectsHandle],
-  on_change : Option[host_runtime::BoundedChan[Bool]],
-  inbound : Channel[host_connects::ConnectInboundEvent],
-) -> Unit {
-  if !host_connects::weixin_plugin_active() {
-    let _ = drain_builtin_weixin_connects()
-    return
-  }
-  let wasm = match load_builtin_weixin_wasm() {
-    Ok(b) => b
-    Err(e) => { io_eprintln(w, "builtin weixin: " + e); return }
-  }
-  // Fail-closed: if config.json cannot be parsed, keep running drivers intact and do not consume forced reconnects.
-  let cfgs = match host_connects::read_connects_config_path_strict(data) {
-    Ok(list) => list
-    Err(e) => { io_eprintln(w, "builtin weixin: config unreadable, keeping running drivers: " + e); return }
-  }
-  let forced : Array[String] = BUILTIN_WX_RECONNECT.with_lock(fn(xs) {
-    let out = xs.copy()
-    xs.clear()
-    out
-  })
-  let wanted : Map[String, host_connects::LiveConnectConfig] = Map::new()
-  for c in cfgs {
-    if c.kind != "weixin" || !c.enabled || c.weixin_bot_token.trim() == "" || c.weixin_bot_id.trim() == "" {
-      continue
-    }
-    let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
-    if !in_scope { continue }
-    wanted.set(c.id, c)
-  }
-  let to_wait_before_restart : Array[BuiltinWxRun] = []
-  BUILTIN_WX_RUNS.with_lock(fn(running) {
-    for k in running.keys() {
-      match running.get(k) {
-        Some(r) => {
-          let keep = match wanted.get(k) {
-            Some(cfg) => !forced.contains(k) && r.fingerprint == builtin_wx_fingerprint(data, cfg) && !host_runtime::cancelled(r.stop)
-            None => false
-          }
-          if !keep {
-            host_runtime::cancel(r.stop)
-            r.nudge()
-            if wanted.contains(k) { to_wait_before_restart.push(r) }
-          }
-        }
-        None => ()
+fn settle_builtin_weixin_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
+  if !host_connects::weixin_plugin_active() { let _ = drain_builtin_weixin_connects(); return }
+  let wasm_imm = match load_builtin_weixin_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin weixin: " + e); return } }
+  let to_spawn = BUILTIN_WX_REGISTRY.settle(
+    PLUGIN_CONNECTS_STOP,
+    fn() -> Result[Array[BuiltinConnectTarget], String] {
+      let cfgs = match host_connects::read_connects_config_path_strict(data) { Ok(list) => list; Err(e) => return Err(e) }
+      let out : Array[BuiltinConnectTarget] = []
+      for c in cfgs {
+        if c.kind != "weixin" || !c.enabled || c.weixin_bot_token.trim() == "" || c.weixin_bot_id.trim() == "" { continue }
+        let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+        if in_scope { out.push(BuiltinConnectTarget::{ connect_id: c.id, config_hash: builtin_wx_fingerprint(data, c), media_dir: plugin_media_dir_for(data, c.workspace, BUILTIN_WX_PLUGIN_ID, c.id) }) }
       }
-    }
-  })
-  // Stopped runs stay in BUILTIN_WX_RUNS until their own thread exits and closes `ended`,
-  // so move-pause and shutdown never lose track of an unfinished run.
-  if to_wait_before_restart.length() > 0 {
-    let _ = drained_builtin_wx_in(to_wait_before_restart, 5000L)
-  }
-  let wasm_imm = wasm.to_imm()
-  for k in wanted.keys() {
-    let cfg = match wanted.get(k) { Some(c) => c; None => continue }
-    if is_plugin_move_paused(k) || host_upkeep::connect_move_pending(data, k) { continue }
-    let already = BUILTIN_WX_RUNS.with_lock(fn(m) { m.contains(k) })
-    if already { continue }
-    let fp = builtin_wx_fingerprint(data, cfg)
-    let serial = BUILTIN_WX_SERIAL.fetch_add(1).to_int64()
-    let stop = host_runtime::CancelToken::new()
-    let ended : Channel[Bool] = Channel::new(1)
-    let media_dir = plugin_media_dir_for(data, cfg.workspace, BUILTIN_WX_PLUGIN_ID, cfg.id)
-    let run = BuiltinWxRun::{
-      serial,
-      connect_id: cfg.id,
-      ws: cfg.workspace,
-      bot_id: cfg.weixin_bot_id,
-      fingerprint: fp,
-      media_dir,
-      inbox: Mutex::new(WxInboxSlot::{ inbox: None }),
-      stop,
-      ended,
-    }
-    BUILTIN_WX_RUNS.with_lock(fn(m) { m.set(k, run) })
-    let cid = cfg.id
+      Ok(out)
+    },
+    fn(id) { is_plugin_move_paused(id) || host_upkeep::connect_move_pending(data, id) },
+    on_log=fn(msg) { io_eprintln(w, msg) },
+  )
+  for pair in to_spawn {
+    let (run, _tgt) = pair
     let h_opt = match connects { Some(h) => Some(h.clone()); None => None }
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:weixin-plugin", fn(_s : Scope) -> Unit {
-      builtin_wx_supervisor_loop(w, data, cid, run, tools, wasm_imm, h_opt, on_change, inbound)
-      BUILTIN_WX_RUNS.with_lock(fn(m) {
-        match m.get(k) {
-          Some(cur) if cur.serial == run.serial => { let _ = m.remove(k) }
-          _ => ()
-        }
-      })
-      run.ended.close()
-      if host_runtime::cancelled(run.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { host_plugins::connects_changed() }
+      builtin_wx_run_supervisor(w, data, run.connect_id, run, tools, wasm_imm, h_opt, on_change, inbound)
+      BUILTIN_WX_REGISTRY.finish_run(run, PLUGIN_CONNECTS_STOP, host_plugins::connects_changed)
     }) })
   }
 }
 
-pub fn collect_all_builtin_wx_runs() -> Array[BuiltinWxRun] {
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  let out = BUILTIN_WX_RUNS.with_lock(fn(m) {
-    let xs : Array[BuiltinWxRun] = []
-    for k in m.keys() {
-      match m.get(k) {
-        Some(r) => {
-          host_runtime::cancel(r.stop)
-          r.nudge()
-          xs.push(r)
-        }
-        None => ()
-      }
-    }
-    m.clear()
-    xs
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  out
-}
-
-pub fn collect_builtin_wx_runs_for_move_pause(ids : ImmArray[String], op_id : String, op_gen : Int64) -> Array[BuiltinWxRun] {
-  if ids.length() == 0 || !plugin_move_pause_op_active(op_id, op_gen) { return [] }
-  let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  if !plugin_move_pause_add_ids(op_id, op_gen, ids.to_array()) {
-    PLUGIN_CONNECTS_SETTLING.unlock()
-    return []
-  }
-  let out = BUILTIN_WX_RUNS.with_lock(fn(m) {
-    let xs : Array[BuiltinWxRun] = []
-    for id in ids {
-      match m.get(id) {
-        Some(r) => {
-          host_runtime::cancel(r.stop)
-          r.nudge()
-          xs.push(r)
-        }
-        None => ()
-      }
-    }
-    xs
-  })
-  PLUGIN_CONNECTS_SETTLING.unlock()
-  out
-}
-
-pub fn drained_builtin_wx_in(runs : Array[BuiltinWxRun], budget_ms : Int64) -> Bool {
-  let until = clock_monotonic_us() / 1000L + budget_ms
-  let mut ok = true
-  for r in runs {
-    let left = { let l = until - clock_monotonic_us() / 1000L; if l > 0L { l } else { 0L } }
-    match r.ended.recv_timeout(left) {
-      Ok(Some(_)) | Ok(None) => ()
-      Err(_) => ok = false
-    }
-  }
-  ok
-}
-
-pub fn drain_builtin_weixin_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
-  drained_builtin_wx_in(collect_all_builtin_wx_runs(), budget_ms)
-}
+pub fn collect_all_builtin_wx_runs() -> Array[BuiltinConnectRun] { BUILTIN_WX_REGISTRY.collect_all() }
+pub fn collect_builtin_wx_runs_for_move_pause(ids : ImmArray[String], op_id : String, op_gen : Int64) -> Array[BuiltinConnectRun] { BUILTIN_WX_REGISTRY.collect_for_move_pause(ids, op_id, op_gen) }
+pub fn drained_builtin_wx_in(runs : Array[BuiltinConnectRun], budget_ms : Int64) -> Bool { BUILTIN_WX_REGISTRY.drained_in(runs, budget_ms) }
+pub fn drain_builtin_weixin_connects(budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool { BUILTIN_WX_REGISTRY.drain_all(budget_ms~) }
 
 /// Outbound post bridge for built-in Weixin (`connects_live.pion`).
 /// Sends one chunk or one file per call via `post_v2_with_media` so the driver owns staged handles.
@@ -626,10 +390,12 @@ pub fn builtin_wx_post(
   card_raw : Option[String],
   specs : Array[host_connects::WeixinSendFileSpec],
 ) -> Option[Result[(String, Array[Int64]), String]] {
-  let run = match builtin_wx_run(connect_id) { Some(r) => r; None => return None }
-  let cur_inbox = match run.current_inbox() {
-    Some(ib) => ib
-    None => return Some(Err("weixin connect is restarting"))
+  let (run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => match builtin_wx_run(connect_id) {
+      Some(_) => return Some(Err("weixin connect is restarting"))
+      None => return None
+    }
   }
   let atts : Array[String] = []
   let sizes : Array[Int64] = []
@@ -673,7 +439,7 @@ pub fn builtin_wx_post(
     run.media_dir,
     staged_handles.to_imm(),
   )
-  let res = builtin_wx_wait_result(reply, run.stop, 45000L)
+  let res = builtin_connect_wait_result(reply, run.stop, 45000L, "Weixin connect did not answer in time", "Weixin connect stopped")
   Some(match res {
     Ok(r) => Ok((r.message_id, sizes))
     Err(e) => Err(e)
@@ -682,10 +448,12 @@ pub fn builtin_wx_post(
 
 /// Inbound deferred media download bridge for built-in Weixin (`connects_weixin.pion`).
 pub fn builtin_wx_download_media(connect_id : String, desc_url : String, max_bytes : Int64) -> Option[Result[Bytes, String]] {
-  let run = match builtin_wx_run(connect_id) { Some(r) => r; None => return None }
-  let cur_inbox = match run.current_inbox() {
-    Some(ib) => ib
-    None => return Some(Err("weixin connect is restarting"))
+  let (run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => match builtin_wx_run(connect_id) {
+      Some(_) => return Some(Err("weixin connect is restarting"))
+      None => return None
+    }
   }
   let file_json = base_codec::json_stringify(base_codec::json_obj([("ref", base_codec::json_str(desc_url))]))
   let got = match host_plugins::media_download_owned(cur_inbox, file_json, max_bytes.to_string(), run.media_dir, 35000L) {
@@ -706,8 +474,10 @@ pub fn builtin_wx_download_media(connect_id : String, desc_url : String, max_byt
 
 /// Typing indicator bridge for built-in Weixin (`weixin_shown.pion`).
 pub fn builtin_wx_working(connect_id : String, user : String, status : String) -> Bool {
-  let run = match builtin_wx_run(connect_id) { Some(r) => r; None => return false }
-  let cur_inbox = match run.current_inbox() { Some(ib) => ib; None => return false }
+  let (_run, cur_inbox) = match BUILTIN_WX_REGISTRY.get_for_outbound(connect_id) {
+    Some(pair) => pair
+    None => return false
+  }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   cur_inbox.typing(host_plugins::ConnectTypingReq::{
     channel: user,
