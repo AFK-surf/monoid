@@ -488,7 +488,15 @@ test "E2E pion/app <-> pion/client-core: station.file thumbnails (uncached + fil
   let _ = p.client.call_bytes("station.poster", params=poster_params, on_done=fn(r) { pd1.push(r) })
   let _ = p.rt.run_ready()
   e2e_must(p.st.reqs.length() == 1, "poster sent request")
-  let poster_img = e2e_bytes(19, 128)
+  let poster_hex = "ffd8ffe000104a46494600010200000100010000fffe00104c61766336312e31392e31303100ffdb0043000814141714171b1b1b1b1b1b201e20212121202020202121212424242a2a2a2424242121242428282a2a2e2f2e2b2b2a2b2f2f3232323c3c3939464648565667ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080001000203012200021100031100ffda000c03010002110311003f008b00517f7fffd9"
+  let poster_img = Bytes::new(poster_hex.length() / 2)
+  for i in 0..<poster_img.length() {
+    let hi = poster_hex.code_unit_at(i * 2)
+    let lo = poster_hex.code_unit_at(i * 2 + 1)
+    let hv = if hi >= 97 { hi - 87 } else { hi - 48 }
+    let lv = if lo >= 97 { lo - 87 } else { lo - 48 }
+    poster_img[i] = ((hv << 4) | lv).to_byte()
+  }
   (p.st.reqs[0].k)(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [("content-type", "image/jpeg")], body: poster_img }))
   let _ = p.rt.run_ready()
   match pd1[0] {
