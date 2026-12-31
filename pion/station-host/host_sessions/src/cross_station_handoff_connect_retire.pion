@@ -40,6 +40,7 @@ fn handoff_connect_finalize_source_db(
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     first(t)?
     if preserve_session && ix(t.has_schema("table", "handed_in"))? {
+      handoff_connect_flush_session_nmap_to_origins_in_tx(t, key)?
       let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state IN ('connect_live_edit','connect_nmap','connect_local_title','connect_delta_at')", [k]))?
     }
     let went_tids : Array[Int64] = []

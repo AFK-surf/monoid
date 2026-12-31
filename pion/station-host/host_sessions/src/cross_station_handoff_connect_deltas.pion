@@ -147,15 +147,16 @@ fn handoff_connect_deltas_in_tx(
   let most = base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1)
   let delta_wms : Array[base_codec::Json] = []
   let mut delta_pending = false
-  let (e_orig, l_orig) = handoff_connect_load_session_local_origins_in_tx(t, session_key, fallback_here=origin_station)?
-  for pwm in prev_delta_wms {
-    let ptid = handoff_json_i64(pwm, "sourceThreadId", 0L)
-    handoff_connect_merge_wm_origins(e_orig, prop(pwm, "localEntryOrigins"), ptid)
-    handoff_connect_merge_wm_origins(l_orig, prop(pwm, "localLetterOrigins"), ptid)
-  }
   for wm in watermarks {
     let src_tid = handoff_json_i64(wm, "sourceThreadId", 0L)
     if src_tid <= 0L { continue }
+    let (e_orig, l_orig) = handoff_connect_load_thread_origins_in_tx(t, session_key, src_tid, fallback_here=origin_station)?
+    for pwm in prev_delta_wms {
+      if handoff_json_i64(pwm, "sourceThreadId", 0L) == src_tid {
+        handoff_connect_merge_wm_origins(e_orig, prop(pwm, "localEntryOrigins"), src_tid)
+        handoff_connect_merge_wm_origins(l_orig, prop(pwm, "localLetterOrigins"), src_tid)
+      }
+    }
     let tid_j = sql_db::int64_to_json(src_tid)
     let exp_n = handoff_json_i64(wm, "maxN", 0L)
     let exp_ln = handoff_json_i64(wm, "maxLetterN", 0L)
@@ -650,7 +651,7 @@ fn handoff_connect_export_thread_ro(
       }
       if rows.length() == 0 { break }
       if table == "entries" {
-        let (e_orig, _) = handoff_connect_load_session_local_origins_in_tx(db, session_key, fallback_here=origin_station)?
+        let (e_orig, _) = handoff_connect_load_thread_origins_in_tx(db, session_key, tid, fallback_here=origin_station)?
         let annotated = handoff_connect_annotate_qedit_rows_in_tx(db, tid, rows)?
         let mut cur : Array[base_codec::Json] = []
         let mut cur_bytes = 0
@@ -670,7 +671,7 @@ fn handoff_connect_export_thread_ro(
           pages.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
         }
       } else if table == "letters" {
-        let (_, l_orig) = handoff_connect_load_session_local_origins_in_tx(db, session_key, fallback_here=origin_station)?
+        let (_, l_orig) = handoff_connect_load_thread_origins_in_tx(db, session_key, tid, fallback_here=origin_station)?
         if l_orig.length() == 0 {
           push_table_rows(pages, table, rows)?
         } else {

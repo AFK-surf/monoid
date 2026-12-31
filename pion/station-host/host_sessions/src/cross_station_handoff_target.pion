@@ -692,8 +692,7 @@ fn handoff_handle_activate(
   let req_wms = if preserve_session { values(prop(request, "deltaWatermarks")) } else { [] }
   let hop_opt = match at { Some(i) => Some(values(prop(rec, "chain"))[i]); None => None }
   let (dst_e_map, dst_l_map) = if !preserve_session { (Map::new(), Map::new()) } else { handoff_connect_load_maps_with_db(db, rec)? }
-  let base_entry_map = match hop_opt { Some(h) => handoff_n_map_load(prop(h, "resolvedEntryNMap")); None => dst_e_map }
-  let base_letter_map = match hop_opt { Some(h) => handoff_n_map_load(prop(h, "resolvedLetterNMap")); None => dst_l_map }
+  let (base_entry_map, base_letter_map) = handoff_connect_load_hop_maps_with_db(db, rec, hop_opt, dst_e_map, dst_l_map)?
   let mut final_entry_map = base_entry_map; let mut final_letter_map = base_letter_map
   let touched : Array[Int64] = []; let told : Array[base_codec::Json] = []
   let mut was_coming = false; let mut cleared_moved = false

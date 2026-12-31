@@ -113,6 +113,7 @@ fn handoff_connect_save_all_confirmed_in_tx(
   if handoff_connect_history_confirmed(rec) {
     handoff_connect_save_hop_done_in_tx(t, rec_hid, rec_hid, session_key, handoff_n_map_load(prop(rec, "entryNMap")), handoff_n_map_load(prop(rec, "letterNMap")))?
     if handoff_connect_all_confirmed(rec) && ix(t.has_schema("table", "handed_in"))? {
+      handoff_connect_flush_nmap_hid_to_origins_in_tx(t, rec_hid, fallback_here=field(rec, "here"))?
       let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_nmap'", [base_codec::json_str(handoff_connect_nmap_key(rec_hid))]))?
       let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(handoff_connect_live_key(rec_hid))]))?
       handoff_connect_clear_local_titles_for_hid_in_tx(t, rec_hid)?

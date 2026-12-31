@@ -80,8 +80,10 @@ test "cross_station_handoff_connect_history: (r40-p1-return-to-writer-no-dup) A-
   let (_, tbls_bc) = r40_export_tables(dir_b, sk, tb, "2.400002", "st-B")
   chh_must(handoff_step(db_c, fn(t) { handoff_connect_save_reserve_start_in_tx(t, "h-r40-bc", sk, [tc], here="st-C") }).is_ok(), "C reserve")
   let (em_bc, lm_bc) = r40_stage_commit(db_c, "h-r40-bc", sk, tc, tbls_bc, "st-B", "st-C")
-  let nmap_c = chh_text(db_c, "SELECT record AS v FROM handed_in WHERE handoff='connect_nmap:h-r40-bc'", [])
-  chh_must(nmap_c.contains("\"localEntryOrigins\"") && nmap_c.contains("\"st-B\"") && nmap_c.contains("\"localLetterOrigins\""), "C persists localEntryOrigins/localLetterOrigins=st-B: " + nmap_c)
+  let ro_c = chh_text(db_c, "SELECT record AS v FROM handed_in WHERE handoff=?1 AND state='connect_row_origin'", [base_codec::json_str(handoff_connect_row_origin_key(tc))])
+  let want_e_oid = "st-B:" + tb.to_string() + ":5"
+  let want_l_oid = "st-B:" + tb.to_string() + ":1"
+  chh_must(ro_c.contains(want_e_oid) && ro_c.contains(want_l_oid), "C persists connect_row_origin oids: " + ro_c)
   chh_must(em_bc.contains(tc.to_string() + ":_excl:5") && lm_bc.contains(tc.to_string() + ":_excl:1"), "C marks _excl on foreign local writes")
 
   // C -> B: writer B receives its own writes back -> strictly 5/5 entries and 1/1 letters (zero dupes).
@@ -136,10 +138,12 @@ test "cross_station_handoff_connect_history: (r40-p1-post-prev-meta-snapshot-and
   let (de, dl, _, dwms, _) = match handoff_step(db_b, fn(t) {
     handoff_connect_deltas_in_tx(t, exp_b0.watermarks, [], [], session_key=sk, origin_station="st-B")
   }) { Ok(v) => v; Err(e) => panic("deltas: " + e) }
-  chh_must(de.length() == 1 && field(prop(de[0], "row"), "_localOrigin") == "st-B", "inline delta entry tagged _localOrigin=st-B")
-  chh_must(dl.length() == 1 && field(prop(dl[0], "row"), "_localOrigin") == "st-B", "inline delta letter tagged _localOrigin=st-B")
-  chh_must(field(prop(dwms[0], "localEntryOrigins"), "5") == "st-B" && field(prop(dwms[0], "localLetterOrigins"), "1") == "st-B", "deltaWatermarks froze origins")
-  // Post-write snapshot export_ro also stamps _localOrigin="st-B" atomically in the same read view.
+  let want_e_oid = "st-B:" + tb.to_string() + ":5"
+  let want_l_oid = "st-B:" + tb.to_string() + ":1"
+  chh_must(de.length() == 1 && field(prop(de[0], "row"), "_localOrigin") == want_e_oid, "inline delta entry tagged _localOrigin oid")
+  chh_must(dl.length() == 1 && field(prop(dl[0], "row"), "_localOrigin") == want_l_oid, "inline delta letter tagged _localOrigin oid")
+  chh_must(field(prop(dwms[0], "localEntryOrigins"), "5") == want_e_oid && field(prop(dwms[0], "localLetterOrigins"), "1") == want_l_oid, "deltaWatermarks froze oids")
+  // Post-write snapshot export_ro also stamps _localOrigin oid atomically in the same read view.
   let (_, tbls_b_post) = r40_export_tables(dir_b, sk, tb, "2.400012", "st-B")
   let mut snap_e_lo = ""
   let mut snap_l_lo = ""
@@ -147,7 +151,7 @@ test "cross_station_handoff_connect_history: (r40-p1-post-prev-meta-snapshot-and
     if field(ch, "table") == "entries" { for x in values(prop(ch, "rows")) { if handoff_json_i64(x, "n", 0L) == 5L { snap_e_lo = field(x, "_localOrigin") } } }
     if field(ch, "table") == "letters" { for x in values(prop(ch, "rows")) { if handoff_json_i64(x, "n", 0L) == 1L { snap_l_lo = field(x, "_localOrigin") } } }
   }
-  chh_must(snap_e_lo == "st-B" && snap_l_lo == "st-B", "snapshot export_ro stamps _localOrigin=st-B")
+  chh_must(snap_e_lo == want_e_oid && snap_l_lo == want_l_oid, "snapshot export_ro stamps _localOrigin oid")
 
   // Subcase 2: simulate retire deleting connect_nmap; frozen dwms still tags resent rows identically.
   chh_must(db_b.run("DELETE FROM handed_in WHERE state='connect_nmap'", []).is_ok(), "retire clears nmap")

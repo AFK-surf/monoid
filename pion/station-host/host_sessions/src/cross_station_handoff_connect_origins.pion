@@ -1,0 +1,354 @@
+// Zero-file Cross-Station Session Handoff (R41):
+// Immutable object identity `oid = "<writer_station>:<writer_tid>:<writer_n>"`, durable thread-scoped
+// `connect_row_origin:<tid>` (survives `retire` and `all_confirmed`), and SQLite-authoritative `connect_nmap`
+// / `hopMaps` merging so revisits (`A->B->C->B->C`) and crash-retries on `session.handoff.rows` never duplicate.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let HANDOFF_CONNECT_ROW_ORIGIN_STATE : String = "connect_row_origin"
+
+fn handoff_connect_row_origin_key(tid : Int64) -> String {
+  "connect_row_origin:" + tid.to_string()
+}
+
+fn handoff_connect_make_oid(station : String, tid : Int64, n : Int64) -> String {
+  if station == "" || tid <= 0L || n <= 0L { return "" }
+  station + ":" + tid.to_string() + ":" + n.to_string()
+}
+
+fn handoff_connect_parse_oid(oid : String) -> Option[(String, Int64, Int64)] {
+  if oid == "" { return None }
+  let mut c2 = -1
+  let mut c1 = -1
+  let mut i = oid.length() - 1
+  while i >= 0 {
+    if oid.slice(i, i + 1) == ":" {
+      if c2 < 0 { c2 = i } else { c1 = i; break }
+    }
+    i = i - 1
+  }
+  if c1 <= 0 || c2 <= c1 + 1 || c2 >= oid.length() - 1 { return None }
+  let station = oid.slice(0, c1)
+  let tid = match oid.slice(c1 + 1, c2).to_int64() { Some(v) if v > 0L => v; _ => return None }
+  let n = match oid.slice(c2 + 1, oid.length()).to_int64() { Some(v) if v > 0L => v; _ => return None }
+  Some((station, tid, n))
+}
+
+fn handoff_connect_load_nmap_here_in_tx(t : sql_db::Db, handoff_id : String) -> String {
+  if handoff_id == "" || !(t.has_schema("table", "handed_in").unwrap_or(false)) { return "" }
+  match station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)) {
+    Ok(Some(h)) if h.state == HANDOFF_CONNECT_NMAP_STATE => field(h.record, "here")
+    _ => ""
+  }
+}
+
+fn handoff_connect_put_local_mark_oids(
+  dst : Map[String, String],
+  obj : base_codec::Json,
+  tid_s : String,
+  station : String,
+) -> Unit {
+  if station == "" { return }
+  let tid = match tid_s.to_int64() { Some(v) if v > 0L => v; _ => return }
+  let prefix = tid_s + ":"
+  match prop(obj, tid_s) {
+    Obj(ns) => {
+      for np in ns {
+        let v = match np.1 { Num(x, _) => x.to_int64(); Bool(true) => 1L; _ => 0L }
+        if v <= 0L { continue }
+        let k = prefix + np.0
+        if dst.contains(k) { continue }
+        if let Some(n) = np.0.to_int64() {
+          let oid = handoff_connect_make_oid(station, tid, n)
+          if oid != "" { dst.set(k, oid) }
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn handoff_connect_load_thread_origins_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  tid : Int64,
+  fallback_here~ : String = "",
+) -> Result[(Map[String, String], Map[String, String]), String] {
+  let e_orig : Map[String, String] = Map::new()
+  let l_orig : Map[String, String] = Map::new()
+  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok((e_orig, l_orig)) }
+  let tid_s = tid.to_string()
+  let prefix = tid_s + ":"
+  if let Some(h) = ix(station_store::handed_in(t, handoff_connect_row_origin_key(tid)))? {
+    if h.state == HANDOFF_CONNECT_ROW_ORIGIN_STATE {
+      match prop(h.record, "entries") {
+        Obj(xs) => { for p in xs { if let Str(oid) = p.1 { if oid != "" { e_orig.set(prefix + p.0, oid) } } } }
+        _ => ()
+      }
+      match prop(h.record, "letters") {
+        Obj(xs) => { for p in xs { if let Str(oid) = p.1 { if oid != "" { l_orig.set(prefix + p.0, oid) } } } }
+        _ => ()
+      }
+    }
+  }
+  if session_key != "" {
+    for r in ix(t.all("SELECT record FROM handed_in WHERE session=?1 AND state='connect_nmap'", [base_codec::json_str(session_key)]))? {
+      let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
+      let row_here = if field(rec, "here") != "" { field(rec, "here") } else { fallback_here }
+      if row_here != "" {
+        handoff_connect_put_local_mark_oids(e_orig, prop(rec, "localEntries"), tid_s, row_here)
+        handoff_connect_put_local_mark_oids(l_orig, prop(rec, "localLetters"), tid_s, row_here)
+      }
+    }
+  }
+  Ok((e_orig, l_orig))
+}
+
+fn handoff_connect_merge_wm_origins(dst : Map[String, String], obj : base_codec::Json, tid : Int64) -> Unit {
+  if tid <= 0L { return }
+  let prefix = tid.to_string() + ":"
+  match obj {
+    Obj(ns) => { for pair in ns { match pair.1 { Str(w) if w != "" => dst.set(prefix + pair.0, w); _ => () } } }
+    _ => ()
+  }
+}
+
+fn handoff_connect_tag_local_origin(obj : base_codec::Json, tid : Int64, origins : Map[String, String]) -> base_codec::Json {
+  if origins.length() == 0 || tid <= 0L { return obj }
+  let n = handoff_json_i64(obj, "n", -1L)
+  if n <= 0L { return obj }
+  match origins.get(tid.to_string() + ":" + n.to_string()) {
+    Some(w) if w != "" => with_key(obj, "_localOrigin", base_codec::json_str(w))
+    _ => obj
+  }
+}
+
+fn handoff_connect_origins_for_tid_json(origins : Map[String, String], tid : Int64) -> base_codec::Json {
+  if origins.length() == 0 || tid <= 0L { return base_codec::json_obj([]) }
+  let prefix = tid.to_string() + ":"
+  let out : Array[(String, base_codec::Json)] = []
+  for k in origins.keys() {
+    if k.starts_with(prefix) {
+      if let Some(w) = origins.get(k) {
+        if w != "" { out.push((k.slice(prefix.length(), k.length()), base_codec::json_str(w))) }
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+fn handoff_connect_note_row_origin_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  dst_n : Int64,
+  oid : String,
+  is_letter : Bool,
+) -> Result[Unit, String] {
+  if tid <= 0L || dst_n <= 0L || oid == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let okey = handoff_connect_row_origin_key(tid)
+  let prev = match ix(station_store::handed_in(t, okey))? {
+    Some(h) if h.state == HANDOFF_CONNECT_ROW_ORIGIN_STATE => h.record
+    _ => base_codec::json_obj([("entries", base_codec::json_obj([])), ("letters", base_codec::json_obj([]))])
+  }
+  let fn_name = if is_letter { "letters" } else { "entries" }
+  let cur = { let v = prop(prev, fn_name); if v is Obj(_) { v } else { base_codec::json_obj([]) } }
+  let n_s = dst_n.to_string()
+  if field(cur, n_s) == oid { return Ok(()) }
+  let next_rec = with_key(prev, fn_name, with_key(cur, n_s, base_codec::json_str(oid)))
+  ix(station_store::handed_in_keep(t, okey, "", HANDOFF_CONNECT_ROW_ORIGIN_STATE, record=next_rec))
+}
+
+fn handoff_connect_flush_nmap_record_to_origins_in_tx(
+  t : sql_db::Db,
+  rec : base_codec::Json,
+  fallback_here~ : String = "",
+) -> Result[Unit, String] {
+  let row_here = if field(rec, "here") != "" { field(rec, "here") } else { fallback_here }
+  if row_here == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let flush_kind = fn(field_name : String, is_letter : Bool) -> Result[Unit, String] {
+    let dest_field = if is_letter { "letters" } else { "entries" }
+    match prop(rec, field_name) {
+      Obj(tids) => {
+        for tp in tids {
+          let tid = match tp.0.to_int64() { Some(v) if v > 0L => v; _ => continue }
+          let cur_rec = match ix(station_store::handed_in(t, handoff_connect_row_origin_key(tid)))? {
+            Some(h) if h.state == HANDOFF_CONNECT_ROW_ORIGIN_STATE => prop(h.record, dest_field)
+            _ => base_codec::json_obj([])
+          }
+          match tp.1 {
+            Obj(ns) => {
+              for np in ns {
+                let v = match np.1 { Num(x, _) => x.to_int64(); Bool(true) => 1L; _ => 0L }
+                if v <= 0L || field(cur_rec, np.0) != "" { continue }
+                if let Some(n) = np.0.to_int64() {
+                  if n > 0L {
+                    handoff_connect_note_row_origin_in_tx(t, tid, n, handoff_connect_make_oid(row_here, tid, n), is_letter)?
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+  flush_kind("localEntries", false)?;
+  flush_kind("localLetters", true)
+}
+
+fn handoff_connect_flush_nmap_hid_to_origins_in_tx(
+  t : sql_db::Db,
+  handoff_id : String,
+  fallback_here~ : String = "",
+) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  match ix(station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => handoff_connect_flush_nmap_record_to_origins_in_tx(t, h.record, fallback_here~)
+    _ => Ok(())
+  }
+}
+
+fn handoff_connect_flush_session_nmap_to_origins_in_tx(t : sql_db::Db, session_key : String) -> Result[Unit, String] {
+  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  for r in ix(t.all("SELECT record FROM handed_in WHERE session=?1 AND state='connect_nmap'", [base_codec::json_str(session_key)]))? {
+    if let Ok(rec) = base_codec::json_parse(text_column(r, "record")) {
+      handoff_connect_flush_nmap_record_to_origins_in_tx(t, rec)?
+    }
+  }
+  Ok(())
+}
+
+fn handoff_connect_row_exists_in_tx(t : sql_db::Db, tid_j : base_codec::Json, n : Int64, is_letter : Bool) -> Result[Bool, String] {
+  let sql = if is_letter { "SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1" } else { "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1" }
+  Ok(ix(t.first(sql, [tid_j, sql_db::int64_to_json(n)]))?.is_some())
+}
+
+fn handoff_connect_resolve_origin_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tid : Int64,
+  r : base_codec::Json,
+  here : String,
+  target_hid : String,
+  is_letter : Bool,
+) -> Result[(String, Option[Int64], Bool), String] {
+  let oid = field(r, "_localOrigin")
+  if oid == "" { return Ok(("", None, false)) }
+  let eff_here = if here != "" { here } else if target_hid != "" { handoff_connect_load_nmap_here_in_tx(t, target_hid) } else { "" }
+  let parsed = handoff_connect_parse_oid(oid)
+  let writer = match parsed { Some((w, _, _)) => w; None => oid }
+  let is_foreign = writer != "" && writer != eff_here
+  if tid > 0L && ix(t.has_schema("table", "handed_in"))? {
+    if let Some(h) = ix(station_store::handed_in(t, handoff_connect_row_origin_key(tid)))? {
+      if h.state == HANDOFF_CONNECT_ROW_ORIGIN_STATE {
+        match prop(h.record, if is_letter { "letters" } else { "entries" }) {
+          Obj(xs) => {
+            for p in xs {
+              if let Str(v) = p.1 {
+                if v == oid {
+                  if let Some(ex_n) = p.0.to_int64() {
+                    if ex_n > 0L && handoff_connect_row_exists_in_tx(t, tid_j, ex_n, is_letter)? {
+                      return Ok((oid, Some(ex_n), is_foreign))
+                    }
+                  }
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  if let Some((w, w_tid, w_n)) = parsed {
+    if w == eff_here && w_tid == tid && w_n > 0L && handoff_connect_row_exists_in_tx(t, tid_j, w_n, is_letter)? {
+      return Ok((oid, Some(w_n), false))
+    }
+  }
+  Ok((oid, None, is_foreign))
+}
+
+fn handoff_connect_record_origin_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  dst_n : Int64,
+  oid : String,
+  is_foreign_local : Bool,
+  is_letter : Bool,
+  n_map : Map[String, Int64],
+  tid_s : String,
+) -> Result[Unit, String] {
+  if oid == "" || dst_n <= 0L { return Ok(()) }
+  if is_foreign_local { n_map.set(tid_s + ":_excl:" + dst_n.to_string(), 1L) }
+  handoff_connect_note_row_origin_in_tx(t, tid, dst_n, oid, is_letter)
+}
+
+fn handoff_connect_is_mono_nmap_key(k : String) -> Bool {
+  k.ends_with(":_floor") || k.ends_with(":_src_max") || k.ends_with(":_bf_max") || k.ends_with(":_bf_last_dst") || k.ends_with(":_last_dst")
+}
+
+fn handoff_connect_merge_n_map_into(dst : Map[String, Int64], overlay : Map[String, Int64]) -> Unit {
+  for k in overlay.keys() {
+    if let Some(v) = overlay.get(k) {
+      if handoff_connect_is_mono_nmap_key(k) {
+        if v > dst.get(k).unwrap_or(-1L) { dst.set(k, v) }
+      } else {
+        dst.set(k, v)
+      }
+    }
+  }
+}
+
+fn handoff_connect_save_hop_nmap_in_tx(
+  t : sql_db::Db,
+  rec_hid : String,
+  arrived_hid : String,
+  session_key : String,
+  target_tid : Int64,
+  e_map : Map[String, Int64],
+  l_map : Map[String, Int64],
+) -> Result[Unit, String] {
+  if rec_hid == "" || arrived_hid == "" || target_tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let nkey = handoff_connect_nmap_key(rec_hid)
+  let prev = match ix(station_store::handed_in(t, nkey))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => h.record
+    _ => base_codec::json_obj([("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([]))])
+  }
+  let hop_maps = { let v = prop(prev, "hopMaps"); if v is Obj(_) { v } else { base_codec::json_obj([]) } }
+  let cur_hop = { let v = prop(hop_maps, arrived_hid); if v is Obj(_) { v } else { base_codec::json_obj([]) } }
+  let next_e = handoff_n_map_merge_thread(prop(cur_hop, "entryNMap"), target_tid, e_map)
+  let next_l = handoff_n_map_merge_thread(prop(cur_hop, "letterNMap"), target_tid, l_map)
+  let next_hop = base_codec::json_obj([("entryNMap", next_e), ("letterNMap", next_l)])
+  let next_rec = with_key(prev, "hopMaps", with_key(hop_maps, arrived_hid, next_hop))
+  ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=next_rec))
+}
+
+fn handoff_connect_load_hop_maps_with_db(
+  db : sql_db::Db,
+  rec : base_codec::Json,
+  hop_opt : Option[base_codec::Json],
+  dst_e_map : Map[String, Int64],
+  dst_l_map : Map[String, Int64],
+) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
+  let hop = match hop_opt { Some(h) => h; None => return Ok((dst_e_map, dst_l_map)) }
+  let e_map = handoff_n_map_load(prop(hop, "resolvedEntryNMap"))
+  let l_map = handoff_n_map_load(prop(hop, "resolvedLetterNMap"))
+  let rec_hid = field(rec, "handoffId")
+  let hop_hid = field(hop, "handoffId")
+  if rec_hid != "" && hop_hid != "" && ix(db.has_schema("table", "handed_in"))? {
+    if let Some(h) = ix(station_store::handed_in(db, handoff_connect_nmap_key(rec_hid)))? {
+      if h.state == HANDOFF_CONNECT_NMAP_STATE {
+        let hm = prop(prop(h.record, "hopMaps"), hop_hid)
+        if hm is Obj(_) {
+          handoff_connect_merge_n_map_into(e_map, handoff_n_map_load(prop(hm, "entryNMap")))
+          handoff_connect_merge_n_map_into(l_map, handoff_n_map_load(prop(hm, "letterNMap")))
+        }
+      }
+    }
+  }
+  Ok((e_map, l_map))
+}

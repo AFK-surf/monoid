@@ -108,20 +108,17 @@ fn handoff_connect_load_nmap_db(db : sql_db::Db, handoff_id : String) -> Result[
   handoff_connect_load_nmap_in_tx(db, handoff_id)
 }
 
-/// Loads `(entryNMap, letterNMap)` from `meta` when either object is non-empty, otherwise falls back
-/// to the durable `connect_nmap:<handoffId>` row in SQLite (survives crash between commit and `in-*.json`).
+/// Loads `(entryNMap, letterNMap)` from `meta` and always merges durable `connect_nmap:<handoffId>`
+/// from SQLite on top (survives crash between commit and `in-*.json` even when `meta` is non-empty).
 fn handoff_connect_load_maps_with_db(db : sql_db::Db, meta : base_codec::Json) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
-  let non_empty_obj = fn(v : base_codec::Json) -> Bool {
-    match v { Obj(xs) => xs.length() > 0; _ => false }
+  let e_map = handoff_n_map_load(prop(meta, "entryNMap"))
+  let l_map = handoff_n_map_load(prop(meta, "letterNMap"))
+  let hid = field(meta, "handoffId")
+  if let Some((de, dl)) = handoff_connect_load_nmap_db(db, hid)? {
+    handoff_connect_merge_n_map_into(e_map, de)
+    handoff_connect_merge_n_map_into(l_map, dl)
   }
-  let em_j = prop(meta, "entryNMap")
-  let lm_j = prop(meta, "letterNMap")
-  let (e_map, l_map) = if non_empty_obj(em_j) || non_empty_obj(lm_j) {
-    (handoff_n_map_load(em_j), handoff_n_map_load(lm_j))
-  } else {
-    handoff_connect_load_nmap_db(db, field(meta, "handoffId"))?.unwrap_or((Map::new(), Map::new()))
-  }
-  handoff_connect_apply_nmap_locals_in_tx(db, field(meta, "handoffId"), e_map, l_map)?
+  handoff_connect_apply_nmap_locals_in_tx(db, hid, e_map, l_map)?
   Ok((e_map, l_map))
 }
 
