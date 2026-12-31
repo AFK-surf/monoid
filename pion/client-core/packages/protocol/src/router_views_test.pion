@@ -468,9 +468,9 @@ test "view_as_json_from reuses unchanged row Json pointers and matches view_as_j
 fn rv_mark_item(i : Int, what : String) -> core_bus::TypedMarkItem {
   core_bus::TypedMarkItem::{
     kind: "done", workspace: "ws1", station: "ws1/st1", station_name: "Willow",
-    session: Some("s-\{i}"), thread: Some(i.to_int64()), title: "Chat \{i}", what,
+    session: Some("s-" + i.to_string()), thread: Some(i.to_int64()), title: "Chat " + i.to_string(), what,
     seq: Some(1L), failure: None, login: None, login_ends: None, options: None,
-    option_details: None, source: None, dismiss_key: Some("k-\{i}"), snoozed_until: None,
+    option_details: None, source: None, dismiss_key: Some("k-" + i.to_string()), snoozed_until: None,
     target: None, at: 1700000000000L + i.to_int64(), read: None, last_seq: None,
   }
 }
@@ -512,7 +512,7 @@ test "view_as_json_from reuses unchanged WorkspaceMarks workspaces and items acr
   let items0 = base_items.copy().take_imm()
   let mk_mark = fn(items : ImmArray[core_bus::TypedMarkItem], badge : Int64) {
     core_bus::TypedWorkspaceMark::{
-      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some("\{badge} unread"), chat: None, badge,
+      alert: 0L, unread: badge, wait: None, tone: Some("done"), label: Some(badge.to_string() + " unread"), chat: None, badge,
       workspace_name: Some("Home"), workspace_emoji: None, workspace_icon: None, items,
       item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
       watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
