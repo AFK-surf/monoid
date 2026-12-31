@@ -49,12 +49,13 @@ struct ScreenRig {
 // moved to 00_init_order_test.pion: rig_h
 
 ///|
-fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json, comma? : Bool, doing? : signals::Signal[Option[codec::Json]], said? : (String) -> Option[codec::Json], transitions_only? : Bool) -> ScreenRig {
+fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, nav_able? : Bool, turnable_log? : Array[Bool], until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json, comma? : Bool, doing? : signals::Signal[Option[codec::Json]], said? : (String) -> Option[codec::Json], transitions_only? : Bool) -> ScreenRig {
   let w = match w { Some(x) => x, None => 390.0 }
   let h = match h { Some(x) => x, None => 844.0 }
   let dark = match dark { Some(x) => x, None => false }
   let touch = match touch { Some(x) => x, None => "" }
   let platform = match platform { Some(x) => x, None => 2 }
+  let nav_able = match nav_able { Some(x) => x, None => false }
   let until_gone = match until_gone { Some(x) => x, None => false }
   let screen = match screen { Some(x) => x, None => "browser:tab-1" }
   let here = match here { Some(x) => x, None => "" }
@@ -318,7 +319,17 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         (foot - at, moved)
       }
       sfbase::toasts_node(root, fn() { place().0 }, tall~, moved=fn() { place().1 }) |> ignore
-    }, w=w, h=h, platform=platform, h264=h264, transitions_only?=transitions_only, loc="src/sfpages/screen_wbtest.mbt:216:11-276:4@stillfail")
+    }, w=w, h=h, platform=platform, nav_able=nav_able, h264=h264, transitions_only?=transitions_only, begun=fn() {
+      match turnable_log {
+        Some(log) => {
+          hostapi::host().set_turnable = fn(on) {
+            log.push(on)
+            true
+          }
+        }
+        None => ()
+      }
+    }, loc="src/sfpages/screen_wbtest.mbt:216:11-276:4@stillfail")
   t.draw()
   sfbase::app.nav.push(.Screen({ station: "ws-1/st-1", screen: screen, title: "Chrome", until_gone: until_gone }))
   nav_rested(t)
@@ -1426,6 +1437,54 @@ test "while it is looked at a phone may turn as it is held (the system's turn bu
   r.t.draw()
   if !(r.ui().turnable) { panic("assertion failed at screen_wbtest.mbt:1420: expected true") }
   screen_done(r.t)
+}
+
+///|
+test "set_turnable skips in_tab and native_able and releases on dual-holder handoff" {
+  for cfg in [(669.0, 951.0, false, true, "in_tab"), (466.0, 951.0, true, false, "Duo")] {
+    let calls : Array[Bool] = []
+    let r = screen_rig(w=cfg.0, h=cfg.1, platform=1, nav_able=cfg.2, in_tab=cfg.3, turnable_log=calls)
+    r.live()
+    if r.ui().turnable || calls.contains(true) { panic("\{cfg.4} must not claim turnable") }
+    screen_done(r.t)
+  }
+  let calls : Array[Bool] = []
+  let r = screen_rig(w=375.0, h=812.0, platform=1, turnable_log=calls)
+  r.live()
+  if !r.ui().turnable || !calls.contains(true) { panic("standalone phone must claim turnable") }
+  r.t.set_nav_able(true); r.t.resize(466.0, 951.0); r.t.run_for(ui::move_most_ms)
+  if r.ui().turnable || !calls.contains(false) { panic("nav_able flip on resize must release turnable") }
+  screen_done(r.t)
+  // P0 dual-holder handoff: in_tab holder stays mounted/visible when standalone holder unmounts
+  sfbase::reset(); reset(); settings::reset(); sf::presenters_reset(); sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings")
+  let cancels = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, stream: fn(name, _, _, _, _) { if name == "screen.view" { 1 } else { 0 } }, cancel: fn(_) { cancels.v += 1 } }
+  let at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "desktop", title: "D", until_gone: false }
+  let show_solo = signals::signal(false)
+  let solo_vis = signals::signal(true)
+  let hcalls : Array[Bool] = []
+  let th = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) { b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore; screen_pane_node(b, src, at, fn() { sf::no_frame }, in_tab=true, loc="src/sfpages/screen_wbtest_test.pion@stillfail") }) |> ignore
+    root.show(at_once=true, fn() { show_solo.get() }, fn(b) { b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore; screen_pane_node(b, src, at, fn() { sf::no_frame }, in_tab=false, shown=fn() { solo_vis.get() }, loc="src/sfpages/screen_wbtest_test.pion@stillfail") })
+  }, w=375.0, h=812.0, platform=1, begun=fn() {
+    sfbase::accounts_subs_sync(["acct-h"]); sfbase::workspace_owner_set("ws-1", "acct-h")
+    hostapi::host().set_turnable = fn(on) { hcalls.push(on); true }
+  }, loc="src/sfpages/screen_wbtest_test.pion:1460@stillfail")
+  th.run_for(ui::move_most_ms)
+  let key = screen_key("ws-1/st-1", "desktop")
+  if hcalls.contains(true) { panic("in_tab alone must not claim turnable") }
+  show_solo.set(true); th.run_for(ui::move_most_ms)
+  if !screen_ui(key).turnable || !hcalls.contains(true) { panic("standalone overlay must claim turnable") }
+  hcalls.clear(); solo_vis.set(false); th.run_for(ui::move_most_ms)
+  if screen_ui(key).turnable || !hcalls.contains(false) || screen_lease_visible_count(key) < 1 { panic("hidden standalone must release turnable while in_tab stays visible") }
+  hcalls.clear(); solo_vis.set(true); th.run_for(ui::move_most_ms)
+  if !screen_ui(key).turnable || !hcalls.contains(true) { panic("re-shown standalone must reclaim turnable") }
+  hcalls.clear(); show_solo.set(false); th.run_for(ui::move_most_ms)
+  if screen_ui(key).turnable || !hcalls.contains(false) { panic("closing standalone while in_tab lives must release turnable") }
+  if cancels.v != 0 || screen_lease_visible_count(key) < 1 { panic("in_tab holder lease/stream must stay alive") }
+  screen_done(th)
 }
 
 ///|

@@ -6483,7 +6483,7 @@ let narrow_items : Items = Items::{
 let dark_set : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
 // origin: tokens.mbt:1176:1:34:53
-let layout_held : signals::Ref[Option[Layout]] = signals::ref_new(Option::None)
+let layout_held : signals::Ref[Option[LayoutHeld]] = signals::ref_new(Option::None)
 
 // origin: tokens.mbt:1247:5:39:39
 pub let accents : Array[AccentTone] = [AccentTone::{
