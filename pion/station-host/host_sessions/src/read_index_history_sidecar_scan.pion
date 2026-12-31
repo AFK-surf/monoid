@@ -53,6 +53,8 @@ fn emit_history_sidecar_build_log(
   blocks : Int64,
   ms : Int64,
   peak_wal~ : Int64 = 0L,
+  init_wal~ : Int64 = 0L,
+  compact_peak_wal~ : Int64 = 0L,
 ) -> Unit {
   let reason_code = builders_search::history_sidecar_reason_code(reason)
   match w_opt {
@@ -68,7 +70,7 @@ fn emit_history_sidecar_build_log(
         ("pruned", base_codec::json_int(pruned)),
         ("blocks", base_codec::json_int64(blocks)),
         ("ms", base_codec::json_int64(ms)),
-        ("peakWal", base_codec::json_int64(peak_wal)),
+        ("peakWal", base_codec::json_int64(peak_wal)), ("initWal", base_codec::json_int64(init_wal)), ("compactPeakWal", base_codec::json_int64(compact_peak_wal)),
       ])
     }
     None => ()
@@ -86,7 +88,7 @@ fn emit_history_sidecar_build_log(
         " pruned=" + pruned.to_string() +
         " blocks=" + blocks.to_string() +
         " ms=" + ms.to_string() +
-        " peakWal=" + peak_wal.to_string(),
+        " peakWal=" + peak_wal.to_string() + " initWal=" + init_wal.to_string() + " compactPeakWal=" + compact_peak_wal.to_string(),
       )
     }
     None => ()

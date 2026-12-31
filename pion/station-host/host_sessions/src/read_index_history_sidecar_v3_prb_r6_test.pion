@@ -345,9 +345,9 @@ test "history_sidecar_v3_prb_r6: P2-4b real 512-block seal under pinned reader k
   let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
   let _ = pin.exec("BEGIN"); let _ = pin.exec("SELECT count(*) FROM meta")
 
-  let _ = wr.take_peak_wal_bytes()
+  let _ = wr.take_wal_telemetry()
   let res = wr.index_file(fp_cross, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
-  let peak_wal = wr.take_peak_wal_bytes()
+  let (peak_wal, _, _) = wr.take_wal_telemetry()
   let _ = pin.exec("ROLLBACK"); let _ = pin.close()
 
   debug_assert(peak_wal > 0L && peak_wal <= cap_bytes, "R6 P2-4b pre-truncate peak WAL exceeded 32 MiB: " + peak_wal.to_string())
@@ -429,9 +429,9 @@ test "history_sidecar_v3_prb_r7: P1-1 sentinel sb_trig with ~12.7k shared grams 
     Ok(x) => x; Err(e) => panic("open wr: " + e)
   }
   let _ = wr.set_synchronous_normal()
-  let _ = wr.take_peak_wal_bytes()
+  let _ = wr.take_wal_telemetry()
   let idx_res = wr.index_file(fp, "claude", now_ms=wall, world=Some(w), wall_ms=wall)
-  let peak_wal = wr.take_peak_wal_bytes()
+  let (peak_wal, _, _) = wr.take_wal_telemetry()
   debug_assert(peak_wal > 0L && peak_wal <= cap_bytes, "R7 P1-1 peak WAL exceeded 32 MiB: " + peak_wal.to_string())
   match idx_res {
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {

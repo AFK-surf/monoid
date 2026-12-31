@@ -2044,7 +2044,9 @@ pub struct HistorySegmentWriter {
   priv mut hot_writer : Option[HistorySidecarWriter]
   priv mut hot_entry : Option[HistoryV3SegmentEntry]
   priv mut sync_off : Bool
-  priv mut peak_wal_bytes : Int64
+  priv mut write_peak_wal_bytes : Int64
+  priv mut initial_wal_bytes : Int64
+  priv mut compact_peak_wal_bytes : Int64
   priv mut last_delta_partial_cap_cached : Bool
   priv mut last_committed_while_growing_cached : Bool
   priv compact_state : HistoryV3CompactState
@@ -2190,7 +2192,9 @@ pub fn HistorySegmentWriter::open(
     hot_writer,
     hot_entry,
     sync_off: false,
-    peak_wal_bytes: 0L,
+    write_peak_wal_bytes: 0L,
+    initial_wal_bytes: 0L,
+    compact_peak_wal_bytes: 0L,
     last_delta_partial_cap_cached: false,
     last_committed_while_growing_cached: false,
     compact_state: cstate,
@@ -2223,25 +2227,36 @@ pub fn HistorySegmentWriter::is_closed(self : HistorySegmentWriter) -> Bool {
   self.closed || self.poisoned
 }
 
-fn HistorySegmentWriter::record_hot_peak_wal(self : HistorySegmentWriter) -> Unit {
+fn HistorySegmentWriter::record_hot_wal_telemetry(self : HistorySegmentWriter) -> Unit {
   match self.hot_writer {
     Some(wr) => {
       let pw = wr.peak_wal_bytes()
-      if pw > self.peak_wal_bytes { self.peak_wal_bytes = pw }
+      if pw > self.write_peak_wal_bytes { self.write_peak_wal_bytes = pw }
+      let iw = wr.initial_wal_bytes()
+      if iw > self.initial_wal_bytes { self.initial_wal_bytes = iw }
     }
     None => ()
   }
 }
 
-pub fn HistorySegmentWriter::take_peak_wal_bytes(self : HistorySegmentWriter) -> Int64 {
-  self.record_hot_peak_wal()
-  let v = self.peak_wal_bytes
-  self.peak_wal_bytes = 0L
+fn HistorySegmentWriter::record_compact_wal(self : HistorySegmentWriter, dst_wr : HistorySidecarWriter) -> Unit {
+  let pw = dst_wr.peak_wal_bytes()
+  if pw > self.compact_peak_wal_bytes { self.compact_peak_wal_bytes = pw }
+}
+
+pub fn HistorySegmentWriter::take_wal_telemetry(self : HistorySegmentWriter) -> (Int64, Int64, Int64) {
+  self.record_hot_wal_telemetry()
+  let wp = self.write_peak_wal_bytes
+  let iw = self.initial_wal_bytes
+  let cp = self.compact_peak_wal_bytes
+  self.write_peak_wal_bytes = 0L
+  self.initial_wal_bytes = 0L
+  self.compact_peak_wal_bytes = 0L
   match self.hot_writer {
     Some(wr) => wr.reset_peak_wal_bytes()
     None => ()
   }
-  v
+  (wp, iw, cp)
 }
 
 fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
@@ -2252,7 +2267,7 @@ fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
-      self.record_hot_peak_wal()
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
     }
@@ -2407,7 +2422,7 @@ pub fn HistorySegmentWriter::drop_hot_segment(self : HistorySegmentWriter) -> Un
   if dropped_id <= 0L {
     match self.hot_writer {
       Some(wr) => {
-        self.record_hot_peak_wal()
+        self.record_hot_wal_telemetry()
         wr.close_no_ckpt()
         self.hot_writer = None
       }
@@ -2440,7 +2455,7 @@ pub fn HistorySegmentWriter::drop_hot_segment(self : HistorySegmentWriter) -> Un
   let dropped_fid = match self.hot_writer {
     Some(wr) => {
       let fid = wr.file_id()
-      self.record_hot_peak_wal()
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
       fid
@@ -2654,7 +2669,7 @@ pub fn HistorySegmentWriter::roll_hot_to_cold(
     false => return Ok(false)
   }
   let fid = wr.file_id()
-  self.record_hot_peak_wal()
+  self.record_hot_wal_telemetry()
   wr.close()
   self.hot_writer = None
   let hp = history_v3_seg_db_path(self.data, he.id)
@@ -2777,7 +2792,7 @@ pub fn HistorySegmentWriter::close(self : HistorySegmentWriter) -> Unit {
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
-      self.record_hot_peak_wal()
+      self.record_hot_wal_telemetry()
       wr.close()
       self.hot_writer = None
     }
@@ -2793,7 +2808,7 @@ pub fn HistorySegmentWriter::close_no_ckpt(self : HistorySegmentWriter) -> Unit 
   self.closed = true
   match self.hot_writer {
     Some(wr) => {
-      self.record_hot_peak_wal()
+      self.record_hot_wal_telemetry()
       wr.close_no_ckpt()
       self.hot_writer = None
     }
@@ -3803,6 +3818,7 @@ fn HistorySegmentWriter::compact_build_one_seg(
     }
   }
   if dst_wr.file_id() != excl_fid {
+    self.record_compact_wal(dst_wr)
     dst_wr.close_no_ckpt()
     self.cold_pool.max_open = saved_max_open
     return Err("seg_id_conflict")
@@ -3840,6 +3856,7 @@ fn HistorySegmentWriter::compact_build_one_seg(
       Ok((new_entry, new_cold_reader, bpaths))
     }
     Err(e) => {
+      self.record_compact_wal(dst_wr)
       dst_wr.close_no_ckpt()
       let _ = remove_v3_seg_files_safe(self.data, new_id, excl_fid)
       Err(e)
@@ -4311,6 +4328,7 @@ fn HistorySegmentWriter::compact_build_one_seg_inner(
   }
   // Close target writer and release finished source cold handles BEFORE caller opens dest reader
   // so true SQLite connection peak stays strictly <= 5.
+  self.record_compact_wal(dst_wr)
   dst_wr.close_no_ckpt()
   self.cold_pool.close_all()
   let new_entry = HistoryV3SegmentEntry::{
