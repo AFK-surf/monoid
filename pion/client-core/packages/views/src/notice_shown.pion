@@ -665,6 +665,8 @@ pub fn mark_turn_notices(
   compacted_at : Int64 = 0L,
   afreshed_at : Int64 = 0L,
   afreshed_at_ms~ : Int64 = 0L,
+  model_changed_seq : Int64 = 0L,
+  quota_superseded : Array[String] = [],
   agents_out : Array[ShownChatAgent] = [],
   slots : Array[Int64] = [],
   held : Array[Int] = [],
@@ -690,8 +692,16 @@ pub fn mark_turn_notices(
       (Some(s), Some(t)) => (s, t)
       _ => continue
     }
+    let is_quota_detail = detail.starts_with("rate_limit") || detail.starts_with("limit:")
+    let quota_stale = agents.length() == 1 && outcome == "failed" && is_quota_detail && model_changed_seq > about_seq
+    if quota_stale {
+      quota_superseded.push(key)
+      if status == "failed" && ai < agents_out.length() {
+        agents_out[ai] = agents_out[ai].stands("idle", status_words("idle", lang).0, lang)
+      }
+    }
     // (a turn cut short is not taken up again as the calls drop: only what is said to it since is)
-    let state = if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
+    let state = if quota_stale { "" } else if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
     // A rate_limit prefix alone also covers a quota the station will not retry.
     let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
     let state = if state == "refill" && manual { "stopped" } else { state }

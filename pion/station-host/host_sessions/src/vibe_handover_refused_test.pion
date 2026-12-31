@@ -56,7 +56,7 @@ fn VhTurn::tells(self : VhTurn) -> String {
   }
   let loose : Array[String] = []
   for r in ma_rows(self.a.db, "SELECT id FROM job_runs WHERE turn_id IS NULL") { let run = text_column(r, "id"); if self.read.contains(run.slice(4, run.length())) { loose.push("; " + run + " is of no turn") } }
-  self.a.close()
+  self.done()
   let later = [told[1], told[2]].join("")
   (if later == "" { told[0] } else if told[0] == "" && told[2] == "" { "held: " + told[1] } else { told.join(", then ") }) + loose.join("")
 }
@@ -66,11 +66,14 @@ fn VhTurn::tells(self : VhTurn) -> String {
 fn vh_tells(w : World, rows : Array[(String, Array[(String, String)])]) -> Unit {
   station_sys::set_world(w)
   host_shim::set_world(w)
+  let pool = vh_pool_new(w, "refused-tells")
   let wrong : Array[String] = []
   for row in rows {
     let (steps, wants) = row
+    // "locked" and "shut" open a second SQLite connection to the DB file on disk.
+    let needs_disk = steps.contains("locked") || steps.contains("shut")
     for want in wants { for full in want.0.split(", ") {
-      let t = vh_turn(w, "refused-" + full + "-" + steps.replace(", ", "-").replace(" ", "-"), 1)
+      let t = if needs_disk { vh_turn(w, "refused-" + full + "-" + steps.replace(", ", "-").replace(" ", "-"), 1) } else { vh_pool_turn(pool, 1) }
       t.full = full
       t.does(steps)
       if int_column(ma_row(t.a.db, "SELECT COUNT(*) AS n FROM station_notices WHERE text LIKE '%words of%'"), "n") > 0L { wrong.push(steps + " (" + full + "): kept as a notice") }
@@ -78,6 +81,7 @@ fn vh_tells(w : World, rows : Array[(String, Array[(String, String)])]) -> Unit 
       if told != want.1 { wrong.push(steps + " (" + full + "): [" + told + "], not [" + want.1 + "]") }
     } }
   }
+  vh_pool_close(pool)
   sched_must(wrong.length() == 0, wrong.length().to_string() + " told otherwise:\n" + wrong.join("\n"))
 }
 
@@ -157,9 +161,10 @@ test "vibe handover: what cannot be read of what Vibe has as the next process st
   station_sys::set_world(w)
   host_shim::set_world(w)
   // (`dark`: whose words cannot be read)
+  let pool = vh_pool_new(w, "refused-dark")
   for goes in ["handed", "killed"] { for dark in ["turn='p2'", "text='job one'"] { for says in ["", "one read", "one refused"] {
     let at = [goes, dark, says].join(", ")
-    let t = vh_turn(w, "dark-" + goes + "-" + dark.length().to_string() + "-" + says.replace(" ", "-"), 1)
+    let t = vh_pool_turn(pool, 1)
     t.a.chat("q")
     r2_seed_turn(t.a.db, "p", "p1", "cc", "input", WID_AT)
     t.does("one, one taken")
@@ -183,12 +188,14 @@ test "vibe handover: what cannot be read of what Vibe has as the next process st
     let went = t.over()
     sched_must(went == if says == "one read" { "" } else { "one" }, at + ": told again [" + went + "]")
   } } }
+  vh_pool_close(pool)
 }
 
 test "vibe handover: one told again into a turn under way is told no more once it is read, and says that it may have been read however often it goes" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   // ("again": what waits goes to it, `may`: as what it may have read; "look": the station is asked to look at them again)
+  let pool = vh_pool_new(w, "refused-again")
   for c in [
     ("one, one taken, handed, refuse, over, next, take, look, again, again taken, look, again read", true, ""),
     ("one, one taken, handed, refuse, over, next, take, look, again, again taken, look, over", true, "note letter job wake words? room"),
@@ -201,7 +208,7 @@ test "vibe handover: one told again into a turn under way is told no more once i
     ("refuse, one, one taken, one read, handed, again, handed, take, killed, again refused, over", true, "words?"),
   ] {
     let (steps, may, want) = c
-    let t = vh_turn(w, "again-" + steps.replace(", ", "-").replace(" ", "-"), 1)
+    let t = vh_pool_turn(pool, 1)
     t.full = "owed"
     for step in steps.split(", ") {
       if step == "look" { t.a.owner.notices.look = true; t.does("looked at"); continue }
@@ -214,6 +221,7 @@ test "vibe handover: one told again into a turn under way is told no more once i
     let told = t.tells()
     sched_must(told == want, steps + ": told once more: [" + told + "], not [" + want + "]")
   }
+  vh_pool_close(pool)
 }
 
 test "vibe handover: one that it may have read begins its next turn as such in the store too, all that the process after a kill has of it" (w : World) {

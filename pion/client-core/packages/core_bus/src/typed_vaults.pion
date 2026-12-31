@@ -1,0 +1,233 @@
+// A workspace's vaults (`vaults`, sensitive), as the core makes them and the app reads them (`view_pipe.pion`).
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDiscoverableVaultRow {
+  pub id : String
+  pub name : String
+  pub owner_name : String
+  pub member_count : Int64
+  pub requested : Bool
+  pub requested_at : Option[Int64]
+  pub requested_at_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultMember {
+  pub sub : String
+  pub name : String
+  pub email : Option[String]
+  pub keyed : Option[Bool]
+  pub approves : Option[Bool]
+  #json(rename = "self")
+  pub is_self : Option[Bool]
+  pub pending_devices : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultJoinRequestRow {
+  pub sub : String
+  pub name : String
+  pub email : Option[String]
+  pub device : String
+  pub device_text : String
+  pub device_code : String
+  pub box : String
+  pub sig : Option[String]
+  pub at : Int64
+  pub at_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultDeviceRow {
+  pub device : String
+  pub sub : Option[String]
+  pub box : Option[String]
+  pub device_text : String
+  pub device_code : String
+  pub owner_name : String
+  pub owner_email : Option[String]
+  pub current : Bool
+  pub at : Int64
+  pub at_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultRow {
+  pub id : String
+  pub name : String
+  pub owner : String
+  pub owner_name : String
+  pub mine : Bool
+  #json(rename = "scope")
+  pub vault_scope : Option[String]
+  pub manages : Option[Bool]
+  pub members : Rows[TypedVaultMember]
+  pub station : String
+  pub station_name : String
+  pub items : Int64
+  pub devices : Int64
+  pub open : Bool
+  pub keyed : Bool
+  pub missing : Int64
+  pub recoverable : Bool
+  pub lasts : Option[String]
+  pub waits : Option[String]
+  pub authorized_devices : Option[Rows[TypedVaultDeviceRow]]
+  pub pending_devices : Option[Rows[TypedVaultDeviceRow]]
+  pub join_requests : Option[Rows[TypedVaultJoinRequestRow]]
+  pub unjoined_count : Option[Int64]
+  pub asked_to : Option[String]
+  pub ask_fallback : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultRequest {
+  pub id : String
+  pub vault : String
+  pub vault_name : String
+  pub item : String
+  pub item_name : Option[String]
+  pub lasts : Option[String]
+  pub session : String
+  pub chat : String
+  pub station : Option[String]
+  pub mode : String
+  pub reason : String
+  pub timeout_kind : Option[String]
+  pub timeout_seconds : Option[Int64]
+  pub command : Option[String]
+  pub hosts : Rows[String]
+  pub at : Int64
+  pub save : Option[TypedVaultSave]
+  pub describe : Option[TypedVaultDescribe]
+  pub remove : Option[Bool]
+  pub browse : Option[TypedVaultBrowse]
+  pub browse_workspaces : Option[Int64]
+  pub browse_items : Option[Int64]
+  pub cross : Option[TypedVaultCross]
+  pub not_here : Option[Bool]
+  pub no_key : Option[Bool]
+  pub mine : Option[Bool]
+  pub mine_ask : Option[Bool]
+  #json(default = "")
+  pub how_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultRefusal {
+  pub station : String
+  pub name : String
+  pub code : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultTofuCandidate {
+  pub genesis : String
+  pub head : String
+  pub initiator_base : String
+  pub initiator_label : String
+  pub lock_code : String
+  pub lock_code_digest : String
+  pub all_stations_answered : Bool
+  pub multiple_candidates : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultsView {
+  pub own_device_count : Option[Int64]
+  pub available : Bool
+  pub locked : Bool
+  pub can_sign : Bool
+  pub state_text : Option[String]
+  pub confirm_text : Option[String]
+  pub set_up : Bool
+  pub vaults : Rows[TypedVaultRow]
+  pub requests : Rows[TypedVaultRequest]
+  pub refused : Rows[TypedVaultRefusal]
+  pub plain : Option[Bool]
+  pub plain_left : Option[Int64]
+  #json(default = "")
+  pub status_text : String
+  #json(default = false)
+  pub status_bad : Bool
+  pub can_create_workspace : Option[Bool]
+  pub has_recovery : Option[Bool]
+  pub available_workspace_vaults : Option[Rows[TypedDiscoverableVaultRow]]
+  pub this_device_code : Option[String]
+  pub this_device_text : Option[String]
+  pub this_device_tofu_code : Option[String]
+  pub this_lock_code : Option[String]
+  pub security_notice_text : Option[String]
+  pub locked_reason : Option[String]
+  pub tofu_candidate : Option[TypedVaultTofuCandidate]
+  pub setup_pending : Option[String]
+  pub recovery_lost : Option[Bool]
+  pub can_recover_replaced : Option[Bool]
+  pub state : Option[String]
+  pub tombstone_only : Option[Bool]
+  pub old_device_recent : Option[Bool]
+  pub blocked_stations : Option[Rows[String]]
+  pub legacy_stations : Option[Rows[String]]
+  pub archived_vault_count : Option[Int64]
+  pub reset_notice_text : Option[String]
+  pub can_revert_reset : Option[Bool]
+  pub latest_reset_gen : Option[Int64]
+  pub latest_reset_from : Option[String]
+  pub latest_reset_to : Option[String]
+  pub latest_reset_at : Option[Int64]
+  pub latest_reset_at_text : Option[String]
+  pub latest_reset_device_text : Option[String]
+  pub reset_step : Option[String]
+}
+
+fn tv_opt_u32(n : Option[Int64]) -> Bool {
+  if n is Some(x) { vg_is_u32(x) } else { true }
+}
+
+/// Reject `plain == true` (Law C) and any `u32` counter/timeout outside `0..=4294967295`.
+pub fn typed_vaults_valid(v : TypedVaultsView) -> Bool {
+  if v.plain == Some(true) || !tv_opt_u32(v.own_device_count) || !tv_opt_u32(v.plain_left) ||
+  !tv_opt_u32(v.archived_vault_count) || !tv_opt_u32(v.latest_reset_gen) {
+    return false
+  }
+  if v.available_workspace_vaults is Some(ds) {
+    for d in ds.items {
+      if !vg_is_u32(d.member_count) { return false }
+    }
+  }
+  for r in v.vaults.items {
+    if !vg_is_u32(r.items) || !vg_is_u32(r.devices) || !vg_is_u32(r.missing) || !tv_opt_u32(r.unjoined_count) {
+      return false
+    }
+    for m in r.members.items {
+      if !tv_opt_u32(m.pending_devices) { return false }
+    }
+  }
+  for q in v.requests.items {
+    if !tv_opt_u32(q.timeout_seconds) || !tv_opt_u32(q.browse_workspaces) || !tv_opt_u32(q.browse_items) {
+      return false
+    }
+    if q.browse is Some(b) && (!tv_opt_u32(b.workspaces) || !tv_opt_u32(b.items)) {
+      return false
+    }
+  }
+  true
+}
+
+pub fn vault_row_to_json(r : TypedVaultRow) -> String {
+  strip_null_fields(json::to_string(r))
+}
+
+pub fn vault_req_to_json(q : TypedVaultRequest) -> String {
+  strip_null_fields(json::to_string(q))
+}

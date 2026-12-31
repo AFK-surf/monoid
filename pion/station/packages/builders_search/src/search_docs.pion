@@ -151,6 +151,7 @@ enum SidecarPin {
 
 struct JobsSidecarActiveState {
   rowids : Array[Int64]
+  truncated_below : Option[Int64]
   mut idx : Int
   mut snap_dv : Int64
   snap_tc : Int64
@@ -169,6 +170,7 @@ pub struct ReadingStepper {
   prefilter : Bool
   sidecar_db : Option[sql_db::Db]
   jobs_sidecar_db : Option[sql_db::Db]
+  jobs_candidate_cap : Int
   expected_main_file_id : Option[String]
   mut sidecar_state : Option[SidecarActiveState]
   mut jobs_sidecar_state : Option[JobsSidecarActiveState]
@@ -313,6 +315,7 @@ pub fn ReadingStepper::new(
   now_ms~ : () -> Int64 = host_shim::now_ms,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_candidate_cap~ : Int = JOBS_SIDECAR_CANDIDATE_CAP,
   expected_main_file_id~ : Option[String] = None,
 ) -> ReadingStepper {
   // `prefilter: false` reads every job and each thread's messages on its own, as before SQLite filtered candidates:
@@ -330,6 +333,7 @@ pub fn ReadingStepper::new(
     prefilter: prefilter,
     sidecar_db: sidecar_db,
     jobs_sidecar_db: jobs_sidecar_db,
+    jobs_candidate_cap: jobs_candidate_cap,
     expected_main_file_id: expected_main_file_id,
     sidecar_state: None,
     jobs_sidecar_state: None,
@@ -1602,13 +1606,14 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
               }
               self.jobs_sidecar_state = Some(JobsSidecarActiveState::{
                 rowids: cands.rowids,
+                truncated_below: cands.truncated_below,
                 idx: 0,
                 snap_dv: dv,
                 snap_tc: tc,
                 snap_epoch: cands.snap_epoch,
                 reval_guard,
               })
-              self.jobs_idx_status = "hit"
+              self.jobs_idx_status = if cands.truncated_below.is_some() { "hit_truncated" } else { "hit" }
             }
             Err(_) => {
               self.jobs_sidecar_state = None
@@ -1625,6 +1630,7 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
       }
     },
     expected_main_file_id=self.expected_main_file_id,
+    candidate_cap=self.jobs_candidate_cap,
   )
 }
 
@@ -2728,7 +2734,7 @@ fn ReadingStepper::step_one(
             Some(end_rid) => {
               self.init_jobs_sidecar_candidates(db, end_rid)
               match self.jobs_sidecar_state {
-                Some(jsc) if jsc.rowids.length() == 0 => {
+                Some(jsc) if jsc.rowids.length() == 0 && jsc.truncated_below.is_none() => {
                   self.jobs_sidecar_state = None
                   self.phase = ReadingPhase::FinalPause
                   return None

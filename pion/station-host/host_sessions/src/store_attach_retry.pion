@@ -1,0 +1,74 @@
+// Shared monotonic-clock exponential backoff for lazy SQLite store attachment
+// on background reader threads (`member_read_lane.pion`, `transcript_lengths.pion`).
+
+let ATTACH_RETRY_INITIAL_MS : Int64 = 200L
+let ATTACH_RETRY_MAX_MS : Int64 = 5000L
+
+struct StoreAttachRetry {
+  mut next_try_ms : Int64
+  mut backoff_ms : Int64
+  mut failures : Int
+  mut last_err : String
+}
+
+fn StoreAttachRetry::new() -> StoreAttachRetry {
+  StoreAttachRetry::{
+    next_try_ms: 0L,
+    backoff_ms: ATTACH_RETRY_INITIAL_MS,
+    failures: 0,
+    last_err: "",
+  }
+}
+
+fn StoreAttachRetry::should_try(self : StoreAttachRetry, now_mono : Int64) -> Bool {
+  self.failures == 0 || now_mono >= self.next_try_ms
+}
+
+fn StoreAttachRetry::wait_ms(self : StoreAttachRetry, now_mono : Int64) -> Int64 {
+  if self.should_try(now_mono) {
+    0L
+  } else {
+    self.next_try_ms - now_mono
+  }
+}
+
+fn StoreAttachRetry::record_failure(self : StoreAttachRetry, now_mono : Int64, err : String) -> Int64 {
+  self.failures += 1
+  self.last_err = err
+  let delay = self.backoff_ms
+  self.next_try_ms = now_mono + delay
+  let doubled = self.backoff_ms * 2L
+  self.backoff_ms = if doubled > ATTACH_RETRY_MAX_MS { ATTACH_RETRY_MAX_MS } else { doubled }
+  delay
+}
+
+fn StoreAttachRetry::record_success(self : StoreAttachRetry) -> Unit {
+  self.next_try_ms = 0L
+  self.backoff_ms = ATTACH_RETRY_INITIAL_MS
+  self.failures = 0
+  self.last_err = ""
+}
+
+fn try_attach_store[T](
+  retry : StoreAttachRetry,
+  now_mono : () -> Int64,
+  attach : () -> Result[T, String],
+) -> Result[Option[T], (String, Int64)] {
+  if !retry.should_try(now_mono()) {
+    return Ok(None)
+  }
+  match attach() {
+    Ok(v) => {
+      retry.record_success()
+      Ok(Some(v))
+    }
+    Err(e) => {
+      let delay = retry.record_failure(now_mono(), e)
+      Err((e, delay))
+    }
+  }
+}
+
+fn is_transient_read_503(status : Int, detail : String) -> Bool {
+  status == 503 && !detail.contains("station.refused.station.stopping") && !detail.contains("station stopping")
+}

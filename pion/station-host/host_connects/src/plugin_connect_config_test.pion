@@ -26,3 +26,60 @@ test "plugin connect config: dual instances parsed, credentialed, and overview o
   debug_assert(ov_str.contains("\"hasConfig\":true") && ov_str.contains("\"pluginId\":\"acme.echo\""), "overview includes safe plugin summary")
   let _ = station_sys::unlink(dir + "/config.json")
 }
+
+test "plugin connect secrets: parse, patch set/delete, validation, and overview zero-plaintext redaction" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-connects-plugin-sec-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let s_tok = "tok-super-secret-value-XYZ"
+  let s_hook = "whsec-another-secret-123"
+  let cfg_str = "{\"connects\":[" +
+  "{\"id\":\"bot-sec\",\"enabled\":true,\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"plugin\":{\"pluginId\":\"acme.echo\",\"config\":{\"mode\":\"poll\"},\"secrets\":{\"webhook_secret\":\"" + s_hook + "\",\"bot_token\":\"" + s_tok + "\"}}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes(), 384), "write config")
+  let parsed = connects_of_config(match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(e) => panic(e) })
+  debug_assert(parsed.length() == 1, "one config parsed")
+  debug_assert(parsed[0].plugin_secrets.get("bot_token") == Some(s_tok), "bot_token parsed")
+  debug_assert(parsed[0].plugin_secrets.get("webhook_secret") == Some(s_hook), "webhook_secret parsed")
+
+  // Snapshot/local round-trip preserves secrets.
+  let rt = parsed[0].snapshot().local()
+  debug_assert(rt.plugin_secrets.get("bot_token") == Some(s_tok) && rt.plugin_secrets.get("webhook_secret") == Some(s_hook), "worker snapshot round-trip")
+
+  // Overview exposes ONLY sorted secretKeys and hasSecrets, never plaintext values.
+  let handle = cpf_make_handle(dir, [])
+  let ov = build_connects_overview(w, dir, handle, Map::new())
+  let ov_str = base_codec::json_stringify(base_codec::json_arr(ov))
+  debug_assert(!ov_str.contains(s_tok) && !ov_str.contains(s_hook), "overview must NEVER leak plugin.secrets plaintext")
+  debug_assert(ov_str.contains("\"hasSecrets\":true") && ov_str.contains("\"secretKeys\":[\"bot_token\",\"webhook_secret\"]"), "overview exposes sorted secretKeys: " + ov_str)
+
+  // Patch: null and empty string delete keys; valid string sets/updates; invalid key/value rejected.
+  let cfg_fields : Array[(String, base_codec::Json)] = match base_codec::json_parse(cfg_str) {
+    Ok(Obj(fs)) => fs
+    _ => panic("parse cfg_str")
+  }
+  let p_del = match base_codec::json_parse("{\"plugin\":{\"secrets\":{\"bot_token\":null,\"webhook_secret\":\"\",\"api_key\":\"k-new\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_del).is_ok(), "patch set/delete ok")
+  let after_patch = connects_of_config(base_codec::json_obj(cfg_fields))
+  debug_assert(after_patch[0].plugin_secrets.get("bot_token") is None, "null deletes key")
+  debug_assert(after_patch[0].plugin_secrets.get("webhook_secret") is None, "empty string deletes key")
+  debug_assert(after_patch[0].plugin_secrets.get("api_key") == Some("k-new"), "new key set")
+  let p_bad_key = match base_codec::json_parse("{\"plugin\":{\"secrets\":{\"../bad\":\"x\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_bad_key) is Err(_), "invalid secret key rejected")
+  let p_bad_val = match base_codec::json_parse("{\"plugin\":{\"secrets\":{\"k\":\"bad\\nline\"}}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_bad_val) is Err(_), "CR/LF secret value rejected")
+  let p_clear = match base_codec::json_parse("{\"plugin\":{\"secrets\":null}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_clear).is_ok(), "null secrets clears all")
+  let after_clear = connects_of_config(base_codec::json_obj(cfg_fields))
+  debug_assert(after_clear[0].plugin_secrets.length() == 0, "all secrets cleared")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(base_codec::json_obj(cfg_fields)).to_bytes(), 384), "write cleared")
+  let ov_clear = base_codec::json_stringify(base_codec::json_arr(build_connects_overview(w, dir, handle, Map::new())))
+  debug_assert(ov_clear.contains("\"hasSecrets\":false") && ov_clear.contains("\"secretKeys\":[]"), "cleared overview: " + ov_clear)
+  let p_swap = match base_codec::json_parse("{\"plugin\":{\"pluginId\":\"other.plugin\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_swap) is Err(_), "changing pluginId rejected")
+  let p_null_pid = match base_codec::json_parse("{\"plugin\":{\"pluginId\":null}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_null_pid) is Err(_), "nulling pluginId rejected")
+  let p_same_pid = match base_codec::json_parse("{\"plugin\":{\"pluginId\":\"acme.echo\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(apply_connect_config_patch(cfg_fields, "bot-sec", p_same_pid) is Ok(true), "keeping same pluginId allowed")
+  let _ = station_sys::unlink(dir + "/config.json")
+}

@@ -35,10 +35,6 @@ pub enum TgPollAction {
   Backoff
 }
 
-fn contains_ci(text : String, needle : String) -> Bool {
-  tg_ascii_lower(text).contains(needle)
-}
-
 pub fn tg_token_refused(method : String, status : Int) -> Bool {
   method != "download" && (status == 401 || status == 404)
 }
@@ -46,15 +42,11 @@ pub fn tg_token_refused(method : String, status : Int) -> Bool {
 pub fn tg_retry_after_header(v : String) -> Option[Int64] {
   let t = tg_trim(v)
   let n = t.length()
-  if n < 1 || n > 9 {
-    return None
-  }
+  if n < 1 || n > 9 { return None }
   let mut acc = 0L
   for i in 0..<n {
     let c = t.code_unit_at(i) & 0xFF
-    if c < 48 || c > 57 {
-      return None
-    }
+    if c < 48 || c > 57 { return None }
     acc = acc * 10L + (c - 48).to_int64()
   }
   Some(acc)
@@ -65,7 +57,7 @@ pub fn tg_poll_action(status : Int, description : String, retry_after : Option[I
     return TgPollAction::Halt(TgHalt::BadToken)
   }
   if status == 409 {
-    return TgPollAction::Halt(if contains_ci(description, "webhook") { TgHalt::Webhook } else { TgHalt::Conflict })
+    return TgPollAction::Halt(if proto::ascii_lower(description).contains("webhook") { TgHalt::Webhook } else { TgHalt::Conflict })
   }
   if status == 429 {
     let secs = match retry_after {
@@ -99,7 +91,7 @@ pub fn tg_safe_file_path(path : String) -> Bool {
 }
 
 pub fn tg_is_photo(name : String, size : Int64) -> Bool {
-  let lower = tg_ascii_lower(name)
+  let lower = proto::ascii_lower(name)
   (lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png") || lower.ends_with(".webp")) &&
   size <= TG_MAX_PHOTO_BYTES
 }
@@ -206,23 +198,9 @@ fn j_is_obj(j : Option[proto::Json]) -> Bool {
   }
 }
 
-fn j_str(j : proto::Json, key : String) -> Option[String] {
-  match proto::jget(j, key) {
-    Some(proto::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn j_str_or(j : proto::Json, key : String) -> String {
-  j_str(j, key).unwrap_or("")
-}
-
-fn j_bool(j : proto::Json, key : String) -> Bool {
-  match proto::jget(j, key) {
-    Some(proto::Json::Bool(b)) => b
-    _ => false
-  }
-}
+fn j_str(j : proto::Json, key : String) -> Option[String] { proto::jstr(j, key) }
+fn j_str_or(j : proto::Json, key : String) -> String { proto::jstr_or(j, key, "") }
+fn j_bool(j : proto::Json, key : String) -> Bool { proto::jbool(j, key).unwrap_or(false) }
 
 fn parse_i64(s : String) -> Option[Int64] {
   let n = s.length()
@@ -273,6 +251,10 @@ fn j_js_string(v : Option[proto::Json]) -> String {
     Some(proto::Json::Str(s)) => s
     Some(_) => "[object Object]"
   }
+}
+
+fn j_id(j : proto::Json, key : String) -> String {
+  j_js_string(proto::jget(j, key))
 }
 
 fn j_truthy_obj(msg : proto::Json, key : String) -> Option[proto::Json] {
@@ -394,38 +376,36 @@ fn tg_name_of(from : Option[proto::Json]) -> String {
   }
 }
 
+fn fwd_handle(u : String) -> String {
+  if u != "" { " (@" + u + ")" } else { "" }
+}
+
+fn fwd_uname(c : Option[proto::Json]) -> String {
+  match c {
+    Some(x) => j_str_or(x, "username")
+    None => ""
+  }
+}
+
 fn tg_forward_name(origin : proto::Json) -> String {
-  let handle = fn(u : String) -> String { if u != "" { " (@" + u + ")" } else { "" } }
-  let signed = fn(s : String) -> String {
-    let t = tg_trim(s)
-    if t != "" { " · " + t } else { "" }
-  }
-  let title = fn(c : Option[proto::Json]) -> String {
-    match c {
-      Some(x) => tg_trim(j_str_or(x, "title"))
-      None => ""
-    }
-  }
-  let uname = fn(c : Option[proto::Json]) -> String {
-    match c {
-      Some(x) => j_str_or(x, "username")
-      None => ""
-    }
-  }
   let kind = j_str_or(origin, "type")
   if kind == "user" {
     let sender = j_get(origin, "sender_user")
     let name = tg_name_of(sender)
     if tg_trim(name) == "" { return "" }
-    let at = uname(sender)
-    return if at != "" && name != "@" + at { name + handle(at) } else { name }
+    let at = fwd_uname(sender)
+    return if at != "" && name != "@" + at { name + fwd_handle(at) } else { name }
   }
   if kind == "hidden_user" { return tg_trim(j_str_or(origin, "sender_user_name")) }
   if kind == "chat" || kind == "channel" {
     let from = j_get(origin, if kind == "chat" { "sender_chat" } else { "chat" })
-    let name = title(from)
+    let name = match from {
+      Some(x) => tg_trim(j_str_or(x, "title"))
+      None => ""
+    }
     if name == "" { return "" }
-    return name + handle(uname(from)) + signed(j_str_or(origin, "author_signature"))
+    let sig = tg_trim(j_str_or(origin, "author_signature"))
+    return name + fwd_handle(fwd_uname(from)) + (if sig != "" { " · " + sig } else { "" })
   }
   ""
 }
@@ -472,18 +452,17 @@ fn tg_without_mention(text : Array[Int], username : String) -> Array[Int] {
   out
 }
 
+fn clamp_u16_idx(v : Int64, n : Int64) -> Int {
+  let r = if v < 0L { n + v } else { v }
+  if r < 0L { 0 } else if r > n { n.to_int() } else { r.to_int() }
+}
+
 fn tg_entity_text(text : Array[Int], e : proto::Json) -> String {
   match (j_int(e, "offset"), j_int(e, "length")) {
     (Some(off), Some(len)) => {
       let n = text.length().to_int64()
-      let norm = fn(v : Int64) -> Int64 {
-        if v < 0L {
-          let r = n + v
-          if r < 0L { 0L } else { r }
-        } else if v > n { n } else { v }
-      }
-      let a = norm(off).to_int()
-      let b = norm(off + len).to_int()
+      let a = clamp_u16_idx(off, n)
+      let b = clamp_u16_idx(off + len, n)
       if a >= b { "" } else { tg_utf16_text(tg_slice(text, a, b)) }
     }
     _ => ""
@@ -491,7 +470,7 @@ fn tg_entity_text(text : Array[Int], e : proto::Json) -> String {
 }
 
 fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username : String) -> Bool {
-  let at = tg_ascii_lower("@" + username)
+  let at = proto::ascii_lower("@" + username)
   let units = tg_utf16_units(text)
   let entities = match j_get(msg, "entities") {
     Some(proto::Json::Arr(xs)) => xs
@@ -499,14 +478,14 @@ fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username :
   }
   for e in entities {
     let kind = j_str_or(e, "type")
-    if kind == "mention" && tg_ascii_lower(tg_entity_text(units, e)) == at { return true }
+    if kind == "mention" && proto::ascii_lower(tg_entity_text(units, e)) == at { return true }
     if kind == "text_mention" {
       match j_get(e, "user") {
         Some(u) => if j_js_string(j_get(u, "id")) == bot_id { return true }
         None => if "undefined" == bot_id { return true }
       }
     }
-    if kind == "bot_command" && tg_ascii_lower(tg_entity_text(units, e)).ends_with(at) { return true }
+    if kind == "bot_command" && proto::ascii_lower(tg_entity_text(units, e)).ends_with(at) { return true }
   }
   let from_id = match j_get(msg, "reply_to_message") {
     Some(r) =>
@@ -521,7 +500,7 @@ fn tg_addressed_to(msg : proto::Json, text : String, bot_id : String, username :
 
 fn tg_file(f : proto::Json, name : String, width : Option[Int64], height : Option[Int64]) -> TgFile {
   let size = j_int(f, "file_size").unwrap_or(0L)
-  let file_id = j_js_string(proto::jget(f, "file_id"))
+  let file_id = j_id(f, "file_id")
   let unique = match j_get(f, "file_unique_id") {
     Some(u) => j_js_string(Some(u))
     None => file_id
@@ -537,58 +516,55 @@ fn tg_file(f : proto::Json, name : String, width : Option[Int64], height : Optio
   }
 }
 
+fn add_tg_media(out : Array[TgFile], msg : proto::Json, id : String, key : String, prefix : String, def_ext : String, keep_name : Bool, gif : Bool) -> Unit {
+  if let Some(d) = j_truthy_obj(msg, key) {
+    let n = if keep_name { j_str_or(d, "file_name") } else { "" }
+    let ext = if gif && j_str_or(d, "mime_type") == "image/gif" { ".gif" } else { def_ext }
+    out.push(tg_file(d, if n != "" { n } else { prefix + id + ext }, None, None))
+  }
+}
+
+fn pos_dim(s : proto::Json, k : String) -> Option[Int64] {
+  match j_int(s, k) {
+    Some(n) if n > 0L && n <= 9007199254740991L => Some(n)
+    _ => None
+  }
+}
+
 fn tg_files_of(msg : proto::Json) -> Array[TgFile] {
-  let id = j_js_string(proto::jget(msg, "message_id"))
+  let id = j_id(msg, "message_id")
   let out : Array[TgFile] = []
   let photos = proto::jarr(msg, "photo")
   if photos.length() > 0 {
-    let area = fn(p : proto::Json) -> Int64 {
-      j_int(p, "width").unwrap_or(0L) * j_int(p, "height").unwrap_or(0L)
-    }
     let mut best = photos[0]
+    let mut best_area = j_int(best, "width").unwrap_or(0L) * j_int(best, "height").unwrap_or(0L)
     for k in 1..<photos.length() {
-      if area(photos[k]) >= area(best) { best = photos[k] }
+      let a = j_int(photos[k], "width").unwrap_or(0L) * j_int(photos[k], "height").unwrap_or(0L)
+      if a >= best_area {
+        best = photos[k]
+        best_area = a
+      }
     }
     let w = j_int(best, "width").unwrap_or(0L)
     let h = j_int(best, "height").unwrap_or(0L)
     let sized = w != 0L && h != 0L
     out.push(tg_file(best, "photo-" + id + ".jpg", if sized { Some(w) } else { None }, if sized { Some(h) } else { None }))
   }
-  let add_media = fn(key : String, prefix : String, def_ext : String, keep_name : Bool, gif : Bool) -> Unit {
-    match j_truthy_obj(msg, key) {
-      Some(d) => {
-        let n = if keep_name { j_str_or(d, "file_name") } else { "" }
-        let ext = if gif && j_str_or(d, "mime_type") == "image/gif" { ".gif" } else { def_ext }
-        out.push(tg_file(d, if n != "" { n } else { prefix + id + ext }, None, None))
+  add_tg_media(out, msg, id, "animation", "animation-", ".mp4", true, true)
+  add_tg_media(out, msg, id, "document", "file-", "", true, false)
+  add_tg_media(out, msg, id, "video", "video-", ".mp4", true, false)
+  add_tg_media(out, msg, id, "video_note", "video-note-", ".mp4", false, false)
+  add_tg_media(out, msg, id, "audio", "audio-", ".mp3", true, false)
+  add_tg_media(out, msg, id, "voice", "voice-", ".ogg", false, false)
+  if let Some(s) = j_truthy_obj(msg, "sticker") {
+    if j_str_or(s, "file_id") != "" {
+      let ext = if j_bool(s, "is_video") { ".webm" } else if j_bool(s, "is_animated") { ".tgs" } else { ".webp" }
+      let (w, h) = match (pos_dim(s, "width"), pos_dim(s, "height")) {
+        (Some(w), Some(h)) => (Some(w), Some(h))
+        _ => (None, None)
       }
-      None => ()
+      out.push(tg_file(s, "sticker-" + id + ext, w, h))
     }
-  }
-  add_media("animation", "animation-", ".mp4", true, true)
-  add_media("document", "file-", "", true, false)
-  add_media("video", "video-", ".mp4", true, false)
-  add_media("video_note", "video-note-", ".mp4", false, false)
-  add_media("audio", "audio-", ".mp3", true, false)
-  add_media("voice", "voice-", ".ogg", false, false)
-  match j_truthy_obj(msg, "sticker") {
-    Some(s) => {
-      let fid = j_str_or(s, "file_id")
-      if fid != "" {
-        let ext = if j_bool(s, "is_video") { ".webm" } else if j_bool(s, "is_animated") { ".tgs" } else { ".webp" }
-        let dim = fn(k : String) -> Option[Int64] {
-          match j_int(s, k) {
-            Some(n) if n > 0L && n <= 9007199254740991L => Some(n)
-            _ => None
-          }
-        }
-        let (w, h) = match (dim("width"), dim("height")) {
-          (Some(w), Some(h)) => (Some(w), Some(h))
-          _ => (None, None)
-        }
-        out.push(tg_file(s, "sticker-" + id + ext, w, h))
-      }
-    }
-    None => ()
   }
   let once : Array[TgFile] = []
   for f in out {
@@ -608,6 +584,10 @@ fn tg_sticker_emoji(msg : proto::Json) -> String {
   }
 }
 
+fn is_ascii_word(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
 fn tg_start_command(raw : String) -> Option[Option[String]] {
   let u = tg_utf16_units(raw)
   let head = tg_utf16_units("/start")
@@ -618,12 +598,9 @@ fn tg_start_command(raw : String) -> Option[Option[String]] {
     if cl != head[k] { return None }
   }
   let mut i = head.length()
-  let word = fn(c : Int) -> Bool {
-    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-  }
-  if i < u.length() && u[i] == 64 && i + 1 < u.length() && word(u[i + 1]) {
+  if i < u.length() && u[i] == 64 && i + 1 < u.length() && is_ascii_word(u[i + 1]) {
     i = i + 1
-    while i < u.length() && word(u[i]) { i = i + 1 }
+    while i < u.length() && is_ascii_word(u[i]) { i = i + 1 }
   }
   let mut j = i
   while j < u.length() && tg_is_js_space(u[j]) { j = j + 1 }
@@ -871,14 +848,14 @@ pub fn tg_parse_update(
   if j_bool(from, "is_bot") || j_str(chat, "type") == Some("channel") {
     return TgParsed::Ignore
   }
-  let user = TgUser::{ id: j_js_string(proto::jget(from, "id")), name: tg_name_of(Some(from)), handle: tg_handle_of(Some(from)) }
+  let user = TgUser::{ id: j_id(from, "id"), name: tg_name_of(Some(from)), handle: tg_handle_of(Some(from)) }
   let raw = match j_str(msg, "text") {
     Some(t) => t
     None => j_str_or(msg, "caption")
   }
   let bound = str_contains_elem(users, user.id)
   let is_private = j_str(chat, "type") == Some("private")
-  let chat_text = j_js_string(proto::jget(chat, "id"))
+  let chat_text = j_id(chat, "id")
   let chat_num = j_int(chat, "id").unwrap_or(0L)
   let start = tg_start_command(raw)
   if is_private && !edited && !bound {
@@ -903,7 +880,7 @@ pub fn tg_parse_update(
     Some(t) => if !is_private && t != "" { Some(t) } else { None }
     None => None
   }
-  let ts = j_js_string(proto::jget(msg, "message_id"))
+  let ts = j_id(msg, "message_id")
   if edited {
     if text == "" { return TgParsed::Ignore }
     return TgParsed::Event(TgEvent::Changed(channel, thread_ts, ts, text), user, title)
@@ -990,6 +967,23 @@ pub struct TgCard {
   pub keyboard : Option[proto::Json]
 }
 
+pub fn tg_pick_keyboard(options : Array[TgPickOption], mask : Int, confirm : String) -> proto::Json {
+  let rows : Array[proto::Json] = []
+  for i in 0..<options.length() {
+    let o = options[i]
+    let on = (mask & (1 << i)) != 0
+    let pfx = if o.recommended { "r" } else { "m" }
+    let star = if o.recommended { TG_STAR } else { "" }
+    rows.push(tg_btn((if on { TG_BOX_ON } else { TG_BOX_OFF }) + tg_clip(o.label) + star, "sf:" + pfx + ":" + i.to_string() + ":" + (if on { "1" } else { "0" })))
+  }
+  rows.push(tg_btn(confirm, "sf:ok"))
+  proto::obj([("inline_keyboard", proto::Json::Arr(rows))])
+}
+
+fn tg_btn(text : String, data : String) -> proto::Json {
+  proto::Json::Arr([proto::obj([("text", proto::js(text)), ("callback_data", proto::js(data))])])
+}
+
 pub fn tg_format_card(
   message : String,
   card : Option[proto::Json],
@@ -1016,25 +1010,25 @@ pub fn tg_format_card(
         }
         let rows : Array[proto::Json] = []
         if is_multiple {
+          let picks : Array[TgPickOption] = []
           for o in options {
-            let prefix = if o.recommended { "r" } else { "m" }
-            let star = if o.recommended { TG_STAR } else { "" }
-            rows.push(proto::Json::Arr([
-              proto::obj([
-                ("text", proto::js(TG_BOX_OFF + tg_clip(o.label) + star)),
-                ("callback_data", proto::js("sf:" + prefix + ":" + o.i.to_string() + ":0")),
-              ]),
-            ]))
+            picks.push(TgPickOption::{ label: o.label, recommended: o.recommended })
           }
-          rows.push(proto::Json::Arr([proto::obj([("text", proto::js(confirm)), ("callback_data", proto::js("sf:ok"))])]))
+          return TgCard::{
+            text: tg_join_nonempty([body, tg_join_strs(lines, "\n")]),
+            keyboard: Some(tg_pick_keyboard(picks, 0, confirm)),
+          }
         } else {
-          let push_btn = fn(o : TgOption) -> Unit {
-            rows.push(proto::Json::Arr([
-              proto::obj([("text", proto::js(tg_clip(o.label))), ("callback_data", proto::js("sf:" + o.i.to_string()))]),
-            ]))
+          for o in options {
+            if !o.recommended {
+              rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
+            }
           }
-          for o in options { if !o.recommended { push_btn(o) } }
-          for o in options { if o.recommended { push_btn(o) } }
+          for o in options {
+            if o.recommended {
+              rows.push(tg_btn(tg_clip(o.label), "sf:" + o.i.to_string()))
+            }
+          }
         }
         return TgCard::{
           text: tg_join_nonempty([body, tg_join_strs(lines, "\n")]),

@@ -469,6 +469,7 @@ fn ClientCore::answer_chat_view(
   let listed_rows : Array[views::ListedChatRead] = []
   let thread_read_cell : Array[Option[Int]] = []
   let handoff_cell : Array[base_codec::Json] = []
+  let quota_superseded_cell : Array[String] = []
   let project_from = self.spent_begin()
   let nested_from = self.md_in_parts_us
   // (what it is projected with: its notices' and its agents' reads, each timed as it is read, `chat.project.*`)
@@ -537,6 +538,7 @@ fn ClientCore::answer_chat_view(
     active_chat=Some(held.active),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
     out_handoff=Some(handoff_cell),
+    out_quota_superseded=Some(quota_superseded_cell),
   )
   self.spent_end("chat.project", project_from)
   // (the Markdown it read itself, apart from what its parts read: each told once, `ms.chat.project_rest` without both)
@@ -616,7 +618,7 @@ fn ClientCore::answer_chat_view(
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~, held=held.last_chat())
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
-      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell)
+      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell, quota_superseded=quota_superseded_cell)
       if projection.for_sub { self.transcripts.chat_accounts.made(ident) }
       self.spent_end("chat.station", station_from)
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
@@ -655,22 +657,6 @@ fn ClientCore::notice_context(self : ClientCore, station : String, overview : ba
     self.spent_end("chat.project.notices", from)
     out
   }), run_change=Some(present::run_change_fields), offset_at=self.utc_offset_at)
-}
-
-/// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
-/// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
-/// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
-/// a file.
-pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
-  let lang = c.lang
-  views::ChatReads::{
-    ..views::ChatReads::none(),
-    model_display: fn(raw) { present::agent_model_display(raw, fn(id) { present::overview_profile(overview, id) }, lang) },
-    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> views::ChatAgentParts {
-      present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
-    },
-  }
 }
 
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the

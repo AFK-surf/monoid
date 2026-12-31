@@ -70,13 +70,13 @@ test "a chat open's stage timings pass among a metric's attributes and an unknow
 }
 
 ///|
-test "all 22 drag effect attributes pass through client metrics" {
+test "drag effect attributes pass through client metrics" {
   let attrs = base_codec::json_obj([
     ("drag_fx_ms", base_codec::json_int(9)), ("drag_fx_cpu_ms", base_codec::json_int(4)),
     ("drag_fx_vcsw", base_codec::json_int(1)), ("drag_fx_icsw", base_codec::json_int(2)),
     ("drag_fx_majf", base_codec::json_int(0)), ("drag_fx_kind", base_codec::json_str("slice")),
     ("drag_fx_subs", base_codec::json_int(2)), ("drag_fx_items", base_codec::json_int(5)),
-    ("drag_fx_topic", base_codec::json_str("chats")),
+    ("drag_fx_topic", base_codec::json_str("chats")), ("drag_fx_page", base_codec::json_str("Home")),
     ("drag_fx_wd_ms", base_codec::json_int(1)), ("drag_fx_wb_ms", base_codec::json_int(2)),
     ("drag_fx_ed_ms", base_codec::json_int(3)), ("drag_fx_eb_ms", base_codec::json_int(4)),
     ("drag_fx_af_ms", base_codec::json_int(5)), ("drag_fx_ts_ms", base_codec::json_int(6)),
@@ -86,6 +86,23 @@ test "all 22 drag effect attributes pass through client metrics" {
     ("drag_fx_max_kind", base_codec::json_str("effect_body")),
   ])
   uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
+}
+
+///|
+test "moved over 8 ms dominant and cpu attributes pass through client metrics" {
+  let attrs = base_codec::json_obj([
+    ("mo8_dom_tree", base_codec::json_int(1)),
+    ("mo8_dom_glyph", base_codec::json_int(2)),
+    ("mo8_dom_paint", base_codec::json_int(3)),
+    ("mo8_dom_msgs", base_codec::json_int(4)),
+    ("mo8_dom_other", base_codec::json_int(5)),
+    ("mo8_cpu_over_8", base_codec::json_int(2)),
+    ("mo8_cpu_measured", base_codec::json_int(6)),
+    ("mo8_dom_secret", base_codec::json_int(9)),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  let want = "{\"mo8_dom_tree\":1,\"mo8_dom_glyph\":2,\"mo8_dom_paint\":3,\"mo8_dom_msgs\":4,\"mo8_dom_other\":5,\"mo8_cpu_over_8\":2,\"mo8_cpu_measured\":6}"
+  uft_must(got == want, "mo8 allowlist mismatch: " + got)
 }
 
 ///|
@@ -158,4 +175,19 @@ test "max_cause passes allowlist and unknown keys remain dropped" {
   ])
   let got = base_codec::json_stringify(client_metric_attrs(attrs))
   uft_must(got == "{\"max_cause\":\"frame\"}", "max_cause allowlist mismatch: " + got)
+}
+
+///|
+test "externally supplied app_run is always dropped from client metrics" {
+  for v in [
+    base_codec::json_str("0123456789abcdef"),
+    base_codec::json_str("DEADBEEF"),
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_str(""),
+    base_codec::json_int(1234),
+    base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+  ] {
+    let attrs = base_codec::json_obj([("app_run", v)])
+    uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == "{}", "external app_run must be dropped")
+  }
 }

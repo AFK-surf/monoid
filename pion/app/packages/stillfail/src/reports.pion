@@ -333,6 +333,8 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, peak_cause 
   attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
   hang_summary_moved_laid_dominant_params(attrs, s.moved_laid_over_8_dominant())
   hang_summary_moved_laid_cpu_params(attrs, s.moved_laid_over_8_cpu())
+  hang_summary_moved_dominant_params(attrs, s.moved_over_8_dominant())
+  hang_summary_moved_cpu_params(attrs, s.moved_over_8_cpu())
   hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
   if sampled {
     attrs.set("sampled", codec::Json::True)
@@ -420,6 +422,39 @@ fn hang_summary_moved_laid_cpu_params(attrs : collections::OrderedMap[String, co
   }
   if measured > 0 {
     attrs.set("mlo8_cpu_measured", codec::Json::Number(measured.to_double(), Option::None))
+  }
+}
+
+///|
+/// Counts by dominant work in non-layout frames of at least 8 ms while dragging.
+fn hang_summary_moved_dominant_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int)) -> Unit {
+  let (tree, glyph, paint, msgs, other) = counts
+  if tree > 0 {
+    attrs.set("mo8_dom_tree", codec::Json::Number(tree.to_double(), Option::None))
+  }
+  if glyph > 0 {
+    attrs.set("mo8_dom_glyph", codec::Json::Number(glyph.to_double(), Option::None))
+  }
+  if paint > 0 {
+    attrs.set("mo8_dom_paint", codec::Json::Number(paint.to_double(), Option::None))
+  }
+  if msgs > 0 {
+    attrs.set("mo8_dom_msgs", codec::Json::Number(msgs.to_double(), Option::None))
+  }
+  if other > 0 {
+    attrs.set("mo8_dom_other", codec::Json::Number(other.to_double(), Option::None))
+  }
+}
+
+///|
+/// Counts of non-layout frames of at least 8 ms while dragging: (CPU time of at least 8 ms, decidable CPU time).
+fn hang_summary_moved_cpu_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int)) -> Unit {
+  let (over_8, measured) = counts
+  if over_8 > 0 {
+    attrs.set("mo8_cpu_over_8", codec::Json::Number(over_8.to_double(), Option::None))
+  }
+  if measured > 0 {
+    attrs.set("mo8_cpu_measured", codec::Json::Number(measured.to_double(), Option::None))
   }
 }
 

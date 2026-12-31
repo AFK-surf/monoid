@@ -34,6 +34,7 @@ fn s3_conv_fake_sink(list_res : Result[Bytes, station_replica::S3ErrorKind]) -> 
       list_res
     },
     put_immutable: fn(_k : String, _b : Bytes) -> Result[station_replica::S3Write, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
+    put_immutable_batch: None,
     put_control: fn(_k : String, _b : Bytes) -> Result[station_replica::S3Write, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
     put_conditional: fn(_k : String, _b : Bytes, _e : Option[String]) -> Result[String, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },
     publish_fence: fn(_r : station_replica::FencePublishRequest) -> Result[String, station_replica::S3ErrorKind] { Err(station_replica::S3ErrorKind::Offline) },

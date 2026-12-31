@@ -1,0 +1,354 @@
+// Round 11 regression tests for PR #18749 (Codex Astra persistent ninth review):
+// 1. P0 #1: monotonic `event_at` prevents edit regression in actual `merged` view; edit arriving before
+//    message stashes durably in `pending_edit` (same tx as Hub receipt) and auto-flushes when
+//    `connects_live` inserts the message; `B -> C` exports `pending_edit` rows.
+// 2. P0 #2: controlled multi-hop Hub relay `A -> B -> C` via real `Remoting::connect_event` with
+//    `hubRelayVisited` loop/depth guard, peer authorization, and `hubRelayId` forwarding.
+// 3. P0 #3: Dekker fence #2 catches external thread re-join during `preparing` (`called_off`),
+//    `connects_live` write tx rejects re-join during `routing` (`chat is moving`), and `connect_went`
+//    only records threads from `thread_map_json`.
+// 4. P0 #4: SQLite `connect_done` reconciles `in-*.json` as single source of truth so `C -> D` carries
+//    `BC` as confirmed and `B` retry to `D` keeps `B1,B2,C1` exactly once each.
+// 5. P1 #5: replay-before-write order in `handoff_connect_finish_hop_done` / `self_activate_settle` and
+//    fast-path `handoff_connect_ensure_replayed_and_reply`.
+import "base_codec"
+import "builders_legacy"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+test "cross_station_handoff_connect_history: (r11-p0-1) monotonic event_at in merged view and pending_edit auto-flush" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r11-p01")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let now = 1700000000000L
+  let key = "feishu-1:C_R111:1.1"
+  let tid = chh_seed_rich_session(db, key, "feishu-1", "feishu:feishu-1", "C_R111", "1.1", 1)
+  if !(match builders_legacy::merged_read_ready(db) { Ok(b) => b; _ => false }) {
+    chh_must(
+      db.exec(
+        "CREATE VIEW IF NOT EXISTS merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.at AS created_at, e.at AS edited_at FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';",
+      ).is_ok(),
+      "create merged view",
+    )
+  }
+
+  // Out-of-order edits: E2 (event_at=2000) arrives before E1 (event_at=1000) -> merged must stay E2.
+  let e2 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "E2-newer"), kind: "slack-edit", connect_id: "feishu-1", workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R111", thread_ts: "1.1", author: "lin@example.com" }
+  let e1 = host_connects::ConnectInboundEvent::{ ..e2, text: "E1-older" }
+  chh_must(edit_inbound_in_db(db, now + 5000L, e2, "ws-1", "ws-1", data=dir, event_at=2000L) == Ok(true), "E2 applied")
+  chh_must(edit_inbound_in_db(db, now + 6000L, e1, "ws-1", "ws-1", data=dir, event_at=1000L) == Ok(false), "E1 rejected as older")
+  let m1_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-1' LIMIT 1", [sql_db::int64_to_json(tid)])
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(m1_n)]) == "E2-newer", "P0 #1: merged stays E2-newer")
+
+  // Edit E arrives before message M on B (with Hub inbox scope) -> Ok(false), receipt committed, pending_edit stashed.
+  let scope_e = station_store::HubInboxScope::{ hub_id: "h1", station_id: "station-b", workspace_id: "ws-1", seq: 11L, msg_id: "ed-before-msg" }
+  let e_early = host_connects::ConnectInboundEvent::{ ..e2, message_ts: "m-late", text: "late-msg-edited" }
+  let dup_e : Array[Bool] = []
+  chh_must(edit_inbound_in_db(db, now + 7000L, e_early, "ws-1", "ws-1", hub_inbox_key=Some(scope_e), hub_dup=dup_e, data=dir, event_at=3000L) == Ok(false), "P0 #1: unmatched edit returns Ok(false)")
+  chh_must(dup_e.length() == 1 && !dup_e[0], "P0 #1: Hub receipt committed for unmatched edit")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM hub_inbox_receipts WHERE dedup_id='ed-before-msg'", []) == 1L, "P0 #1: hub_inbox_receipts recorded")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(handoff_pending_edit_key(tid, "m-late"))]) == 1L, "P0 #1: pending_edit stashed")
+
+  // Exporting staged edits B -> C includes pending_edit for this session's threads.
+  let exported = match handoff_connect_read_staged_edits(db, key) { Ok(xs) => xs; Err(e) => panic("read staged: " + e) }
+  let mut saw_pending = false
+  for ex in exported {
+    if field(ex, "ts") == "m-late" && field(ex, "text") == "late-msg-edited" { saw_pending = true }
+  }
+  chh_must(saw_pending, "P0 #1: pending_edit exported for B -> C")
+
+  // Message M arrives via `handle_connect_inbound_in_db` -> auto-flushes pending_edit in same tx.
+  let m_late = host_connects::ConnectInboundEvent::{ ..pe_event("m-late", "late-msg-orig"), kind: "feishu", connect_id: "feishu-1", workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R111", thread_ts: "1.1", author: "lin@example.com", is_mention: true }
+  let scope_m = station_store::HubInboxScope::{ hub_id: "h1", station_id: "station-b", workspace_id: "ws-1", seq: 12L, msg_id: "msg-after-ed" }
+  chh_must(handle_connect_inbound_in_db(db, dir, Some("ws-1"), now + 8000L, m_late, hub_inbox_key=Some(scope_m)).is_ok(), "M inserted via connects_live")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(handoff_pending_edit_key(tid, "m-late"))]) == 0L, "P0 #1: pending_edit cleared after flush")
+  let ml_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-late' LIMIT 1", [sql_db::int64_to_json(tid)])
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid), sql_db::int64_to_json(ml_n)]) == 1L, "P0 #1: exactly 1 flushed edit")
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(ml_n)]) == "late-msg-edited", "P0 #1: merged shows auto-flushed edit")
+
+  // `handoff_connect_insert_row_in_tx` inserting a message via rows/deltaEntries also flushes `pending_edit`.
+  let e_row_early = host_connects::ConnectInboundEvent::{ ..e2, message_ts: "m-row", text: "row-msg-edited" }
+  chh_must(edit_inbound_in_db(db, now + 8100L, e_row_early, "ws-1", "ws-1", data=dir, event_at=4000L) == Ok(false), "stash pending_edit for m-row")
+  let m_row = base_codec::json_obj([
+    ("n", base_codec::json_int(50)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-row")),
+    ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
+    ("text", base_codec::json_str("row-msg-orig")), ("at", base_codec::json_int(3500)),
+  ])
+  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_row, Map::new(), Map::new(), flush_pending=true) }).is_ok(), "insert m-row via history")
+  let mr_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-row' LIMIT 1", [sql_db::int64_to_json(tid)])
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(mr_n)]) == "row-msg-edited", "P0 #1: insert_row_in_tx flushes pending_edit")
+
+  // Cross-station clock skew: B1.at (2000) > C1.at (1500) in causal replay -> C1 still wins as merged final text.
+  chh_must(handoff_step(db, fn(t) {
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-skew", key, tid, "m-row", "lin@example.com", "B1-faster-clock", 2000L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-skew", key, tid, "m-row", "lin@example.com", "C1-slower-clock", 1500L))?;
+    handoff_connect_replay_staged_edits_in_tx(t, "hid-skew", [], drop_unmatched=true)
+  }).is_ok(), "replay clock-skew edits")
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(mr_n)]) == "C1-slower-clock", "clock skew: later hop C1 beats B1 despite smaller timestamp")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cross_station_handoff_connect_history: (r11-p0-2) multi-hop Hub relay A->B->C with loop, depth, and auth guards" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+  let data = rc_test_dir("chh-r11-p02-relay")
+  let db = cei_open_db(data)
+  let owner = wt_test_owner(data)
+  hma_write_aliases(data, [("hub-bot@hub.ws-a", "hub-bot", desc), ("legacy@st-old", "hub-bot", desc)])
+  hma_seed_session(db, data, "s-hop", "hub-bot@hub.ws-a", "handed:" + ws)
+  debug_assert(
+    db.exec(
+      "UPDATE sessions SET came_from=NULL, began_on='st-A' WHERE key='s-hop';" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','911.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-hop','hub-bot@hub.ws-a',100,500);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-hop','st-C','ws-a',1,1,900);",
+    ).is_ok(),
+    "seed B retired hop",
+  )
+  chh_must(handoff_step(db, fn(t) { ix(station_store::handed_in_keep(t, handoff_connect_went_key(1L, "s-hop"), "s-hop", HANDOFF_CONNECT_WENT_STATE, record=base_codec::json_obj([("thread", base_codec::json_int(1)), ("station", base_codec::json_str("st-C"))]))) }).is_ok(), "seed connect_went")
+  chh_must(handoff_write_json(handoff_in_path(data, "s-hop"), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-ab")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("st-A"))])),
+    ("chain", base_codec::json_arr([])),
+  ])), "seed B in-*.json origin st-A")
+
+  let (eng, plane, rem, _) = hma_open_remoting(w, data, db, owner, "st-B", ws)
+  let mk_relayed = fn(peer : String, visited : Array[String], rid : String) -> (host_mesh::PeerRequest, base_codec::Json) {
+    let body = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.event")),
+      ("workspace", base_codec::json_str(ws)),
+      ("connect", base_codec::json_str("hub-bot@hub")),
+      ("described", desc),
+      ("hubRelay", base_codec::json_bool(true)),
+      ("hubRelayId", base_codec::json_str(rid)),
+      ("hubRelayVisited", strs_json(visited)),
+      ("event", base_codec::json_obj([
+        ("type", base_codec::json_str("changed")),
+        ("channel", base_codec::json_str("CDEMO")),
+        ("threadTs", base_codec::json_str("911.1")),
+        ("ts", base_codec::json_str("911.2")),
+        ("text", base_codec::json_str("edited-via-hop")),
+      ])),
+    ])
+    let r = host_mesh::PeerRequest::{ ..hma_hub_req(ws, body, plane, "", "st-B", 1L, "r11-relay"), peer, hub_inbox_required: false }
+    (r, body)
+  }
+
+  // 1) Valid hop A -> B -> C forwards hubRelayId + hubRelayVisited=["st-A","st-B"].
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  let (req_ok, body_ok) = mk_relayed("st-A", ["st-A"], "hub:abc123")
+  scope(w, fn(s : Scope) -> Unit { rem.connect_event(w, s, eng, owner, req_ok, body_ok) })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(Some(tws), tst, raw, _, _, _))) => {
+      chh_must(tws == ws && tst == "st-C", "P0 #2: relays to st-C")
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+      chh_must(prop(j, "hubRelay") is Bool(true), "P0 #2: keeps hubRelay=true")
+      chh_must(field(j, "hubRelayId") == "hub:abc123", "P0 #2: forwards hubRelayId")
+      let vis = values(prop(j, "hubRelayVisited"))
+      chh_must(
+        vis.length() == 2 && (match vis[0] { Str(s) => s == "st-A"; _ => false }) && (match vis[1] { Str(s) => s == "st-B"; _ => false }),
+        "P0 #2: appends st-B to hubRelayVisited",
+      )
+    }
+    _ => panic("P0 #2: expected relay Ask to st-C")
+  }
+
+  // 2) Loop guard rejects when target already in hubRelayVisited.
+  let assert_no_ask = fn(label : String) -> Unit {
+    while true {
+      match plane.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, _))) => panic(label + ": unexpected relay Ask")
+        Ok(Some(_)) => ()
+        Ok(None) => break
+        Err(_) => break
+      }
+    }
+  }
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  let (req_loop, body_loop) = mk_relayed("st-A", ["st-A", "st-C"], "hub:loop")
+  scope(w, fn(s : Scope) -> Unit { rem.connect_event(w, s, eng, owner, req_loop, body_loop) })
+  assert_no_ask("P0 #2: loop blocked before Ask")
+
+  // 3) Depth guard rejects when hubRelayVisited.length() >= 8.
+  let (req_deep, body_deep) = mk_relayed("st-A", ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"], "hub:deep")
+  scope(w, fn(s : Scope) -> Unit { rem.connect_event(w, s, eng, owner, req_deep, body_deep) })
+  assert_no_ask("P0 #2: depth>=8 blocked before Ask")
+
+  // 4) Unauthorized peer rejected.
+  let (req_evil, body_evil) = mk_relayed("st-EVIL", ["st-EVIL"], "hub:evil")
+  scope(w, fn(s : Scope) -> Unit { rem.connect_event(w, s, eng, owner, req_evil, body_evil) })
+  assert_no_ask("P0 #2: unauthorized peer blocked before Ask")
+
+  // 5) Empty hubRelayId (non-mailbox direct Hub event such as Feishu card) relays without adding hubRelayId.
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  let (req_empty, body_empty) = mk_relayed("st-A", ["st-A"], "")
+  scope(w, fn(s : Scope) -> Unit { rem.connect_event(w, s, eng, owner, req_empty, body_empty) })
+  match plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(Some(tws), tst, raw, _, _, _))) => {
+      chh_must(tws == ws && tst == "st-C", "P0 #2: empty hubRelayId relays to st-C")
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+      chh_must(field(j, "hubRelayId") == "", "P0 #2: empty hubRelayId omitted")
+    }
+    _ => panic("P0 #2: expected relay Ask for empty hubRelayId")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cross_station_handoff_connect_history: (r11-p0-3) external thread fence, routing write reject, strict connect_went" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r11-p03-a")
+  let dir_b = csh_test_dir("chh-r11-p03-b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  for db in [db_a, db_b] { chh_ensure_extra_tables(db) }
+  let owner_a = wt_test_owner(dir_a)
+  let owner_b = wt_test_owner(dir_b)
+  let now = 1700000000000L
+  let key = "feishu-1:C_R113:3.1"
+  let tid_y = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R113", "3.1", 1)
+  let tid_x = match station_store::open_thread(db_a, "feishu:feishu-1", "C_R11X", "3.0", Some("lin@example.com"), 900L) { Ok(id) => id; Err(e) => panic(e.message) }
+  chh_must(db_a.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',900,950)", [sql_db::int64_to_json(tid_x), base_codec::json_str(key)]).is_ok(), "bind left X")
+
+  // Re-joining X during `routing` is rejected in write tx with "chat is moving".
+  chh_must(handoff_write_json(handoff_out_path(dir_a, key), base_codec::json_obj([("handoffId", base_codec::json_str("hid-r11")), ("state", base_codec::json_str("routing"))])), "write routing")
+  let ev_rejoin = host_connects::ConnectInboundEvent::{ ..pe_event("rx-1", "rejoin X"), kind: "feishu", connect_id: "feishu-1", workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R11X", thread_ts: "3.0", author: "lin@example.com", is_mention: true }
+  let rej = handle_connect_inbound_in_db(db_a, dir_a, Some("ws-1"), now + 100L, ev_rejoin)
+  chh_must(match rej { Err(e) => e.contains("chat is moving"); _ => false }, "P0 #3: routing rejects external thread re-join")
+
+  // During `preparing`, re-join X succeeds -> Dekker fence #2 reports tid_x and calls off handoff.
+  chh_must(handoff_write_json(handoff_out_path(dir_a, key), base_codec::json_obj([("handoffId", base_codec::json_str("hid-r11")), ("state", base_codec::json_str("preparing"))])), "write preparing")
+  let _ = handle_connect_inbound_in_db(db_a, dir_a, Some("ws-1"), now + 120L, ev_rejoin)
+  let (_, ext_ids) = match handoff_connect_query_threads_fenced(dir_a, key) { Ok(v) => v; Err(e) => panic(e) }
+  chh_must(ext_ids.contains(tid_x) && ext_ids.contains(tid_y), "P0 #3: fenced query sees re-joined X")
+
+  let _ = station_sys::unlink(handoff_out_path(dir_a, key))
+  let job = chh_make_job(
+    dir_a,
+    key,
+    "station-a",
+    "station-b",
+    "ws-1",
+    [HandoffThreadSpec::{ thread_id: tid_y, connect: "feishu-1", surface: "feishu:feishu-1", channel: "C_R113", thread_ts: "3.1", title: "Y", auto_title: "" }],
+    [],
+    "[]",
+    now + 200L,
+  )
+  let desc_b = base_codec::json_obj([
+    ("sessionHandoff", base_codec::json_bool(true)),
+    ("connectRouteCas", base_codec::json_bool(true)),
+    (HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)),
+  ])
+  let outcome = execute_cross_station_handoff_with(
+    job,
+    fn(_ : String, r : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(r, "method") == HANDOFF_PREPARE {
+        handoff_handle_prepare(None, db_b, owner_b, dir_b, chh_cloud("ws-1", "station-b"), "station-b", "station-b", "station-a", "ws-1", r, now + 200L)
+      } else if field(r, "method") == "session.handoff.rows" {
+        handoff_handle_connect_rows(db_b, owner_b, dir_b, "station-a", "ws-1", r, now + 200L)
+      } else {
+        Ok(desc_b)
+      }
+    },
+    fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+    read_fn=Some(fn(_ : String, _ : String) -> Result[String, String] { Ok("station-a") }),
+    wall=fn() -> Int64 { now + 200L },
+  )
+  chh_must(!outcome.ok && outcome.error.contains("external thread membership changed during handoff"), "P0 #3: fence #2 calls off on re-joined X (got ok=" + outcome.ok.to_string() + ", err=" + outcome.error + ")")
+
+  // `connect_went` writes ONLY threads present in `thread_map_json` when non-empty (X left active is excluded).
+  let tmap = base_codec::json_arr([base_codec::json_obj([("from", sql_db::int64_to_json(tid_y)), ("to", base_codec::json_int(99))])])
+  chh_must(handoff_connect_finalize_source_db(db_a, key, "ws-1", now + 300L, preserve_session=true, to="station-b", handoff_id="hid-ret", thread_map_json=tmap).is_ok(), "retire")
+  chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='connect_went'", [base_codec::json_str(handoff_connect_went_key(tid_y, key))]) == 1L, "P0 #3: Y in thread_map_json gets connect_went")
+  chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='connect_went'", [base_codec::json_str(handoff_connect_went_key(tid_x, key))]) == 0L, "P0 #3: unmapped X does NOT get connect_went")
+
+  for db in [db_a, db_b] { db.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r11-p0-4,p1-5) connect_done reconciles C->D and replay-before-write" (w : World) {
+  station_sys::set_world(w)
+  let dir_b = csh_test_dir("chh-r11-p04-b")
+  let dir_c = csh_test_dir("chh-r11-p04-c")
+  let dir_d = csh_test_dir("chh-r11-p04-d")
+  for d in [dir_b, dir_c, dir_d] { csh_write_config(d, true) }
+  let db_b = csh_test_db(dir_b)
+  let db_c = csh_test_db(dir_c)
+  let db_d = csh_test_db(dir_d)
+  for db in [db_b, db_c, db_d] { chh_ensure_extra_tables(db) }
+  let owner_b = wt_test_owner(dir_b)
+  let owner_c = wt_test_owner(dir_c)
+  let owner_d = wt_test_owner(dir_d)
+  let now = 1700000000000L
+  let key = "feishu-1:C_R114:4.1"
+  let _ = chh_seed_rich_session(db_b, key, "feishu-1", "feishu:feishu-1", "C_R114", "4.1", 1)
+
+  // B -> C: prepare C, stash B1 & B2 on B, retire B -> C, activate C commits connect_done:BC:BC while C's in-*.json stays `prepared`.
+  let (_, going_bc) = r9_prep_and_retire(db_b, owner_b, dir_b, "station-b", db_c, owner_c, dir_c, "station-c", key, "ws-1", now)
+  let hid_bc = field(going_bc, "handoffId")
+  let tid_c = chh_int(db_c, "SELECT id AS c FROM threads WHERE channel='C_R114' AND thread_ts='4.1' LIMIT 1", [])
+  chh_must(handoff_step(db_c, fn(t) {
+    ix(handoff_connect_stash_edit_in_tx(t, hid_bc, key, tid_c, "m-1", "lin@example.com", "B1-edit", now + 10L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, hid_bc, key, tid_c, "m-1", "lin@example.com", "B2-edit", now + 20L))?;
+    handoff_connect_save_hop_done_in_tx(t, hid_bc, hid_bc, key, Map::new(), Map::new())
+  }).is_ok(), "seed C connect_done + B1,B2")
+
+  // P0 #4: C's in-*.json still says prepared/unconfirmed; reconcile_in_record_in_db & _ro must promote BC to confirmed.
+  let stale_in_c = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("in_c") }
+  chh_must(!handoff_connect_history_confirmed(stale_in_c), "precondition: stale in-*.json unconfirmed")
+  let rec_c = handoff_connect_reconcile_in_record_ro(dir_c, key, stale_in_c)
+  chh_must(handoff_connect_history_confirmed(rec_c) && field(rec_c, "state") == "active", "P0 #4: reconcile_ro promotes BC from connect_done")
+  let conf_ids = handoff_connect_collect_confirmed_ids(rec_c)
+  let mut has_bc = false
+  for cid in conf_ids { if cid is Str(s) && s == hid_bc { has_bc = true } }
+  chh_must(has_bc, "P0 #4: confirmedHandoffIds contains hid_bc")
+
+  // P1 #5: replay-before-write in `handoff_connect_finish_hop_done` leaves `in-*.json` unconfirmed if replay fails,
+  // then completes replay before writing `in-*.json` on retry.
+  chh_must(handoff_step(db_c, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1", handoff_id=hid_bc)?; Ok(()) }).is_ok(), "activate C ws")
+  chh_must(db_c.exec("CREATE TRIGGER fail_r11_replay BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'replay boom'); END;").is_ok(), "install replay fail trigger")
+  let fail_fin = handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new())
+  chh_must(match fail_fin { Err(e) => e.contains("replay boom"); _ => false }, "P1 #5: replay failure aborts finish_hop_done")
+  let still_stale = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("still_stale") }
+  chh_must(!handoff_connect_history_confirmed(still_stale), "P1 #5: in-*.json NOT written when replay failed")
+  chh_must(db_c.exec("DROP TRIGGER fail_r11_replay;").is_ok(), "drop replay fail trigger")
+  chh_must(handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new()).is_ok(), "P1 #5: retry finish_hop_done ok")
+  let after_ok = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("after_ok") }
+  chh_must(handoff_connect_history_confirmed(after_ok), "P1 #5: in-*.json written after replay succeeded")
+  chh_must(handoff_connect_merge_cids_and_reply(db_c, owner_c, dir_c, key, rec_c, []).is_ok(), "P1 #5: merge_cids_and_reply ok")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM handed_in WHERE session=?1 AND state='connect_edit'", [base_codec::json_str(key)]) == 0L, "P1 #5: connect_edit drained")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text IN ('B1-edit','B2-edit')", [sql_db::int64_to_json(tid_c)]) == 2L, "P1 #5: B1 and B2 present once each on C")
+
+  // C -> D with C1 edit; both CD activate and B retry of BC against D keep B1, B2, C1 exactly once each on D.
+  let mc_c = chh_text(db_c, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(key)])
+  let ev_c1 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "C1-edit"), kind: "slack-edit", connect_id: mc_c, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R114", thread_ts: "4.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_c, now + 50L, ev_c1, "ws-1", "ws-1", data=dir_c, event_at=now + 50L) == Ok(true), "C applies C1")
+  // Simulate stale `in-*.json` (still `prepared`) right before C -> D so reconciliation from SQLite `connect_done` is exercised end-to-end.
+  chh_must(handoff_write_json(handoff_in_path(dir_c, key), stale_in_c), "restore stale in_c")
+  let (_, going_cd) = r9_prep_and_retire(db_c, owner_c, dir_c, "station-c", db_d, owner_d, dir_d, "station-d", key, "ws-1", now + 1000L)
+  r9_self_activate(db_d, dir_d, key, "ws-1")
+  r9_tell(going_cd, db_d, owner_d, dir_d, "station-c", "station-d", dir_c, "ws-1", now + 1050L)
+  // Re-send BC activate to D (where C's connect_done reconciled BC as confirmed).
+  r9_tell(going_bc, db_d, owner_d, dir_d, "station-b", "station-d", dir_b, "ws-1", now + 1100L)
+  let tid_d = chh_int(db_d, "SELECT id AS c FROM threads WHERE channel='C_R114' AND thread_ts='4.1' LIMIT 1", [])
+  chh_must(chh_int(db_d, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='B1-edit'", [sql_db::int64_to_json(tid_d)]) == 1L, "P0 #4: B1 exactly once on D")
+  chh_must(chh_int(db_d, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='B2-edit'", [sql_db::int64_to_json(tid_d)]) == 1L, "P0 #4: B2 exactly once on D")
+  let c1_cnt = chh_int(db_d, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='C1-edit'", [sql_db::int64_to_json(tid_d)])
+  chh_must(c1_cnt == 1L, "P0 #4: C1 exactly once on D (got " + c1_cnt.to_string() + ")")
+
+  for db in [db_b, db_c, db_d] { db.close() }
+  for d in [dir_b, dir_c, dir_d] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}

@@ -32,9 +32,9 @@ struct NrPool {
   mut uses : Int
 }
 
-fn nr_pool_new(w : World, name : String) -> NrPool {
+fn nr_pool_new(w : World, name : String, mem~ : Bool = false) -> NrPool {
   station_sys::set_world(w)
-  let cr = cr_pool_new("nr-" + name, mem=false)
+  let cr = cr_pool_new("nr-" + name, mem=mem)
   cr_assert_table_cols(cr.db, "opened_chats", 11)
   cr_assert_table_cols(cr.db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
@@ -390,7 +390,7 @@ fn NrChat::stays(self : NrChat, s : Scope, why : String, turn : String) -> Unit 
   handle_native_chat_handoff_prepared(self.w, s, self.engine, self.db, self.owner, self.dir, None, NativeChatHandoffOutcome::{
     deferred: false, resolved_runtime: "", choice: None, token: 1L, key: "chat", ws: "ws1", home_ws: "ws1", reason: why, ok: false,
     to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: "no eligible peer station available for handoff",
-    failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true, allow_active_jobs_leave: false,
+    failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true, allow_active_jobs_leave: false, exact_model: false,
   })
 }
 

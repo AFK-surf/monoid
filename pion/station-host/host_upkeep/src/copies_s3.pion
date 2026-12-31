@@ -520,6 +520,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
   }
   let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
   let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
+  let send_batch = s3_reach_send_batch(w, stop, send)
   let client = station_replica::S3Client::new(
     target,
     now_ms,
@@ -528,6 +529,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     conditions_checked=conditions_checked,
     retry_sleep=(if send is None { match w { Some(ww) => Some(fn(ms : Int) -> Bool { s3_pace_sleep(ww, stop, ms.to_double()) }); None => None } } else { None }),
     can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }),
+    send_batch=send_batch,
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       match send {
         Some(f) => f(method, url, headers, body)
@@ -536,7 +538,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     }),
   )
   S3Reach::{ client: client, sink: fn() {
-    station_replica::sink_for_target(target, client, now_ms, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }), pace=Some(pace_cfg))
+    station_replica::sink_for_target(target, client, now_ms, send_fn, abort_send=Some(fn() { host_runtime::cancelled(stop) }), pace=Some(pace_cfg), send_batch=send_batch)
   } }
 }
 
@@ -755,7 +757,7 @@ fn S3Backup::sync(
     Err(e) if e.reason == "refresh" => {
       s3_reset_step_state(state, reset_window=false)
       s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())
-      replica_level_s3_stale(on_trace, start_ms, now_ms())
+      replica_level_s3_stale(on_trace, start_ms, now_ms(), sub_reason=stale_export_sub_reason(e.why))
       if !is_local_copy_change(e.why) {
         if e.why == "S3 already holds a newer generation" { state.verified_packs.clear() }
         state.local_change_head = ""

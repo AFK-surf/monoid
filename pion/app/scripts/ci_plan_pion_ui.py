@@ -235,6 +235,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
+    (("scripts/download-artifact.sh",), ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "client_core_test")),
     # (the version of the SQLite the client core's tests run on, which main's run of them alone saves:
     # pion/client-core/test/ci-sqlite.sh)
     (("client/Cargo.lock",), ("client_core_test",)),
@@ -289,6 +290,7 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/web-preview.mjs",
     "pion/app/packages/sfbase/src/preview_fetched.pion",
+    "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
     "pion/app/scripts/web-words.mjs",
     "pion/app/scripts/word-tables.mjs",
@@ -552,6 +554,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci_core_wasm_hash.py": ("web_build",),
     "pion/app/scripts/fetch-web-worker-deps.mjs": ("web_build",),
     "pion/app/scripts/web-preview.mjs": ("web_build",),
+    "pion/app/scripts/test-pdf-web.mjs": ("web_build",),
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
@@ -588,7 +591,6 @@ _APP_SCRIPT_IGNORED = frozenset({
     "pion/app/scripts/mac-dmg-layout.py",
     "pion/app/scripts/mac_dmg_layout_test.py",
     "pion/app/scripts/switches_known_upstream_red.json",
-    "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test_bench_android.py",
     "pion/app/scripts/test_film_pairs.py",
     "pion/app/scripts/trace.mjs",
@@ -1111,7 +1113,7 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
 })
 # Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
 # (`scripts/git-history.sh` and `scripts/build-ui-pack-seed.sh` are only read by `plan`, which runs unconditionally;
-# `scripts/native.ts` and `scripts/with-timeout.sh` are mapped explicitly above; any new/unknown
+# `scripts/native.ts`, `scripts/with-timeout.sh`, and `scripts/download-artifact.sh` are mapped explicitly above; any new/unknown
 # `scripts/*` fails open).
 _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-pipeline-natives.sh",
@@ -1138,7 +1140,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/pion-station-gaps.ts",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
-    "scripts/download-artifact.sh",
     "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",

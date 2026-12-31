@@ -965,11 +965,11 @@ test "vault B6b-3c: an existing unkeyed personal vault with setUp=false reports 
     Ok(v) => v
     Err(e) => panic("vaults_view failed: " + e.message)
   }
-  vt_must(vj_true(view, "canSign") && !vj_true(view, "setUp"), "phone is on the lock without a box cert: " + base_codec::json_stringify(view))
-  let vrows = vj_arr(base_codec::json_get(view, "vaults"))
-  vt_must(vrows.length() == 1 && !vj_true(vrows[0], "keyed"), "phone sees the unkeyed personal vault")
-  let reqs = vj_arr(base_codec::json_get(view, "requests"))
-  vt_must(reqs.length() == 2 && vj_true(reqs[0], "noKey") && vj_true(reqs[1], "noKey"), "both save rows report noKey: " + base_codec::json_stringify(view))
+  vt_must(view.can_sign && !view.set_up, "phone is on the lock without a box cert")
+  let vrows = view.vaults.items
+  vt_must(vrows.length() == 1 && !vrows[0].keyed, "phone sees the unkeyed personal vault")
+  let reqs = view.requests.items
+  vt_must(reqs.length() == 2 && reqs[0].no_key == Some(true) && reqs[1].no_key == Some(true), "both save rows report noKey")
   for rid in ["r_unsetup_sealed", "r_unsetup_typed", "r_unsetup_unsynced"] {
     let ans = phone.vault_ask_answer(LW_WS, rid, true, false, None)
     vt_must(vj_text(ans, "answer") == "noKey", "ask answer for " + rid + " must be noKey: " + base_codec::json_stringify(ans))

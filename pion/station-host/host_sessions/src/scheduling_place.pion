@@ -46,6 +46,7 @@ fn sched_place_kept(p : SchedPolicy, mode : String, more : Array[(String,base_co
 // placement for `v`: `kind` "chat" (or none) is `chat_placement`, the only kind a member places here; `stickyStation`,
 // `avoidStation`, and `stationOrder` (deduped, capped) are forwarded into `prefer`.
 let SCHED_PLACE_STATION_ORDER_MOST : Int = 256
+let SCHED_PLACE_STATIONS_MOST : Int = 64
 fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result[base_codec::Json,String] {
   let asked = match prop(body,"request") { Obj(_) => prop(body,"request"); Null => base_codec::json_obj([]); _ => return Err("expected {request}") }
   match prop(asked,"kind") {
@@ -63,6 +64,43 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
       }
       _ => ()
     }
+  }
+  match base_codec::json_get(asked, "require") {
+    None | Some(Null) => ()
+    Some(req_obj) => match base_codec::json_get(req_obj, "labels") {
+      None | Some(Null) => ()
+      Some(lv) => match preset_station_labels_of(lv) {
+        Ok(Some(ls)) => out.push(("require", base_codec::json_obj([("labels", preset_labels_json(ls))])))
+        Ok(None) => ()
+        Err(e) => return Err("require." + e)
+      }
+    }
+  }
+  match prop(asked, "stations") {
+    Arr(items) => {
+      if items.length() > SCHED_PLACE_STATIONS_MOST {
+        return Err("stations: at most " + SCHED_PLACE_STATIONS_MOST.to_string() + " stations")
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let ids : Array[base_codec::Json] = []
+      for item in items {
+        match item {
+          Str(s) => {
+            let bare = session_station_bare(s)
+            if bare != "" && bare.to_bytes().length() <= SESSION_STATION_ID_MOST && !seen.contains(bare) {
+              seen.set(bare, true)
+              ids.push(base_codec::json_str(bare))
+            }
+          }
+          _ => return Err("stations: expected station id strings")
+        }
+      }
+      if ids.length() > 0 {
+        out.push(("stations", base_codec::json_arr(ids)))
+      }
+    }
+    Null => ()
+    _ => return Err("stations: expected an array of station ids")
   }
   let prefer : Array[(String,base_codec::Json)] = []
   for pf in ["stickyStation","avoidStation"] {
@@ -95,6 +133,63 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
     out.push(("prefer",base_codec::json_obj(prefer)))
   }
   Ok(base_codec::json_obj(out))
+}
+
+// Narrow `world.targets` (intersection only, never widening) when the caller asked for an explicit station subset.
+fn sched_world_intersect_stations(world : base_codec::Json, allowed : Array[String]) -> base_codec::Json {
+  if allowed.length() == 0 { return world }
+  match world {
+    Obj(fs) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 == "targets" {
+          match kv.1 {
+            Arr(ts) => {
+              let kept : Array[base_codec::Json] = []
+              for t in ts {
+                let tid = session_station_bare(field(t, "id"))
+                if tid != "" && allowed.contains(tid) { kept.push(t) }
+              }
+              next.push((kv.0, base_codec::json_arr(kept)))
+            }
+            _ => next.push(kv)
+          }
+        } else {
+          next.push(kv)
+        }
+      }
+      base_codec::json_obj(next)
+    }
+    _ => world
+  }
+}
+
+fn sched_request_without_stations(request : base_codec::Json) -> (base_codec::Json, Array[String]) {
+  let allowed : Array[String] = []
+  match prop(request, "stations") {
+    Arr(xs) => {
+      for x in xs {
+        match x {
+          Str(s) => {
+            let bare = session_station_bare(s)
+            if bare != "" && !allowed.contains(bare) { allowed.push(bare) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => return (request, allowed)
+  }
+  match request {
+    Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 != "stations" { kept.push(kv) }
+      }
+      (base_codec::json_obj(kept), allowed)
+    }
+    _ => (request, allowed)
+  }
 }
 
 // What `v` asked, decided as far as it can be on the actor: refused, `off` at once, or to be decided.
@@ -186,11 +281,14 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let mode = field(self.kept.policy(),"mode")
   let input = j(self.input)
-  let request = request_with_mar_speed_filter(input, request)
+  let (request, allowed_stations) = sched_request_without_stations(request_with_mar_speed_filter(input, request))
   let key = field(request,"key")
   let makes = !self.ask.viewer.read_only()
   // (with the asker's fair share of the workspace's work where the policy holds people to one: scheduling_fair_share.pion)
-  let world = fn(given : base_codec::Json) -> base_codec::Json { sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request) }
+  let world = fn(given : base_codec::Json) -> base_codec::Json {
+    let base_w = sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request)
+    sched_world_intersect_stations(base_w, allowed_stations)
+  }
   let r = if mode == "enforce" {
     let book = self.shadow.chats_of(self.ws)
     let r = book.with_lock(fn(chats) {

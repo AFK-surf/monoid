@@ -640,7 +640,7 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
       let _ = send_stop_ev.send(true)
       match inbound.recv_timeout(5000L) {
         Ok(Some(ev)) if ev.kind == "slack-stop" && ev.channel == "C1" && ev.thread_ts == "1700000000.000100" => {
-          match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+          match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
         }
         _ => { fail_ws("expected slack-stop inbound event"); return }
       }

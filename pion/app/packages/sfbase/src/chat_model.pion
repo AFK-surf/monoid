@@ -781,6 +781,8 @@ pub struct Station {
   pub name : String
   pub emoji : String
   pub icon : String
+  pub os : String
+  pub os_icon : Option[Bool]
   pub via : String
 }
 
@@ -823,6 +825,8 @@ fn station_read(r : core_bus::TypedStationRow) -> Station {
     name: r.name,
     emoji: r.emoji.unwrap_or(""),
     icon: r.icon.unwrap_or(""),
+    os: match r.host { Some(h) => h.os; Option::None => "" },
+    os_icon: r.os_icon,
     via: settings::station_row_via(r),
   }
 }

@@ -317,9 +317,12 @@ pub fn is_valid_secret_ref(s : String) -> Bool {
   true
 }
 
-/// Secret `key` of plugin `id`'s connect of `ws` for `host`: a `credentials` provider's, else the vault's word on item
-/// `plugin/<id>/<secret_ref>/<key>` when `secret_ref != ""` (fail-closed, never falling back to default) or
-/// `plugin/<id>/<key>` for legacy singletons (`vault(item, host)`). A provider's own secrets are the vault's alone.
+/// Secret `key` of plugin `id`'s connect of `ws` for `host`:
+/// 1) a `credentials` provider plugin of the workspace,
+/// 2) the instance's local `config.json` `plugin.secrets[key]` (`local_secrets`),
+/// 3) the vault's word on `plugin/<id>/<secret_ref>/<key>` (when `secret_ref != ""`, fail-closed) or
+///    `plugin/<id>/<key>` for legacy singletons (`vault(item, host)`).
+/// A provider's own secrets are the vault's alone (never `local_secrets`).
 pub fn PluginTools::connect_secret(
   self : PluginTools,
   w : World,
@@ -332,6 +335,7 @@ pub fn PluginTools::connect_secret(
   stop : host_runtime::CancelToken,
   said : (String) -> Unit,
   secret_ref~ : String = "",
+  local_secrets~ : Map[String, String] = Map::new(),
 ) -> Result[Secret, proto::PolicyError] {
   if !is_valid_secret_ref(secret_ref) {
     return Err(proto::policy_err("secret_unavailable", "invalid secretRef"))
@@ -345,10 +349,18 @@ pub fn PluginTools::connect_secret(
   match self.provider_secret(ws, fn() { self.policy(w, ws) }, id, scoped_key, host, env, said) {
     Some(s) => Ok(s)
     None =>
-    if secret_ref != "" {
-      vault("plugin/" + id + "/" + secret_ref + "/" + key, host)
-    } else {
-      vault("plugin/" + id + "/" + key, host)
+    match local_secrets.get(key) {
+      Some(v) if v != "" =>
+      match proto::check_secret_value(v) {
+        Ok(_) => Ok(Secret::{ value: v, active: fn() { !host_runtime::cancelled(stop) } })
+        Err(pe) => Err(pe)
+      }
+      _ =>
+      if secret_ref != "" {
+        vault("plugin/" + id + "/" + secret_ref + "/" + key, host)
+      } else {
+        vault("plugin/" + id + "/" + key, host)
+      }
     }
   }
 }

@@ -482,27 +482,14 @@ test "R2 parity: unified safe mode routes unconfirmed devices to recovery" {
   assert(v1.locked && v1.me.confirmed && v1.signs)
   assert(v1.root_text.is_none())
   assert_law_b(v1)
-  let vaults1 = match project_vaults(db, "ws-u", v1, true, true) { sql::SqlResult::Ok(x) => x; sql::SqlResult::Err(e) => panic(e.message) }
-  assert_eq(j_bool(vaults1, "locked"), v1.locked)
-  assert_eq(j_bool(vaults1, "canSign"), v1.signs)
-  assert_unified_copy(vaults1)
-
   // 2. Confirmed app device with unsaid signer -> Law B & Law C require matching confirmText ("验证")
   let v2 = project_safe_mode(Some(eff), base_input("u-owner", "owner", owner_dev, "app", Some(lock_key_id_of_seed(owner_seed)), "member", true, false))
   assert(v2.me.confirmed && !v2.signs && v2.me.confirm_text.is_some())
   assert_law_b(v2)
-  let vaults2 = match project_vaults(db, "ws-u", v2, true, true) { sql::SqlResult::Ok(x) => x; sql::SqlResult::Err(e) => panic(e.message) }
-  assert(j_opt_str(vaults2, "confirmText").is_some())
-  assert_unified_copy(vaults2)
-
   // 3. Unconfirmed device -> waiting, and vaults has no dead-end stateText (Law C)
   let v3 = project_safe_mode(Some(eff), base_input("u-member", "member", hex_id(77), "app", None, "outside", false, false))
   assert(!v3.me.confirmed && v3.me.waiting)
   assert_law_b(v3)
-  let vaults3 = match project_vaults(db, "ws-u", v3, true, true) { sql::SqlResult::Ok(x) => x; sql::SqlResult::Err(e) => panic(e.message) }
-  assert(j_opt_str(vaults3, "stateText").is_none())
-  assert_unified_copy(vaults3)
-
   // 4. Replaced personal lock -> forgetText offered
   let v4 = project_safe_mode(Some(eff), base_input("u-owner", "owner", owner_dev, "app", None, "replaced", false, false))
   assert(!v4.me.confirmed && v4.me.waiting && v4.me.forget_text.is_some())

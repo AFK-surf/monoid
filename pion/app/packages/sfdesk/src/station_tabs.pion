@@ -158,9 +158,9 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
     let sk = match parsed { Some(c) => c.kind; Option::None => "" }
     return Some(if sk == "browser" || screen.starts_with("browser:") {
       sf::t("core-views.screen.kind.browser")
-    } else if screen.starts_with("android:") {
+    } else if sfbase::screen_is_android_id(screen) {
       sf::t("core-views.screen.kind.android")
-    } else if sk == "simulator" {
+    } else if sk == "simulator" || sfbase::screen_is_simulator_id(screen) {
       sf::t("core-views.screen.kind.simulator")
     } else {
       sf::t("web-pages.screen.section")

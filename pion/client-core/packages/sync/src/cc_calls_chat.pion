@@ -254,6 +254,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   ) {
     sql::SqlResult::Ok(_) => {
       self.inbox_auto_keep_chat(target_st, th, only_if_marked=true, cache=Some(cache))
+      self.maybe_wake_for_user_send(target_st)
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -578,6 +579,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   ) {
     sql::SqlResult::Ok(_) => {
       self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), cache=Some(cache), defer_marks_push=defer_marks_push)
+      self.maybe_wake_for_user_send(target_st)
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(target_st)),
         ("queued", base_codec::json_bool(true)),

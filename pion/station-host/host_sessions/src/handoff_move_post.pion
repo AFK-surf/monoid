@@ -721,7 +721,7 @@ fn peer_handoff_move_post_at(
       }
     }
     if unlock_auto {
-      session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [] })?
+      session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [], labels: [] })?
     }
     if admitted_rt == rt {
       if station_store::set_session_profile(t, key, local_prof, false, allow_pinned=true)? == 0 {

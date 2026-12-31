@@ -88,7 +88,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         k.show(at_once=true, working, fn(e) {
           let stop = sf::press_chip_node(e, fn() { sf::t("web-pages.chat.stop") }, fn() {
             if !sfbase::doing(stop_key) && !sfbase::chat_moving_refused(src, r) {
-              sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
+              sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(sfpages::agent_card_ask(station, key).1), done=sf::t("web-pages.chat.stopAsked"))
             }
           }, icon="stop", busy=fn() { sfbase::doing(stop_key) }, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
           sf::tip_node(tips, stop, fn() { sfpages::agent_stop_label(a()) }) |> ignore
@@ -189,8 +189,10 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   let (host_topic, host_params) = sfpages::history_host_ask(station)
   let host_held = sfbase::topic_typed_held(src, host_topic, host_params, sfbase::host_view_of)
   let host = fn() { host_held.get() }
-  let compacts = fn() { sfbase::chat_agent_raw_caps(a()).0 }
-  let clears = fn() { let (_, cl, af) = sfbase::chat_agent_raw_caps(a()); cl || af }
+  let caps = fn() { sfbase::chat_agent_raw_caps(a()) }
+  let compacts = fn() { caps().0 }
+  let clears = fn() { let (_, cl, af) = caps(); cl || af }
+  let proc_text = fn() { match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" } }
   // (what is under way and what failed a moment ago, as the core's `doing` says: useContextActions)
   let calls = ["session.compact", "session.clear"]
   let busy = fn() { sfbase::core_doing(src, calls, on) }
@@ -229,7 +231,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
     wh_line_node(d, fn(m) { sfpages::agent_mark_node(m, fn() { match a() { Some(x) => match x.session.maker { Some(mk) => mk.id; _ => "" }; _ => "" } }, fn() { match a() { Some(x) => x.session.runtime; _ => "" } }, wh_mark_side) }, fn(w) {
       sf::words_node(w, fn() {
         let rt = match a() { Some(x) => match x.session.runtime_text { "" => x.session.agent_text; r => r }; _ => "" }
-        let pt = match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" }
+        let pt = proc_text()
         if (match a() { Some(x) => x.session.process != "warm"; _ => true }) && pt != "" {
           rt + " · " + pt
         } else {
@@ -249,15 +251,15 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
     // warm process state and evict action on their own single line aligned under the runtime name
     d.show(at_once=true, fn() { match a() { Some(x) => x.session.process == "warm"; _ => false } }, fn(p) {
       wh_line_node(p, fn(_) { }, fn(w) {
-        w.show(at_once=true, fn() { match a() { Some(x) => x.session.process_text.unwrap_or("") != ""; _ => false } }, fn(t) {
-          sf::words_node(t, fn() { match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" } }, fn() { wh_words }, loc="src/sfdesk/history.mbt:278:13-278:84@stillfail")
+        w.show(at_once=true, fn() { proc_text() != "" }, fn(t) {
+          sf::words_node(t, proc_text, fn() { wh_words }, loc="src/sfdesk/history.mbt:278:13-278:84@stillfail")
           .shrink(.Is(1.0), loc="src/sfdesk/history.mbt:278:13-279:29@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:278:13-280:38@stillfail")
           |> ignore
         }, loc="src/sfdesk/history.mbt:277:11-282:13@stillfail")
         w.show(at_once=true, fn() { !sfbase::chat_moving(src, r) }, fn(e) {
           e.row(.Is(true), loc="src/sfdesk/history.mbt:284:13-284:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/history.mbt:284:13-284:55@stillfail").shrink(.Is(0.0), loc="src/sfdesk/history.mbt:284:13-284:71@stillfail") |> ignore
-          e.show(at_once=true, fn() { match a() { Some(x) => x.session.process_text.unwrap_or("") != ""; _ => false } }, fn(sep) {
+          e.show(at_once=true, fn() { proc_text() != "" }, fn(sep) {
             sf::words_node(sep, fn() { " · " }, fn() { wh_words }, loc="src/sfdesk/history.mbt:286:15-286:69@stillfail") |> ignore
           }, loc="src/sfdesk/history.mbt:285:13-287:15@stillfail")
           wh_evict_node(e, src, r, key, tips)
@@ -339,7 +341,7 @@ fn wh_evict_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key 
   v.box(fn(k) {
     let link = sf::link_node(k, fn() { sf::t("web-pages.chat.evict") }, fn() {
       if !signals::untracked(evicting) && !sfbase::chat_moving_refused(src, r) {
-        sfbase::act(src, sf::t("web-pages.chat.evict"), "", "session.evict", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.evicted"))
+        sfbase::act(src, sf::t("web-pages.chat.evict"), "", "session.evict", codec::Json::Object(sfpages::agent_card_ask(station, key).1), done=sf::t("web-pages.chat.evicted"))
       }
     }, on=fn() { !evicting() }, loc="src/sfdesk/history.mbt:381:3-392:5@stillfail")
     sf::words_at_work_node(k, link, evicting, fn() { wh_quiet_link }, loc="src/sfdesk/history.pion@stillfail")
@@ -399,7 +401,7 @@ fn wh_transcript(src : sfbase::Source, station : String, key : String) -> signal
     Option::None => {
       let p : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
       history_own.transcripts.set(me, p)
-      (src.call)("session.transcript", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), fn(res) {
+      (src.call)("session.transcript", codec::Json::Object(sfpages::agent_card_ask(station, key).1), fn(res) {
         view::answering(fn() {
           match res {
             Ok(j) => p.set(Some(settings::text(Some(j), "path")))

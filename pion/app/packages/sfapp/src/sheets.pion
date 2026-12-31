@@ -816,8 +816,8 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let a = fn() { agent.get() }
   let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
   let card = fn() {
-    let st = th_st()
-    sfbase::agent_card_of(src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value)
+    let (topic, p) = sfpages::agent_card_ask(th_st(), key)
+    sfbase::agent_card_of(src.topic(topic, p).get().value)
   }
   let entry = context_entry_node(v, src, r, key, a, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
@@ -912,14 +912,14 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }
     }
     sf::quiet_card_node(col, fn(list) {
-      list.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
-        guard said is Some((address, name, emoji, icon)) else { return }
-        let st : sfbase::Station = sfbase::Station::{ address: address, name: name, emoji: emoji, icon: icon, via: "" }
+      list.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon, st.os, st.os_icon) }) }, fn(p, said) {
+        guard said is Some((address, name, emoji, icon, os, os_icon)) else { return }
+        let st : sfbase::Station = sfbase::Station::{ address: address, name: name, emoji: emoji, icon: icon, os: os, os_icon: os_icon, via: "" }
         sf::quiet_row_node(p, fn() { sfbase::tr("android-chat.agent.station") + " " + st.name }, fn(row) {
           sf::row_label_node(row, sfbase::tr("android-chat.agent.station"), label_w, loc="src/sfapp/sheets.pion@stillfail")
           row.box(fn(w) {
             sf::style_node(w, fn() { agent_station_line() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
-            sfbase::station_mark_at_node(w, fn() { st.address }, fn() { st.emoji }, fn() { st.icon }, sfbase::StationMarkAt::Row, loc="src/sfapp/sheets.pion@stillfail")
+            sfbase::station_mark_at_node(w, fn() { st.address }, fn() { st.emoji }, fn() { st.icon }, sfbase::StationMarkAt::Row, os=fn() { st.os }, name=fn() { st.name }, os_icon=fn() { st.os_icon }, loc="src/sfapp/sheets.pion@stillfail")
             sf::words_node(w, fn() { st.name }, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
           |> ignore
@@ -987,38 +987,19 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         sfpages::open_triple_panel(src, sfbase::chat_live_station(src, r), "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
       })
       |> ignore
-      let history_compaction = fn() {
-        let c = card()
-        if collections::arr_any(c.attention.items.to_array(), fn(n) { n.kind == Some("compaction") }) {
-          ""
-        } else {
-          match c.context { Some(x) => x.compaction_text.unwrap_or(""); _ => "" }
-        }
-      }
       agent_row_node(list, sfbase::tr("android-chat.agent.history"), fn() {
-        let w = card().work.unwrap_or("")
-        let ct = history_compaction()
-        let parts = collections::arr_filter([w, ct], fn(q) { q != "" })
+        let c = card()
+        let parts = collections::arr_filter([c.work.unwrap_or(""), sfpages::card_compaction_text(c)], fn(q) { q != "" })
         if parts.length() == 0 {
           sfbase::tr("android-chat.agent.history.none")
         } else {
           parts.join(" · ")
         }
       }, label_w, runs=fn() {
-        let w = card().work.unwrap_or("")
-        let ct = history_compaction()
+        let c = card()
+        let ct = sfpages::card_compaction_text(c)
         if ct == "" { return [] }
-        let t = sf::theme()
-        let out = []
-        if w != "" {
-          out.push(text::span(w + " · "))
-        }
-        match (match card().context { Some(x) => x.compaction_level.unwrap_or(""); _ => "" }) {
-          "red" => out.push(text::span(ct, color=t.p.red))
-          "amber" => out.push(text::span(ct, color=t.p.warn_ink))
-          _ => out.push(text::span(ct))
-        }
-        out
+        sfpages::card_compaction_runs(collections::arr_filter([c.work.unwrap_or("")], fn(q) { q != "" }), c, ct)
       }, fn() {
         close()
         sfbase::history_push()
@@ -1923,15 +1904,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
       clear_if_same()
       (close_ref.v)()
       match cur {
-        Some(c) => {
-          let same_top = match sfbase::app.nav.top() {
-            .Chat(top) => top.station == c.station && top.session == c.session
-            _ => false
-          }
-          if !same_top {
-            sfbase::open_page_over(.Chat(c))
-          }
-        }
+        Some(c) => if !same_chat_top(c) { sfbase::open_page_over(.Chat(c)) }
         Option::None => ()
       }
     }, grounded=false, loc="src/sfapp/sheets.pion@stillfail")
@@ -1959,14 +1932,7 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
       v.pick(fn() { shown.get() }, fn(p, c_opt) {
         match c_opt {
           Some(c) => {
-            p
-            .grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
-            .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
-            .basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
-            .min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
-            .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot)), loc="src/sfapp/sheets.pion@stillfail")
-            |> ignore
-            sfpages::composer_in_sheet(p)
+            sheet_chat_room(p)
             sfdesk::notice_chat_node(p, src, c, tips, over_it=fn(o, own, chat_ref) { chat_composer_bar_node(o, own, chat_ref, fn() { true }, fn() { 0 }) }, over_tall=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } })
           }
           Option::None => ()
@@ -1975,6 +1941,24 @@ fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
     },
   )
   true
+}
+
+fn same_chat_top(c : sfbase::ChatRef) -> Bool {
+  match sfbase::app.nav.top() {
+    .Chat(top) => top.station == c.station && top.session == c.session
+    _ => false
+  }
+}
+
+fn sheet_chat_room(p : view::View) -> Unit {
+  p
+  .grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
+  .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot)), loc="src/sfapp/sheets.pion@stillfail")
+  |> ignore
+  sfpages::composer_in_sheet(p)
 }
 
 fn clear_notice_drawer_state() -> Unit {
@@ -2008,15 +1992,11 @@ fn promote_notice_sheet_if_open(next : sfbase::Page) -> Unit {
   guard sfbase::shell.v.stacked && should_promote_notice_for(next) else { return }
   match cur {
     Some(c) => {
-      let same_top = match sfbase::app.nav.top() {
-        .Chat(top) => top.station == c.station && top.session == c.session
-        _ => false
-      }
       let same_next = match next {
         .Chat(r) => r.station == c.station && r.session == c.session
         _ => false
       }
-      if !same_top && !same_next {
+      if !same_chat_top(c) && !same_next {
         sfbase::stack_open(.Chat(c))
       }
     }
@@ -2061,14 +2041,7 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
         // its foot; down over the room a sheet leaves under what it holds (sf's sheet_panel_foot), as a long pick's list
         // reaches there: its composer keeps its own room under it (composer_foot_at), as far over the navigation bar as
         // the new chat page's and a chat's are, never that and the sheet's both)
-        p
-        .grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
-        .min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
-        .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot)), loc="src/sfapp/sheets.pion@stillfail")
-        |> ignore
-        sfpages::composer_in_sheet(p)
+        sheet_chat_room(p)
         sfdesk::side_chat_node(p, src, r, t, tips, fn(c) { shown.set(sfpages::side_tab_of(c)) }, fn(c) {
           if signals::untracked(fn() { shown.get() }) == sfpages::side_tab_of(c) {
             shown.set(sfpages::side_new_tab())

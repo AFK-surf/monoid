@@ -3833,14 +3833,21 @@ fn tool_copy_says() -> Array[String] {
   [sf::t("common.copy"), sf::t("common.copied")]
 }
 
-///|
-/// Compact inline copy button (`复制` -> `已复制`, as wide in both) for tool block bars and result headers.
-fn tool_copy_btn_node(parent : view::View, raw_copy : String) -> Unit {
+fn tool_copy_press_node(parent : view::View, raw_copy : String, body : (view::View, () -> Bool) -> Unit) -> Unit {
   guard raw_copy != "" else { return }
   steps_own.copied_seq = steps_own.copied_seq + 1
   let my_id = steps_own.copied_seq
   let copied = fn() { steps_own.copied_id.get() == my_id }
   steps_press_box(parent, fn() { tool_copy_trigger(my_id, raw_copy) }, label=fn() { sf::t(if copied() { "common.copied" } else { "common.copy" }) }, fn(b) {
+    body(b, copied)
+  })
+  |> ignore
+}
+
+///|
+/// Compact inline copy button (`复制` -> `已复制`, as wide in both) for tool block bars and result headers.
+fn tool_copy_btn_node(parent : view::View, raw_copy : String) -> Unit {
+  tool_copy_press_node(parent, raw_copy, fn(b, copied) {
     sf::style_node(b, fn() { tool_copy_btn() }, loc="src/sfpages/history_steps_node.mbt:3858:7-3858:48@stillfail")
     b.shrink(.Is(0.0), loc="src/sfpages/history_steps_node.mbt:3859:7-3859:24@stillfail") |> ignore
     // (its icon, the gap after it and its ends beside the words: tool_copy_btn)
@@ -3867,17 +3874,12 @@ fn tool_copy_btn_node(parent : view::View, raw_copy : String) -> Unit {
     }, loc="src/sfpages/history_steps_node.mbt:3877:7-3885:9@stillfail")
     |> ignore
   })
-  |> ignore
 }
 
 ///|
 /// Compact icon-only copy button aligned to the first line of a short command/code/output block.
 fn tool_copy_icon_node(parent : view::View, raw_copy : String) -> Unit {
-  guard raw_copy != "" else { return }
-  steps_own.copied_seq = steps_own.copied_seq + 1
-  let my_id = steps_own.copied_seq
-  let copied = fn() { steps_own.copied_id.get() == my_id }
-  steps_press_box(parent, fn() { tool_copy_trigger(my_id, raw_copy) }, label=fn() { sf::t(if copied() { "common.copied" } else { "common.copy" }) }, fn(b) {
+  tool_copy_press_node(parent, raw_copy, fn(b, copied) {
     sf::style_node(b, fn() { tool_copy_icon() }, loc="src/sfpages/history_steps_node.mbt:3904:7-3904:49@stillfail")
     b.shrink(.Is(0.0), loc="src/sfpages/history_steps_node.mbt:3905:7-3905:24@stillfail") |> ignore
     let ink = fn() {
@@ -3892,7 +3894,6 @@ fn tool_copy_icon_node(parent : view::View, raw_copy : String) -> Unit {
     sf::icon_node(b, "copy", 12.0, .By(ink), name_now=fn() { if copied() { "check" } else { "copy" } }, loc="src/sfpages/history_steps_node.mbt:3915:7-3921:8@stillfail")
     |> ignore
   })
-  |> ignore
 }
 
 ///|
@@ -4462,6 +4463,16 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
         let val_ = settings::text(rv, "value")
         let form = settings::text(rv, "form")
         let prose = settings::flag(rv, "prose") || is_prose_key(k)
+        let field_head = fn(f : view::View, long : Bool, render_full : (view::View) -> Unit, source : Option[(view::View) -> Unit]) {
+          steps_box_node(f, tool_field_head(), fn(head) {
+            steps_words(head, fn() { k }, tool_key_words_cut)
+            steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
+            tool_copy_btn_node(head, val_)
+            if long {
+              tool_expand_btn_node(head, k, val_, render_full, source=source)
+            }
+          })
+        }
         match form {
           "long" => {
             let json_pretty = try_pretty_json(val_)
@@ -4486,14 +4497,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
               }
             }
             steps_box_node(fs, tool_field_stack(), fn(f) {
-              steps_box_node(f, tool_field_head(), fn(head) {
-                steps_words(head, fn() { k }, tool_key_words_cut)
-                steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
-                tool_copy_btn_node(head, val_)
-                if long {
-                  tool_expand_btn_node(head, k, val_, render_full, source=render_source)
-                }
-              })
+              field_head(f, long, render_full, render_source)
               render_long_val(f)
             })
           }
@@ -4516,14 +4520,7 @@ fn tool_part_node(v : view::View, part : Option[codec::Json], rk? : String, src?
               }
             }
             steps_box_node(fs, tool_field_stack(), fn(f) {
-              steps_box_node(f, tool_field_head(), fn(head) {
-                steps_words(head, fn() { k }, tool_key_words_cut)
-                steps_box_node(head, h_grow(), fn(_) { }, in_row=true)
-                tool_copy_btn_node(head, val_)
-                if long {
-                  tool_expand_btn_node(head, k, val_, render_reader)
-                }
-              })
+              field_head(f, long, render_reader, Option::None)
               if in_card {
                 render_json_val(f)
               } else {

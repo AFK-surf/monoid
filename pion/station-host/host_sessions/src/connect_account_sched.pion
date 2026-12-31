@@ -263,9 +263,9 @@ struct ConnectRefusedJob {
   hub : Option[HubThread]
   // Why the chat was refused (without `CONNECT_REFUSED`) for "Couldn't create session: …", else "" for station-away.
   error : String
-  // A Telegram message's own ack (the worker holds its offset until it is answered): true once the notice went or
-  // Telegram can never take it, false where it failed for now or the job was never run (the update comes again).
-  ack : Option[Channel[Bool]]
+  // A Telegram message's own ack (the worker holds its offset until it is answered): Taken once the notice went or
+  // Telegram can never take it, Refused where it failed for now or the job was never run (the update comes again).
+  ack : Option[Channel[host_connects::InboundAck]]
   // A notice that a message failing again and again was skipped (`telegram_passed.pion`): `error` is its last error, and
   // the update was acked already, whether or not the notice goes.
   passed : Bool
@@ -283,7 +283,7 @@ fn ConnectRefusedJob::refuse(self : ConnectRefusedJob) -> Unit {
   }
   if self.away != "" && (self.ack.is_some() || self.kind == "plugin") { away_told_clear(self.away) }
   match self.ack {
-    Some(ch) => { let _ = ch.send(false) }
+    Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }
     None => ()
   }
 }
@@ -334,7 +334,7 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runti
       hub.told_done(told)
     }
     None => {
-      let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups, refused=self.error != "", surface=self.surface)
+      let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups, refused=self.error != "", surface=self.surface, away_key=self.away)
       match told {
         Err(f) => io_eprintln(w, "connect inbound: a " + (if self.passed { "message passed here" } else { "chat refused here" }) + " could not be told in its Telegram thread" + (if f.never { " (it never will: its update is passed)" } else { "" }) + ": " + f.text)
         Ok(_) => ()
@@ -352,7 +352,7 @@ fn ConnectRefusedJob::told_done(self : ConnectRefusedJob, told : Result[Unit, Ro
     Some(ch) => {
       let ok = match told { Ok(_) => true; Err(f) => f.never }
       if !ok && self.away != "" { away_told_clear(self.away) }
-      let _ = ch.send(ok)
+      let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused })
     }
     None => ()
   }
@@ -433,14 +433,14 @@ fn connect_refused_told(owner : TurnOwner, home : Option[String], ev : host_conn
 // notice went, as Node acks only after its post (hub.ts `PermanentSessionError`); one Telegram can never take is passed.
 // Acked at once where nothing is to be told, or its thread was told before and that notice went. The pool not taking the
 // job undoes the thread's mark and does not ack, so the update comes again and is told on that delivery.
-fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String, ack : Option[Channel[Bool]]) -> Unit {
-  let said = fn(ok : Bool) -> Unit { match ack { Some(ch) => { let _ = ch.send(ok) }; None => () } }
+fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_connects::ConnectInboundEvent, error : String, ack : Option[Channel[host_connects::InboundAck]]) -> Unit {
+  let said = fn(ok : Bool) -> Unit { match ack { Some(ch) => { let _ = ch.send(if ok { host_connects::InboundAck::Taken } else { host_connects::InboundAck::Refused }) }; None => () } }
   // (a Telegram or plugin connect's ACP refusal is said as Node says a `PermanentSessionError`; the others by the station away)
   let acp = (ev.kind == "telegram" || is_plugin_inbound(ev)) && error.contains(ACP_REFUSED)
   if (!error.starts_with(CONNECT_REFUSED) && !acp) || (ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "telegram" && !is_plugin_inbound(ev) && !workspace_channel(ev)) { return said(true) }
   let home_ws = home.unwrap_or("")
   let ws = if ev.workspace != "" { ev.workspace } else { home_ws }
-  let away = away_key_of(ws, ev.connect_id, ev.channel, ev.thread_ts)
+  let away = if is_plugin_inbound(ev) { plugin_away_key(ws, ev.connect_id, ev.channel, ev.thread_ts, ev) } else { away_key_of(ws, ev.connect_id, ev.channel, ev.thread_ts) }
   if !away_told_should_post(away, ev.is_mention && !workspace_channel(ev) && !is_plugin_inbound(ev)) { return said(true) }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws, ws, connect_id: ev.connect_id, kind: ev.kind, surface: ev.surface,
@@ -464,11 +464,11 @@ fn connect_refused_settled(owner : TurnOwner, home : Option[String], ev : host_c
     return
   }
   if is_plugin_inbound(ev) && inbound_refused_for_good(error) {
-    match ev.ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+    match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }; None => () }
     connect_refused_told(owner, home, ev, error)
     return
   }
-  match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+  match ev.ack { Some(ch) => { let _ = ch.send(host_connects::InboundAck::Refused) }; None => () }
   if ev.kind != "telegram" && (!is_plugin_inbound(ev) || workspace_channel(ev)) { connect_refused_told(owner, home, ev, error) }
 }
 

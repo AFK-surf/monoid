@@ -333,7 +333,7 @@ fn acp_env(opts : OpenOptions) -> Array[(String,String)] {
     }
   }
   for kv in opts.profile.env { env = env_set(env,kv.0,kv.1) }
-  env = keep_local(env)
+  env = keep_local(env, case_insensitive=env_is_case_insensitive(opts.os_name))
   env = env_set(env,"STILLFAIL_ACP_HOME",nodepath::join(opts.sep,[opts.profile.home,"acp"]))
   if opts.mcp_url != "" { env = env_set(env,"STILLFAIL_PEER_HTTP",peer_http_base(opts.mcp_url)) }
   apply_git_identity_env(env,opts.git_identity)

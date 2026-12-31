@@ -1,0 +1,99 @@
+import "sql_db"
+import "station_sys"
+
+// Let the timer start the turn and the real login and profile hooks decide its fate.
+// Only the runner itself and the replies from the login workers are in memory.
+fn waiting_open_case(w : World, name : String, borrowed~ : Bool = true, pinned~ : Bool = false, backup~ : Bool = true, nudge~ : Bool = false) -> Unit {
+  station_sys::set_world(w)
+  let share = if borrowed { ",\"share\":{\"borrowed\":true,\"host\":\"peer\",\"id\":\"loan\",\"workspaces\":[\"W1\"]}" } else { "" }
+  let first = "{\"id\":\"first\",\"name\":\"First\",\"runtime\":\"claude\",\"home\":\"homes/first\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"]" + share + "}"
+  let other = ",{\"id\":\"other\",\"name\":\"Other\",\"runtime\":\"claude\",\"home\":\"homes/other\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"]}"
+  let cfg = "{\"language\":\"en\",\"profiles\":[" + first + (if backup { other } else { "" }) + "]}"
+  let (dir, engine, db) = rpf_station("wait-open-" + name, cfg)
+  debug_assert(station_sys::mkdir_p(dir + "/homes/first") && station_sys::mkdir_p(dir + "/homes/other"))
+  rpf_insert_session(db, dir, "chat", 1L, "first", if pinned { 1 } else { 0 })
+  let end = if nudge { "'completed',NULL" } else { "'failed','exited_retry: exit 1'" }
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,declared,wait_seconds,thread,profile) VALUES('prev','chat','message',10,20," + end + ",'waiting',30,1,'first')").is_ok())
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let owner = nl_owner(dir, launches)
+  let (door, _) = fb44_make_door(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w), now_fn=fn() -> Int64 { NL_NOW })
+  fo_set_status(db, "first", "{\"state\":\"ok\"}", fb44_ok_quota(NL_NOW))
+  if backup { fo_set_status(db, "other", "{\"state\":\"ok\"}", fb44_ok_quota(NL_NOW)) }
+  if borrowed {
+    owner.borrow.slot_ready.set("chat", ("first", Ok("{}")))
+    owner.borrow.lent.set(lend_key("first", "W1"), Err("the host's login has expired: the Claude login's renewal was refused (400)"))
+  } else {
+    owner.borrow.logins.set("first", HandedLogin::{ token: None, expires: 0L, renews: false, refused: CLAUDE_RUNS_OUT, until: 9000000000000L, generation: 1L })
+  }
+  owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    fire_due_waiting(w, s, engine, db, owner, 200L)
+    launches.close()
+  })
+  let row = ma_row(db, "SELECT * FROM turns WHERE session_key='chat' AND id!='prev'")
+  let detail = text_column(row, "detail")
+  debug_assert(text_column(row, "kind") == (if nudge { "nudge" } else { "resume" }), name + ": " + detail)
+  debug_assert(!owner.waiting.contains("chat") && !has_suspended_turn(owner, "chat") && !owner.failover.in_flight_claims.contains("chat"), "no pending wake or claim")
+  debug_assert(!owner.borrow.slot_ready.contains("chat") && !owner.borrow.slot_held.contains("chat") && !owner.borrow.slot_asking.contains("chat"), "no borrowed slot")
+  let started = bpr_launched(launched)
+  if backup && !pinned && !nudge {
+    debug_assert(started.length() == 1 && fo_session_profile(db, "chat") == "other", name + ": expected one backup launch, got " + started.length().to_string() + " " + detail)
+    let run = owner.active["chat"]
+    debug_assert(run.profile == "other" && run.turn == text_column(row, "id") && run.thread_id == 1L && matches_null(sql_db::row_val(row, "ended_at")) && nn_at_work(db), "same open turn and thread")
+  } else {
+    debug_assert(started.length() == 0 && fo_session_profile(db, "chat") == "first" && !owner.active.contains("chat") && !nn_at_work(db), "no switch or active runner")
+    debug_assert(int_column(row, "ended_at") > 0L && text_column(row, "outcome") == "failed" && text_column(row, "declared") != "waiting", detail)
+  }
+  if borrowed {
+    debug_assert(fb44_check_state(db, "first") == (if nudge { "ok" } else { "login" }), name + ": profile state " + fb44_check_state(db, "first"))
+  } else {
+    debug_assert(door.tokens.borrowed.local_recheck.contains("first"), "local login sent for recheck")
+  }
+  unwire_failover_profile_hooks(owner, door)
+  engine.close()
+  jno_rm_dir(dir)
+}
+
+test "waiting_timer_open_auth switches after the lender refuses renewal" (w : World) {
+  waiting_open_case(w, "borrowed")
+}
+
+test "waiting_timer_open_auth switches after a local login expires" (w : World) {
+  waiting_open_case(w, "local", borrowed=false)
+}
+
+test "waiting_timer_open_auth ends a pinned retry" (w : World) {
+  waiting_open_case(w, "pinned", pinned=true)
+}
+
+test "waiting_timer_open_auth ends a retry without a backup" (w : World) {
+  waiting_open_case(w, "only", backup=false)
+}
+
+test "waiting_timer_open_auth leaves a passive nudge on its account" (w : World) {
+  waiting_open_case(w, "nudge", nudge=true)
+}
+
+test "waiting_timer_open_auth keeps a missing runtime failure on its account" (w : World) {
+  station_sys::set_world(w)
+  // The empty station has no Cursor SDK. Let the real launch check classify the failure.
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"first\",\"runtime\":\"cursor\",\"home\":\"homes/first\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"other\",\"runtime\":\"cursor\",\"home\":\"homes/other\",\"access\":{\"kind\":\"subscription\"}}]}"
+  let (dir, engine, db) = rpf_station("wait-open-runtime", cfg)
+  rpf_insert_session(db, dir, "chat", 1L, "first", 0)
+  debug_assert(db.exec("UPDATE sessions SET runtime='cursor',model='auto'; INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,declared,wait_seconds,thread,profile) VALUES('prev','chat','message',10,20,'failed','exited_retry: exit 1','waiting',30,1,'first')").is_ok())
+  let owner = wt_test_owner(dir)
+  owner.waiting.set("chat", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
+  scope(w, fn(s : Scope) -> Unit { fire_due_waiting(w, s, engine, db, owner, 200L) })
+  let row = ma_row(db, "SELECT * FROM turns WHERE session_key='chat' AND id!='prev'")
+  debug_assert(text_column(row, "outcome") == "failed" && int_column(row, "ended_at") > 0L && !nn_at_work(db), text_column(row, "detail"))
+  let notice = text_column(ma_row(db, "SELECT notice FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1"), "notice")
+  debug_assert(notice.contains("station.notice.runtimeMissing"), notice + text_column(row, "detail"))
+  debug_assert(fo_session_profile(db, "chat") == "first" && !owner.active.contains("chat") && !owner.waiting.contains("chat") && !has_suspended_turn(owner, "chat"))
+  engine.close()
+  jno_rm_dir(dir)
+}

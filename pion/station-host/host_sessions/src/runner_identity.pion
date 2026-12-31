@@ -61,6 +61,28 @@ fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : Str
   crypto::sha256_hex(bytes)
 }
 
+// Digest of `spec` as an older station (before `keep_local` always added loopback `NO_PROXY`) would have recorded it,
+// when no proxy env vars are set and `NO_PROXY`/`no_proxy` hold only the default loopback list. Used only when
+// adopting an in-flight turn across an upgrade handover so running ACP turns are not cut off.
+fn generic_acp_legacy_no_proxy_digest(spec : station_drivers::DriverLaunchSpec, profile_id : String) -> Option[String] {
+  let mut saw_default = false
+  let filtered : Array[(String, String)] = []
+  for pair in spec.env {
+    let upper = station_drivers::ascii_upper(pair.0)
+    if (upper == "HTTP_PROXY" || upper == "HTTPS_PROXY" || upper == "ALL_PROXY") && pair.1.trim() != "" {
+      return None
+    }
+    if upper == "NO_PROXY" {
+      if pair.1 != "localhost,127.0.0.1,::1" { return None }
+      saw_default = true
+      continue
+    }
+    filtered.push(pair)
+  }
+  if !saw_default { return None }
+  Some(generic_acp_digest(station_drivers::DriverLaunchSpec::{ ..spec, env: filtered.to_imm() }, profile_id))
+}
+
 // `token`: said in place of the Claude token the launch would hand it. That one is renewed as the agent runs.
 fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "", token~ : Option[String] = None) -> String {
   if spec.runtime is Acp { return generic_acp_digest(spec,profile_id) }
@@ -249,6 +271,12 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
     let digest = field(who, "digest")
     if digest != "" {
       if digest == identity_digest(spec,signature,profile_id=profile_id) { return true }
+      if allow_stale && spec.runtime is Acp {
+        match generic_acp_legacy_no_proxy_digest(spec, profile_id) {
+          Some(legacy) if digest == legacy => return true
+          _ => ()
+        }
+      }
       if !(spec.runtime is Claude) { return false }
       let account = field(who, "account")
       if account != "" { return account == identity_account(spec,signature) }

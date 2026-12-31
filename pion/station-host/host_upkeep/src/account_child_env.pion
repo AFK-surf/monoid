@@ -111,10 +111,10 @@ pub fn account_env_over(
   let whole : Array[(String, String)] = []
   for kv in under { if !env_among(unset, kv.0, ci) && !env_among(set.keys(), kv.0, ci) { whole.push(kv) } }
   for k in set.keys() { whole.push((k, set[k])) }
-  let kept = station_drivers::keep_local(whole)
+  let kept = station_drivers::keep_local(whole, case_insensitive=ci)
   for name in ["NO_PROXY", "no_proxy"] {
     match station_drivers::env_get(kept, name) {
-      Some(v) if station_drivers::env_get(whole, name) != Some(v) && !env_among(given, name, ci) => set.set(name, v)
+      Some(v) if station_drivers::env_get(whole, name) != Some(v) && !env_among(given, name, ci) && !env_among(unset, name, ci) => set.set(name, v)
       _ => ()
     }
   }

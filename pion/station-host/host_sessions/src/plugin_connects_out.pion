@@ -4,6 +4,7 @@
 // - wait-pool handler for `POST /connects/plugin/verify`
 
 import "base_codec"
+import "host_connects"
 import "host_plugins"
 import "host_runtime"
 import "nodepath"
@@ -463,6 +464,87 @@ fn normalize_plugin_verify_response(j : proto::Json) -> base_codec::Json {
   ])
 }
 
+/// Resolves `config`, `secretRef`, and local `secrets` for `POST /connects/plugin/verify` using the exact same
+/// inheritance and patch rules as `plugin_entry` / `apply_connect_config_patch` and `run_plugin_connect`.
+fn resolve_plugin_verify_inputs(
+  data : String,
+  ws : String,
+  home : String,
+  plugin_id : String,
+  input : base_codec::Json,
+) -> Result[(base_codec::Json, String, Map[String, String]), Refusal] {
+  let connect_id = {
+    let cid = trimmed(input, "connectId")
+    if cid != "" { cid } else { trimmed(input, "id") }
+  }
+  let mut matched_cfg : Option[host_connects::LiveConnectConfig] = None
+  if connect_id != "" && data != "" {
+    if let Ok(Some(c)) = host_connects::find_connect_by_kind_id_strict(data, "plugin", connect_id) {
+      let c_ws = if c.workspace != "" { c.workspace } else { home }
+      if c.plugin_id == plugin_id && c_ws == ws {
+        matched_cfg = Some(c)
+      }
+    }
+  }
+  let cfg_json = match base_codec::json_get(input, "config") {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    Some(Null) => base_codec::json_obj([])
+    Some(_) => return Err(refusal(400, "config must be an object"))
+    None =>
+    match matched_cfg {
+      Some(c) if c.plugin_config_json != "" =>
+      match base_codec::json_parse(c.plugin_config_json) {
+        Ok(Obj(fs)) => base_codec::json_obj(fs)
+        _ => base_codec::json_obj([])
+      }
+      _ => base_codec::json_obj([])
+    }
+  }
+  let sref = match base_codec::json_get(input, "secretRef") {
+    Some(Str(s)) => s.trim()
+    Some(Null) => ""
+    Some(_) => return Err(refusal(400, "secretRef must be a string or null"))
+    None =>
+    match matched_cfg {
+      Some(c) => c.plugin_secret_ref
+      None => ""
+    }
+  }
+  if !host_plugins::is_valid_secret_ref(sref) {
+    return Err(refusal(400, "secretRef contains invalid characters"))
+  }
+  let old_secrets_fs : Array[(String, base_codec::Json)] = []
+  let mut local_secrets : Map[String, String] = Map::new()
+  match matched_cfg {
+    Some(c) => {
+      local_secrets = c.plugin_secrets.copy()
+      for k in host_connects::sorted_plugin_secret_keys(c.plugin_secrets) {
+        old_secrets_fs.push((k, base_codec::json_str(c.plugin_secrets.get(k).unwrap_or(""))))
+      }
+    }
+    None => ()
+  }
+  match base_codec::json_get(input, "secrets") {
+    None => ()
+    Some(pv) =>
+    match host_connects::merge_plugin_secrets_patch(base_codec::json_obj(old_secrets_fs), pv) {
+      Ok(Obj(mfs)) => {
+        let next : Map[String, String] = Map::new()
+        for kv in mfs {
+          match kv.1 {
+            Str(v) if v != "" => next.set(kv.0, v)
+            _ => ()
+          }
+        }
+        local_secrets = next
+      }
+      Ok(_) => local_secrets = Map::new()
+      Err(e) => return Err(refusal(400, e))
+    }
+  }
+  Ok((cfg_json, sref, local_secrets))
+}
+
 /// Wait-pool handler for `POST /connects/plugin/verify`. Never blocks the sessions actor.
 fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json) -> Result[Answered, Refusal] {
   if !asker.viewer.manages() {
@@ -491,15 +573,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   if !exists {
     return Err(refusal(404, "unknown connect plugin " + plugin_id))
   }
-  let cfg_json = match prop(input, "config") {
-    Obj(fs) => base_codec::json_obj(fs)
-    Null => base_codec::json_obj([])
-    _ => return Err(refusal(400, "config must be an object"))
-  }
-  let sref = trimmed(input, "secretRef")
-  if !host_plugins::is_valid_secret_ref(sref) {
-    return Err(refusal(400, "secretRef contains invalid characters"))
-  }
+  let (cfg_json, sref, local_secrets) = resolve_plugin_verify_inputs(job.data, ws, asker.home, plugin_id, input)?
   let cfg_with_ref = merge_plugin_secret_ref_obj(cfg_json, sref)
   let proto_cfg = match codec_to_proto_json(cfg_with_ref) {
     Ok(j) => j
@@ -508,7 +582,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   let locale = if trimmed(input, "locale") != "" { trimmed(input, "locale") } else { job.call.lang }
   let hard = host_runtime::CancelToken::new()
   let wake = host_runtime::subscribe(hard)
-  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () }, secret_ref=sref)
+  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () }, secret_ref=sref, local_secrets=local_secrets)
   let _ = wire_unused
   let out = tools.connect_verify(ws, policy, plugin_id, proto_cfg, locale, env)
   if wake >= 0 {

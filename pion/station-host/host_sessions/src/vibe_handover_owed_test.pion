@@ -8,8 +8,9 @@ import "station_sys"
 // `steps` as `VhTurn::does` has them, of a leader told nothing but how the turns of the chat it leads end ("3 end": so many
 // more of them do). All that waits is written by a word of its own ("one", "two"). Each of them is told once, in its words
 // and none only counted: by a write that Vibe read, or with the next turn.
-fn vo_each_once(w : World, steps : String) -> Unit {
-  let t = vh_turn(w, "ends-" + steps.replace(", ", "-").replace(" ", "-"), 1)
+fn vo_each_once(pool : VhPool, steps : String) -> Unit {
+  let w = pool.w
+  let t = vh_pool_turn(pool, 1)
   // (what each went with last: "" it waits, "read" Vibe read that)
   let with_ : Array[String] = []
   let goes = fn(said : String, to : String) -> Unit {
@@ -43,12 +44,13 @@ fn vo_each_once(w : World, steps : String) -> Unit {
   }
   for i in 0..<with_.length() { if with_[i] != "read" { with_[i] = "" } }
   goes(t.ends(), "with the next turn")
-  t.a.close()
+  t.done()
 }
 
 test "vibe handover: how each turn of a chat it leads ended is told once, though more of them ended than wait for its leader at most" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
+  let pool = vh_pool_new(w, "owed-each-once")
   for more in [1, 3, 8] { for steps in [
     // (since it was written the first eight)
     "8 end, one, + end, one taken, handed",
@@ -75,13 +77,22 @@ test "vibe handover: how each turn of a chat it leads ended is told once, though
     "1 end, one, one taken, 7 end, two, two taken, + end, handed, two read, stop, idle",
     "1 end, one, one taken, 7 end, two, two taken, + end, two read, killed",
     "1 end, one, one taken, 7 end, two, two taken, + end, two read, stop, idle",
-  ] { vo_each_once(w, steps.replace("+", more.to_string())) } }
+  ] { vo_each_once(pool, steps.replace("+", more.to_string())) } }
+  vh_pool_close(pool)
 }
 
 // `p` was written how a turn of the chat it leads ended, and its Vibe took that. `noted`: the store took note of it, or
 // else what its station handed on alone says so.
 fn vo_written(w : World, name : String, noted~ : Bool = true) -> VhTurn {
   let t = vh_turn(w, name, 1)
+  t.full = "owed"
+  t.told_end("one", noted~)
+  t.does(if noted { "one taken" } else { "one taken, handed, take" })
+  t
+}
+
+fn vo_pool_written(pool : VhPool, noted~ : Bool = true) -> VhTurn {
+  let t = vh_pool_turn(pool, 1)
   t.full = "owed"
   t.told_end("one", noted~)
   t.does(if noted { "one taken" } else { "one taken, handed, take" })
@@ -100,10 +111,11 @@ test "vibe handover: what the store says of an end that Vibe was written stands,
   station_sys::set_world(w)
   host_shim::set_world(w)
   let says = fn(t : VhTurn, id : String) -> String { ot_said(t.a.db, "SELECT turn||' '||written||' '||name||' '||given_at AS said FROM opener_owed WHERE child='c' AND id LIKE '" + id + "%'") }
+  let pool = vh_pool_new(w, "owed-stands")
   // (noted as it was written, or by the process that has it since)
   for noted in [true, false] { for locked in [false, true] { for then in ["one read", ""] {
     let at = [noted.to_string(), locked.to_string(), then].join(", ")
-    let t = vo_written(w, "stands-" + at.replace(", ", "-").replace(" ", "-"), noted~)
+    let t = if locked { vo_written(w, "stands-" + at.replace(", ", "-").replace(" ", "-"), noted~) } else { vo_pool_written(pool, noted~) }
     let was = says(t, "one")
     let when = int_column(ma_row(t.a.db, "SELECT given_at FROM opener_owed WHERE child='c'"), "given_at")
     sched_must(was.starts_with("p2 1 " + t.names["one"] + " ") && when > 1400L && when <= t.at, at + ": noted, and when: " + was)
@@ -117,8 +129,9 @@ test "vibe handover: what the store says of an end that Vibe was written stands,
     if then != "" { t.does(then) }
     let next = t.ends()
     sched_must(count_occurrences(next, "words of one") == if then == "" { 1 } else { 0 }, at + ": told again: " + next)
-    t.a.close()
+    t.done()
   } } }
+  vh_pool_close(pool)
   // (beside one that it lacks, and one that it was told anew since)
   let t = vo_written(w, "stands-beside")
   let was = says(t, "one")
@@ -156,23 +169,26 @@ test "vibe handover: what the store says of an end that Vibe was written stands,
 test "vibe handover: an end that its leader did not read is told as new, unless the station was killed: that may have been read" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
+  let pool = vh_pool_new(w, "owed-as-new")
   for c in [("", false), ("handed", false), ("handed, one refused", false), ("killed", true), ("killed, one refused", false), ("handed, killed", true)] {
     let (then, may) = c
-    let t = vo_written(w, "as-new-" + then.replace(", ", "-").replace(" ", "-"))
+    let t = vo_pool_written(pool)
     if then != "" { t.does(then) }
     let next = t.ends()
     sched_must(count_occurrences(next, "words of one") == 1 && next.contains("You may have read this already") == may, then + ": told so: " + next)
-    t.a.close()
+    t.done()
   }
+  vh_pool_close(pool)
 }
 
 test "vibe handover: none of the ends that a failed turn had begins another by itself, though the store takes no note of any as it fails, but one that waits does" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
+  let pool = vh_pool_new(w, "owed-failed")
   for then in ["", "handed", "killed"] { for c in [("owed", "refuse, fail, take"), ("all", "refuse, fail, take"), ("", "unreadable owed, fail, readable owed"), ("", "locked, fail, unlocked")] { for waits in [false, true] {
     let (full, fails) = c
     let at = [then, full, fails, waits.to_string()].join(", ")
-    let t = vh_turn(w, "ends-failed-" + at.replace(", ", "-").replace(" ", "-"), 1)
+    let t = if fails.contains("locked") { vh_turn(w, "ends-failed-" + at.replace(", ", "-").replace(" ", "-"), 1) } else { vh_pool_turn(pool, 1) }
     let had = ["one", "two", "three"]
     for x in had { t.a.ends("c", x + ".", at=t.now()) }
     sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
@@ -188,8 +204,9 @@ test "vibe handover: none of the ends that a failed turn had begins another by i
     let next = t.begins(turns)
     sched_must((alone != "") == waits, at + ": begins by itself: " + alone)
     for x in had { sched_must(count_occurrences(if waits { alone } else { next }, "words of " + x + ".") == 1 && count_occurrences(alone + next, "words of " + x + ".") == 1, at + ": " + x + " goes once with the others: " + alone + "|" + next) }
-    t.a.close()
+    t.done()
   } } }
+  vh_pool_close(pool)
 }
 
 test "vibe handover: an end told again waits for its leader though that cannot be looked for just then, and one that another's write to the store holds back is not looked for each time" (w : World) {
@@ -222,12 +239,13 @@ test "vibe handover: a leader that let the chat go hears no more of it, whatever
   station_sys::set_world(w)
   host_shim::set_world(w)
   // (to nobody, or to `q`)
+  let pool = vh_pool_new(w, "owed-let-go")
   for how in ["person", "me"] { for noted in [true, false] { for then in [
     "handed", "handed, one refused", "handed, one read", "handed, handed", "handed, handed, one refused", "handed, killed",
     "handed, stop", "handed, over, idle", "killed", "killed, one refused", "killed, handed",
   ] {
     let at = how + ", " + noted.to_string() + ", " + then
-    let t = vo_written(w, "let-go-" + at.replace(", ", "-").replace(" ", "-"), noted~)
+    let t = vo_pool_written(pool, noted~)
     let db = t.a.db
     t.a.chat("q")
     jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','2.0','c',1)", [])
@@ -240,6 +258,7 @@ test "vibe handover: a leader that let the chat go hears no more of it, whatever
     sched_must(next.contains("what now") && !next.contains("words of one"), at + ": told: " + next)
     sched_must(!t.a.heard("q").join("|").contains("words of one"), at + ": told to its next leader")
     sched_must(t.a.owner.notices.had.length() == 0, at + ": the turn is over, and it is still said that Vibe has it")
-    t.a.close()
+    t.done()
   } } }
+  vh_pool_close(pool)
 }

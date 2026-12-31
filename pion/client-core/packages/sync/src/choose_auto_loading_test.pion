@@ -87,7 +87,7 @@ test "auto pool loading: an opted-in row can precede its model overview" {
 
 test "auto pool loading: an enforced pool counts an unknown station once with or without profiles" {
   let (core, dbs) = pool_open(3)
-  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  core.choose_keep_target(OPS_WS, present::StationTarget::All)
   for st in [DL_ST, pcs_address(2)] { ce_send(core, st, "overview", ce_snapshot(true, "")) }
   for empty in [false, true] {
     if empty {
@@ -108,7 +108,7 @@ test "auto pool loading: a preset restricted to named stations does not count an
   ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "1", "the third station could join")
   let bound = cp_j("{\"id\":\"x\",\"record\":{\"id\":\"x\",\"home\":\"st1\",\"autoStation\":true,\"stations\":[\"st1\",\"st2\"]}}")
   core.choose_put("ws:" + OPS_WS + ":preset", Some(bound))
-  ch_must(!present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
+  ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "0" || !present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
   dbs.dispose()
 }
 

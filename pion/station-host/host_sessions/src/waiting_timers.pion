@@ -487,7 +487,7 @@ fn abort_locked_async_attempt(owner : TurnOwner, key : String) -> Unit {
 
 fn intent_is_locked(intent : QueuedAutoTurn) -> Bool {
   match intent {
-    ResumeWake(_, _, _, _, _, Some(_)) => true
+    ResumeWake(_, _, _, _, _, Some(_), _) => true
     _ => false
   }
 }
@@ -994,7 +994,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       let _ = run_waiting_wake(w, s, e, db, owner, key, row, last, secs, owner.mono_ms())
       let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
     }
-    ResumeWake(tid, _, _, _, restart, locked_target) if restart != "" => {
+    ResumeWake(tid, _, _, _, restart, locked_target, _) if restart != "" => {
       // Parking for a loan publishes an active run, which would evict this FIFO entry.
       let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
       let pinned = row_flag(row, "profile_pinned").unwrap_or(false)
@@ -1010,8 +1010,8 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       }
       let _ = rollback_staged_afresh_if_idle(db, owner, key, w_opt=Some(w))
     }
-    ResumeWake(tid, words, strict, pending, _, locked_target) => {
-      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, locked_target~, pending~)
+    ResumeWake(tid, words, strict, pending, _, locked_target, failed_turn) => {
+      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, locked_target~, pending~, failed_turn~)
       if let Err((_, err)) = went { io_eprintln(w, err) }
       if locked_target.is_some() {
         match went {
@@ -1155,7 +1155,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let tid_live = match sql_db::row_val(last, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   match start_runner(w, s, e, db, owner, srow, key, turn, prompt, false, cmft_prepared=cmft_prep, failure~) {
     Err(err) => {
-      if (is_missing_or_disabled_profile_error(err) || is_share_not_lent_error(err)) && handle_open_failure_failover(Some(w), Some(s), e, db, owner, srow, key, turn, prompt, err, None, tid_live, "", owner.wall_ms(w), fail_kind=failure[0]) {
+      if handle_open_failure_failover(Some(w), Some(s), e, db, owner, srow, key, turn, prompt, err, None, tid_live, "", owner.wall_ms(w), fail_kind=failure[0]) {
         return false
       }
       if borrow_open_failed(Some(w), e, db, owner, key, turn, None, err, owner.wall_ms(w), now_mono_ms) {

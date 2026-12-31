@@ -252,7 +252,7 @@ pub fn model_of_json(v : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 /// `preset-records.ts recordOf`: validate and normalize a raw JSON preset or deletion record.
-pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
+pub fn record_of(raw : base_codec::Json, allow_over_cap : Bool = false) -> Result[base_codec::Json, String] {
   match raw {
     base_codec::Json::Obj(_) => ()
     _ => return Err("a record is an object")
@@ -347,43 +347,56 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     return Err("a preset has 20 folders at most")
   }
   let mut st_auto = false
+  let mut st_labels : Array[(String, String)] = []
   let mut st_one : Option[String] = None
   let st_many : Array[String] = []
-  match base_codec::json_get(raw, "stations") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let list : Array[String] = []
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => {
-            let t = trim_js_pv(s)
-            if t.length() > 0 && !str_in_pv(list, t) {
-              list.push(t)
-            }
-          }
-          _ => ()
-        }
-      }
-      if list.length() == 1 {
-        st_one = Some(list[0])
-      } else if list.length() > 1 {
-        for i in 0..<list.length() {
-          st_many.push(list[i])
-        }
-      }
+  let parsed_labels = match base_codec::json_get(raw, "stationLabels") {
+    None => None
+    Some(lv) => match parse_station_labels_json(lv) {
+      Ok(opt) => opt
+      Err(msg) => return Err(msg)
     }
-    _ => {
-      let s = match j_str_pv(raw, "station") {
-        Some(x) => trim_js_pv(x)
-        None => ""
-      }
-      if s.length() > 0 {
-        st_one = Some(s)
-      } else {
-        match base_codec::json_get(raw, "autoStation") {
-          Some(base_codec::Json::Bool(true)) => { st_auto = true }
-          _ => ()
+  }
+  match parsed_labels {
+    Some(ls) => st_labels = ls
+    None =>
+    match base_codec::json_get(raw, "stations") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let list : Array[String] = []
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) => {
+              let t = trim_js_pv(s)
+              if t.length() > 0 && !str_in_pv(list, t) {
+                list.push(t)
+              }
+            }
+            _ => ()
+          }
+        }
+        if !allow_over_cap && list.length() > STATION_LABELS_MOST {
+          return Err("stations: at most " + STATION_LABELS_MOST.to_string() + " stations")
+        }
+        if list.length() == 1 {
+          st_one = Some(list[0])
+        } else if list.length() > 1 {
+          for i in 0..<list.length() {
+            st_many.push(list[i])
+          }
         }
       }
+      _ => ()
+    }
+  }
+  if st_labels.length() == 0 && st_one.is_none() && st_many.length() == 0 {
+    let s = match j_str_pv(raw, "station") {
+      Some(x) => trim_js_pv(x)
+      None => ""
+    }
+    if s.length() > 0 {
+      st_one = Some(s)
+    } else if base_codec::json_get(raw, "autoStation") is Some(base_codec::Json::Bool(true)) {
+      st_auto = true
     }
   }
   let model_opt = match base_codec::json_get(raw, "model") {
@@ -417,7 +430,9 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     ("instructions", base_codec::json_str(instructions)),
   ]
   if st_auto {
-    out.push(("autoStation", base_codec::json_bool(true)))
+    out.push(("stationLabels", station_labels_to_json([(WHITELIST_LABEL, "true")])))
+  } else if st_labels.length() > 0 {
+    out.push(("stationLabels", station_labels_to_json(st_labels)))
   }
   match st_one {
     Some(s) => out.push(("station", base_codec::json_str(s)))
@@ -443,7 +458,7 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
   Ok(base_codec::json_obj(out))
 }
 
-/// `preset-records.ts newerRecord` on JSON records.
+/// `preset-records.ts newerRecord` on JSON records (single-register LWW: rev -> gone -> updatedAt -> canonical).
 pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   let ra = j_int64_pv(a, "rev")
   let rb = j_int64_pv(b, "rev")
@@ -459,6 +474,11 @@ pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_cod
   let ub = j_int64_pv(b, "updatedAt")
   if ua != ub {
     return if ua > ub { a } else { b }
+  }
+  let la = station_labels_from_json_opt(base_codec::json_get(a, "stationLabels").unwrap_or(base_codec::json_null())).length() > 0
+  let lb = station_labels_from_json_opt(base_codec::json_get(b, "stationLabels").unwrap_or(base_codec::json_null())).length() > 0
+  if la != lb {
+    return if la { a } else { b }
   }
   if cmp_str_pv(preset_records_canonical(a), preset_records_canonical(b)) >= 0 { a } else { b }
 }
@@ -625,8 +645,7 @@ pub fn records_lacking_json(
       None => out.push(r)
       Some(there) => {
         let cr = preset_records_canonical(r)
-        let ct = preset_records_canonical(there)
-        if cr != ct && preset_records_canonical(newer_record_json(there, r)) == cr {
+        if cr != preset_records_canonical(there) && preset_records_canonical(newer_record_json(there, r)) == cr {
           out.push(r)
         }
       }

@@ -447,11 +447,11 @@ test "大屏, windows open: a sign-in's screen a window of its own, a terminal a
     if t.find(words) is Option::None { panic("远程's sidebar says " + words) }
   }
   if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
-  // the window's row under the pointer: its ×, pressed, closes it
-  let row = collections::opt_unwrap(t.query(.Link, label="desktop"))
+  // the window's row under the pointer: its ×, pressed, closes it (resolved from screens' live title)
+  let row = collections::opt_unwrap(t.query(.Link, label="Willow 的屏幕"))
   t.move_to(row.rect.0 + row.rect.2 / 2.0, row.rect.1 + row.rect.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="关闭窗口 desktop")
+  t.click(.Button, label="关闭窗口 Willow 的屏幕")
   t.run_for(ui::move_most_ms)
   if t.windows_beside() != [] || remote_live_pages() != [term] { panic("the window closed, the tab kept") }
   // another account in view: none of acct-a's

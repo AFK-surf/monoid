@@ -925,6 +925,12 @@ export class LoginAttempt extends DurableObject<Env> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const sources = await this.resolveSources(options);
+    const returnOrigin = attempt.device ? undefined : returnSource(attempt.redirect);
+    const returnToParts = [
+      ...(sources.returnTo ? sources.returnTo.split(" ") : []),
+      ...(returnOrigin && returnOrigin !== this.#env.PUBLIC_ORIGIN && returnOrigin !== "https://accounts.google.com" ? [returnOrigin] : []),
+    ];
+    const returnTo = returnToParts.length ? Array.from(new Set(returnToParts)).join(" ") : undefined;
     this.trackOidcOrigin(attempt, sources.oidcOrigin);
     this.trackAfkOrigin(attempt, sources.afkOrigin);
     const oidcNotice = sources.oidcUnavailable ? this.providerUnavailable(lang) : undefined;
@@ -965,7 +971,7 @@ export class LoginAttempt extends DurableObject<Env> {
           scopeFoot: this.identityScopeFoot(lang, client, true),
           legalOut: this.identityLegalOut(lang),
           cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-          returnTo: sources.returnTo,
+          returnTo,
           status: options.status,
         },
       );
@@ -999,7 +1005,7 @@ export class LoginAttempt extends DurableObject<Env> {
             (hasPassword ? `<p class="links"><button form="password" class="link">${tr(lang, "cloud.login.password.open")}</button></p><form id="password" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password-page"></form>` : "")) +
         `<p class="legal">${tr(lang, "cloud.login.choose.agree", { terms: legalLink(lang, "terms"), privacy: legalLink(lang, "privacy") })}</p>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
-      sources.returnTo,
+      returnTo,
       options.status,
     );
   }

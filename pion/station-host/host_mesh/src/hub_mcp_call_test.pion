@@ -1,0 +1,77 @@
+import "base_codec"
+import "station_sys"
+
+test "hub-mcp-call: outbound mcp.call bypasses Hub onto direct iroh while inbound legacy Hub mcp.call is still admitted" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZM"
+  let id_a = hss_hex_id(61)
+  let id_b = hss_hex_id(62)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-mcp-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-mcp-b", "resident", true, true)
+  a.net.endpoint = 1L
+  let b_srv = hp_add_sink(b, "mcp.call")
+
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str(ws)),
+    ("server", base_codec::json_str("monoid-console")),
+    ("tool", base_codec::json_str("list_machines")),
+    ("arguments", base_codec::json_obj([])),
+    ("bodyReply", base_codec::json_bool(true)),
+  ])
+  let rq = ReplyQueue::new(4)
+  a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: 91L, wake: 0L }, 100L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "outbound mcp.call must never go through Hub")
+  let mut dialed_iroh = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "mcp.call" {
+      dialed_iroh = true
+    }
+  }
+  hp_must(dialed_iroh, "outbound mcp.call dials direct iroh immediately")
+
+  // Inbound legacy peer sending mcp.call over Hub is still admitted during rolling upgrades.
+  let legacy_req = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str(ws)),
+    ("server", base_codec::json_str("monoid-console")),
+    ("tool", base_codec::json_str("ping")),
+    ("arguments", base_codec::json_obj([])),
+  ])
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")),
+    ("id", base_codec::json_str("legacy-mcp-1")),
+    ("workspace", base_codec::json_str(ws)),
+    ("from", base_codec::json_str(id_a)),
+    ("request", legacy_req),
+  ]), 105L, 100L)
+  let got = match b_srv.try_take() {
+    Some(r) => r
+    None => panic("B must still admit legacy inbound Hub mcp.call")
+  }
+  hp_must(
+    b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("content", base_codec::json_arr([]))]), None)), 100L),
+    "B answered legacy Hub mcp.call",
+  )
+  let b_out = hp_drain_outbox(b)
+  hp_must(b_out.length() == 1 && hub_text(b_out[0], "type") == "reply", "B sent Hub reply for legacy small mcp.call")
+
+  // A wake probe (`describe` with `wake: true`) goes through the Hub with `wake: true` (stripped from inner request)
+  // so sleeping serverless peers wake before a direct iroh retry of `mcp.call`.
+  let rq_wake = ReplyQueue::new(4)
+  let wake_req = base_codec::json_obj([
+    ("method", base_codec::json_str("describe")),
+    ("workspace", base_codec::json_str(ws)),
+    ("wake", base_codec::json_bool(true)),
+  ])
+  a.ask(Some(ws), id_b, wake_req, None, None, Reply::{ queue: rq_wake, token: 92L, wake: 0L }, 110L, 100L)
+  let a_wake = hp_drain_outbox(a)
+  hp_must(a_wake.length() == 1 && hub_text(a_wake[0], "type") == "ask", "wake probe goes through Hub")
+  hp_must(base_codec::json_get(a_wake[0], "wake") is Some(Bool(true)), "Hub frame sets wake:true")
+  match base_codec::json_get(a_wake[0], "request") {
+    Some(inner) => hp_must(base_codec::json_get(inner, "wake").is_none(), "inner describe request strips wake")
+    None => panic("wake ask missing inner request")
+  }
+}

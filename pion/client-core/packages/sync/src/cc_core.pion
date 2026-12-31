@@ -1203,6 +1203,7 @@ pub fn ClientCore::new(
   core.local_outbox.on_sent = fn() -> Unit { core.inbox_carry_resume() }
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
+  core.local_outbox.first_sends.station_hub_sleeping = fn(st : String) -> Bool { core.station_is_sleeping(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.local_outbox.upload_writer_of = fn(st : String) { core.station_upload_writer_of(st) }
   core.arm_pending_made_hook()

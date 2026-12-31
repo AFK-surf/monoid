@@ -55,7 +55,14 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
         self.choose.adding.remove(choose_adding_key(station, form))
         // (nothing drafted under the preset's other control puts a model back)
         if choose_is_preset(o) {
-          self.choose.drafts.remove(choose_pick_key(station, if form == "preset" { "connect-new:preset-auto" } else { "connect-new:preset" }))
+          let prefix = choose_pick_key(station, "connect-new:preset")
+          let stale : Array[String] = []
+          for dk in self.choose.drafts.keys() {
+            if dk == prefix || dk == prefix + "-auto" || dk == prefix + "-all" || dk.starts_with(prefix + "-labels:") || dk.starts_with(prefix + "-stations:") {
+              if dk != key { stale.push(dk) }
+            }
+          }
+          for dk in stale { self.choose.drafts.remove(dk) }
         }
       }
       present::ChooseOf::Board(id) => self.choose_put(choose_board_key(station, id), None)
@@ -217,8 +224,15 @@ fn ClientCore::choose_lent_drop(self : ClientCore, key : String) -> Unit {
 }
 
 /// What a borrowing asked from control `of_name` writes in the end: a preset's controls keep one model.
+fn choose_is_preset_form(of_name : String) -> Bool {
+  of_name == "connect-new:preset-auto" ||
+  of_name == "connect-new:preset-all" ||
+  of_name.starts_with("connect-new:preset-labels:") ||
+  of_name.starts_with("connect-new:preset-stations:")
+}
+
 fn choose_borrow_slot(station : String, of_name : String) -> String {
-  let slot_of = if of_name == "connect-new:preset-auto" || of_name.starts_with("connect-new:preset-stations:") { "connect-new:preset" } else { of_name }
+  let slot_of = if choose_is_preset_form(of_name) { "connect-new:preset" } else { of_name }
   choose_pick_key(station, slot_of)
 }
 
@@ -232,9 +246,17 @@ fn ClientCore::choose_borrow_let_go(self : ClientCore, station : String, of_name
   self.choose_borrow_void(station, of_name)
   let slot = choose_borrow_slot(station, of_name)
   self.choose_lent_drop(slot)
-  // (the preset's other control's too)
-  let auto = choose_pick_key(station, "connect-new:preset-auto")
-  if slot == choose_borrow_slot(station, "connect-new:preset-auto") { self.choose_lent_drop(auto) }
+  // (every sibling preset control's lent entry too)
+  if slot == choose_pick_key(station, "connect-new:preset") {
+    let prefix = choose_pick_key(station, "connect-new:preset")
+    let drop_keys : Array[String] = []
+    for lk in self.choose.lent_keys {
+      if lk != slot && (lk == prefix + "-auto" || lk == prefix + "-all" || lk.starts_with(prefix + "-labels:") || lk.starts_with(prefix + "-stations:")) {
+        drop_keys.push(lk)
+      }
+    }
+    for lk in drop_keys { self.choose_lent_drop(lk) }
+  }
 }
 
 /// `#pick` as `save`, `repick` and `borrow` read it: its value, refused where not known yet.
@@ -454,14 +476,18 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       match self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] {
         let keep_auto = match self.choose_online(scope_ws) {
           Ok((up, _)) => {
-            let pool = self.choose_auto_pool(up, choose_allowlisted(up))
-            self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws), pool=pool) && (pool.length() <= 1 || auto_pool_has(pool, station))
+            let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(up))
+            let (pool, is_pool) = self.choose_target_pool(scope_ws, eff, up)
+            is_pool && (pool.length() <= 1 || auto_pool_has(pool, station))
           }
           Err(_) => false
         }
         let p : Array[(String, base_codec::Json)] = []
         if !keep_auto {
           p.push(("station", base_codec::json_str(present::choose_station_id(station))))
+          if self.choose_picked_one(scope_ws).is_some() {
+            p.push(("targetForModel", base_codec::json_bool(true)))
+          }
         }
         p.push(("model", present::cj_at(next, "model")))
         p.push(("runtime", present::cj_at(next, "runtime")))
@@ -494,7 +520,8 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       } else {
         next
       }
-      let kept = if form == "preset-auto" { auto_clean_choice(preset_next) } else { preset_next }
+      let is_pool_form = form == "preset-auto" || form == "preset-all" || form.starts_with("preset-labels:")
+      let kept = if is_pool_form { auto_clean_choice(preset_next) } else { preset_next }
       self.choose.adding.set(choose_adding_key(station, form), kept)
       // (said here: a dialog holds what was saved by this answer, the topic comes after it)
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true)), ("value", kept)]))
@@ -1217,24 +1244,38 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       }
       // (by the key the page named it by as its first words were sent: the topic's `next`)
       let key = field("key")
-      // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
-      let placed = if of_name == "new" && key.length() > 0 { self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) } else { None }
       let (project, folder, cwd) = (cj_string(params, "project"), cj_string(params, "folder"), cj_string(params, "cwd"))
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
       let emit = fn(plan : ChooseCreatePlan) -> Unit {
         let ev = match plan {
           ChooseCreatePlan::AsyncPlace(a, k, pa) => self.choose_create_async_commit(id, station, key, a, k, pa)
-          ChooseCreatePlan::Ready(a, m) => self.choose_create_made(id, station, of_name, key, self.choose_create_finish(station, of_name, a, m), project=project, folder=folder, cwd=cwd)
+          ChooseCreatePlan::Ready(a, _, _) => self.choose_create_made(
+            id,
+            station,
+            of_name,
+            key,
+            a,
+            project=project,
+            folder=folder,
+            cwd=cwd,
+          )
           ChooseCreatePlan::Fail(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
       }
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
-        if self.choose_assert_create_station(station, of_name, placed) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
+        // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
+        let placed = if of_name == "new" && key.length() > 0 {
+          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) {
+            Some(p) => Some(self.refresh_placement_target(choose_scope_of(station), p))
+            None => None
+          }
+        } else { None }
+        if self.choose_assert_create_station(station, of_name, placed, target_override=match placed { Some(p) => p.target; None => None }) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
         if placed is Some(p) {
-          deliver(match self.choose_create_plan(station, of_name, p.carry) {
-            Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+          deliver(match self.choose_create_plan_for(station, of_name, Some(p)) {
+            Ok((a, m)) => ChooseCreatePlan::Ready(self.choose_create_finish_for(station, of_name, a, m, Some(p)), m, Some(p))
             Err(e) => ChooseCreatePlan::Fail(e)
           })
           return
@@ -1248,8 +1289,8 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         }
         self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
           deliver(match here {
-            Ok(at) => match self.choose_create_plan(station, of_name, match at { Some(p) => p.carry; None => None }) {
-              Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+            Ok(at) => match self.choose_create_plan_for(station, of_name, at) {
+              Ok((a, m)) => ChooseCreatePlan::Ready(self.choose_create_finish_for(station, of_name, a, m, at), m, at)
               Err(e) => ChooseCreatePlan::Fail(e)
             }
             Err(e) => ChooseCreatePlan::Fail(e)

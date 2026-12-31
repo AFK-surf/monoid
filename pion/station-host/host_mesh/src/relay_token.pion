@@ -60,6 +60,10 @@ fn Plane::take_relay_token(self : Plane, token : String, expires_at : Int64, sec
 /// so the next look hands it again.
 fn Plane::hand_rescue_relay_token(self : Plane, always : Bool) -> Unit {
   let r = self.ways_sync.relay
+  match self.disk_writer {
+    Some(dw) if dw.take_relay_token_failed() => r.rescue_to = ""
+    _ => ()
+  }
   if r.data == "" { return }
   let dir = r.data + "/rescue"
   let read_id = fn() -> Option[String] {
@@ -68,12 +72,14 @@ fn Plane::hand_rescue_relay_token(self : Plane, always : Bool) -> Unit {
       Err(_) => None
     }
   }
-  let write = fn(handed : String) -> Bool {
-    let made = match station_sys::mkdir_mode(dir, 448) {
-      station_sys::MkdirModeResult::Ok | station_sys::MkdirModeResult::AlreadyExists => true
-      _ => false
+  let write = match self.disk_writer {
+    Some(dw) => fn(handed : String) -> Bool {
+      dw.submit_rescue_relay_token(dir, handed)
+      true
     }
-    made && station_sys::write_file_atomic(dir + "/relay-token", (handed + "\n").to_bytes(), mode=384)
+    None => fn(handed : String) -> Bool {
+      ensure_rescue_dir(dir) && station_sys::write_file_atomic(dir + "/relay-token", (handed + "\n").to_bytes(), mode=384)
+    }
   }
   r.rescue_to = station_cloud::rescue_hand_relay_token_with(read_id, write, self.client.key, r.token, r.rescue_to, always).handed_to(r.rescue_to)
 }
@@ -82,6 +88,10 @@ fn Plane::hand_rescue_relay_token(self : Plane, always : Bool) -> Unit {
 /// given a new key after the last token came is handed it then.
 fn Plane::relay_look(self : Plane, now : Int64) -> Unit {
   let r = self.ways_sync.relay
+  match self.disk_writer {
+    Some(dw) if dw.take_relay_token_failed() => r.rescue_to = ""
+    _ => ()
+  }
   // timer: a sample of this machine (whether its rescue said a new id), as the full station looks
   if now < r.rescue_look { return }
   r.rescue_look = now + station_cloud::RESCUE_ID_LOOK_MS

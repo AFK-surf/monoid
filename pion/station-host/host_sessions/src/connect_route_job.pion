@@ -136,10 +136,12 @@ fn take_route_chosen_job(key : String) -> Option[PeerConnectRouteJob] {
 
 // A connect message's word to its platform (`ack`: host_connects inbound_taken.pion) and its card's caller: `taken`,
 // the station it went to having it (or it settled with nothing to hand), and `ok`, it delivered.
-fn PeerConnectRouteJob::told(self : PeerConnectRouteJob, taken : Bool, ok : Bool) -> Unit {
+// `dropped`: the target station was unreachable/gone for a plugin event, delivered as `InboundAck::Dropped`.
+fn PeerConnectRouteJob::told(self : PeerConnectRouteJob, taken : Bool, ok : Bool, dropped~ : Bool = false) -> Unit {
   if taken && workspace_channel(self.ev) { away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)) }
   match self.on_done { Some(d) => d.done(ok); None => () }
-  match self.ev.ack { Some(ch) => { let _ = ch.send(taken) }; None => () }
+  let ans = if !taken { host_connects::InboundAck::Refused } else if dropped { host_connects::InboundAck::Dropped } else { host_connects::InboundAck::Taken }
+  match self.ev.ack { Some(ch) => { let _ = ch.send(ans) }; None => () }
 }
 
 // The thread's pin to let go should the message be kept here or nowhere (`dropping`).
@@ -276,11 +278,21 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, forwards : Pe
       }
       GoneDrop | GoneReopen => {
         away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
+        if act is GoneDrop && self.kind == "plugin" {
+          // Release driver ack before plane RPC (`station_display_name`) so sync 2.5s cards never time out.
+          self.told(true, false, dropped=(self.ev.kind == "plugin-card"))
+          let words = host_upkeep::config_lang(w, self.data)
+          let st_name = station_display_name(self.plane, self.ws, self.existing_target)
+          let notice = "⚠️ " + words.tr("station.connect.stationGone", [("station", st_name)])
+          self.finish_plugin_undelivered(w, notice, false, told_already=true)
+          self.settle(None, Some((self.connect_id, self.ev.channel, self.routed_ts)), None)
+          return
+        }
         if self.is_message {
           let words = host_upkeep::config_lang(w, self.data)
           let st_name = station_display_name(self.plane, self.ws, self.existing_target)
           let notice = "⚠️ " + words.tr("station.connect.stationGone", [("station", st_name)])
-          post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+          post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, surface=self.ev.surface)
         }
         if act is GoneReopen && self.look_again() { return }
         if act is GoneDrop {
@@ -320,14 +332,13 @@ fn PeerConnectRouteJob::followed(self : PeerConnectRouteJob, db : sql_db::Db, at
 }
 
 // Releases a plugin driver before posting any route notice so an offline/refused station never blocks healthy users or deadlocks.
-fn PeerConnectRouteJob::finish_plugin_undelivered(self : PeerConnectRouteJob, w : World, notice : String, refused : Bool) -> Unit {
-  let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
-  if self.ev.kind == "plugin-card" {
-    plugin_event_mark_dropped(self.ev)
+fn PeerConnectRouteJob::finish_plugin_undelivered(self : PeerConnectRouteJob, w : World, notice : String, refused : Bool, told_already~ : Bool = false) -> Unit {
+  let akey = plugin_away_key(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts, self.ev)
+  if !told_already {
+    self.told(true, false, dropped=(self.ev.kind == "plugin-card"))
   }
-  self.told(true, false)
-  if (self.is_message || self.ev.kind == "plugin-card") && (workspace_channel(self.ev) || away_told_should_post(akey, false)) {
-    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused~, surface=self.ev.surface)
+  if (self.is_message || self.ev.kind == "plugin-card") && away_told_should_post(akey, false) {
+    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused~, surface=self.ev.surface, away_key=akey)
   }
 }
 
@@ -378,14 +389,17 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
     return
   }
   if !ok && self.kind == "plugin" {
+    // Release driver ack before plane RPC (`station_display_name`) so sync 2.5s cards never time out.
+    self.told(true, false, dropped=(self.ev.kind == "plugin-card"))
     let words = host_upkeep::config_lang(w, self.data)
     let notice = if refused_reason != "" {
       refused_error_notice(words, refused_reason)
     } else {
       let st_name = station_display_name(self.plane, self.ws, dest)
-      "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
+      let key = if self.ev.kind == "plugin-card" { "station.connect.cardAway" } else { "station.connect.stationAway" }
+      "⚠️ " + words.tr(key, [("station", st_name)])
     }
-    self.finish_plugin_undelivered(w, notice, refused_reason != "")
+    self.finish_plugin_undelivered(w, notice, refused_reason != "", told_already=true)
   } else {
     if ok {
       away_told_clear(akey)
@@ -528,6 +542,7 @@ fn PeerConnectRouteJob::handed(self : PeerConnectRouteJob, w : World, rep : host
   let station = self.hand_to
   let e = match connect_answer_of(rep) {
     Taken => {
+      away_told_clear(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts))
       self.rr_past()
       self.told(true, true)
       self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, station)), None, None)

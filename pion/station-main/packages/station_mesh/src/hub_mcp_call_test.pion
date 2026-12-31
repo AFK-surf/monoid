@@ -1,0 +1,17 @@
+import "base_codec"
+
+test "mcp.call routes over direct iroh while inbound Hub keeps rolling-upgrade compatibility" {
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("mcp.call")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("server", base_codec::json_str("monoid-console")),
+    ("tool", base_codec::json_str("list_machines")),
+  ])
+  debug_assert(hub_iroh_only("peer-b", req, false), "outbound mcp.call must stay on direct iroh")
+  debug_assert(!hub_inbound_iroh_only("peer-b", req), "inbound Hub admits legacy mcp.call during rolling upgrades")
+  debug_assert(
+    hub_failure_route("too_large", "mcp.call", true) is HubFailure::Other,
+    "mutating mcp.call must never replay on too_large",
+  )
+  debug_assert(hub_wakes("mcp.call"), "mcp.call remains a waking method for legacy peers")
+}

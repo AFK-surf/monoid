@@ -190,20 +190,37 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
 pub fn icon_node(parent : view::View, name : String, size : Double, tint : view::Live[Int64], name_now? : () -> String, weighed? : Bool, loc~ : String = "") -> view::View {
   let weighed = match weighed { Some(v) => v, None => false }
 
+  if name_now is Option::None && is_color_icon(name) {
+    return color_icon_node(parent, fn() { name }, size, loc=loc)
+  }
   // (the icon said as it changes where `name_now` says it: a key's copy turning to a check a moment)
   let name = match name_now {
     Some(f) => f
     Option::None => fn() { name }
+  }
+  // Keep a single `view::View` node and exact binding count for both static and reactive icons.
+  let icon_tint : view::Live[Int64] = match name_now {
+    Option::None => tint
+    Some(f) =>
+    match tint {
+      .Is(v) => .By(fn() { if is_color_icon(f()) { 0L } else { v } })
+      .By(tf) => .By(fn() { if is_color_icon(f()) { 0L } else { tf() } })
+    }
   }
   parent.box(made_for=loc, fn(i) {
     i
     .width(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/tool_node.pion@ui")
     .shapes(.By(fn() {
-      icon_drawn(name(), size, 0x000000FFL, weighed~)
+      let n = name()
+      if is_color_icon(n) {
+        color_icon_shapes(n, size, dark=theme().dark)
+      } else {
+        icon_drawn(n, size, 0x000000FFL, weighed~)
+      }
     }), loc="src/controls/tool_node.pion@ui")
     .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/tool_node.pion@ui")
-    .tint(tint, loc="src/controls/tool_node.pion@ui")
+    .tint(icon_tint, loc="src/controls/tool_node.pion@ui")
     |> ignore
   }, loc="src/controls/tool_node.pion@ui")
 }

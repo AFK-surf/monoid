@@ -1,0 +1,270 @@
+import "base_codec"
+
+let PRESENCE_SLOW_ROUND_COOLDOWN_MS : Int64 = 5000L
+
+struct SlowItemStat {
+  mut count : Int
+  mut max_ms : Int64
+  mut top : String
+}
+
+fn SlowItemStat::new() -> SlowItemStat {
+  SlowItemStat::{ count: 0, max_ms: 0L, top: "none" }
+}
+
+fn SlowItemStat::record(self : SlowItemStat, kind : String, ms : Int64) -> Unit {
+  let dur = if ms < 0L { 0L } else { ms }
+  self.count += 1
+  if dur > self.max_ms {
+    self.max_ms = dur
+    self.top = kind
+  }
+}
+
+fn SlowItemStat::merge(self : SlowItemStat, other : SlowItemStat) -> Unit {
+  self.count += other.count
+  if other.count > 0 && other.max_ms > self.max_ms {
+    self.max_ms = other.max_ms
+    self.top = other.top
+  }
+}
+
+fn SlowItemStat::reported_max_ms(self : SlowItemStat) -> Int64 {
+  self.max_ms
+}
+
+struct SlowRoundLimiter {
+  mut last_sent_ms : Int64
+  mut suppressed : Int
+}
+
+fn SlowRoundLimiter::new() -> SlowRoundLimiter {
+  SlowRoundLimiter::{ last_sent_ms: -1L, suppressed: 0 }
+}
+
+fn SlowRoundLimiter::take(self : SlowRoundLimiter, total_ms : Int64, now_ms : Int64) -> Option[Int] {
+  if total_ms < PRESENCE_SLOW_ROUND_MS { return None }
+  if self.last_sent_ms < 0L || now_ms - self.last_sent_ms >= PRESENCE_SLOW_ROUND_COOLDOWN_MS {
+    let suppressed = self.suppressed
+    self.last_sent_ms = now_ms
+    self.suppressed = 0
+    return Some(suppressed)
+  }
+  self.suppressed += 1
+  None
+}
+
+fn clamp_nonneg_ms(ms : Int64) -> Int64 {
+  if ms < 0L { 0L } else { ms }
+}
+
+fn plane_message_name(msg : PlaneMessage) -> String {
+  match msg {
+    Completion(_, _, _, _) => "Completion"
+    List(_, _, _) => "List"
+    Ask(_, _, _, _, _, _) => "Ask"
+    AskBackground(_, _, _, _, _, _) => "AskBackground"
+    AskMetered(_, _, _, _, _, _) => "AskMetered"
+    AskFile(_, _, _, _, _, _, _, _) => "AskFile"
+    ListControlled(_) => "ListControlled"
+    AskControlled(_, _, _, _, _) => "AskControlled"
+    AskControlledFile(_, _, _, _, _, _) => "AskControlledFile"
+    Serve(_, _, _, _, _, _, _) => "Serve"
+    Answered(_, _, _) => "Answered"
+    OutsideChat(_, _) => "OutsideChat"
+    ServeOutside(_, _) => "ServeOutside"
+    ReachShrunk => "ReachShrunk"
+    ReachSaid => "ReachSaid"
+    Roster(_, _) => "Roster"
+    Rosters(_) => "Rosters"
+    Watch(_) => "Watch"
+    WatchRostersLatch(_) => "WatchRostersLatch"
+    WatchMemberAuthority(_) => "WatchMemberAuthority"
+    WatchSlots(_) => "WatchSlots"
+    WatchSaid(_) => "WatchSaid"
+    Forward(_, _) => "Forward"
+    Members(_, _) => "Members"
+    MemberDuplex(_) => "MemberDuplex"
+    DuplexWrite(_, _) => "DuplexWrite"
+    DuplexPaths(_, _) => "DuplexPaths"
+    DuplexFinish(_) => "DuplexFinish"
+    DuplexReset(_, _) => "DuplexReset"
+    DuplexReadAck(_) => "DuplexReadAck"
+    DuplexClosed(_) => "DuplexClosed"
+    Told(_, _, _, _) => "Told"
+    Streamed(_, _, _, _, _) => "Streamed"
+    More(_, _, _) => "More"
+    MoreMany(_, _) => "MoreMany"
+    ReadyForMore(_) => "ReadyForMore"
+    Own(_) => "Own"
+    Stop(_) => "Stop"
+    CommitRigDue(_, _, _) => "CommitRigDue"
+    PersistRigPendingLock(_, _, _) => "PersistRigPendingLock"
+    PersistRigFullPending(_, _, _) => "PersistRigFullPending"
+    PersistRigPending(_, _, _, _, _, _, _) => "PersistRigPending"
+    VerifyRigAdd(_, _, _) => "VerifyRigAdd"
+    TakeRigAdd(_, _, _, _, _, _) => "TakeRigAdd"
+    VerifyRigRevoke(_, _, _, _, _, _, _) => "VerifyRigRevoke"
+    RigAddRecovery(_) => "RigAddRecovery"
+    ReloadCloud(_) => "ReloadCloud"
+    NetworkChanged => "NetworkChanged"
+    SwitchOrigin(_, _) => "SwitchOrigin"
+    Fanout(_, _, _, _) => "Fanout"
+    ConnectorAsk(_, _, _, _) => "ConnectorAsk"
+    ConnectorStream(_, _, _, _, _, _) => "ConnectorStream"
+    ConnectorRetry(_, _) => "ConnectorRetry"
+    MeshRosters(_) => "MeshRosters"
+    MeshOp(_, _, _) => "MeshOp"
+    MeshWatch(_) => "MeshWatch"
+    LeafScopeUpdate(_, _) => "LeafScopeUpdate"
+    LeafAvailable(_) => "LeafAvailable"
+    WaysRelays(_, _, _, _, _) => "WaysRelays"
+    EnrollReply(_, _, _) => "EnrollReply"
+    EnrollWatchPush(_, _) => "EnrollWatchPush"
+    EnrollWatchClose(_, _, _) => "EnrollWatchClose"
+    RescueTarget(_, _, _) => "RescueTarget"
+    RescueDial(_, _, _, _) => "RescueDial"
+    ToolResult(_, _, _) => "ToolResult"
+    ToolProcessStarted(_, _, _, _) => "ToolProcessStarted"
+    OrgRpcResult(_, _, _, _) => "OrgRpcResult"
+    ToolMemberAsk(_, _, _, _, _) => "ToolMemberAsk"
+    LocalAsk(_, _, _, _, _) => "LocalAsk"
+    DeviceAdmitDone(_, _, _) => "DeviceAdmitDone"
+    RigTried(_, _, _) => "RigTried"
+    SendCloudFrame(_) => "SendCloudFrame"
+    SetRigRevokeSink(_) => "SetRigRevokeSink"
+    ProbeWake => "ProbeWake"
+  }
+}
+
+fn completion_burst_label(kind : String) -> String {
+  match kind {
+    "hub" => "Completion:hub"
+    "front" => "Completion:front"
+    "tools_alpn" => "Completion:tools_alpn"
+    "member" => "Completion:member"
+    "presence" => "Completion:presence"
+    _ => "Completion:peer"
+  }
+}
+
+fn slow_round_top_phase(
+  dispatch_ms : Int64,
+  disk_poll_ms : Int64,
+  sync_ticks_ms : Int64,
+  mesh_tick_ms : Int64,
+  tick_ms : Int64,
+  front_drain_ms : Int64,
+  hub_tick_ms : Int64,
+  publish_ms : Int64,
+  maintenance_ms : Int64,
+  burst_ms : Int64,
+) -> String {
+  let mut best_name = "dispatch"
+  let mut best_ms = dispatch_ms
+  if disk_poll_ms > best_ms { best_name = "disk_poll"; best_ms = disk_poll_ms }
+  if sync_ticks_ms > best_ms { best_name = "sync_ticks"; best_ms = sync_ticks_ms }
+  if mesh_tick_ms > best_ms { best_name = "mesh_tick"; best_ms = mesh_tick_ms }
+  if tick_ms > best_ms { best_name = "tick"; best_ms = tick_ms }
+  if front_drain_ms > best_ms { best_name = "front_drain"; best_ms = front_drain_ms }
+  if hub_tick_ms > best_ms { best_name = "hub_tick"; best_ms = hub_tick_ms }
+  if publish_ms > best_ms { best_name = "publish"; best_ms = publish_ms }
+  if maintenance_ms > best_ms { best_name = "maintenance"; best_ms = maintenance_ms }
+  if burst_ms > best_ms { best_name = "burst"; best_ms = burst_ms }
+  best_name
+}
+
+fn slow_plane_round_payload(
+  wall_ms : Int64,
+  total_ms : Int64,
+  dispatch_ms : Int64,
+  disk_poll_ms : Int64,
+  sync_ticks_ms : Int64,
+  mesh_tick_ms : Int64,
+  tick_ms : Int64,
+  front_drain_ms : Int64,
+  front_stat : SlowItemStat,
+  hub_tick_ms : Int64,
+  hub_stat : SlowItemStat,
+  publish_ms : Int64,
+  maintenance_ms : Int64,
+  burst_ms : Int64,
+  burst_stat : SlowItemStat,
+  uptime_ms : Int64,
+  handover : Bool,
+  suppressed : Int,
+) -> Option[base_codec::Json] {
+  if total_ms < PRESENCE_SLOW_ROUND_MS { return None }
+  let total = clamp_nonneg_ms(total_ms)
+  let end_ms = if wall_ms < total { total } else { wall_ms }
+  let start_ms = end_ms - total
+  let top_phase = slow_round_top_phase(dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, hub_tick_ms, publish_ms, maintenance_ms, burst_ms)
+  Some(base_codec::json_obj([
+    ("name", base_codec::json_str("station.plane.slow_round")),
+    ("startMs", base_codec::json_int64(start_ms)),
+    ("endMs", base_codec::json_int64(end_ms)),
+    ("failed", base_codec::json_bool(false)),
+    ("slowMs", base_codec::json_int64(PRESENCE_SLOW_ROUND_MS)),
+    ("attributes", base_codec::json_obj([
+      ("stillfail.total_ms", base_codec::json_int64(total)),
+      ("stillfail.top_phase", base_codec::json_str(top_phase)),
+      ("stillfail.dispatch_ms", base_codec::json_int64(clamp_nonneg_ms(dispatch_ms))),
+      ("stillfail.disk_poll_ms", base_codec::json_int64(clamp_nonneg_ms(disk_poll_ms))),
+      ("stillfail.sync_ticks_ms", base_codec::json_int64(clamp_nonneg_ms(sync_ticks_ms))),
+      ("stillfail.mesh_tick_ms", base_codec::json_int64(clamp_nonneg_ms(mesh_tick_ms))),
+      ("stillfail.tick_ms", base_codec::json_int64(clamp_nonneg_ms(tick_ms))),
+      ("stillfail.front_drain_ms", base_codec::json_int64(clamp_nonneg_ms(front_drain_ms))),
+      ("stillfail.front_drain_count", base_codec::json_int(front_stat.count)),
+      ("stillfail.front_drain_top", base_codec::json_str(front_stat.top)),
+      ("stillfail.front_drain_max_ms", base_codec::json_int64(front_stat.reported_max_ms())),
+      ("stillfail.hub_tick_ms", base_codec::json_int64(clamp_nonneg_ms(hub_tick_ms))),
+      ("stillfail.hub_tick_top", base_codec::json_str(hub_stat.top)),
+      ("stillfail.hub_tick_max_ms", base_codec::json_int64(hub_stat.reported_max_ms())),
+      ("stillfail.publish_ms", base_codec::json_int64(clamp_nonneg_ms(publish_ms))),
+      ("stillfail.maintenance_ms", base_codec::json_int64(clamp_nonneg_ms(maintenance_ms))),
+      ("stillfail.burst_ms", base_codec::json_int64(clamp_nonneg_ms(burst_ms))),
+      ("stillfail.burst_count", base_codec::json_int(burst_stat.count)),
+      ("stillfail.burst_top", base_codec::json_str(burst_stat.top)),
+      ("stillfail.burst_max_ms", base_codec::json_int64(burst_stat.reported_max_ms())),
+      ("stillfail.uptime_ms", base_codec::json_int64(clamp_nonneg_ms(uptime_ms))),
+      ("stillfail.handover", base_codec::json_bool(handover)),
+      ("stillfail.suppressed", base_codec::json_int(if suppressed < 0 { 0 } else { suppressed })),
+    ])),
+  ]))
+}
+
+fn emit_slow_plane_round(
+  limiter : SlowRoundLimiter,
+  on_trace : Option[(String) -> Bool],
+  now_ms : Int64,
+  wall_ms : Int64,
+  total_ms : Int64,
+  dispatch_ms : Int64,
+  disk_poll_ms : Int64,
+  sync_ticks_ms : Int64,
+  mesh_tick_ms : Int64,
+  tick_ms : Int64,
+  front_drain_ms : Int64,
+  front_stat : SlowItemStat,
+  hub_tick_ms : Int64,
+  hub_stat : SlowItemStat,
+  publish_ms : Int64,
+  maintenance_ms : Int64,
+  burst_ms : Int64,
+  burst_stat : SlowItemStat,
+  uptime_ms : Int64,
+  handover : Bool,
+) -> Bool {
+  let sink = match on_trace { Some(f) => f; None => return false }
+  let prev_last_sent = limiter.last_sent_ms
+  let suppressed = match limiter.take(total_ms, now_ms) { Some(n) => n; None => return false }
+  let ok = match slow_plane_round_payload(wall_ms, total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, handover, suppressed) {
+    Some(payload) => sink(base_codec::json_stringify(payload))
+    None => { limiter.last_sent_ms = prev_last_sent; return false }
+  }
+  if !ok {
+    limiter.last_sent_ms = prev_last_sent
+    limiter.suppressed += suppressed + 1
+  }
+  ok
+}

@@ -261,3 +261,41 @@ test "read_index_jobs_sidecar: handover replace bumps epoch and SearchIndexTo 5-
   db.close()
   rij_cleanup(dir)
 }
+
+test "read_index_jobs_sidecar: derived SQLITE_NOMEM preserves healthy seal, verified state, and generation while backing off" (w : World) {
+  station_sys::set_world(w)
+  let dir = rij_tmp("nomem-backoff")
+  let (db_path, db) = rij_open_db(dir)
+  rij_insert_job(db, "j1", "alpha", "echo hi")
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  rij_run_to_done(b, db, st)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let jv1 = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  let seal1 = builders_search::jobs_sidecar_seal_path(sc_dir, 1L)
+  let jfid1 = sql_db::file_id_of(jv1).unwrap_or("")
+  debug_assert(jfid1 != "" && sql_db::file_stat_of(seal1).is_some(), "healthy jobs seal1 present")
+  rij_insert_job(db, "j2", "beta", "echo two")
+  st.clear_synced()
+  let held : Array[sql_db::Db] = []
+  let need = 64 - sql_db::derived_db_count().to_int()
+  for i in 0..<need {
+    let p = dir + "/fill_" + i.to_string() + ".db"
+    match sql_db::Db::create_isolated(p) {
+      Ok(d) => held.push(d)
+      Err(e) => panic("fill derived slot: " + e.message)
+    }
+  }
+  debug_assert(sql_db::derived_db_count() == 64L, "derived slots saturated at 64")
+  let res = b.step_jobs_search_sidecar(db, st)
+  for h in held { h.close() }
+  debug_assert(res is Ok(true), "jobs NOMEM returns Ok(true) with backoff")
+  debug_assert(!builders_search::is_sidecar_suspect(jv1, jfid1), "healthy jobs gen not marked suspect")
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "healthy jobs seal1 preserved on NOMEM")
+  debug_assert(list_jobs_sidecar_max_gen(sc_dir, db_only=true) == 1L, "no new jobs gen created on NOMEM")
+  debug_assert(st.backoff_until_ms > 0L, "jobs worker enters backoff after NOMEM")
+  st.close_db_discard()
+  db.close()
+  rij_cleanup(dir)
+}

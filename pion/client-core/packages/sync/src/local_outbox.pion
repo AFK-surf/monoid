@@ -387,7 +387,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
     finish_overlay_done(ov, Err(signed_out_error(self.lang)))
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)
   }
-  self.first_sends = FirstSends::new()
+  self.first_sends = self.first_sends.reset_for_db()
   for key in self.message_keys.keys() { self.late_release(key) }
   self.message_keys.clear()
   self.awaiting.clear()

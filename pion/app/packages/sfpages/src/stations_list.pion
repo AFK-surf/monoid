@@ -1192,7 +1192,7 @@ fn sl_device_row_node(b : view::View, d : () -> Option[core_bus::TypedDeviceRow]
           sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/stations_list.pion@stillfail")
           // (in its name's ink: the name's softer one while up, so neither outshines what the row says of it)
           let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
-          sf::icon_node(m, "", sl_mark_side, .By(ink), name_now=fn() { settings::device_icon(d0()) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          sf::icon_node(m, "", sl_mark_side, .By(ink), name_now=fn() { settings::device_color_icon(d0()) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
         sf::words_node(head, d_name, fn() {

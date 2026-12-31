@@ -364,8 +364,8 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
   let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING *",
     [thread,sql_db::int64_to_json(count),base_codec::json_str(eff_ts),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
   let kept = match row { Some(r) => r; None => return Err(reject("letter was not stored")) }
+  let id = json_id(thread)?; station_store::note_unconfirmed_connect_local_in_tx(db,id,count,true)?
   if to.length() > 0 {
-    let id = json_id(thread)?
     for key in to { let _ = station_store::deliver_letter_in_tx(db,id,count,key,now)? }
     let back = station_store::bring_back_in_tx(db,id,"agent",sender,given_to=Some(to))?
     told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))

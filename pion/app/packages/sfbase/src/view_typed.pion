@@ -615,3 +615,8 @@ pub fn mark_item_empty() -> core_bus::TypedMarkItem {
 pub fn passwords_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPasswordsView] {
   match view_said("passwords", v) { Some(core_bus::TypedView::Passwords(x)) => Some(x); _ => None }
 }
+
+/// A workspace's vaults (`vaults`, sensitive) from the native bus or JSON wire/fixture.
+pub fn vaults_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultsView] {
+  if view_said("vaults", v) is Some(core_bus::TypedView::Vaults(x)) { Some(x) } else { None }
+}

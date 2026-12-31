@@ -2257,6 +2257,7 @@ let subtitle_extensions : Array[String] = ["srt", "vtt", "ass", "ssa"]
 // origin: native_bars.mbt:24:5:36:36
 pub let native_bars : NativeBars = NativeBars::{
   on: signals::signal(false, same=fn(a, b) { a == b }),
+  able: signals::signal(false, same=fn(a, b) { a == b }),
   side: signals::signal(0.0, same=fn(a, b) { a == b }),
   corners: signals::signal(FixedArray::make(4, 0.0), same=fn(a, b) { a == b }),
 }
@@ -6483,7 +6484,7 @@ let narrow_items : Items = Items::{
 let dark_set : signals::Signal[Option[Bool]] = signals::signal(Option::None, same=fn(a, b) { a == b })
 
 // origin: tokens.mbt:1176:1:34:53
-let layout_held : signals::Ref[Option[Layout]] = signals::ref_new(Option::None)
+let layout_held : signals::Ref[Option[LayoutHeld]] = signals::ref_new(Option::None)
 
 // origin: tokens.mbt:1247:5:39:39
 pub let accents : Array[AccentTone] = [AccentTone::{

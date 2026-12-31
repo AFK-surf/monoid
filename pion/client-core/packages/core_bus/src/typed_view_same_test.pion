@@ -601,3 +601,47 @@ test "rigs and devices typed views are sensitive, default omitted fields, and co
   let (_, dt) = view_text(dev)
   guard view_read("devices", dt) is Some(dev2) && typed_view_same(dev, dev2) else { panic("devices roundtrip") }
 }
+
+test "vaults typed view is sensitive, validates Law C and u32 bounds, and compares by equality" {
+  let min_row = "{\"id\":\"v1\",\"name\":\"My Vault\",\"owner\":\"u1\",\"ownerName\":\"Alice\",\"mine\":true,\"members\":[],\"station\":\"s1\",\"stationName\":\"S1\",\"items\":3,\"devices\":1,\"open\":true,\"keyed\":true,\"missing\":0,\"recoverable\":false}"
+  let min_req = "{\"id\":\"q1\",\"vault\":\"v1\",\"vaultName\":\"My Vault\",\"item\":\"i1\",\"session\":\"s1\",\"chat\":\"c1\",\"mode\":\"env\",\"reason\":\"r\",\"hosts\":[],\"at\":1000}"
+  let min_v = "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[" + min_row + "],\"requests\":[" + min_req + "],\"refused\":[]}"
+  guard view_read("vaults", min_v) is Some(TypedView::Vaults(vv)) else { panic("minimal vaults rejected") }
+  if !view_is_sensitive(TypedView::Vaults(vv)) { panic("vaults must be sensitive") }
+  if vv.status_text != "" || vv.status_bad || vv.requests.items[0].how_text != "" { panic("vaults 1:* defaults wrong") }
+  let (_, rt) = view_text(TypedView::Vaults(vv))
+  guard view_read("vaults", rt) is Some(vv2) && typed_view_same(TypedView::Vaults(vv), vv2) else { panic("vaults roundtrip") }
+  // Reject plain:true (Law C), u32 negative / overflow, malformed sub-object, and trailing garbage.
+  for bad in [
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"plain\":true,\"vaults\":[],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"ownDeviceCount\":-1,\"vaults\":[],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"ownDeviceCount\":4294967296,\"vaults\":[],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[{\"id\":\"v1\",\"name\":\"V\",\"owner\":\"u\",\"ownerName\":\"O\",\"mine\":true,\"members\":[],\"station\":\"s\",\"stationName\":\"S\",\"items\":-1,\"devices\":0,\"open\":false,\"keyed\":false,\"missing\":0,\"recoverable\":false}],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[{\"id\":\"v1\",\"name\":\"V\",\"owner\":\"u\",\"ownerName\":\"O\",\"mine\":true,\"members\":[],\"station\":\"s\",\"stationName\":\"S\",\"items\":4294967296,\"devices\":0,\"open\":false,\"keyed\":false,\"missing\":0,\"recoverable\":false}],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[{\"id\":\"v1\"}],\"requests\":[],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[],\"requests\":[{\"id\":\"q1\"}],\"refused\":[]}",
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[],\"requests\":[],\"refused\":[],\"availableWorkspaceVaults\":[{\"id\":\"d1\"}]}",
+    min_v + " trailing",
+  ] {
+    if view_read("vaults", bad) is Some(_) { panic("invalid vaults accepted: " + bad) }
+  }
+}
+
+test "vaults typed view rejects requests[].browse.{items,workspaces} outside u32" {
+  let mk_req = fn(browse_json : String) {
+    "{\"available\":true,\"locked\":false,\"canSign\":true,\"setUp\":true,\"vaults\":[],\"requests\":[{\"id\":\"r1\",\"vault\":\"v1\",\"vaultName\":\"V\",\"item\":\"i1\",\"session\":\"s1\",\"chat\":\"c1\",\"mode\":\"proxy\",\"reason\":\"why\",\"hosts\":[],\"at\":1,\"browse\":" + browse_json + "}],\"refused\":[]}"
+  }
+  for bad in [
+    "{\"items\":-1}",
+    "{\"items\":4294967296}",
+    "{\"workspaces\":-1}",
+    "{\"workspaces\":4294967296}",
+  ] {
+    if view_read("vaults", mk_req(bad)) is Some(_) {
+      panic("invalid browse u32 accepted: " + bad)
+    }
+  }
+  if view_read("vaults", mk_req("{\"items\":0,\"workspaces\":4294967295}")) is None {
+    panic("valid browse u32 bounds rejected")
+  }
+}

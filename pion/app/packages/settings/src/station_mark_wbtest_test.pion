@@ -51,3 +51,85 @@ test "every glyph the picker offers is Invar's drawing, but for the few that are
   // sfbase registers these (station_glyph_lines), and its test holds the same names.
   if own != " dice-5 chess-rook moon-new" { panic("not drawn:" + own) }
 }
+
+///|
+test "device_color_icon prioritizes explicit kind over chrome/android/fold keywords" {
+  let mk = fn(name : String, kind : String, target : String, model : Option[String], via : String) -> core_bus::TypedDeviceRow {
+    core_bus::TypedDeviceRow::{
+      id: "d1",
+      name: name,
+      kind: kind,
+      target: target,
+      baud: Option::None,
+      model: model,
+      protocols: Option::None,
+      paired: Option::None,
+      via: via,
+      station: "ws1/st1",
+      station_name: "Willow",
+      owner: "",
+      owner_email: "",
+      owner_name: "",
+      mine: true,
+      online: Some(true),
+      open: true,
+      own_open: false,
+      grants: core_bus::Rows::of([]),
+      requests: core_bus::Rows::of([]),
+    }
+  }
+  let chromecast = mk("Living room TV", "android_tv", "192.168.1.50", Some("Chromecast with Google TV"), "station")
+  if device_color_icon(chromecast) != "color:monitor" {
+    panic("android_tv Chromecast with Google TV must map to color:monitor, got " + device_color_icon(chromecast))
+  }
+  let android_tv = mk("Android TV", "android_tv", "192.168.1.51", Some("Android TV"), "station")
+  if device_color_icon(android_tv) != "color:monitor" {
+    panic("android_tv named Android TV must map to color:monitor, got " + device_color_icon(android_tv))
+  }
+  let serial_fold = mk("Fold serial bridge", "serial", "/dev/ttyUSB0", Some("Chrome debug"), "station")
+  if device_color_icon(serial_fold) != "plug" {
+    panic("serial device must keep plug icon, got " + device_color_icon(serial_fold))
+  }
+  let airplay_duo = mk("Duo AirPlay", "airplay", "AA:BB:CC:DD:EE:FF", Some("Apple TV"), "station")
+  if device_color_icon(airplay_duo) != "color:monitor" {
+    panic("airplay device must map to color:monitor, got " + device_color_icon(airplay_duo))
+  }
+  let pixel = mk("Pixel 9", "adb", "192.168.1.31:5555", Option::None, "phone")
+  if device_color_icon(pixel) != "color:smartphone-android" {
+    panic("adb Pixel must map to color:smartphone-android, got " + device_color_icon(pixel))
+  }
+}
+
+///|
+test "all 91 color_glyph_list entries match cloud glyph format and have non-empty fallback emoji" {
+  if color_glyph_list.length() != 91 {
+    panic("expected 91 color_glyph_list entries, got \{color_glyph_list.length()}")
+  }
+  for g in color_glyph_list {
+    let name = g.0
+    let fallback = g.1
+    if !name.starts_with("color-") {
+      panic("color glyph name must start with color-: " + name)
+    }
+    let n = utf16::len(name)
+    if n < 1 || n > 40 {
+      panic("color glyph name length out of cloud regex [1,40]: " + name)
+    }
+    for i in 0..<n {
+      let c = utf16::code_unit_at(name, i).to_int()
+      let ok = (c >= 'a'.to_int() && c <= 'z'.to_int()) ||
+      (c >= '0'.to_int() && c <= '9'.to_int()) ||
+      c == '-'.to_int()
+      if !ok {
+        panic("color glyph name has invalid char outside [a-z0-9-]: " + name)
+      }
+    }
+    let encoded = "glyph:" + name
+    if encoded.contains(":colour") || utf16::len(encoded) > 46 {
+      panic("invalid encoded glyph: " + encoded)
+    }
+    if fallback == "" {
+      panic("color glyph missing fallback emoji: " + name)
+    }
+  }
+}

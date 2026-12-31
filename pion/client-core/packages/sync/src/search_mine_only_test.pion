@@ -200,7 +200,10 @@ test "search_mine_only: remote stationSearch filters chat/message/job fail-close
 
   let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"alpha\",\"elsewhere\":false")
   rt.advance(200)
-  station.answer(
+  rdc_answer(
+    station,
+    "GET /search?q=alpha&kinds=chat%2Cmessage%2Cjob&limit=6",
+    0,
     200,
     "{\"groups\":[" +
     "{\"kind\":\"chat\",\"hits\":[" +
@@ -219,9 +222,15 @@ test "search_mine_only: remote stationSearch filters chat/message/job fail-close
     "{\"key\":\"j:other\",\"chat\":\"other-c\",\"thread\":12,\"job\":\"j2\",\"title\":\"alpha job other\"}," +
     "{\"key\":\"j:unknown\",\"chat\":\"unknown-c\",\"thread\":99,\"job\":\"j3\",\"title\":\"alpha job unknown\"}," +
     "{\"key\":\"j:chatonly\",\"chat\":\"mine-c\",\"job\":\"j4\",\"title\":\"alpha job chatonly\"}" +
-    "]}," +
-    "{\"kind\":\"file\",\"hits\":[{\"key\":\"f:1\",\"title\":\"alpha.md\",\"path\":\"/alpha.md\"}]}" +
+    "]}" +
     "]}",
+  )
+  rdc_answer(
+    station,
+    "GET /search?q=alpha&kinds=file&limit=6",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"key\":\"f:1\",\"title\":\"alpha.md\",\"path\":\"/alpha.md\"}]}]}",
   )
   let _ = rt.run_ready()
   let view = dp_value(dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"alpha\",\"elsewhere\":false"))

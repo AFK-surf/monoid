@@ -1,0 +1,642 @@
+// Split companion to `read_index_history_sidecar_v3_prb_test.pion`:
+// P0/R2/R3 regression tests for WAL decoupling, 225-cold LRU handle bounds, session-loop owner
+// caching, lazy compaction acquire, worker backoff/retry wakeup, owner restore, latched fg_read
+// yield, and window-level cooldown auto-convergence.
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+test "history_sidecar_v3_prb: P0 hot_over_limit ignores WAL and reason_code/resource classifier match" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  // Verify reason code mappings & resource error classifier.
+  debug_assert(builders_search::history_sidecar_reason_code("sql_retryable:manifest_read_io") == "sql_retryable", "sql_retryable prefix")
+  debug_assert(builders_search::history_sidecar_reason_code("sql_retryable") == "sql_retryable", "sql_retryable exact")
+  debug_assert(builders_search::history_sidecar_reason_code("out of memory") == "sqlite_nomem", "out of memory")
+  debug_assert(builders_search::history_sidecar_reason_code("sqlite_nomem") == "sqlite_nomem", "sqlite_nomem")
+  debug_assert(builders_search::history_sidecar_reason_code("seg_create_failed") == "seg_create_failed", "seg_create_failed")
+  debug_assert(builders_search::history_sidecar_reason_code("seg_id_conflict") == "seg_id_conflict", "seg_id_conflict")
+  debug_assert(builders_search::history_sidecar_reason_code("seg_id_exhausted") == "seg_id_exhausted", "seg_id_exhausted")
+  debug_assert(builders_search::history_sidecar_reason_code("cold_seg_corrupt:42:bad") == "cold_seg_corrupt", "cold_seg_corrupt prefix")
+  debug_assert(builders_search::history_sidecar_reason_code("manifest_hot_mismatch") == "manifest_hot_mismatch", "manifest_hot_mismatch")
+  debug_assert(builders_search::history_sidecar_reason_code("seal_checkpoint_busy") == "seal_checkpoint_busy", "seal_checkpoint_busy")
+  // P2-4 nested error classification: specific codes win over broad `sidecar_error:` / `corrupt`.
+  debug_assert(builders_search::history_sidecar_reason_code("sidecar_error:out of memory") == "sqlite_nomem", "nested oom")
+  debug_assert(builders_search::history_sidecar_reason_code("cold_seg_corrupt:3:database disk image is malformed") == "cold_seg_corrupt", "nested cold_seg_corrupt malformed")
+  debug_assert(builders_search::history_sidecar_reason_code("sidecar_error:seal_checkpoint_busy") == "seal_checkpoint_busy", "nested seal_checkpoint_busy")
+  debug_assert(builders_search::history_sidecar_reason_code("sidecar_error:sql_retryable:busy") == "sql_retryable", "nested sql_retryable")
+  debug_assert(builders_search::is_history_writer_resource_err("out of memory"), "oom resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("sqlite_nomem"), "nomem resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("seg_create_failed"), "seg_create resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("seg_id_conflict"), "seg_id_conflict resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("seg_id_exhausted"), "seg_id_exhausted resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("sql_retryable:io"), "sql_retryable resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("seal_checkpoint_busy"), "seal_busy resource err")
+  debug_assert(builders_search::is_history_writer_resource_err("manifest_hot_mismatch"), "manifest_hot_mismatch resource err")
+  debug_assert(!builders_search::is_history_writer_resource_err("cold_seg_corrupt:1:bad"), "cold_seg_corrupt must not skip repair")
+  debug_assert(!builders_search::is_history_writer_resource_err("file_changed"), "file_changed is not resource err")
+
+  // Verify large WAL with tiny main .db (< max_bytes) never triggers premature cold roll.
+  let dir = rhs_tmp("prb-p0-wal-decouple")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 10000L
+  let f1 = dir + "/wd1.jsonl"
+  let freb = dir + "/wd_reb.jsonl"
+  prb_write_dense(w, f1, 11, 512)
+  prb_write_dense(w, freb, 12, 1536)
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, max_bytes=67108864L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open v3 writer: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(f1, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index wd1")
+  let _ = wr.seal_hot(wall_ms=wall)
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN")
+  let _ = pin.exec("SELECT count(*) FROM meta")
+  match wr.index_file(freb, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
+    Err("seal_checkpoint_busy") => ()
+    Err(e) => panic("expected seal_checkpoint_busy, got " + e)
+    Ok(_) => panic("expected seal_checkpoint_busy, got Ok")
+  }
+  let wal_sz = prb_file_size(hp + "-wal")
+  let db_sz = prb_file_size(hp)
+  debug_assert(wal_sz > 16L * 1024L * 1024L && wal_sz <= 32L * 1024L * 1024L, "expected 16 MiB < WAL <= 32 MiB, got " + wal_sz.to_string())
+  debug_assert(db_sz < 64L * 1024L * 1024L, "expected main db < 64 MiB, got " + db_sz.to_string())
+  debug_assert(wr.cold_count() == 0, "large WAL with small main db must NOT roll a fragmented cold segment, got " + wr.cold_count().to_string())
+  let _ = pin.exec("ROLLBACK")
+  let _ = pin.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: P0 225 cold segments stay within bounded LRU handles and self-heal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-p0-225-segs")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+  let n_segs = 225
+  let base_conns = sql_db::table_use().0
+  let wr_peak_sql : Array[Int64] = [0L]
+  let sample_sql = fn() -> Unit {
+    let cur = sql_db::table_use().0 - base_conns
+    if cur > wr_peak_sql[0] { wr_peak_sql[0] = cur }
+  }
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  for i in 0..<n_segs {
+    let fp = dir + "/s_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prb225tok_" + i.to_string()))
+    let cur_wall = host_shim::wall_ms() + 60000L
+    match wr0.index_file(fp, "claude", now_ms=cur_wall + i.to_int64(), world=Some(w), trust_append_only=true, wall_ms=cur_wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => panic("index s_" + i.to_string() + ": UpToDate")
+      Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => panic("index s_" + i.to_string() + ": SkippedEmpty")
+      Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => panic("index s_" + i.to_string() + ": SkippedRacy")
+      Ok(builders_search::HistoryIndexFileOutcome::Deleted) => panic("index s_" + i.to_string() + ": Deleted")
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, _)) => panic("index s_" + i.to_string() + ": IndexedDelta")
+      Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => panic("index s_" + i.to_string() + ": Rebuilt")
+      Err(e) => panic("index s_" + i.to_string() + ": " + e)
+    }
+    sample_sql()
+    match wr0.roll_hot_to_cold(wall_ms=cur_wall) {
+      Ok(true) => ()
+      Ok(false) => panic("roll s_" + i.to_string() + " returned false has_hot=" + wr0.has_hot().to_string() + " staged=" + wr0.has_in_session_staged().to_string() + " open_cold=" + wr0.open_cold_count().to_string() + " cold=" + wr0.cold_count().to_string() + " wal=" + prb_file_size(wr0.hot_db_path() + "-wal").to_string())
+      Err(e) => panic("roll s_" + i.to_string() + ": " + e)
+    }
+    sample_sql()
+  }
+  debug_assert(wr0.cold_count() == n_segs, "expected 225 cold segments, got " + wr0.cold_count().to_string())
+  debug_assert(wr0.peak_open_cold_count() <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD, "wr0 peak open cold exceeded 8: " + wr0.peak_open_cold_count().to_string())
+  debug_assert(wr0.open_cold_count() <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD, "wr0 open cold exceeded 8: " + wr0.open_cold_count().to_string())
+  debug_assert(wr_peak_sql[0] <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD.to_int64() + 1L, "wr0 true sql_db::table_use peak exceeded 8 cold + 1 hot: " + wr_peak_sql[0].to_string())
+  wr0.close()
+
+  // Reopen writer against 225 existing cold segments (simulating a saturated node upgrade).
+  let wall_after = host_shim::wall_ms() + 60000L
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall_after) {
+    Ok(x) => x
+    Err(e) => panic("reopen writer on 225 cold segs failed: " + e)
+  }
+  debug_assert(wr.cold_count() == n_segs, "reopened cold_count must be 225")
+  debug_assert(wr.peak_open_cold_count() <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD, "reopened peak open cold exceeded 8: " + wr.peak_open_cold_count().to_string())
+
+  // Open reader against 225 cold segments: peak <= 4 during open & query, and 0 when idle!
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall_after) {
+    Ok(x) => x
+    Err(e) => panic("open reader on 225 cold segs failed: " + e)
+  }
+  debug_assert(rd.peak_open_cold_count() <= builders_search::HISTORY_V3_READER_MAX_OPEN_COLD, "reader open peak exceeded 4: " + rd.peak_open_cold_count().to_string())
+  debug_assert(rd.open_cold_count() == 0, "idle reader must hold 0 cold fds after open_fast, got " + rd.open_cold_count().to_string())
+  for tok in ["prb225tok_0", "prb225tok_112", "prb225tok_224"] {
+    match rd.query([tok], allow_full_verify=false, wall_ms=wall_after) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => {
+        debug_assert(h.candidate_blocks() == 1, "expected 1 hit for " + tok)
+      }
+      Ok(_) => panic("expected Hits for " + tok)
+      Err(e) => panic("query " + tok + " across 225 segs failed: " + e)
+    }
+    debug_assert(rd.open_cold_count() == 0, "idle reader must hold 0 cold fds after query, got " + rd.open_cold_count().to_string())
+  }
+  // Session-loop reuse: `collect_session_with_fallback` keeps the bounded LRU pool warm across
+  // calls instead of thrashing open/close per session, and `release_cold_handles()` drops it to 0.
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("unexpected_fallback")
+  }
+  let base_collect_opens = rd.cold_open_count()
+  for idx in [0, 1, 2, 112, 224, 0, 1, 2] {
+    let sp = dir + "/s_" + idx.to_string() + ".jsonl"
+    let tok = "prb225tok_" + idx.to_string()
+    match rd.collect_session_with_fallback(w, [(sp, "claude")], [tok], 10, no_fb, allow_full_verify=false, wall_ms=wall_after) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+        debug_assert(hs.length() == 1, "expected 1 collected hit for " + tok)
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("collect " + tok + " fell back: " + e)
+    }
+    let open_now = rd.open_cold_count()
+    debug_assert(open_now > 0 && open_now <= builders_search::HISTORY_V3_READER_MAX_OPEN_COLD, "expected warm bounded cold pool (1..4) during session loop, got " + open_now.to_string())
+  }
+  let loop_opens = rd.cold_open_count() - base_collect_opens
+  // Single S-1..0 owner-cache scan (n_segs=225) + 5 LRU misses for actual block reads across cap-4 pool (1,457 total opens without cache).
+  debug_assert(loop_opens <= n_segs + 8, "expected search-scoped owner cache cold opens <= " + (n_segs + 8).to_string() + ", got " + loop_opens.to_string())
+  rd.release_cold_handles()
+  debug_assert(rd.open_cold_count() == 0, "release_cold_handles must drop open cold fds to 0, got " + rd.open_cold_count().to_string())
+  debug_assert(rd.peak_open_cold_count() <= builders_search::HISTORY_V3_READER_MAX_OPEN_COLD, "reader query peak exceeded 4: " + rd.peak_open_cold_count().to_string())
+  rd.close()
+
+  // Step 2 interleaved compaction must fire when cold_count > 32 even with scan_done == false!
+  let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.writer = Some(wr)
+  st.scan_done = false
+  let now = host_shim::now_ms()
+  match b.maybe_compact_during_scan(wr, st, dir, now, wall_after, Some(w), None, host_shim::now_ms) {
+    Some(Ok(false)) => ()
+    Some(Ok(true)) => panic("maybe_compact_during_scan unexpectedly backed off")
+    Some(Err(_)) => panic("maybe_compact_during_scan returned StepError")
+    None => panic("maybe_compact_during_scan must fire when cold_count == 225 > 32")
+  }
+  debug_assert(wr.cold_count() < n_segs, "Step 2 interleaved compaction must shrink cold_count below 225, got " + wr.cold_count().to_string())
+  debug_assert(wr.peak_open_cold_count() <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD, "writer peak after Step 2 compact exceeded 8: " + wr.peak_open_cold_count().to_string())
+
+  // P1-3: true SQLite connection peak during compaction stays <= 5, and failed dst build never leaks next_seg_id.
+  let next_before_fail = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m.next_seg_id
+    _ => panic("manifest missing before dst fail test")
+  }
+  let fail_cw = host_shim::wall_ms() + 60000L
+  builders_search::set_history_v3_compact_dst_fail_once_for_test(1)
+  let fail_res = wr.compact_if_needed(wall_ms=fail_cw)
+  builders_search::set_history_v3_compact_dst_fail_once_for_test(0)
+  debug_assert(fail_res.is_err(), "expected compact dst fail")
+  let next_after_fail = match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => m.next_seg_id
+    _ => panic("manifest missing after dst fail test")
+  }
+  debug_assert(next_after_fail == next_before_fail, "failed compact dst must not leak next_seg_id: before=" + next_before_fail.to_string() + " after=" + next_after_fail.to_string())
+
+  // Self-heal further via compact_if_needed while sampling true sql_db::table_use().0.
+  let after_step2 = wr.cold_count()
+  let cmp_base_opens = wr.cold_open_count()
+  let cmp_base_conns = sql_db::table_use().0
+  let cmp_peak_sql : Array[Int64] = [0L]
+  let cmp_cb = Some(fn() -> Bool {
+    let cur = sql_db::table_use().0 - cmp_base_conns
+    if cur > cmp_peak_sql[0] { cmp_peak_sql[0] = cur }
+    false
+  })
+  for _ in 0..<4 {
+    let cw = host_shim::wall_ms() + 60000L
+    match wr.compact_if_needed(wall_ms=cw, is_cancelled=cmp_cb) {
+      Ok(true) => { let _ = wr.flush_pending_cleanup() }
+      Ok(false) => break
+      Err(e) => panic("compact_if_needed self-heal failed: " + e)
+    }
+  }
+  let cmp_opens = wr.cold_open_count() - cmp_base_opens
+  debug_assert(cmp_opens < 2000, "compaction lazy acquire opened too many cold handles: " + cmp_opens.to_string())
+  debug_assert(cmp_peak_sql[0] <= 5L, "compaction true sql_db::table_use peak exceeded 5: " + cmp_peak_sql[0].to_string())
+  debug_assert(wr.cold_count() < after_step2, "compact_if_needed must continue shrinking segments")
+  debug_assert(wr.peak_open_cold_count() <= builders_search::HISTORY_V3_WRITER_MAX_OPEN_COLD, "writer peak after compaction exceeded 8")
+  wr.close()
+
+  let wall_rd2 = host_shim::wall_ms() + 60000L
+  let rd2 = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall_rd2) {
+    Ok(x) => x
+    Err(e) => panic("open reader after compaction: " + e)
+  }
+  for tok in ["prb225tok_0", "prb225tok_112", "prb225tok_224"] {
+    match rd2.query([tok], allow_full_verify=false, wall_ms=wall_rd2) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => {
+        debug_assert(h.candidate_blocks() == 1, "post-compact hit missing for " + tok)
+      }
+      Ok(_) => panic("post-compact expected Hits for " + tok)
+      Err(e) => panic("post-compact query failed: " + e)
+    }
+  }
+  debug_assert(rd2.peak_open_cold_count() <= builders_search::HISTORY_V3_READER_MAX_OPEN_COLD, "rd2 peak exceeded 4")
+  debug_assert(rd2.open_cold_count() == 0, "rd2 idle open count must be 0")
+  rd2.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: P1-2 worker busy -> backoff/idle flush -> unlock -> resume preserves staged hot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-p12-worker-busy")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 10000L
+
+  let f1 = dir + "/w1.jsonl"
+  let freb = dir + "/w_reb_3ch.jsonl"
+  prb_write_dense(w, f1, 11, 512)
+  prb_write_dense(w, freb, 12, 1536)
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open v3 writer: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  debug_assert(wr.index_file(f1, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "seed w1")
+  debug_assert(wr.seal_hot(wall_ms=wall).is_ok(), "seal w1")
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN")
+  let _ = pin.exec("SELECT count(*) FROM meta")
+
+  let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.writer = Some(wr)
+  st.scan_done = true
+  st.startup_seal_checked = true
+  st.opened_had_seal = true
+  st.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
+  let clk = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clk[0] }
+  let wall_fn = fn() -> Int64 { host_shim::wall_ms() + 10000L }
+
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::enqueue_history_sidecar_path(freb, runtime="claude", force_rebuild=true)
+  match b.step_history_sidecar(Some(main_db), st, now_ms=now_fn, wall_override=Some(wall_fn), w_opt=Some(w)) {
+    Err(builders_core::StepError::Sql(se)) if se.code == 5 => ()
+    Err(_) => panic("expected StepError::Sql(5) on seal_checkpoint_busy")
+    Ok(v) => panic("expected busy StepError, got Ok(" + v.to_string() + ")")
+  }
+  debug_assert(st.backoff_until_ms > clk[0], "seal_checkpoint_busy must set short backoff")
+  debug_assert(wr.has_in_session_staged(), "seal_checkpoint_busy must keep in-session staged marker")
+  debug_assert(wr.has_hot(), "hot segment must stay open during busy backoff")
+
+  // Simulate backoff & idle flushes while pinned: staged hot segment MUST NOT be closed or dropped.
+  st.flush_and_close(main_p, wall_ms=wall_fn(), w_opt=Some(w), reason="backoff", now_ms=clk[0])
+  st.flush_and_close(main_p, wall_ms=wall_fn(), w_opt=Some(w), reason="idle", now_ms=clk[0])
+  debug_assert(st.writer.is_some() && wr.has_hot() && wr.has_in_session_staged(), "backoff/idle flush must preserve staged hot writer")
+
+  // Unlock pinned reader and advance past short backoff -> worker resumes and finishes indexing.
+  let _ = pin.exec("ROLLBACK")
+  let _ = pin.close()
+  clk[0] = st.backoff_until_ms + 10L
+  let mut done = false
+  for _ in 0..<8 {
+    match b.step_history_sidecar(Some(main_db), st, now_ms=now_fn, wall_override=Some(wall_fn), w_opt=Some(w)) {
+      Ok(true) => { done = true; break }
+      Ok(false) => ()
+      Err(_) => ()
+    }
+  }
+  debug_assert(done || !wr.has_in_session_staged(), "worker must resume and complete staged file after unlock")
+  st.flush_and_close(main_p, wall_ms=wall_fn(), w_opt=Some(w), reason="idle")
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall_fn()) {
+    Ok(x) => x
+    Err(e) => panic("open reader after resume: " + e)
+  }
+  for tok in ["xqzvprbf11start", "xqzvprbf12start", "xqzvprbf12mid", "xqzvprbf12end"] {
+    match rd.query([tok], allow_full_verify=false, wall_ms=wall_fn()) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => {
+        debug_assert(h.candidate_blocks() == 1, "expected 1 hit for " + tok + ", got " + h.candidate_blocks().to_string())
+      }
+      Ok(_) => panic("expected Hits for " + tok)
+      Err(e) => panic("query " + tok + " failed: " + e)
+    }
+  }
+  rd.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: P1-4 compaction restores cold_path_owner outside window" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-p14-owner-restore")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall0 = host_shim::wall_ms() + 60000L
+
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall0) {
+    Ok(x) => x
+    Err(e) => panic("open v3 writer: " + e)
+  }
+  let target_p = dir + "/shadowed_target.jsonl"
+  // seg 1 (index 0, outside compacted window): live target_p with old token
+  rhs_write(target_p, rhs_make_line("2026-10-18T08:00:00Z", "prbp14oldtok"))
+  debug_assert(wr.index_file(target_p, "claude", now_ms=wall0, world=Some(w), trust_append_only=true, wall_ms=wall0).is_ok(), "idx seg1")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall0) == Ok(true), "roll seg1")
+
+  // seg 2 (index 1, inside compacted window): updates target_p with mid token
+  let wall1 = host_shim::wall_ms() + 60000L
+  rhs_write(target_p, rhs_make_line("2026-10-18T08:00:00Z", "prbp14midtok"))
+  debug_assert(wr.index_file(target_p, "claude", now_ms=wall1, world=Some(w), trust_append_only=true, wall_ms=wall1, force_rebuild=true).is_ok(), "idx seg2")
+  debug_assert(wr.roll_hot_to_cold(wall_ms=wall1) == Ok(true), "roll seg2")
+
+  // seg 3..10 (indices 2..9): filler cold segs so cold_count > 8 (uses cold_path_owner map!)
+  for i in 0..<8 {
+    let fp = dir + "/fill_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prbp14fill" + i.to_string()))
+    let sw = host_shim::wall_ms() + 60000L
+    debug_assert(wr.index_file(fp, "claude", now_ms=sw, world=Some(w), trust_append_only=true, wall_ms=sw).is_ok(), "idx fill")
+    debug_assert(wr.roll_hot_to_cold(wall_ms=sw) == Ok(true), "roll fill")
+  }
+  debug_assert(wr.cold_count() == 10, "expected 10 cold segs")
+
+  // Hot segment H shadows target_p with new token.
+  let wall2 = host_shim::wall_ms() + 60000L
+  rhs_write(target_p, rhs_make_line("2026-10-18T08:00:00Z", "prbp14newtok"))
+  debug_assert(wr.index_file(target_p, "claude", now_ms=wall2, world=Some(w), trust_append_only=true, wall_ms=wall2, force_rebuild=true).is_ok(), "idx hot")
+  debug_assert(wr.has_hot(), "hot must stay open shadowing target_p")
+
+  // Compact window [1..2] (seg 2 + seg 3): target_p is dropped from built because H shadows it,
+  // so cold_path_owner[target_p] MUST be restored to seg 1 (index 0, outside window!).
+  debug_assert(wr.compact_cold_range(1, 2, wall_ms=wall2) == Ok(true), "compact window [1..2]")
+  debug_assert(wr.cold_count() == 9, "expected 9 cold segs (> 8 so cold_path_owner is used)")
+
+  // Delete target_p from disk and index deletion -> MUST write tombstone for seg 1!
+  let _ = fs::remove_file(w, target_p)
+  let wall3 = host_shim::wall_ms() + 60000L
+  match wr.index_file(target_p, "claude", now_ms=wall3, world=Some(w), trust_append_only=true, wall_ms=wall3) {
+    Ok(builders_search::HistoryIndexFileOutcome::Deleted) => ()
+    Ok(_) => panic("expected Deleted for target_p")
+    Err(e) => panic("delete target_p err: " + e)
+  }
+  if wr.has_hot() {
+    debug_assert(wr.roll_hot_to_cold(wall_ms=wall3) == Ok(true), "roll tombstone")
+  }
+  wr.close()
+
+  // Verify the rolled hot segment literally persisted a tombstone (proving cold_path_owner
+  // was restored to seg 1 outside the compacted window).
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      debug_assert(m.segments.length() == 10, "expected 10 segments after rolling tombstone, got " + m.segments.length().to_string())
+      let last_seg = m.segments[m.segments.length() - 1]
+      debug_assert(last_seg.sealed && last_seg.tombstones == 1, "rolled segment must carry tombstone=1, got tombstones=" + last_seg.tombstones.to_string())
+    }
+    _ => panic("manifest missing after p14 delete")
+  }
+
+  let rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall3) {
+    Ok(x) => x
+    Err(e) => panic("open reader p14: " + e)
+  }
+  let fb = fn(_p : String, _rt : String, _base : Int, _want : Int, _is_tail : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Ok((0L, []))
+  }
+  for tok in ["prbp14oldtok", "prbp14midtok", "prbp14newtok"] {
+    match rd.collect_session_with_fallback(w, [(target_p, "claude")], [tok], 10, fb, wall_ms=wall3) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+        debug_assert(hs.length() == 0, "deleted target_p must NOT resurrect " + tok + ", got " + hs.length().to_string())
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("collect " + tok + " fallback: " + e)
+    }
+  }
+  rd.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: P1-6 pending_compact auto-converges with zero new writes" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-p16-auto-compact")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+
+  let wr0 = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open wr0: " + e)
+  }
+  for i in 0..<34 {
+    let fp = dir + "/ac_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prbp16tok_" + i.to_string()))
+    let cw = host_shim::wall_ms() + 60000L
+    debug_assert(wr0.index_file(fp, "claude", now_ms=cw, world=Some(w), trust_append_only=true, wall_ms=cw).is_ok(), "idx ac")
+    debug_assert(wr0.roll_hot_to_cold(wall_ms=cw) == Ok(true), "roll ac")
+  }
+  debug_assert(wr0.cold_count() == 34, "expected 34 cold segs")
+  wr0.close()
+
+  let b = ReadIndexBuilder::new(main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.scan_done = true
+  st.startup_seal_checked = true
+  st.rebuild_fid = sql_db::file_id_of(main_p).unwrap_or("")
+  let clk = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clk[0] }
+  let wall_fn = fn() -> Int64 { host_shim::wall_ms() + 60000L }
+
+  // Simulate transient compaction backoff with NO new writes and writer closed.
+  st.pending_compact = true
+  st.compact_state.backoff_until_ms = clk[0] + 10000L
+  debug_assert(st.racy_idle_result(clk[0]), "should stay idle while compaction backoff active")
+  debug_assert(st.next_racy_retry_wait_ms(clk[0]) == Some(10000L), "must schedule wakeup for compact backoff expiry")
+
+  // Advance clock past backoff expiry with zero new writes -> worker must wake, reopen, and converge <= 32.
+  clk[0] = clk[0] + 10001L
+  debug_assert(!st.racy_idle_result(clk[0]), "must NOT report idle when pending_compact is due")
+  debug_assert(st.next_racy_retry_wait_ms(clk[0]) == Some(0L), "must wake immediately when pending_compact is due")
+  let mut converged = false
+  for _ in 0..<12 {
+    match b.step_history_sidecar(Some(main_db), st, now_ms=now_fn, wall_override=Some(wall_fn), w_opt=Some(w)) {
+      Ok(true) => { converged = true; break }
+      Ok(false) => ()
+      Err(_) => panic("unexpected StepError during auto-compact convergence")
+    }
+  }
+  debug_assert(converged && !st.pending_compact, "pending_compact must clear once converged")
+  match builders_search::read_history_v3_manifest_status(dir) {
+    builders_search::HistoryV3ManifestRead::Ok(m) => {
+      debug_assert(m.segments.length() <= builders_search::HISTORY_V3_COMPACT_MAX_COLD_SEGS, "expected <= 32 cold segs after auto-compact, got " + m.segments.length().to_string())
+    }
+    _ => panic("manifest missing after auto-compact")
+  }
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: R3 P1-3/P1-6/P1-7/P2-3 wakeup, latched fg_yield, cooldown due, and sql_retryable" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("prb-r3-sched")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=32L, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  for i in 0..<34 {
+    let fp = dir + "/r3_" + i.to_string() + ".jsonl"
+    rhs_write(fp, rhs_make_line("2026-10-18T08:00:00Z", "prbr3t_" + i.to_string()))
+    let cw = host_shim::wall_ms() + 60000L
+    debug_assert(wr.index_file(fp, "claude", now_ms=cw, world=Some(w), trust_append_only=true, wall_ms=cw).is_ok(), "idx")
+    debug_assert(wr.roll_hot_to_cold(wall_ms=cw) == Ok(true), "roll")
+  }
+  // P1-6: short fg_yield flips false right after triggering inside callback; must NOT penalize compact_state.
+  let clk = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clk[0] }
+  let fg_once = [true]
+  let fg_cb = Some(fn() -> Bool { if fg_once[0] { fg_once[0] = false; true } else { false } })
+  let cs = wr.compact_state()
+  let pre_win = cs.max_window
+  debug_assert(wr.compact_if_needed(wall_ms=host_shim::wall_ms() + 60000L, now_ms=Some(now_fn), deadline_ms=clk[0] + 15000L, is_fg_yield=fg_cb) == Ok(false), "fg_yield returns Ok(false)")
+  debug_assert(cs.failed_attempts == 0 && cs.max_window == pre_win && cs.backoff_until_ms == 0L, "latched fg_yield must not penalize compact_state")
+  // P1-7: window-level cooldown with cold_count > 32 retains next_due_ms and wakes worker without new writes.
+  let st = HistorySidecarWorkerState::new()
+  st.scan_done = true
+  st.pending_compact = true
+  st.compact_state.next_due_ms = clk[0] + 5000L
+  debug_assert(st.next_racy_retry_wait_ms(clk[0]) == Some(5000L), "window cooldown must schedule wakeup")
+  debug_assert(st.next_racy_retry_wait_ms(clk[0] + 5001L) == Some(0L), "expired window cooldown wakes immediately")
+  // P2-3: generic sql_retryable on handle_step_seal_error enters backoff (not tight retry).
+  let r_sr = st.handle_step_seal_error(dir, "sql_retryable:open_stat_io", clk[0], wall, Some(w), None, None)
+  debug_assert(match r_sr { Ok(true) => true; _ => false }, "sql_retryable must return Ok(true) backoff")
+  debug_assert(st.backoff_until_ms > clk[0], "sql_retryable must advance backoff_until_ms")
+  // P1-3: ordinary Step 2 backoff_retry_scan wakes worker even when urgent is empty and scan_done == false.
+  let st2 = HistorySidecarWorkerState::new()
+  st2.scan_done = false
+  st2.backoff_until_ms = clk[0] + 3000L
+  st2.backoff_retry_scan = true
+  debug_assert(st2.next_racy_retry_wait_ms(clk[0]) == Some(3000L), "Step 2 backoff_retry_scan must return wait")
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_v3_prb: R3 P1-2 zst_migrate WAL cap and P1-4 zst staged resume" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let cap_bytes : Int64 = 32L * 1024L * 1024L
+  let dir = rhs_tmp("prb-r3-zst")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  let (main_p, main_db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 60000L
+  let wr = match builders_search::HistorySegmentWriter::open(dir, main_p, wall_ms=wall) {
+    Ok(x) => x; Err(e) => panic("open wr: " + e)
+  }
+  let _ = wr.set_synchronous_normal()
+  let fp_m = dir + "/mig.jsonl"
+  let fp_fill = dir + "/fill.jsonl"
+  prb_write_dense(w, fp_m, 21, 64)
+  prb_write_dense(w, fp_fill, 22, 1536)
+  debug_assert(wr.index_file(fp_m, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=wall, world=Some(w), wall_ms=wall).is_ok(), "idx mig")
+  let _ = wr.seal_hot(wall_ms=wall)
+  let _ = pr13b_pack_seekable_zst(client, fp_m, fp_m + ".zst", 65536, true)
+  let hp = wr.hot_db_path()
+  let pin = match sql_db::Db::attach_isolated(hp, 250) { Ok(d) => d; Err(e) => panic("pin: " + e.message) }
+  let _ = pin.exec("BEGIN")
+  let _ = pin.exec("SELECT count(*) FROM meta")
+  match wr.index_file(fp_fill, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Err("seal_checkpoint_busy") => ()
+    Ok(_) => panic("fill expected seal_checkpoint_busy")
+    Err(e) => panic("fill unexpected err: " + e)
+  }
+  let wal_fill = prb_file_size(hp + "-wal")
+  debug_assert(wal_fill >= 20L * 1024L * 1024L && wal_fill <= cap_bytes, "fill WAL expected 20..32 MiB, got " + wal_fill.to_string())
+  match wr.index_file(fp_m, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=wall, world=Some(w), wall_ms=wall) {
+    Err("seal_checkpoint_busy") => ()
+    Ok(_) => panic("P1-2 zst_migrate must hit seal_checkpoint_busy via unified write_tx_err cap")
+    Err(e) => panic("P1-2 zst_migrate unexpected err: " + e)
+  }
+  debug_assert(prb_file_size(hp + "-wal") <= cap_bytes, "P1-2 WAL exceeded 32 MiB")
+  let _ = pin.exec("ROLLBACK")
+  let _ = pin.close()
+  let wall2 = host_shim::wall_ms() + 60000L
+  match wr.index_file(fp_m, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=wall2, world=Some(w), wall_ms=wall2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, 0, _)) => ()
+    Ok(_) => panic("P1-2 expected IndexedDelta(_, 0, _) after unpin")
+    Err(e) => panic("P1-2 migrate after unpin err: " + e)
+  }
+  wr.close()
+  // P1-4: multi-batch .zst hits seal_checkpoint_busy while pinned, keeps staged row, resumes same fid.
+  let dir2 = rhs_tmp("prb-r3-zst-res")
+  let _ = fs::create_dir_all(w, dir2 + "/search-index")
+  let (main_p2, main_db2) = rhs_open_db(dir2)
+  let wr2 = match builders_search::HistorySegmentWriter::open(dir2, main_p2, wall_ms=wall2) {
+    Ok(x) => x; Err(e) => panic("open wr2: " + e)
+  }
+  let _ = wr2.set_synchronous_normal()
+  let fp_z0 = dir2 + "/zseed.jsonl"
+  rhs_write(fp_z0, rhs_make_line("2026-10-18T08:00:00Z", "prbr3zseed"))
+  debug_assert(wr2.index_file(fp_z0, "claude", now_ms=wall2, world=Some(w), wall_ms=wall2).is_ok(), "idx zseed")
+  let fp_z = dir2 + "/zres.jsonl"
+  prb_write_dense(w, fp_z, 23, 1536)
+  let _ = pr13b_pack_seekable_zst(client, fp_z, fp_z + ".zst", 65536, true)
+  let _ = wr2.seal_hot(wall_ms=wall2)
+  let hp2 = wr2.hot_db_path()
+  debug_assert(hp2 != "", "P1-4 hp2 must exist")
+  let pin2 = match sql_db::Db::attach_isolated(hp2, 250) { Ok(d) => d; Err(e) => panic("pin2: " + e.message) }
+  let _ = pin2.exec("BEGIN")
+  let _ = pin2.exec("SELECT count(*) FROM meta")
+  match wr2.index_file(fp_z, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=wall2, world=Some(w), wall_ms=wall2) {
+    Err("seal_checkpoint_busy") => ()
+    Ok(_) => panic("P1-4 zst expected seal_checkpoint_busy while pinned")
+    Err(e) => panic("P1-4 zst unexpected err: " + e)
+  }
+  debug_assert(prb_file_size(hp2 + "-wal") <= cap_bytes, "P1-4 WAL exceeded 32 MiB")
+  let _ = pin2.exec("ROLLBACK")
+  let _ = pin2.close()
+  let qdb = match sql_db::Db::attach_isolated(hp2, 250) { Ok(d) => d; Err(e) => panic("qdb: " + e.message) }
+  let st_fid = [0L]
+  let st_pfx = [0L]
+  let _ = qdb.each_row_args("SELECT fid, prefix_crc FROM files WHERE status = 1 AND is_zst = 1 LIMIT 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+    st_fid[0] = cur.raw_i64(0)
+    st_pfx[0] = cur.raw_i64(1)
+  })
+  let _ = qdb.close()
+  debug_assert(st_fid[0] > 0L && st_pfx[0] > 0L, "P1-4 must persist staged zst row with prefix_crc > 0")
+  let wall3 = host_shim::wall_ms() + 60000L
+  let final_fid = match wr2.index_file(fp_z, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=wall3, world=Some(w), wall_ms=wall3) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, blks, _)) => {
+      debug_assert(blks > 0, "P1-4 resumed zst must add remaining blocks")
+      fid
+    }
+    Ok(_) => panic("P1-4 expected IndexedFull on resume")
+    Err(e) => panic("P1-4 resume err: " + e)
+  }
+  debug_assert(final_fid == st_fid[0], "P1-4 must resume existing staged fid=" + st_fid[0].to_string() + ", got " + final_fid.to_string())
+  wr2.close()
+  let _ = main_db2.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}

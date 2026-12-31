@@ -269,6 +269,9 @@ fn handoff_chat_commit_source_db_deltas(
       ix(mark_left_jobs_session_in_tx(t, key, now_ms))?
     }
     ix(station_store::handed_in_left(t, key))?
+    if prop(stands, "clearQuota") is Bool(true) {
+      clear_stale_quota_turn_in_tx(t, key)?
+    }
     // (among the rows that go with it, and only if it goes)
     if in_link_room {
       match link_tell_in_tx(t, data, key, "station.link.told.moving", now_ms) { Ok(_) => (); Err(e) => return Err(e.message) }
@@ -475,7 +478,7 @@ fn handle_native_chat_handoff_prepared(
     return
   }
   // (asked before: of one that went, the store says no more what goes on by itself)
-  let committed = match handoff_stands_by(db, owner, outcome.key, outcome.thread_a, outcome.turn, outcome.reason, now_ms) {
+  let committed = match handoff_stands_by(db, owner, outcome.key, outcome.thread_a, outcome.turn, outcome.reason, now_ms, is_model_switch=outcome.exact_model) {
     Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~, allow_active_jobs_leave=outcome.allow_active_jobs_leave)
     Err(e) => Err(e)
   }

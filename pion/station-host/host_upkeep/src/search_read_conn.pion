@@ -363,7 +363,10 @@ fn acquire_sidecar_slot(
   }
   let sdb = match open_reader_fn(path) {
     Ok(d) => d
-    Err(_) => {
+    Err(e) => {
+      if e.contains("out of memory") || e.contains("SQLITE_NOMEM") {
+        return (None, "", None, "open_failed", false)
+      }
       builders_search::unmark_sidecar_verified(path)
       return (None, "", None, "open_failed", true)
     }

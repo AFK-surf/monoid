@@ -689,6 +689,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     roles: add_people_roles(view),
     typed: signals::signal(field_of(key).text(), same=fn(a, b) { a == b }),
     role: signals::signal("member", same=fn(a, b) { a == b }),
+    way: signals::signal(0, same=fn(a, b) { a == b }),
     error: signals::signal("", same=fn(a, b) { a == b }),
     done: signals::signal("", same=fn(a, b) { a == b }),
     people: signals::signal(Option::None),
@@ -737,6 +738,7 @@ struct AddPeople {
   roles : Array[String]
   typed : signals::Signal[String]
   role : signals::Signal[String]
+  way : signals::Signal[Int]
   error : signals::Signal[String]
   done : signals::Signal[String]
   people : signals::Signal[Option[Array[codec::Json]]]
@@ -930,11 +932,6 @@ fn add_people_carried_said(v : view::View, st : AddPeople, kept : String, remove
   |> ignore
 }
 
-/// Under the form's last button: the room its shadow takes, or the panel, as tall as what it holds, cuts it off.
-fn add_people_last_line() -> ui::Style {
-  css_kept("pb=S1")
-}
-
 fn add_people_carried_card() -> ui::Style {
   style_kept("add_people_carried_card", fn() { ui::css("w=Full p=S4 gap=S3 clip").then(sf::quiet_card_ground()) })
 }
@@ -1030,8 +1027,42 @@ fn add_people_said_of(typed : String, view : Option[codec::Json]) -> AddPeopleSa
 }
 
 ///|
-/// Adding people's body in node `v`: the form (what it does, the emails, the Slack people of the online stations, the
-/// role, why it failed) or, once added, what came of it.
+/// Shared role picker group used on both the email and invite-link tabs so switching modes preserves visual structure.
+fn add_people_role_group(pane : view::View, st : AddPeople) -> Unit {
+  if st.roles.length() <= 1 { return }
+  pane.box(fn(sec) {
+    sec.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    sf::panel_parts_apart_node(sec, ui::Space::S2.px())
+    sec.box(fn(n) {
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::words_node(n, fn() { tr("android-settings.add.role") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    |> ignore
+    sf::group_node(sec, fn(g) {
+      g.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
+        let r = rv.untracked()
+        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, radio=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Org workspace guest-only notice, rendered when the workspace belongs to an organization.
+fn add_people_org_note(sec : view::View, st : AddPeople) -> Unit {
+  if field(st.view, "org") is Some(codec::Json::Object(_)) {
+    sec.box(fn(n) {
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", text(field(st.view, "org"), "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    |> ignore
+  }
+}
+
+///|
+/// Adding people's body in node `v`: segmented mode switch (邮箱 | 邀请链接) sharing the selected role, with 20pt gaps
+/// between semantic groups and 6–8pt within each group; or, once added, what came of it.
 fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> Unit {
   let said = signals::computed(fn(_) { add_people_said_of(st.typed.get(), st.view) }, loc="src/sfapp/settings/run_more.pion@stillfail")
   v.pick(fn() { st.done.get() != "" }, fn(b, done) {
@@ -1043,94 +1074,112 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       |> ignore
       return
     }
-    b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { fill("android-settings.add.note", [("name", text(st.view, "name")), ("app", sf::product())]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    b.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+    sf::panel_parts_apart_node(b, ui::Space::S5.px())
+    // Top mode switcher: 邮箱 | 邀请链接 (shares st.role; switching preserves typed emails and Slack picks)
+    b.box(fn(line) {
+      line.row(.Is(true), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::style_node(line, fn() { if sf::look_node(line) is .Wide { sf::panel_words_in_node(line) } else { sf::panel_card_out_node(line) } }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      line.box(fn(slot) {
+        sf::segmented_node(slot, fn() { [tr("android-settings.add.emails"), tr("android-settings.add.link")] }, fn() { st.way.get() }, fn(i) {
+          st.error.set("")
+          st.way.set(i)
+        }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
-    // (an org's workspace, a paragraph of its own: whoever is added here is a guest from outside it; its own people are
-    // let in by the org's console, by department or workspace access. A workspace of no org says `org: null`.)
-    if field(st.view, "org") is Some(codec::Json::Object(_)) {
-      b.box(fn(n) {
-        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-        sf::words_node(n, fn() { fill("android-settings.add.orgNote", [("org", text(field(st.view, "org"), "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      |> ignore
-    }
-    b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { tr("android-settings.add.emails") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      sf::textarea_node(n, field_of(st.key), rows=1, most=3, placeholder=tr("android-settings.add.emailsPlaceholder"), error=fn() { said.get().wrong }, invalid=fn() { said.get().wrong != "" }, edited=fn(t) { st.typed.set(t) })
-      |> ignore
-      // (under the field, at once as it is typed, as the field's own lines grow: who of it is in already, what of it is
-      // no email, red only for that)
-      n.show(at_once=true, fn() { said.get().members != "" }, fn(w) {
-        sf::words_node(w, fn() { said.get().members }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      n.show(at_once=true, fn() { said.get().added != "" }, fn(w) {
-        sf::words_node(w, fn() { said.get().added }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      n.show(at_once=true, fn() { said.get().wrong != "" }, fn(w) {
-        sf::words_node(w, fn() { said.get().wrong }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      n.show(at_once=true, fn() { said.get().whole }, fn(w) {
-        sf::words_node(w, fn() { tr("android-settings.add.whole") }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    |> ignore
-    b.show(fn() { online_stations(core, here).length() > 0 }, fn(s) {
-      s.pick(fn() { st.people.get() is Some(_) }, fn(p, read) {
-        if read {
-          add_people_slack_node(p, core, st)
-        } else {
-          p.box(fn(n) {
-            sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-            sf::button_node(n, fn() { tr("android-settings.add.fromSlack") }, fn() { add_people_read_slack(core, here, st) }, busy=fn() { st.reading.get() > 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    // (followed by the form in either mode, asked about in a step of its own once someone is to be let in)
+    b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
+    b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
+    b.pick(fn() { st.way.get() == 1 }, fn(pane, is_link) {
+      pane.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::panel_parts_apart_node(pane, ui::Space::S5.px())
+      if is_link {
+        add_people_role_group(pane, st)
+        pane.box(fn(sec) {
+          sec.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          sf::panel_parts_apart_node(sec, ui::Space::S2.px())
+          sec.box(fn(n) {
+            sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(n, fn() { add_people_link_said(st) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          |> ignore
+          add_people_org_note(sec, st)
+          sec.show(fn() { st.link.get().2 != "" && st.link.get().0 == st.role.get() }, fn(card_wrap) {
+            card_wrap.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+            card_wrap.box(fn(card) {
+              sf::style_node(card, fn() { add_people_carried_card().then(sf::panel_card_out_node(card)) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+              card.radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+              vault_runs_node(card, fn() { [text::span(st.link.get().2, mono=true)] }, add_people_link_url) |> ignore
+            }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        |> ignore
+      } else {
+        // Section A · Email input group (6pt tight internal gap)
+        pane.box(fn(sec) {
+          sec.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          sf::panel_parts_apart_node(sec, ui::Space::S1_5.px())
+          sec.box(fn(hdr) {
+            sf::style_node(hdr, fn() { sf::panel_words_in_node(hdr).then(add_people_head_row()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(hdr, fn() { tr("android-settings.add.emails") }, fn() { add_people_label_inline }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+            hdr.show(fn() { online_stations(core, here).length() > 0 && st.people.get() is Option::None }, fn(r) {
+              sf::link_node(r, fn() { tr("android-settings.add.fromSlack") }, fn() { add_people_read_slack(core, here, st) }, busy=fn() { st.reading.get() > 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          |> ignore
+          sec.box(fn(inp) {
+            sf::style_node(inp, fn() { sf::panel_card_out_node(inp).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::textarea_node(inp, field_of(st.key), rows=1, most=3, placeholder=tr("android-settings.add.emailsPlaceholder"), error=fn() { said.get().wrong }, invalid=fn() { said.get().wrong != "" }, edited=fn(t) { st.typed.set(t) })
             |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
           |> ignore
-        }
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    // (followed by the form, asked about in a step of its own once someone is to be let in)
-    b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
-    b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
-    // the role to give, where there is more than one to choose (an org's workspace takes members alone)
-    if st.roles.length() > 1 {
-      b.box(fn(n) {
-        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-        sf::words_node(n, fn() { tr("android-settings.add.role") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      |> ignore
-      sf::sheet_column_node(b, fn(col) {
-        col.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
-          let r = rv.untracked()
-          sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          // (under the field, at once as it is typed, as the field's own lines grow: who of it is in already, what of it is
+          // no email, red only for that)
+          sec.show(at_once=true, fn() { said.get().members != "" }, fn(w) {
+            sf::style_node(w, fn() { sf::panel_words_in_node(w).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(w, fn() { said.get().members }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sec.show(at_once=true, fn() { said.get().added != "" }, fn(w) {
+            sf::style_node(w, fn() { sf::panel_words_in_node(w).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(w, fn() { said.get().added }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sec.show(at_once=true, fn() { said.get().wrong != "" }, fn(w) {
+            sf::style_node(w, fn() { sf::panel_words_in_node(w).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(w, fn() { said.get().wrong }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sec.show(at_once=true, fn() { said.get().whole }, fn(w) {
+            sf::style_node(w, fn() { sf::panel_words_in_node(w).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(w, fn() { tr("android-settings.add.whole") }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sec.show(fn() { online_stations(core, here).length() > 0 && st.people.get() is Some(_) }, fn(p) {
+            p.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+            sf::panel_parts_apart_node(p, ui::Space::S2.px())
+            add_people_slack_node(p, core, st)
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
         }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    }
-    // a link to whoever opens it first, of the role chosen, for a group chat: what it is (or why the role chosen has
-    // none), then copied as it is made; the last one made under it while its role is the one chosen, to copy by hand
-    // where the system took none (one of another role kept, not shown: taken back only as another is made)
-    b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { tr("android-settings.add.link") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-      sf::words_node(n, fn() { add_people_link_said(st) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    |> ignore
-    b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()).then(add_people_last_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn(seen) { add_people_link(core, here, st, seen) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      |> ignore
-    }, loc="src/sfapp/settings/run_more.pion@stillfail")
-    |> ignore
-    b.show(fn() { st.link.get().2 != "" && st.link.get().0 == st.role.get() }, fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { st.link.get().2 }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+        |> ignore
+        // Section B · Role picker group
+        add_people_role_group(pane, st)
+        // Section C · Concise bottom notice (plus org guest note when applicable)
+        pane.box(fn(sec) {
+          sec.width_share(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          sf::panel_parts_apart_node(sec, ui::Space::S2.px())
+          sec.box(fn(n) {
+            sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::words_node(n, fn() { fill("android-settings.add.note", [("name", text(st.view, "name"))]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          |> ignore
+          add_people_org_note(sec, st)
+        }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        |> ignore
+      }
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     b.show(fn() { st.error.get() != "" }, fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { st.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -1142,7 +1191,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
 fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
   let list = fn() { st.people.get().unwrap_or([]) }
   p.box(fn(n) {
-    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_picked_line()) }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_picked_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
     n.box(fn(w) {
       sf::style_node(w, fn() { add_people_grow() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(w, fn() {
@@ -1158,7 +1207,7 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
     sf::button_node(n, fn() { tr("android-settings.none") }, fn() { st.picked.set([]) }, tone=.Ghost, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
   |> ignore
-  sf::sheet_column_node(p, fn(col) {
+  sf::group_node(p, fn(col) {
     col.each(list, fn(x) { text(Some(x), "email") }, fn(r, x) {
       r.box(fn(row) {
         let pv = Some(x.untracked())
@@ -1175,14 +1224,14 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
         }, note=fn() {
           join([e, if there { tr("android-settings.add.in") } else if flag(pv, "guest") { tr("android-settings.add.guest") } else { "" }], " · ")
         }, lead=fn(l) {
-          sf::avatar_node(l, fn() { e }, fn() { name }, fn() { if image == "" { "" } else { (core.picture)(image, 0) } }, 28.0, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sf::avatar_node(l, fn() { e }, fn() { name }, fn() { if image == "" { "" } else { (core.picture)(image, 0) } }, 20.0, loc="src/sfapp/settings/run_more.pion@stillfail")
         }, disabled=fn() { there }, loc="src/sfapp/settings/run_more.pion@stillfail")
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
   p.show(fn() { st.problems.get().length() > 0 }, fn(n) {
-    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
     sf::words_node(n, fn() { join(st.problems.get(), tr("android-settings.add.problemSep")) }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
 }
@@ -1242,8 +1291,8 @@ fn add_people_read_slack(core : Core, here : Here, st : AddPeople) -> Unit {
 }
 
 ///|
-/// Adding people's foot in node `v`: 取消 and 添加 (添加 N 人 for several, lit once there is one to add, turning while it
-/// goes) while the form shows; 完成 once it is added, which closes it (`close`).
+/// Adding people's foot in node `v`: 取消 and one primary action matching the selected mode (添加 / 添加 N 人 on 邮箱;
+/// 复制一次性邀请链接 on 邀请链接) while the form shows; 完成 once added (`close`).
 fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, close : () -> Unit) -> Unit {
   let form = fn() { st.done.get() == "" }
   sf::foot_place_node(v, form, fn(p) {
@@ -1253,7 +1302,7 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
-  sf::foot_place_node(v, form, fn(p) {
+  sf::foot_place_node(v, fn() { form() && st.way.get() == 0 }, fn(p) {
     sf::button_node(p, fn() {
       let n = add_people_emails(st).length()
       if n > 1 {
@@ -1265,6 +1314,13 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
       p.focus_let_go()
       add_people_after_carried(core, here, st, false, fn(seen) { add_people_go(core, here, st, seen) })
     }, tone=.Primary, busy=fn() { is_doing(core, ["workspace.addMembers"], [("account", here.sub), ("workspace", here.workspace)]) }, disabled=fn() { add_people_emails(st).length() == 0 || st.there.get() is Option::None }, in_turn=fn() { [tr("android-settings.add.one"), fill("android-settings.add.many", [("n", "99")])] }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  sf::foot_place_node(v, fn() { form() && st.way.get() == 1 }, fn(p) {
+    sf::button_node(p, fn() { tr("android-settings.add.linkCopy") }, fn() {
+      p.focus_let_go()
+      add_people_after_carried(core, here, st, true, fn(seen) { add_people_link(core, here, st, seen) })
+    }, tone=.Primary, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
   sf::foot_place_node(v, fn() { !form() }, fn(p) {
@@ -1384,17 +1440,7 @@ fn add_people_link_copy(core : Core, url : String) -> Unit {
 }
 
 ///|
-/// A part of adding people's form under the one before: across the panel's words, 10 over it.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: add_people_block
-
-///|
-/// 从 Slack 选择成员 under the field, as wide as its words: a row across the panel's words, 10 over it.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: add_people_button_line
-
-///|
-/// How many Slack people and how many picked, 全部 and 不选 at its end: a row across the panel's words, 10 over it.
+/// How many Slack people and how many picked, 全部 and 不选 at its end: a row across the panel's words.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: add_people_picked_line
 

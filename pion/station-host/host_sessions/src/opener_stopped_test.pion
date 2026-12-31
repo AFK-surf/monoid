@@ -66,7 +66,7 @@ test "opener stopped: a leader hears once that a person ended what its chat wait
   // (its chat is told so too, but not as it is archived. A start kept for its folder is a place held, no wait: its context is not
   // cleared then, and its chat is told nothing as that is stopped. "a wait, not read": the station could not read it as it began,
   // its store alone says so)
-  let pool = nr_pool_new(w, "led-waits")
+  let pool = nr_pool_new(w, "led-waits", mem=true)
   let waits = nn_dues()
   waits.push("a wait, not read")
   for has in waits { for hourly in if has == "in its place" { [true, false] } else { [true] } { for how in os_ways() {
@@ -108,7 +108,7 @@ test "opener stopped: a leader hears once that a person ended what its chat wait
 
 test "opener stopped: a leader hears of a stop once where that ended a turn or let go of what waited, and of no other" (w : World) {
   // (how often it hears so, and its chat: a compaction that is stopped ends no turn, nor does the agent of a turn given up on)
-  let pool = nr_pool_new(w, "led-states")
+  let pool = nr_pool_new(w, "led-states", mem=true)
   for c in [("at work", 1, 1), ("at work, written", 1, 1), ("compacted", 0, 1), ("its limit", 1, 1), ("its hour", 1, 1), ("given up on", 0, 0), ("idle", 0, 0), ("new", 0, 0)] { for how in ["not come to", "asked for", "done", "pressed", "from the hub", "called off"] {
     let (has, leader, own) = c
     if how == "called off" && has != "its limit" { continue }
@@ -136,7 +136,7 @@ test "opener stopped: a leader hears of a stop once where that ended a turn or l
 test "opener stopped: a compaction that is stopped ends no turn, but its chat's leader hears once of what waited beside it" (w : World) {
   // (`kept`: its place is held till its login was read. "a message": said to it since; a chat archived with one that nobody gave
   // it has told its leader how its last turn ended)
-  let pool = nr_pool_new(w, "led-beside")
+  let pool = nr_pool_new(w, "led-beside", mem=true)
   for kept in [false, true] { for has in ["nothing", "a message", "a wait", "its tools", "its limit"] { for how in ["done", "pressed", "from the hub", "archived", "archived by an agent"] {
     let at = has + (if kept { ", kept" } else { "" }) + ", " + how + ": "
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
@@ -160,7 +160,7 @@ test "opener stopped: a compaction that is stopped ends no turn, but its chat's 
 }
 
 test "opener stopped: a turn stopped for its account's hour is told its leader as one that failed, in the words its chat is told, unless a person stopped it or it had said it was done; of a chat that an agent archived then it is not" (w : World) {
-  let pool = nr_pool_new(w, "led-hour")
+  let pool = nr_pool_new(w, "led-hour", mem=true)
   for c in [
     ("its hour", "", "failed/failed"), ("done, its hour", "", "done/all_done"), ("waits, its hour", "", "failed/failed"), ("its hour", "pressed", "stopped/stopped"), ("its hour", "done", "stopped/stopped"),
     ("its hour", "archived", "stopped/stopped"), ("its hour", "archived by an agent", "/"), ("waits, its hour", "archived by an agent", "/"), ("done, its hour", "archived by an agent", "done/all_done"), ("its hour", "pressed, archived by an agent", "stopped/stopped"),
@@ -189,7 +189,7 @@ test "opener stopped: a turn stopped for its account's hour is told its leader a
 test "opener stopped: a leader hears once of a turn that was held and is over: stopped by a person, or failed with what it was held for" (w : World) {
   // ("its login": held till that was checked, here with a try due for its tools too; "its reply": till that is posted, which is
   // called off, and what comes of it then is nothing to this turn)
-  let pool = nr_pool_new(w, "led-held")
+  let pool = nr_pool_new(w, "led-held", mem=true)
   for c in [
     ("its login", "done"), ("its login", "pressed"), ("its login", "from the hub"), ("its login", "archived"), ("its login", "archived by an agent"), ("its login", "fails"),
     ("its login, its tools", "done"), ("its login, its tools", "pressed"), ("its login, its tools", "from the hub"), ("its login, its tools", "archived"),
@@ -228,7 +228,7 @@ test "opener stopped: a leader hears once of a turn that was held and is over: s
 test "opener stopped: a leader hears once of a -stop that its chat's turn ended for before that was done, whatever else that lets go of" (w : World) {
   // (so does its chat. A turn that ends as its agent said is told as that, and then what that stop let go of, if anything.
   // `compacts`: its context is by then, which its chat alone is told was stopped)
-  let pool = nr_pool_new(w, "led-known")
+  let pool = nr_pool_new(w, "led-known", mem=true)
   for ends in ["no state", "no model", "its limit", "its hour", "done", "waits"] { for before in ["", "a message", "a letter"] { for stop in ["not come to", "asked for"] { for compacts in [false, true] {
     // (one that waits is not compacted till that is over)
     if compacts && ends == "waits" { continue }
@@ -275,7 +275,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
   // (`round`: the actor went round once since. "handed": its station stops and hands over what it had. A job run that a held
   // turn took is over with it. `beside`: a message waits too, which that stop lets go of. Killed before the actor wrote the end
   // of a held turn, the next one takes that for cut off, as any)
-  let pool = nr_pool_new(w, "led-elsewhere")
+  let pool = nr_pool_new(w, "led-elsewhere", mem=true)
   for why in ["rate_limit", "auth", "its wait"] { for how in ["done", "pressed", "from the hub", "archived", "archived by an agent"] { for next in ["here", "handed", "killed"] { for round in [true, false] { for beside in [false, true] {
     if !round && next == "killed" && why != "its wait" { continue }
     if beside && (round || next == "here" || how.starts_with("archived")) { continue }
@@ -327,12 +327,13 @@ test "opener stopped: a chat on its way to another station stays where what it w
   station_sys::set_world(w)
   // ("its wait, owed": its store has yet to take that its turn is over. A turn that is held, or was over before the next one began,
   // goes on there with nothing of what it knew. Its account is spent here, so what waits beside it asks to go there again)
+  let hpool = hco_pool_new(w, "os-lets-go")
   for why in ["its wait", "its wait, owed", "declared", "its retry", "pre_turn_exhausted", "auth", "rate_limit"] { for how in ["cleared", "read back", "retry canceled"] { for beside in [false, true] {
     if how == "retry canceled" && why != "its retry" { continue }
     let at = why + ", " + how + (if beside { ", a message beside it: " } else { ": " })
     let waits = why.starts_with("its") || why == "declared"
     let stays = waits && how != "read back"
-    let it = hco_on_its_way(w, if waits { "its wait" } else { why })
+    let it = hco_pool_on_its_way(hpool, if waits { "its wait" } else { why })
     let (db, owner) = (it.a.db, it.owner)
     match why {
       "its wait, owed" => it.end_owed()
@@ -366,15 +367,17 @@ test "opener stopped: a chat on its way to another station stays where what it w
     })
     it.closed(at)
   } } }
+  hco_pool_close(hpool)
 }
 
 test "opener stopped: a chat that is stopped on its way to another station is over and told so once, and its leader, though its store is not read once as that is done" (w : World) {
   station_sys::set_world(w)
   // ("its state": what its agent said of the turn that is held. "over": whether that turn is over yet, as the move ends)
+  let hpool = hco_pool_new(w, "os-not-read")
   for why in ["rate_limit", "auth"] { for c in [("its state", ""), ("over", "button"), ("over", "hub"), ("over", "thread")] {
     let (unread, by) = c
     let at = why + ", " + unread + " not read" + (if by == "" { ": " } else { ", by " + by + ": " })
-    let it = hco_on_its_way(w, why)
+    let it = hco_pool_on_its_way(hpool, why)
     let (db, owner) = (it.a.db, it.owner)
     scope(w, fn(s : Scope) -> Unit {
       let mut failed : Array[String] = []
@@ -392,6 +395,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       sched_must(all == (1, 1), at + "in all " + hco_both(all))
     })
   } }
+  hco_pool_close(hpool)
 }
 
 // The next that is asked of store `db` fails: what that was.
@@ -401,11 +405,12 @@ test "opener stopped: a chat that is stopped on its way to another station is to
   station_sys::set_world(w)
   // (a message waits beside it. Its session is read first: where that fails nothing is stopped. Each of what is asked of its store
   // after that fails in turn, till none is left to)
+  let hpool = hco_pool_new(w, "os-every-fail")
   for why in ["rate_limit", "auth"] { for then in ["", "not read as it ends", "archived", "archived by an agent"] {
     let mut nth = 1
     let mut last = false
     while !last {
-      let it = hco_on_its_way(w, why)
+      let it = hco_pool_on_its_way(hpool, why)
       let db = it.a.db
       it.says(4, "and this, please")
       let mut failed = co_fails_after(db, "", nth~)
@@ -434,12 +439,14 @@ test "opener stopped: a chat that is stopped on its way to another station is to
     }
     sched_must(nth > 9, why + ": asked " + nth.to_string())
   } }
+  hco_pool_close(hpool)
 }
 
 test "opener stopped: a chat that is stopped on its way to another station, and on its next way again, is told so each time, and its leader" (w : World) {
   station_sys::set_world(w)
+  let hpool = hco_pool_new(w, "os-next-way")
   for why in ["rate_limit", "auth"] {
-    let it = hco_on_its_way(w, why)
+    let it = hco_pool_on_its_way(hpool, why)
     let held = it.owner.failover.handoff_rate_limit_runs[LR_KEY]
     scope(w, fn(s : Scope) -> Unit {
       it.stops(s, "button", 5)
@@ -454,14 +461,16 @@ test "opener stopped: a chat that is stopped on its way to another station, and 
     })
     it.closed(why + ": ")
   }
+  hco_pool_close(hpool)
 }
 
 test "opener stopped: the turn of a chat that is stopped on its way to another station is over once the store takes that, though it took that neither then nor as the move ended, and both are told of it once" (w : World) {
   station_sys::set_world(w)
   // ("button, not said": nor did it take the words that say so. "not read": nor was it read that a turn is held)
+  let hpool = hco_pool_new(w, "os-no-end")
   for why in ["rate_limit", "auth"] { for ends in ["stays", "kept"] { for by in ["button", "button, not said", "not read"] {
     let at = why + ", " + ends + ", by " + by + ": "
-    let it = hco_on_its_way(w, why)
+    let it = hco_pool_on_its_way(hpool, why)
     let db = it.a.db
     scope(w, fn(s : Scope) -> Unit {
       if by == "not read" { it.refused(at) }
@@ -476,10 +485,11 @@ test "opener stopped: the turn of a chat that is stopped on its way to another s
     })
     it.closed(at)
   } } }
+  hco_pool_close(hpool)
 }
 
 test "opener stopped: a turn that is stopped to go on with another model or in a new context was stopped by no person: as an agent archives its chat then, its leader is told nothing" (w : World) {
-  let pool = nr_pool_new(w, "led-goes-on")
+  let pool = nr_pool_new(w, "led-goes-on", mem=true)
   for c in [("", "/"), ("another model", "/"), ("a new context", "/"), ("a person", "stopped/stopped")] {
     let (stopped, what) = c
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
@@ -503,7 +513,7 @@ test "opener stopped: a turn that is stopped to go on with another model or in a
 }
 
 test "opener stopped: a clear that ends a turn which waits is told its leader as that turn's end alone, though the chat be archived before it is over" (w : World) {
-  let pool = nr_pool_new(w, "led-cleared")
+  let pool = nr_pool_new(w, "led-cleared", mem=true)
   for how in ["cleared", "clear said", "cleared, then stopped", "stopped, then cleared"] { for then in ["", "archived", "archived by an agent"] {
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       sched_must(chat.db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
@@ -523,7 +533,7 @@ test "opener stopped: a clear that ends a turn which waits is told its leader as
 }
 
 test "opener stopped: a leader hears of each stop as one of its own: of two agents of a thread stopped at once, and of them again as they wait again" (w : World) {
-  let pool = nr_pool_new(w, "led-again")
+  let pool = nr_pool_new(w, "led-again", mem=true)
   nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
     let (db, clock) = (chat.db, chat.clock)
     chat.goes_by(chat.owner)

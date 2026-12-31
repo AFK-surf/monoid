@@ -2746,3 +2746,133 @@ test "the settings' list beside a page: the places the rail has are left to it o
   let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
   if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
 }
+
+///|
+test "tape layout keeps bar_actions for Members across Comma/classic looks, roles, org guest policy, and FPS matrix" {
+  let open_members_tape = fn(w : Double, h : Double, platform : Int, nav_able : Bool, comma : Bool, fps : Double, over_ws : (Option[codec::Json]) -> Option[codec::Json]) -> ui::Tester {
+    new_run()
+    let base = sffixture::fixture("settings")
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name == "workspace" {
+        sfbase::Topic::{ ..got, value: over_ws(got.value) }
+      } else {
+        got
+      }
+    } }
+    let env : Array[(String, String)] = if comma {
+      [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1"), ("STILLFAIL_LOOK", "comma")]
+    } else {
+      [("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=nav_able, corners_held=false, env=env, loc="src/sfapp/duo_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    if nav_able {
+      t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+    }
+    sfbase::open_setting("members")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let close_side = sf::t("web-main.sidebar.close")
+    match said_at(t, close_side) {
+      Some((x, y, cw, ch)) if x > 0.0 && x < w => {
+        t.tap(x + sf::dmin(cw, w - x) / 2.0, y + ch / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      _ => ()
+    }
+    t
+  }
+  let with_field = fn(v : Option[codec::Json], key : String, value : codec::Json) -> Option[codec::Json] {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let o = m.copy()
+        o.set(key, value)
+        Some(codec::Json::Object(o))
+      }
+      _ => v
+    }
+  }
+  // Matrix: Comma and classic looks across 60 / 120 / 24 / 7 FPS at medium Tape width (820x680)
+  for comma in [true, false] {
+    for fps in [60.0, 120.0, 24.0, 7.0] {
+      let at = "comma=\{comma} fps=\{dmath::format_double_shortest(fps)}"
+      let t = open_members_tape(820.0, 680.0, 0, false, comma, fps, fn(v) { v })
+      let add_label = sf::t("web-pages.settings.members.add")
+      let link_label = sf::t("android-settings.add.linkCopy")
+      if t.query(.Button, label=add_label) is Option::None {
+        panic("Members on medium tape missing add button (" + at + "): " + t.drawn_text())
+      }
+      if !(t.audit() == []) {
+        panic("Members audit failed (" + at + "): " + t.audit().join(" | "))
+      }
+      if !(t.squeeze_faults() == []) {
+        panic("Members squeeze_faults failed (" + at + "): " + t.squeeze_faults().join(" | "))
+      }
+      if fps == 60.0 {
+        let emails_label = sf::t("android-settings.add.emails")
+        let link_tab_label = sf::t("android-settings.add.link")
+        let add_one_label = sf::t("android-settings.add.one")
+        t.click(.Button, label=add_label)
+        t.run_for(ui::move_most_ms)
+        if !(t.query(.Radio, label=emails_label) is Some(_) && t.query(.Radio, label=link_tab_label) is Some(_)) {
+          panic("clicking add button on medium tape did not show mode switcher (" + at + "): " + t.drawn_text())
+        }
+        if t.query(.Button, label=link_label) is Some(_) {
+          panic("email tab on medium tape should not show link CTA (" + at + "): " + t.drawn_text())
+        }
+        if t.query(.Button, label=add_one_label) is Option::None {
+          panic("email tab on medium tape missing footer add button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people email tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+        }
+        t.click(.Radio, label=link_tab_label)
+        t.run_for(ui::move_most_ms)
+        if t.query(.Button, label=link_label) is Option::None {
+          panic("link tab on medium tape missing footer invite-link button (" + at + "): " + t.drawn_text())
+        }
+        if !(t.audit() == [] && t.squeeze_faults() == []) {
+          panic("Members add-people link tab audit/squeeze failed (" + at + "): " + t.audit().join(" | ") + " / " + t.squeeze_faults().join(" | "))
+        }
+        sf::presenters_reset()
+      }
+      t.dispose()
+    }
+    let at = "comma=\{comma}"
+    // Admin sees add button too
+    let admin = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "role", codec::Json::String("admin"))
+    })
+    let add_label = sf::t("web-pages.settings.members.add")
+    if admin.query(.Button, label=add_label) is Option::None {
+      panic("Members admin on medium tape missing add button (" + at + ")")
+    }
+    if !(admin.audit() == [] && admin.squeeze_faults() == []) {
+      panic("Members admin audit/squeeze failed (" + at + "): " + admin.audit().join(" | ") + " / " + admin.squeeze_faults().join(" | "))
+    }
+    admin.dispose()
+    // Ordinary member must not see add button
+    let mem = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "role", codec::Json::String("member"))
+    })
+    if mem.query(.Button, label=add_label) is Some(_) {
+      panic("Members non-manager must not see add button on tape (" + at + ")")
+    }
+    if !(mem.audit() == [] && mem.squeeze_faults() == []) {
+      panic("Members non-manager audit/squeeze failed (" + at + "): " + mem.audit().join(" | ") + " / " + mem.squeeze_faults().join(" | "))
+    }
+    mem.dispose()
+    // Org with allow_guests: false must not see add button
+    let org_no_guest = open_members_tape(820.0, 680.0, 0, false, comma, 60.0, fn(v) {
+      with_field(v, "org", settings::obj([("id", settings::str("o1")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::False)]))
+    })
+    if org_no_guest.query(.Button, label=add_label) is Some(_) {
+      panic("Members org allow_guests=false must not see add button on tape (" + at + ")")
+    }
+    if !(org_no_guest.audit() == [] && org_no_guest.squeeze_faults() == []) {
+      panic("Members org allow_guests=false audit/squeeze failed (" + at + "): " + org_no_guest.audit().join(" | ") + " / " + org_no_guest.squeeze_faults().join(" | "))
+    }
+    org_no_guest.dispose()
+  }
+}

@@ -1,0 +1,347 @@
+// Round 34 regression tests for PR #18749 (2 P0 + 2 P1):
+// P0-1: two legacy same-address exclusive CHAT rooms (`surface='chat'` and `surface='ember'`)
+//       stay distinct through prepare -> snapshot -> verify_watermarks -> bounce-back A->B->A;
+//       duplicate target threadMap is rejected by verify_watermarks.
+// P0-2: persistent `connect_qprefix` provenance survives late-arriving parent Q on source or target
+//       (with/without P@1000, slow-clock V, repeated pages, A->B->A->C), keeping all negative controls.
+// P1-1: `apply_quoted_context_in_tx` deduplicates against current effective text (`merged`), not stale
+//       overwritten edits, so user markdown `> note` on M never suppresses N's unique `origParent`.
+// P1-2: `handoff_connect_deferred_resolved_compat_in_tx` rejects colliding `upload_name` across
+//       different file_ids (`D/U` vs `D_U`) unless explicit `id`/`file_id`/`url` attributes it.
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn r34_count_sub(hay : String, needle : String) -> Int {
+  if needle == "" { return 0 }
+  let parts = hay.split(needle)
+  if parts.length() > 0 { parts.length() - 1 } else { 0 }
+}
+
+fn r34_import_rows_in_tx(
+  t : sql_db::Db, dst_tid : Int64, session_key : String, rows : Array[base_codec::Json], dup_replay : Bool,
+) -> Result[Unit, String] {
+  let em : Map[String, Int64] = Map::new()
+  let pr : Map[Int64, (Int64, Int64, Int64)] = Map::new()
+  let qc : Map[Int64, Map[Int64, Bool]] = Map::new()
+  for r in rows {
+    handoff_connect_insert_row_in_tx(t, "entries", dst_tid, session_key, r, em, Map::new(), is_delta=true, defer_restore=Some(pr), qset_cache=Some(qc))?
+    if dup_replay {
+      handoff_connect_insert_row_in_tx(t, "entries", dst_tid, session_key, r, em, Map::new(), is_delta=true, defer_restore=Some(pr), qset_cache=Some(qc))?
+    }
+  }
+  handoff_connect_flush_deferred_restores_in_tx(t, dst_tid, pr, em, dst_tid.to_string(), session_key=session_key)
+}
+
+test "cross_station_handoff_connect_history: (r34-p0-1) dual same-address CHAT rooms stay bijective" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r34-p01-a")
+  let dir_b = csh_test_dir("chh-r34-p01-b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  chh_ensure_extra_tables(db_a)
+  chh_ensure_extra_tables(db_b)
+  let sk = "hub-bot@hub:C_R340:s1"
+  let ws = "ws-r340"
+  let _ = chh_seed_rich_session(db_a, sk, "hub-bot@hub", "feishu:feishu-1", "C_R340", "ext-1", 0)
+  let t1 = chh_must_i64(station_store::open_thread_of(db_a, "CHAT", "T2", Some("Seal"), Some("lin@example.com"), 100L, sk))
+  chh_must(db_a.run("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('ember','CHAT','T2','Second','lin@example.com',110,?1)", [base_codec::json_str(sk)]).is_ok(), "seed ember t2")
+  let t2_id = chh_int(db_a, "SELECT id AS c FROM threads WHERE surface='ember' AND channel='CHAT' AND thread_ts='T2' LIMIT 1", [])
+  chh_must(db_a.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',100,NULL),(?3,?2,'chat',110,NULL)", [sql_db::int64_to_json(t1), base_codec::json_str(sk), sql_db::int64_to_json(t2_id)]).is_ok(), "seed joins")
+  chh_must(db_a.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','a1','person','lin@example.com','s1',100),(?1,2,'message','a2','person','lin@example.com','s2',101),(?1,3,'message','a3','person','lin@example.com','s3',102),(?1,4,'message','a4','person','lin@example.com','s4',103)", [sql_db::int64_to_json(t1)]).is_ok(), "seed t1 msgs")
+  chh_must(db_a.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','b1','person','lin@example.com','e1',110),(?1,2,'message','b2','person','lin@example.com','e2',111),(?1,3,'message','b3','person','lin@example.com','e3',112)", [sql_db::int64_to_json(t2_id)]).is_ok(), "seed t2 msgs")
+
+  let nat_in = [
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t1)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2")), ("title", base_codec::json_str("Seal")), ("created_at", base_codec::json_int(100))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t2_id)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2")), ("title", base_codec::json_str("Second")), ("created_at", base_codec::json_int(110))]),
+  ]
+  chh_must(db_b.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws) VALUES(?1,'feishu-1','thread','claude','p1',0,'/tmp/r34','tok',100,100,?2)", [base_codec::json_str(sk), base_codec::json_str("coming:" + ws)]).is_ok(), "seed sess b")
+  let owner_b = wt_test_owner(dir_b)
+  let (b_tids, tmap_ab, _, _, _, _) = match handoff_connect_prepare_threads_in_tx(db_b, sk, "feishu-1", "feishu:feishu-1", ws, ws, "lin@example.com", 500L, false, owner_b, [], nat_in) {
+    Ok(x) => x; Err(e) => panic("prep b: " + e)
+  }
+  chh_must(b_tids.length() == 2 && b_tids[0] != b_tids[1], "B created 2 distinct rooms")
+  let (bt1, bt2) = (b_tids[0], b_tids[1])
+  chh_must(handoff_step(db_b, fn(t) {
+    let em : Map[String, Int64] = Map::new()
+    for pair in [(t1, bt1), (t2_id, bt2)] {
+      let (st, dt) = pair
+      let rows = handoff_connect_annotate_qedit_rows_in_tx(db_a, st, chh_must_rows(db_a.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(st)])))?
+      for r in rows { handoff_connect_insert_row_in_tx(t, "entries", dt, sk, r, em, Map::new())? }
+    }
+    let wms = [
+      base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t1)), ("exportedMaxN", base_codec::json_int(4)), ("deltaEndN", base_codec::json_int(4))]),
+      base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t2_id)), ("exportedMaxN", base_codec::json_int(3)), ("deltaEndN", base_codec::json_int(3))]),
+    ]
+    handoff_connect_verify_watermarks_in_tx(t, sk, wms, tmap_ab, None, em, Map::new())
+  }).is_ok(), "A->B snapshot + verify ok")
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(bt1)]) == 4L, "bt1 has 4 msgs")
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(bt2)]) == 3L, "bt2 has 3 msgs")
+  chh_must(chh_text(db_b, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(bt1)]) == "Seal", "bt1 title Seal")
+  chh_must(chh_text(db_b, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(bt2)]) == "Second", "bt2 title Second")
+
+  // Duplicate target threadMap must be rejected.
+  let dup_tmap = [
+    base_codec::json_obj([("from", sql_db::int64_to_json(t1)), ("to", sql_db::int64_to_json(bt1))]),
+    base_codec::json_obj([("from", sql_db::int64_to_json(t2_id)), ("to", sql_db::int64_to_json(bt1))]),
+  ]
+  let dup_wms = [
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t1)), ("exportedMaxN", base_codec::json_int(4)), ("deltaEndN", base_codec::json_int(4))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t2_id)), ("exportedMaxN", base_codec::json_int(3)), ("deltaEndN", base_codec::json_int(3))]),
+  ]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_verify_watermarks_in_tx(t, sk, dup_wms, dup_tmap, None, Map::new(), Map::new()) }).is_err(), "duplicate target threadMap rejected")
+  let miss_wms = [
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t1)), ("exportedMaxN", base_codec::json_int(4)), ("deltaEndN", base_codec::json_int(4))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t2_id)), ("exportedMaxN", base_codec::json_int(3)), ("deltaEndN", base_codec::json_int(3))]),
+  ]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_verify_watermarks_in_tx(t, sk, miss_wms, tmap_ab, None, Map::new(), Map::new()) }).is_err(), "missing snapshot watermark rejected")
+
+  // Bounce-back B -> A reuses both original rooms (#t1 and #t2_id) distinctly.
+  let owner_a = wt_test_owner(dir_a)
+  let nat_back = [
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt1)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2")), ("originKey", base_codec::json_str("CHAT\u{0}T2")), ("title", base_codec::json_str("Seal")), ("created_at", base_codec::json_int(100))]),
+    base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(bt2)), ("channel", base_codec::json_str("CHAT")), ("threadTs", base_codec::json_str("T2-500")), ("originKey", base_codec::json_str("CHAT\u{0}T2")), ("title", base_codec::json_str("Second")), ("created_at", base_codec::json_int(110))]),
+  ]
+  chh_must(db_a.run("UPDATE thread_sessions SET left_at=300 WHERE session=?1", [base_codec::json_str(sk)]).is_ok(), "mark left")
+  let (a_back, _, _, _, _, _) = match handoff_connect_prepare_threads_in_tx(db_a, sk, "feishu-1", "feishu:feishu-1", ws, ws, "lin@example.com", 900L, true, owner_a, [], nat_back) {
+    Ok(x) => x; Err(e) => panic("prep a back: " + e)
+  }
+  chh_must(a_back.length() == 2 && a_back[0] == t1 && a_back[1] == t2_id, "bounce-back reused both original rooms distinctly")
+  let home_cnt = chh_int(db_a, "SELECT COUNT(*) AS c FROM threads WHERE home=?1", [base_codec::json_str(sk)])
+  let nat_back_rev = [nat_back[1], nat_back[0]]
+  chh_must(db_a.run("UPDATE thread_sessions SET left_at=300 WHERE session=?1", [base_codec::json_str(sk)]).is_ok(), "mark left rev")
+  let (a_back_rev, _, _, _, _, _) = match handoff_connect_prepare_threads_in_tx(db_a, sk, "feishu-1", "feishu:feishu-1", ws, ws, "lin@example.com", 950L, true, owner_a, [], nat_back_rev) {
+    Ok(x) => x; Err(e) => panic("prep a back rev: " + e)
+  }
+  chh_must(a_back_rev.length() == 2 && a_back_rev[0] == t2_id && a_back_rev[1] == t1, "reverse bounce-back reused [t2_id, t1] distinctly")
+  chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM threads WHERE home=?1", [base_codec::json_str(sk)]) == home_cnt, "reverse bounce-back created zero new rooms")
+  db_a.close()
+  db_b.close()
+}
+
+test "cross_station_handoff_connect_history: (r34-p0-2) qprefix provenance survives late parent Q" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r34-p02")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  r12_ensure_merged(db)
+  chh_must(db.exec("CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL").is_ok(), "idx")
+
+  for path in ["src-late", "dst-late"] {
+    for has_p in [false, true] {
+      for v_at in [1400L, 1999L, 2001L] {
+        let tag = path + "-" + (if has_p { "p" } else { "np" }) + "-" + v_at.to_string()
+        let ka = "hub-bot@hub:C_R342:" + tag + ".a"
+        let kb = "hub-bot@hub:C_R342:" + tag + ".b"
+        let kc = "hub-bot@hub:C_R342:" + tag + ".c"
+        let ta = chh_seed_rich_session(db, ka, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".a", 1)
+        let tb = chh_seed_rich_session(db, kb, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".b", 1)
+        let tc = chh_seed_rich_session(db, kc, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".c", 1)
+        for tid in [ta, tb, tc] { chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clr") }
+        let mts = "m-r342-" + tag
+        let qts = "q-r342-" + tag
+        match handoff_step(db, fn(t) {
+          let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','lin@example.com','orig',100)", [sql_db::int64_to_json(ta), base_codec::json_str(mts)]))?
+          let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(?1,2,'edit',1,NULL,'person','lin@example.com','E',2000)", [sql_db::int64_to_json(ta)]))?
+          if path == "src-late" {
+            let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,3,'message',?2,'person','lin@example.com','origParent',2001)", [sql_db::int64_to_json(ta), base_codec::json_str(qts)]))?
+          }
+          if has_p {
+            ix(advance_connect_edit_ver_in_tx(t, ta, mts, 1000L, session_key=ka, text="P", has_text=true, author="lin@example.com", rev=1L))?
+            ix(sync_connect_edit_ver_text_if_present_in_tx(t, ta, mts, "E", "lin@example.com", at=2000L, bump_rev=true, text_changed=true))?
+          } else {
+            ix(advance_connect_edit_ver_in_tx(t, ta, mts, 0L, session_key=ka, text="E", has_text=true, author="lin@example.com", local_at=2000L, local_rev=1L))?
+          }
+          // B starts with missing-parent quote prefix recorded via connect_qprefix.
+          let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,quotes,at) VALUES(?1,1,'message',?2,'person','lin@example.com','> origParent\n\norig',?3,100)", [sql_db::int64_to_json(tb), base_codec::json_str(mts), base_codec::json_str(qts)]))?
+          ix(handoff_connect_mark_qprefix_from_text_in_tx(t, tb, 1L, qts, "> origParent\n\norig"))?
+          let a_rows = handoff_connect_annotate_qedit_rows_in_tx(t, ta, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))?)?
+          r34_import_rows_in_tx(t, tb, kb, a_rows, true)?
+          let va = handoff_connect_read_edit_versions_in_tx(t, ka)?
+          handoff_connect_merge_edit_versions_in_tx(t, kb, [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tb))])], None, va, now_ms=2200L)?
+          if path == "dst-late" {
+            let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,3,'message',?2,'person','lin@example.com','origParent',2050)", [sql_db::int64_to_json(tb), base_codec::json_str(qts)]))?
+          }
+          // B edits locally to V (preserving quote prefix).
+          let next_bn = match ix(t.first("SELECT COALESCE(MAX(n),0)+1 AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]))? { Some(r) => int_column(r, "c"); None => 4L }
+          let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,?2,'edit',1,NULL,'person','lin@example.com','> origParent\n\nV',?3,?4)", [sql_db::int64_to_json(tb), sql_db::int64_to_json(next_bn), base_codec::json_str(qts), sql_db::int64_to_json(v_at)]))?
+          ix(sync_connect_edit_ver_text_if_present_in_tx(t, tb, mts, "> origParent\n\nV", "lin@example.com", at=v_at, bump_rev=true, create_if_missing=true, text_changed=true, session_key=kb))?
+          // B -> A with repeated page replay.
+          let b_rows = handoff_connect_annotate_qedit_rows_in_tx(t, tb, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(tb)]))?)?
+          r34_import_rows_in_tx(t, ta, ka, b_rows, true)?
+          let vb = handoff_connect_read_edit_versions_in_tx(t, kb)?
+          handoff_connect_merge_edit_versions_in_tx(t, ka, [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(ta))])], None, vb, now_ms=3000L)?
+          handoff_connect_reconcile_edit_versions_in_tx(t, ka, [], 3000L)?
+          // Forward A -> C.
+          let a2_rows = handoff_connect_annotate_qedit_rows_in_tx(t, ta, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))?)?
+          r34_import_rows_in_tx(t, tc, kc, a2_rows, false)?
+          let va2 = handoff_connect_read_edit_versions_in_tx(t, ka)?
+          handoff_connect_merge_edit_versions_in_tx(t, kc, [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tc))])], None, va2, now_ms=3500L)
+        }) { Ok(_) => (); Err(e) => panic("r34-p0-2 " + tag + ": " + e) }
+        chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(ta)]) == "> origParent\n\nV", "P0-2 A " + tag)
+        chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tc)]) == "> origParent\n\nV", "P0-2 C " + tag)
+      }
+    }
+  }
+
+  // End-to-end src-late via stash_inbound + flush_staged_inbound -> complete_existing_entry_in_tx (B #2 > origParent\n\norig).
+  for has_p in [false, true] {
+    for v_at in [1400L, 1999L] {
+      let tag = "complete-" + (if has_p { "p" } else { "np" }) + "-" + v_at.to_string()
+      let ka = "hub-bot@hub:C_R342:" + tag + ".a"
+      let kb = "hub-bot@hub:C_R342:" + tag + ".b"
+      let kc = "hub-bot@hub:C_R342:" + tag + ".c"
+      let ta = chh_seed_rich_session(db, ka, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".a", 1)
+      let tb = chh_seed_rich_session(db, kb, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".b", 1)
+      let tc = chh_seed_rich_session(db, kc, "hub-bot@hub", "feishu:feishu-1", "C_R342", tag + ".c", 1)
+      for tid in [ta, tb, tc] { chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clr") }
+      let mts = "m-r342-" + tag
+      let qts = "q-r342-" + tag
+      match handoff_step(db, fn(t) {
+        let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','lin@example.com','orig',100)", [sql_db::int64_to_json(ta), base_codec::json_str(mts)]))?
+        let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(?1,2,'edit',1,NULL,'person','lin@example.com','E',2000)", [sql_db::int64_to_json(ta)]))?
+        let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,3,'message',?2,'person','lin@example.com','origParent',2001)", [sql_db::int64_to_json(ta), base_codec::json_str(qts)]))?
+        if has_p {
+          ix(advance_connect_edit_ver_in_tx(t, ta, mts, 1000L, session_key=ka, text="P", has_text=true, author="lin@example.com", rev=1L))?
+          ix(sync_connect_edit_ver_text_if_present_in_tx(t, ta, mts, "E", "lin@example.com", at=2000L, bump_rev=true, text_changed=true))?
+        } else {
+          ix(advance_connect_edit_ver_in_tx(t, ta, mts, 0L, session_key=ka, text="E", has_text=true, author="lin@example.com", local_at=2000L, local_rev=1L))?
+        }
+        let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','lin@example.com','orig',100)", [sql_db::int64_to_json(tb), base_codec::json_str(mts)]))?
+        ix(handoff_connect_stash_inbound_in_tx(t, "hid-" + tag, kb, tb, mts, "lin@example.com", false, "orig", "", None, [], qts, "origParent", "", false, "feishu-1", "C_R342", tag + ".b", 1300L))?
+        handoff_connect_flush_staged_inbound_in_tx(t, "hid-" + tag, [])?
+        let a_rows = handoff_connect_annotate_qedit_rows_in_tx(t, ta, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))?)?
+        r34_import_rows_in_tx(t, tb, kb, a_rows, true)?
+        let va = handoff_connect_read_edit_versions_in_tx(t, ka)?
+        handoff_connect_merge_edit_versions_in_tx(t, kb, [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tb))])], None, va, now_ms=2200L)?
+        let next_bn = match ix(t.first("SELECT COALESCE(MAX(n),0)+1 AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tb)]))? { Some(r) => int_column(r, "c"); None => 4L }
+        let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,?2,'edit',1,NULL,'person','lin@example.com','> origParent\n\nV',?3,?4)", [sql_db::int64_to_json(tb), sql_db::int64_to_json(next_bn), base_codec::json_str(qts), sql_db::int64_to_json(v_at)]))?
+        ix(sync_connect_edit_ver_text_if_present_in_tx(t, tb, mts, "> origParent\n\nV", "lin@example.com", at=v_at, bump_rev=true, create_if_missing=true, text_changed=true, session_key=kb))?
+        let b_rows = handoff_connect_annotate_qedit_rows_in_tx(t, tb, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(tb)]))?)?
+        r34_import_rows_in_tx(t, ta, ka, b_rows, true)?
+        let vb = handoff_connect_read_edit_versions_in_tx(t, kb)?
+        handoff_connect_merge_edit_versions_in_tx(t, ka, [base_codec::json_obj([("from", sql_db::int64_to_json(tb)), ("to", sql_db::int64_to_json(ta))])], None, vb, now_ms=3000L)?
+        handoff_connect_reconcile_edit_versions_in_tx(t, ka, [], 3000L)?
+        let a2_rows = handoff_connect_annotate_qedit_rows_in_tx(t, ta, ix(t.all("SELECT * FROM entries WHERE thread=?1 ORDER BY n ASC", [sql_db::int64_to_json(ta)]))?)?
+        r34_import_rows_in_tx(t, tc, kc, a2_rows, false)?
+        let va2 = handoff_connect_read_edit_versions_in_tx(t, ka)?
+        handoff_connect_merge_edit_versions_in_tx(t, kc, [base_codec::json_obj([("from", sql_db::int64_to_json(ta)), ("to", sql_db::int64_to_json(tc))])], None, va2, now_ms=3500L)
+      }) { Ok(_) => (); Err(e) => panic("r34-p0-2 " + tag + ": " + e) }
+      chh_must(chh_text(db, "SELECT text AS v FROM entries WHERE thread=?1 AND n=2", [sql_db::int64_to_json(tb)]) == "> origParent\n\norig", "P0-2 B #2 completed " + tag)
+      chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(ta)]) == "> origParent\n\nV", "P0-2 A " + tag)
+      chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tc)]) == "> origParent\n\nV", "P0-2 C " + tag)
+    }
+  }
+
+  // Negative controls: no provenance when parent already present, markdown without quotes, wrong parent Q2.
+  let kn = "hub-bot@hub:C_R342:neg"
+  let tn = chh_seed_rich_session(db, kn, "hub-bot@hub", "feishu:feishu-1", "C_R342", "neg", 1)
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tn)]).is_ok(), "clr n")
+  chh_must(handoff_step(db, fn(t) {
+    let _ = ix(t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m-p','person','lin@example.com','origParent',50),(?1,2,'message','m-p2','person','lin@example.com','otherParent',55)", [sql_db::int64_to_json(tn)]))?
+    let no_prov = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p", "E", ""))?
+    let md_only = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> note\n\nE", "", "E", ""))?
+    let wrong_q = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p2", "E", "", a_sys_q="m-p", a_sys_pfx="> origParent"))?
+    let valid_late = ix(handoff_connect_missing_quote_equiv_in_tx(t, tn, "> origParent\n\nE", "m-p", "E", "", a_sys_q="m-p", a_sys_pfx="> origParent"))?
+    if no_prov || md_only || wrong_q || !valid_late { return Err("qprefix neg/pos guard failed") }
+    Ok(())
+  }).is_ok(), "r34-p0-2 guards")
+  db.close()
+}
+
+test "cross_station_handoff_connect_history: (r34-p1-1) already_quoted checks merged text not stale history" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r34-p11")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  r12_ensure_merged(db)
+
+  let k = "hub-bot@hub:C_R343:ov"
+  let tid = chh_seed_rich_session(db, k, "hub-bot@hub", "feishu:feishu-1", "C_R343", "ov", 0)
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]).is_ok(), "clr")
+  chh_must(handoff_step(db, fn(t) {
+    let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,1,'message',NULL,'m-1','person','lin@example.com','> origParent\n\nbodyM','q-miss',100),(?1,2,'edit',1,NULL,'person','lin@example.com','> note\n\ncurrent','q-miss',200)", [sql_db::int64_to_json(tid)]))?
+    let (ft, _) = ix(apply_quoted_context_in_tx(t, tid, "bodyN", "", "q-miss", "origParent", ""))?
+    if ft != "> origParent\n\nbodyN" { return Err("expected origParent preserved, got " + ft) }
+    Ok(())
+  }).is_ok(), "p1-1 overwritten")
+
+  // Control: when M's current effective text still displays origParent, N deduplicates.
+  let kc = "hub-bot@hub:C_R343:keep"
+  let tidc = chh_seed_rich_session(db, kc, "hub-bot@hub", "feishu:feishu-1", "C_R343", "keep", 0)
+  chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(tidc)]).is_ok(), "clr c")
+  chh_must(handoff_step(db, fn(t) {
+    let _ = ix(t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,quotes,at) VALUES(?1,1,'message',NULL,'m-1','person','lin@example.com','> origParent\n\nbodyM','q-miss',100),(?1,2,'edit',1,NULL,'person','lin@example.com','> origParent\n\nbodyM2','q-miss',200)", [sql_db::int64_to_json(tidc)]))?
+    let (ft, _) = ix(apply_quoted_context_in_tx(t, tidc, "bodyN", "", "q-miss", "origParent", ""))?
+    if ft != "bodyN" { return Err("expected dedup when origParent visible, got " + ft) }
+    Ok(())
+  }).is_ok(), "p1-1 visible dedup")
+  db.close()
+}
+
+test "cross_station_handoff_connect_history: (r34-p1-2) colliding upload_name and file_id field" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r34-p12")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+
+  for inc_res in [false, true] {
+    let tag = if inc_res { "ab" } else { "ba" }
+    let k = "hub-bot@hub:C_R344:" + tag
+    let tid = chh_seed_rich_session(db, k, "hub-bot@hub", "feishu:feishu-1", "C_R344", tag, 1)
+    chh_must(db.run("UPDATE entries SET attachments='[{\"name\":\"img.png\",\"size\":20,\"path\":\"/data/uploads/D_U-img.png\"}]' WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid)]).is_ok(), "att")
+    let du_row = base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("D/U")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(0)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0)), ("resolved_at", base_codec::json_int(700)), ("upload_name", base_codec::json_str("D_U-img.png"))])
+    let du2_row = base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("D_U")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(20)), ("url", base_codec::json_str("v")), ("ord", base_codec::json_int(1)), ("resolved_at", base_codec::json_int(800)), ("upload_name", base_codec::json_str("D_U-img.png"))])
+    let pend_u = base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("url:u")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(20)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0))])
+    chh_must(handoff_step(db, fn(t) {
+      handoff_connect_upsert_deferred_file_in_tx(t, tid, du2_row)?;
+      if inc_res {
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, pend_u)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, du_row)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, du_row)
+      } else {
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, du_row)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, pend_u)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tid, pend_u)
+      }
+    }).is_ok(), "p1-2 collide " + tag)
+    chh_must(chh_int(db, "SELECT COALESCE(resolved_at,0) AS c FROM deferred_files WHERE thread=?1 AND n=1 AND file_id='url:u'", [sql_db::int64_to_json(tid)]) == 0L, "P1-2 collide " + tag + ": url:u stays pending")
+  }
+
+  // Positive control: explicit `id:"D/U"` disambiguates colliding upload_name.
+  let kp = "hub-bot@hub:C_R344:pos"
+  let tp = chh_seed_rich_session(db, kp, "hub-bot@hub", "feishu:feishu-1", "C_R344", "pos", 1)
+  chh_must(db.run("UPDATE entries SET attachments='[{\"id\":\"D/U\",\"name\":\"img.png\",\"size\":20,\"path\":\"/data/uploads/D_U-img.png\"}]' WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tp)]).is_ok(), "pos att")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_upsert_deferred_file_in_tx(t, tp, base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("D_U")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(20)), ("url", base_codec::json_str("v")), ("ord", base_codec::json_int(1)), ("resolved_at", base_codec::json_int(800)), ("upload_name", base_codec::json_str("D_U-img.png"))]))?;
+    handoff_connect_upsert_deferred_file_in_tx(t, tp, base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("url:u")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(20)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0))]))?;
+    handoff_connect_upsert_deferred_file_in_tx(t, tp, base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("D/U")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(0)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0)), ("resolved_at", base_codec::json_int(700)), ("upload_name", base_codec::json_str("D_U-img.png"))]))
+  }).is_ok(), "pos")
+  chh_must(chh_int(db, "SELECT COALESCE(resolved_at,0) AS c FROM deferred_files WHERE thread=?1 AND n=1 AND file_id='D/U'", [sql_db::int64_to_json(tp)]) == 700L, "P1-2 pos explicit id resolved")
+
+  // Pathless attachment with `file_id:"V-U"` must NOT resolve `url:u`.
+  for inc_res in [false, true] {
+    let tag = if inc_res { "fid-ab" } else { "fid-ba" }
+    let kf = "hub-bot@hub:C_R344:" + tag
+    let tf = chh_seed_rich_session(db, kf, "hub-bot@hub", "feishu:feishu-1", "C_R344", tag, 1)
+    chh_must(db.run("UPDATE entries SET attachments='[{\"file_id\":\"V-U\",\"name\":\"img.png\",\"size\":20}]' WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tf)]).is_ok(), "fid att")
+    let u_row = base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("U")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(0)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0)), ("resolved_at", base_codec::json_int(700))])
+    let pend_u = base_codec::json_obj([("n", base_codec::json_int(1)), ("file_id", base_codec::json_str("url:u")), ("name", base_codec::json_str("img.png")), ("size", base_codec::json_int(20)), ("url", base_codec::json_str("u")), ("ord", base_codec::json_int(0))])
+    chh_must(handoff_step(db, fn(t) {
+      if inc_res {
+        handoff_connect_upsert_deferred_file_in_tx(t, tf, pend_u)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tf, u_row)
+      } else {
+        handoff_connect_upsert_deferred_file_in_tx(t, tf, u_row)?;
+        handoff_connect_upsert_deferred_file_in_tx(t, tf, pend_u)
+      }
+    }).is_ok(), "fid " + tag)
+    chh_must(chh_int(db, "SELECT COALESCE(resolved_at,0) AS c FROM deferred_files WHERE thread=?1 AND n=1 AND file_id='url:u'", [sql_db::int64_to_json(tf)]) == 0L, "P1-2 " + tag + ": pathless file_id V-U rejected")
+  }
+  db.close()
+}

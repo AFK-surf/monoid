@@ -239,6 +239,16 @@ pub fn failure_text(detail : String, lang : String) -> String {
       Some(model) => i18n::tr(lang, "core-logic.format.failure.model_limit", args=[("model", model)])
       None => i18n::tr(lang, "core-logic.format.failure.rate_limit")
     }
+    "limit" => {
+      let rest = detail.slice("limit:".length(), detail.length())
+      let end = rest.index_of(":")
+      let model = nv_trim(if end < 0 { rest } else { rest.slice(0, end) })
+      if model.length() > 0 {
+        i18n::tr(lang, "core-logic.format.failure.model_limit", args=[("model", model)])
+      } else {
+        i18n::tr(lang, "core-logic.format.failure.rate_limit")
+      }
+    }
     "overloaded" => i18n::tr(lang, "core-logic.format.failure.overloaded")
     "network" => i18n::tr(lang, "core-logic.format.failure.network")
     "context" => i18n::tr(lang, "core-logic.format.failure.context")

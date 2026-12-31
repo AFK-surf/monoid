@@ -8,7 +8,6 @@
 import "base_codec"
 import "views"
 import "i18n"
-import "regex"
 
 /// `Array.from(text).slice(0, n).join("")`: its first `n` code points.
 pub fn cp_head(s : String, n : Int) -> String {
@@ -72,9 +71,11 @@ pub fn hw_index_from(s : String, needle : String, at : Int) -> Int {
     return -1
   }
   let m = needle.length()
-  if from == 0 || m == 0 {
-    let rel = (if from == 0 { s } else { s.slice(from, n) }).index_of(needle)
-    return if rel < 0 { -1 } else { from + rel }
+  if m == 0 {
+    return from
+  }
+  if from == 0 {
+    return s.index_of(needle)
   }
   let first = needle.code_unit_at(0)
   let last = n - m
@@ -117,8 +118,21 @@ pub fn hw_last_index(s : String, needle : String) -> Int {
 
 /// `text.split("\n")[0]`, its first `max` code points (`history.ts` `line`).
 pub fn hw_line(text : String, max : Int) -> String {
-  let nl = text.index_of("\n")
-  cp_head(if nl < 0 { text } else { text.slice(0, nl) }, max)
+  let n = text.length()
+  let mut count = 0
+  let mut i = 0
+  while i < n {
+    let b = text.code_unit_at(i)
+    if b == 10 { return text.slice(0, i) }
+    if b < 0x80 || b >= 0xC0 {
+      if count == max {
+        return text.slice(0, i)
+      }
+      count += 1
+    }
+    i += 1
+  }
+  text
 }
 
 /// The value of `k` of an object, as text where it is; "" otherwise (`history.ts` `s`).
@@ -313,33 +327,177 @@ pub enum HistNotice {
   Event(String, Bool, Bool, Option[String], Bool, Option[String])
 }
 
-let g_hw_remote : regex::Regex = ts_re("^Remote task (" + TS_NS + "+) on (" + TS_NS + "+): ((?s:.)*)$")
+/// Matches `\n… ([0-9]+ more characters)$`; returns start index of `\n` or -1.
+fn hw_clipped_at(s : String) -> Int {
+  let n = s.length()
+  if n < 24 || !hw_match_lit_to(s, n - 17, n, " more characters)") { return -1 }
+  let dig_end = n - 17
+  let mut j = dig_end
+  while j > 0 && hw_is_digit(s.code_unit_at(j - 1)) { j -= 1 }
+  if j == dig_end || j < 6 || !hw_match_lit_to(s, j - 6, j, "\n… (") { return -1 }
+  j - 6
+}
 
-let g_hw_chat : regex::Regex = ts_re(
-  "^The chat you opened, \"(" + TS_DOT + "+?)\"(?: \\(" + TS_NS + "+\\))?, (ended its turn all_done|needs a person|stopped with an error|was stopped by a person)(?:: ((?s:.)*?))?(?:\\. They are asked there; help if you can, or wait)?\\. Read it with chat_read; write to its agent with session_send to its link\\.$",
-)
+fn hw_trim_trailing_nl(s : String) -> String {
+  let n = s.length()
+  let mut end = n
+  while end > 0 && s.code_unit_at(end - 1) == 10 { end -= 1 }
+  if end == n { s } else { s.slice(0, end) }
+}
 
-let g_hw_job : regex::Regex = ts_re("^(Job|Service) \"(" + TS_DOT + "+?)\" \\([^()," + TS_S_IN + "]+(?:, port [0-9]+)?\\) ((?s:.)*)$")
-
-let g_hw_unstarted : regex::Regex = ts_re("^could not be started again: ((?s:.)*)$")
-
-let g_hw_stopped : regex::Regex = ts_re("^was stopped by (" + TS_DOT + "+) from still\\.fail's page\\.$")
-
-let g_hw_ended : regex::Regex = ts_re(
-  "^ended with (?:exit code (-?[0-9]+)|a signal)(; the station starts it again(?: in [0-9.]+ s)?)?\\.(?:\\nIts last lines:\\n```\\n((?s:.)*)\\n```)?$",
-)
-
-let g_hw_clipped : regex::Regex = ts_re("\\n… \\([0-9]+ more characters\\)$")
-
-let g_hw_lost : regex::Regex = ts_re(" is no longer followed\\.")
-
-let g_hw_trailing_nl : regex::Regex = ts_re("\\n+$")
-
-fn hw_cap(c : regex::Captures, i : Int) -> Option[String] {
-  match c.get(i) {
-    Some(m) => Some(m.as_str())
-    None => None
+/// `^Remote task (TS_NS+) on (TS_NS+): ((?s:.)*)$`
+fn hw_match_remote(s : String) -> Option[(String, String, String)] {
+  let n = s.length()
+  if n < 19 || !hw_match_lit_to(s, 0, n, "Remote task ") { return None }
+  let k1e = hw_skip_ns(s, 12, n)
+  if k1e == 12 || !hw_match_lit_to(s, k1e, n, " on ") { return None }
+  let k2s = k1e + 4
+  let i = hw_skip_ns(s, k2s, n)
+  // ` ` is excluded from `TS_NS`, so `: ` can only end at `i - 1` of the maximal run.
+  if i - 1 <= k2s || i >= n || s.code_unit_at(i - 1) != 58 || s.code_unit_at(i) != 32 || !hw_all_utf8(s, i + 1, n) {
+    return None
   }
+  Some((s.slice(12, k1e), s.slice(k2s, i - 1), s.slice(i + 1, n)))
+}
+
+fn hw_chat_how_len(s : String, pos : Int, n : Int) -> Int {
+  if pos >= n { return 0 }
+  let b = s.code_unit_at(pos)
+  if b == 101 && hw_match_lit_to(s, pos, n, "ended its turn all_done") { return 23 }
+  if b == 110 && hw_match_lit_to(s, pos, n, "needs a person") { return 14 }
+  if b == 115 && hw_match_lit_to(s, pos, n, "stopped with an error") { return 21 }
+  if b == 119 && hw_match_lit_to(s, pos, n, "was stopped by a person") { return 23 }
+  0
+}
+
+/// `^The chat you opened, "(TS_DOT+?)"(?: \(TS_NS+\))?, (<how>)(?:: ((?s:.)*?))?(?:\. They are asked there; help if you can, or wait)?\. Read it with chat_read; write to its agent with session_send to its link\.$`
+fn hw_match_chat(s : String) -> Option[(String, String, Option[String])] {
+  let pre = "The chat you opened, \""
+  let suf = ". Read it with chat_read; write to its agent with session_send to its link."
+  let opt = ". They are asked there; help if you can, or wait"
+  let (n, pl, sl, ol) = (s.length(), pre.length(), suf.length(), opt.length())
+  if n < pl + sl + 2 || !hw_match_lit_to(s, 0, n, pre) || !hw_match_lit_to(s, n - sl, n, suf) { return None }
+  let body_end = n - sl
+  let mut q = pl
+  while q < body_end {
+    if s.code_unit_at(q) == 34 && q > pl {
+      let mut p = q + 1
+      if hw_match_lit_to(s, p, body_end, " (") {
+        let j = hw_skip_ns(s, p + 2, body_end)
+        p = if j - 2 > p + 2 && s.code_unit_at(j - 2) == 41 && s.code_unit_at(j - 1) == 44 && j < body_end && s.code_unit_at(j) == 32 { j + 1 } else { -1 }
+      } else {
+        p = if hw_match_lit_to(s, p, body_end, ", ") { p + 2 } else { -1 }
+      }
+      let hl = if p >= 0 { hw_chat_how_len(s, p, body_end) } else { 0 }
+      if hl > 0 {
+        let t = p + hl
+        if t == body_end { return Some((s.slice(pl, q), s.slice(p, t), None)) }
+        if hw_match_lit_to(s, t, body_end, ": ") {
+          let me = if body_end - (t + 2) >= ol && hw_match_lit_to(s, body_end - ol, body_end, opt) { body_end - ol } else { body_end }
+          if hw_all_utf8(s, t + 2, me) { return Some((s.slice(pl, q), s.slice(p, t), Some(s.slice(t + 2, me)))) }
+        }
+        if body_end - t == ol && hw_match_lit_to(s, t, body_end, opt) { return Some((s.slice(pl, q), s.slice(p, t), None)) }
+      }
+    }
+    let k = hw_dot_len(s, q, body_end)
+    if k == 0 { return None }
+    q += k
+  }
+  None
+}
+
+/// `^(Job|Service) "(TS_DOT+?)" \([^(),TS_S_IN]+(?:, port [0-9]+)?\) ((?s:.)*)$`
+fn hw_match_job(s : String) -> Option[(String, String, String)] {
+  let n = s.length()
+  let (kind_end, name_s) = if hw_match_lit_to(s, 0, n, "Job \"") { (3, 5) } else if hw_match_lit_to(s, 0, n, "Service \"") { (7, 9) } else { return None }
+  let mut q = name_s
+  while q < n {
+    if s.code_unit_at(q) == 34 && q > name_s && hw_match_lit_to(s, q + 1, n, " (") {
+      let id_s = q + 3
+      let mut j = id_s
+      while j < n {
+        let b = s.code_unit_at(j)
+        if b == 40 || b == 41 || b == 44 || ts_space_at(s, j, n) > 0 { break }
+        let k = hw_utf8_len(s, j, n)
+        if k == 0 { break }
+        j += k
+      }
+      if j > id_s {
+        let mut p = j
+        if hw_match_lit_to(s, p, n, ", port ") {
+          let pe = hw_skip_digits(s, p + 7, n)
+          p = if pe > p + 7 { pe } else { -1 }
+        }
+        if p >= 0 && hw_match_lit_to(s, p, n, ") ") && hw_all_utf8(s, p + 2, n) {
+          return Some((s.slice(0, kind_end), s.slice(name_s, q), s.slice(p + 2, n)))
+        }
+      }
+    }
+    let k = hw_dot_len(s, q, n)
+    if k == 0 { return None }
+    q += k
+  }
+  None
+}
+
+/// `^could not be started again: ((?s:.)*)$`
+fn hw_match_unstarted(s : String) -> Option[String] {
+  let n = s.length()
+  if !hw_match_lit_to(s, 0, n, "could not be started again: ") || !hw_all_utf8(s, 28, n) { return None }
+  Some(s.slice(28, n))
+}
+
+/// `^was stopped by (TS_DOT+) from still\.fail's page\.$`
+fn hw_match_stopped(s : String) -> Option[String] {
+  let n = s.length()
+  if n <= 39 || !hw_match_lit_to(s, 0, n, "was stopped by ") || !hw_match_lit_to(s, n - 24, n, " from still.fail's page.") { // brand: station notice literal matched from wire text
+    return None
+  }
+  let mut i = 15
+  while i < n - 24 {
+    let k = hw_dot_len(s, i, n - 24)
+    if k == 0 { return None }
+    i += k
+  }
+  Some(s.slice(15, n - 24))
+}
+
+/// `^ended with (?:exit code (-?[0-9]+)|a signal)(; the station starts it again(?: in [0-9.]+ s)?)?\.(?:\nIts last lines:\n```\n((?s:.)*)\n```)?$`
+fn hw_match_ended(s : String) -> Option[(Option[String], Bool, Option[String])] {
+  let n = s.length()
+  if !hw_match_lit_to(s, 0, n, "ended with ") { return None }
+  let mut p = 11
+  let mut code : Option[String] = None
+  if hw_match_lit_to(s, p, n, "exit code ") {
+    let cs = p + 10
+    let ds = if cs < n && s.code_unit_at(cs) == 45 { cs + 1 } else { cs }
+    p = hw_skip_digits(s, ds, n)
+    if p == ds { return None }
+    code = Some(s.slice(cs, p))
+  } else if hw_match_lit_to(s, p, n, "a signal") {
+    p += 8
+  } else {
+    return None
+  }
+  let mut again = false
+  if hw_match_lit_to(s, p, n, "; the station starts it again") {
+    again = true
+    p += 29
+    if hw_match_lit_to(s, p, n, " in ") {
+      let ns = p + 4
+      p = ns
+      while p < n && (hw_is_digit(s.code_unit_at(p)) || s.code_unit_at(p) == 46) { p += 1 }
+      if p == ns || !hw_match_lit_to(s, p, n, " s") { return None }
+      p += 2
+    }
+  }
+  if p >= n || s.code_unit_at(p) != 46 { return None }
+  p += 1
+  if p == n { return Some((code, again, None)) }
+  if n - p < 25 || !hw_match_lit_to(s, p, n, "\nIts last lines:\n```\n") || !hw_match_lit_to(s, n - 4, n, "\n```") || !hw_all_utf8(s, p + 21, n - 4) {
+    return None
+  }
+  Some((code, again, Some(s.slice(p + 21, n - 4))))
 }
 
 /// A chat a station opened, ended: the key of its line and whether it failed (`history.ts` `CHAT_ENDS`).
@@ -370,45 +528,23 @@ fn hw_notice_key(k : String) -> String {
 
 fn hw_notice(text : String, station_name : (String) -> Option[String], lang : String) -> Option[HistNotice] {
   if text.starts_with("Remote task ") {
-    match g_hw_remote.captures(text) {
-      Some(c) => {
-        let key = hw_cap(c, 1).unwrap_or("")
-        let id = hw_cap(c, 2).unwrap_or("")
-        let station = match station_name(id) {
-          Some(n) => n
-          None => js_head(id, 8)
-        }
-        return remote_notice(key, station, hw_cap(c, 3).unwrap_or(""), lang)
-      }
-      None => ()
+    if hw_match_remote(text) is Some((key, id, rest)) {
+      let station = match station_name(id) { Some(n) => n; None => js_head(id, 8) }
+      return remote_notice(key, station, rest, lang)
     }
   }
   if text.starts_with("The chat you opened, \"") {
-    match g_hw_chat.captures(text) {
-      Some(c) => {
-        let (key, failed) = hw_chat_end(hw_cap(c, 2).unwrap_or(""))
-        let more = match hw_cap(c, 3) {
-          Some(m) => if m.length() > 0 { Some(m) } else { None }
-          None => None
-        }
-        return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", hw_cap(c, 1).unwrap_or(""))]), failed, true, more, false, None))
-      }
-      None => ()
+    if hw_match_chat(text) is Some((name, how, raw_more)) {
+      let (key, failed) = hw_chat_end(how)
+      let more = match raw_more { Some(m) if m.length() > 0 => Some(m); _ => None }
+      return Some(HistNotice::Event(i18n::tr(lang, key, args=[("name", name)]), failed, true, more, false, None))
     }
   }
   let prefix = "The station restarted; "
   let restarted = text.starts_with(prefix)
   let body = if restarted { text.slice(prefix.length(), text.length()) } else { text }
-  if !body.starts_with("Job \"") && !body.starts_with("Service \"") {
-    return None
-  }
-  let c = match g_hw_job.captures(body) {
-    Some(c) => c
-    None => return None
-  }
-  let kind = hw_cap(c, 1).unwrap_or("")
-  let name = hw_cap(c, 2).unwrap_or("")
-  let rest = hw_cap(c, 3).unwrap_or("")
+  if !body.starts_with("Job \"") && !body.starts_with("Service \"") { return None }
+  guard hw_match_job(body) is Some((kind, name, rest)) else { return None }
   let what_key = if kind == "Service" { "core-logic.history.notice.service" } else { "core-logic.history.notice.job" }
   let what = i18n::tr(lang, what_key)
   let event = fn(k : String, failed : Bool, more : Option[String], output : Bool, args : Array[(String, String)]) -> HistNotice {
@@ -424,26 +560,13 @@ fn hw_notice(text : String, station_name : (String) -> Option[String], lang : St
   if restarted && rest == "was started again." {
     return Some(event("restarted", false, None, false, []))
   }
-  match g_hw_unstarted.captures(rest) {
-    Some(u) => return Some(event("unstarted", true, hw_cap(u, 1), false, []))
-    None => ()
-  }
-  match g_hw_stopped.captures(rest) {
-    Some(s) => return Some(event("stopped", false, None, false, [("who", hw_cap(s, 1).unwrap_or(""))]))
-    None => ()
-  }
-  match g_hw_ended.captures(rest) {
-    Some(e) => {
-      let again = hw_cap(e, 2).is_some()
-      match hw_cap(e, 1) {
-        Some(code) => {
-          let n = hw_code(code)
-          return Some(event(if again { "exitedAgain" } else { "exited" }, n != 0L, hw_cap(e, 3), true, [("code", n.to_string())]))
-        }
-        None => return Some(event(if again { "signaledAgain" } else { "signaled" }, true, hw_cap(e, 3), true, []))
-      }
+  if hw_match_unstarted(rest) is Some(u) { return Some(event("unstarted", true, Some(u), false, [])) }
+  if hw_match_stopped(rest) is Some(who) { return Some(event("stopped", false, None, false, [("who", who)])) }
+  if hw_match_ended(rest) is Some((code_opt, again, log_opt)) {
+    return match code_opt {
+      Some(code) => { let n = hw_code(code); Some(event(if again { "exitedAgain" } else { "exited" }, n != 0L, log_opt, true, [("code", n.to_string())])) }
+      None => Some(event(if again { "signaledAgain" } else { "signaled" }, true, log_opt, true, []))
     }
-    None => ()
   }
   None
 }
@@ -468,16 +591,14 @@ fn remote_notice(key : String, station : String, rest : String, lang : String) -
     HistNotice::Event(i18n::tr(lang, hw_notice_key(k), args=all), failed, false, more, more.is_some(), done)
   }
   if !rest.starts_with("{") {
-    return if g_hw_lost.is_match(rest) { Some(event("lost", true, key, None, [])) } else { None }
+    return if rest.contains(" is no longer followed.") { Some(event("lost", true, key, None, [])) } else { None }
   }
   let got = match base_codec::json_parse(rest) {
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(_) => {
-      let cut = match g_hw_clipped.find(rest) {
-        Some(m) => m
-        None => return None
-      }
-      match base_codec::json_parse(close_cut(rest.slice(0, cut.start))) {
+      let cut = hw_clipped_at(rest)
+      if cut < 0 { return None }
+      match base_codec::json_parse(close_cut(rest.slice(0, cut))) {
         base_codec::JsonParseResult::Ok(v) => v
         base_codec::JsonParseResult::Err(_) => return None
       }
@@ -489,7 +610,7 @@ fn remote_notice(key : String, station : String, rest : String, lang : String) -
     None => key
   }
   let log = match hw_str(got, "log") {
-    Some(l) => if js_trim(l).length() > 0 { Some(g_hw_trailing_nl.replace(l, "")) } else { None }
+    Some(l) => if js_trim(l).length() > 0 { Some(hw_trim_trailing_nl(l)) } else { None }
     None => None
   }
   let state = hw_s(job, "state")
@@ -535,28 +656,37 @@ fn hw_attr(attrs : String, name : String) -> Option[String] {
       return None
     }
     if at == 0 || attrs.code_unit_at(at - 1) == 32 {
-      let rest = attrs.slice(at + key.length(), attrs.length())
-      let end = rest.index_of("\"")
-      return if end < 0 { None } else { Some(rest.slice(0, end)) }
+      let val_s = at + key.length()
+      let end = hw_find_byte(attrs, val_s, attrs.length(), 34)
+      return if end < 0 { None } else { Some(attrs.slice(val_s, end)) }
     }
     from = at + key.length()
   }
   None
 }
 
-let g_hw_quoted : regex::Regex = ts_re("\"[^\"]*\"")
-
-let g_hw_spaces : regex::Regex = ts_re(TS_S + "+")
-
-/// `history.ts` `bare`: whether a tag's attributes carry `name` bare, not inside a quoted value.
 fn hw_bare(attrs : String, name : String) -> Bool {
-  let parts = g_hw_spaces.split(g_hw_quoted.replace_all(attrs, "\"\""))
-  for p in parts {
-    if p == name {
-      return true
+  let (n, nl) = (attrs.length(), name.length())
+  let mut i = 0; let mut tp = 0; let mut ok = true
+  while i < n {
+    let ws = ts_space_at(attrs, i, n)
+    if ws > 0 { if ok && tp == nl { return true }; tp = 0; ok = true; i += ws; continue }
+    if attrs.code_unit_at(i) == 34 {
+      let mut j = i + 1; let mut closed = false
+      while j < n { if attrs.code_unit_at(j) == 34 { closed = true; break }; let k = hw_utf8_len(attrs, j, n); if k == 0 { break }; j += k }
+      if closed { if ok && tp + 2 <= nl && name.code_unit_at(tp) == 34 && name.code_unit_at(tp + 1) == 34 { tp += 2 } else { ok = false }; i = j + 1; continue }
+      let stop = if j < n { j + 1 } else { n }
+      while i < stop {
+        let pws = ts_space_at(attrs, i, n)
+        if pws > 0 { if ok && tp == nl { return true }; tp = 0; ok = true; i += pws }
+        else { if ok && tp < nl && attrs.code_unit_at(i) == name.code_unit_at(tp) { tp += 1 } else { ok = false }; i += 1 }
+      }
+      continue
     }
+    if ok && tp < nl && attrs.code_unit_at(i) == name.code_unit_at(tp) { tp += 1 } else { ok = false }
+    i += 1
   }
-  false
+  ok && tp == nl
 }
 
 /// `history.ts` `tagEnd`: where a tag opened at `open` ends, outside its quotes.
@@ -584,22 +714,138 @@ fn hw_body(text : String, open_end : Int, close_tag : String) -> Option[(String,
   let start = if open_end < text.length() && text.code_unit_at(open_end) == 10 { open_end + 1 } else { open_end }
   let at = hw_index_from(text, close_tag, start)
   if at < 0 {
-    return if g_hw_clipped.is_match(text) { Some((text.slice(start, text.length()), text.length())) } else { None }
+    return if hw_clipped_at(text) >= 0 { Some((text.slice(start, text.length()), text.length())) } else { None }
   }
   let inner = text.slice(start, at)
   Some(((if inner.ends_with("\n") { inner.slice(0, inner.length() - 1) } else { inner }), at + close_tag.length()))
 }
 
-let g_hw_id_chars : regex::Regex = ts_re("[() ]")
+fn hw_has_id_char(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
+    if b == 40 || b == 41 || b == 32 { return true }
+  }
+  false
+}
 
-let g_hw_card_state : regex::Regex = ts_re("<card-state(?-u:\\b)[^>]*>(?s:.)*?(?:</card-state>|$)")
+/// `g_hw_card_state.replace_all(s, "")`: `<card-state(?-u:\b)[^>]*>(?s:.)*?(?:</card-state>|$)`.
+fn hw_strip_card_state(s : String) -> String {
+  let n = s.length()
+  let mut pos = 0; let mut last_end = 0; let mut any = false; let mut sb = StringBuilder::new()
+  while pos < n {
+    let open = hw_index_from(s, "<card-state", pos)
+    if open < 0 { break }
+    let after = open + 11
+    if after < n && hw_is_ascii_word(s.code_unit_at(after)) { pos = after; continue }
+    let mut j = after; let mut gt = -1
+    while j < n {
+      if s.code_unit_at(j) == 62 { gt = j; break }
+      let k = hw_utf8_len(s, j, n)
+      if k == 0 { break }
+      j += k
+    }
+    if gt < 0 { if j >= n { break }; pos = j + 1; continue }
+    let mut m = gt + 1; let mut end = -1
+    while m <= n {
+      if m == n { end = n; break }
+      if s.code_unit_at(m) == 60 && hw_match_lit_to(s, m, n, "</card-state>") { end = m + 13; break }
+      let k = hw_utf8_len(s, m, n)
+      if k == 0 { break }
+      m += k
+    }
+    if end < 0 { pos = m + 1; continue }
+    if !any { sb = StringBuilder::new(); any = true }
+    if open > last_end { sb.write_substring(s, last_end, open) }
+    last_end = end; pos = end
+  }
+  if !any { return s }
+  if last_end < n { sb.write_substring(s, last_end, n) }
+  sb.to_string()
+}
 
-/// `history.ts` `WORKSPACE_PROJECTS`: the station's header on lines of its own, unclosed only where clipped.
-let g_hw_workspace_projects : regex::Regex = ts_re(
-  "(?:^|\\n)<workspace-projects>(?:(?:\\n(?s:.)*?)?\\n</workspace-projects>|[^\\n]*</workspace-projects>|\\n(?s:.)*\\n… \\([0-9]+ more characters\\)$)(\\n|$)",
-)
+fn hw_wp_line_end(s : String, after : Int, n : Int) -> Int {
+  if after == n { n } else if s.code_unit_at(after) == 10 { after + 1 } else { -1 }
+}
 
-let g_hw_delivered : regex::Regex = ts_re("(?m)^\\[Delivered at [^\\n]+\\]\\n?")
+/// `g_hw_workspace_projects.replace_all(s, "$1")`.
+fn hw_strip_workspace_projects(s : String) -> String {
+  let (tag, close_nl, close_tag) = ("<workspace-projects>", "\n</workspace-projects>", "</workspace-projects>")
+  let n = s.length()
+  let mut pos = 0; let mut last_end = 0; let mut any = false
+  let mut clip_pos = -2; let mut alt1_dead_from = n + 1; let mut sb = StringBuilder::new()
+  while pos < n {
+    let tag_at = hw_index_from(s, tag, pos)
+    if tag_at < 0 { break }
+    let open = if tag_at == 0 { 0 } else if tag_at > pos && s.code_unit_at(tag_at - 1) == 10 { tag_at - 1 } else { -1 }
+    if open < 0 { pos = tag_at + 20; continue }
+    let body_s = tag_at + 20
+    let mut end = -1
+    if body_s < n && s.code_unit_at(body_s) == 10 && body_s + 1 < alt1_dead_from {
+      let mut m = body_s + 1; let mut hit_bad = false
+      while m < n {
+        if s.code_unit_at(m) == 10 && hw_match_lit_to(s, m, n, close_nl) {
+          end = hw_wp_line_end(s, m + 22, n)
+          if end >= 0 { break }
+        }
+        let k = hw_utf8_len(s, m, n)
+        if k == 0 { hit_bad = true; break }
+        m += k
+      }
+      if end < 0 && !hit_bad { alt1_dead_from = body_s + 1 }
+    }
+    if end < 0 && hw_match_lit_to(s, body_s, n, close_nl) { end = hw_wp_line_end(s, body_s + 22, n) }
+    if end < 0 {
+      let mut m = body_s; let mut valid = true
+      while m < n && s.code_unit_at(m) != 10 {
+        let k = hw_utf8_len(s, m, n)
+        if k == 0 { valid = false; break }
+        m += k
+      }
+      if valid && m - body_s >= 21 && hw_match_lit_to(s, m - 21, m, close_tag) { end = if m == n { n } else { m + 1 } }
+    }
+    let mut cap1_nl = end > 0 && end <= n && s.code_unit_at(end - 1) == 10
+    if end < 0 && body_s < n && s.code_unit_at(body_s) == 10 {
+      if clip_pos == -2 { clip_pos = hw_clipped_at(s) }
+      if clip_pos >= body_s + 1 && hw_all_utf8(s, body_s + 1, clip_pos) { end = n; cap1_nl = false }
+    }
+    if end < 0 { pos = body_s; continue }
+    if !any { sb = StringBuilder::new(); any = true }
+    if open > last_end { sb.write_substring(s, last_end, open) }
+    if cap1_nl { sb.write_byte(10.to_byte()) }
+    last_end = end; pos = end
+  }
+  if !any { return s }
+  if last_end < n { sb.write_substring(s, last_end, n) }
+  sb.to_string()
+}
+
+/// `g_hw_delivered.replace_all(s, "")`: `(?m)^\[Delivered at [^\n]+\]\n?`.
+fn hw_strip_delivered(s : String) -> String {
+  let n = s.length()
+  let mut pos = 0; let mut last_end = 0; let mut any = false; let mut sb = StringBuilder::new()
+  while pos < n {
+    let at = hw_index_from(s, "[Delivered at ", pos)
+    if at < 0 { break }
+    if at > 0 && s.code_unit_at(at - 1) != 10 { pos = at + 14; continue }
+    let mut j = at + 14; let mut last_rb = -1
+    while j < n {
+      let b = s.code_unit_at(j)
+      if b == 10 { break }
+      if b == 93 { last_rb = j }
+      let k = hw_utf8_len(s, j, n)
+      if k == 0 { break }
+      j += k
+    }
+    if last_rb <= at + 14 { pos = if j > at { j } else { at + 14 }; continue }
+    let end = if last_rb + 1 < n && s.code_unit_at(last_rb + 1) == 10 { last_rb + 2 } else { last_rb + 1 }
+    if !any { sb = StringBuilder::new(); any = true }
+    if at > last_end { sb.write_substring(s, last_end, at) }
+    last_end = end; pos = end
+  }
+  if !any { return s }
+  if last_end < n { sb.write_substring(s, last_end, n) }
+  sb.to_string()
+}
 
 /// `isStationAuthor`: whether a message's author kind (or a notice's `via`) is the station itself.
 pub fn is_station_author(kind : Option[String]) -> Bool {
@@ -645,7 +891,7 @@ pub fn parse_prompt(text : String) -> (Array[Sourced], String) {
         let cut = hw_last_index(inner, " (")
         if cut >= 0 {
           let id = inner.slice(cut + 2, inner.length())
-          if id.length() > 0 && !g_hw_id_chars.is_match(id) {
+          if id.length() > 0 && !hw_has_id_char(id) {
             named = Some((inner.slice(0, cut), id))
           }
         }
@@ -704,9 +950,9 @@ pub fn parse_prompt(text : String) -> (Array[Sourced], String) {
   } else {
     second
   }
-  let n1 = if raw_note.contains("<card-state") { g_hw_card_state.replace_all(raw_note, "") } else { raw_note }
-  let n2 = if n1.contains("<workspace-projects>") { g_hw_workspace_projects.replace_all(n1, "$1") } else { n1 }
-  let note0 = if n2.contains("[Delivered at ") { g_hw_delivered.replace_all(n2, "") } else { n2 }
+  let n1 = if raw_note.contains("<card-state") { hw_strip_card_state(raw_note) } else { raw_note }
+  let n2 = if n1.contains("<workspace-projects>") { hw_strip_workspace_projects(n1) } else { n1 }
+  let note0 = if n2.contains("[Delivered at ") { hw_strip_delivered(n2) } else { n2 }
   if !note0.contains(" had messages before you were brought in;") {
     return (messages, js_trim(note0))
   }
@@ -752,9 +998,32 @@ fn hw_inner(block : String, tag : String, last : Bool) -> Option[String] {
   Some(js_trim(if close < from { block.slice(from, block.length()) } else { block.slice(from, close) }))
 }
 
-let g_hw_task_said : regex::Regex = ts_re("^(Background command|Agent) \"((?s:.)*)\" (?:completed|failed|finished|was stopped)")
+/// `^(Background command|Agent) "((?s:.)*)" (?:completed|failed|finished|was stopped)`
+fn hw_match_task_said(s : String) -> Option[(Bool, String)] {
+  let n = s.length()
+  let (agent, name_s) = if hw_match_lit_to(s, 0, n, "Background command \"") { (false, 20) } else if hw_match_lit_to(s, 0, n, "Agent \"") { (true, 7) } else { return None }
+  let mut i = name_s; let mut best = -1
+  while i < n {
+    if s.code_unit_at(i) == 34 {
+      let a = i + 1
+      if hw_match_lit_to(s, a, n, " completed") || hw_match_lit_to(s, a, n, " failed") || hw_match_lit_to(s, a, n, " finished") || hw_match_lit_to(s, a, n, " was stopped") { best = i }
+    }
+    let k = hw_utf8_len(s, i, n)
+    if k == 0 { break }
+    i += k
+  }
+  if best < 0 { None } else { Some((agent, s.slice(name_s, best))) }
+}
 
-let g_hw_task_code : regex::Regex = ts_re("exit code ([0-9]+)\\)?$")
+/// `exit code ([0-9]+)\)?$`
+fn hw_match_task_code(s : String) -> Option[String] {
+  let n = s.length()
+  let end = if n > 0 && s.code_unit_at(n - 1) == 41 { n - 1 } else { n }
+  let mut j = end
+  while j > 0 && hw_is_digit(s.code_unit_at(j - 1)) { j -= 1 }
+  if j == end || j < 10 || !hw_match_lit_to(s, j - 10, j, "exit code ") { return None }
+  Some(s.slice(j, end))
+}
 
 /// `history.ts` `parseTasks`: the task notifications taken out of still.fail's words to the agent, and the words left.
 pub fn parse_tasks(note : String) -> (Array[HistTask], String) {
@@ -773,9 +1042,9 @@ pub fn parse_tasks(note : String) -> (Array[HistTask], String) {
     let end = if close < 0 { note.length() } else { close + "</task-notification>".length() }
     let block = note.slice(open, if close < 0 { note.length() } else { close })
     let summary = hw_inner(block, "summary", false).unwrap_or("")
-    let said = g_hw_task_said.captures(summary)
-    let code = match g_hw_task_code.captures(summary) {
-      Some(c) => Some(hw_code(hw_cap(c, 1).unwrap_or("0")))
+    let said = hw_match_task_said(summary)
+    let code = match hw_match_task_code(summary) {
+      Some(c) => Some(hw_code(c))
       None => None
     }
     let result = match hw_inner(block, "result", true) {
@@ -783,8 +1052,8 @@ pub fn parse_tasks(note : String) -> (Array[HistTask], String) {
       None => None
     }
     tasks.push(HistTask::{
-      agent: match said { Some(c) => hw_cap(c, 1) == Some("Agent"); None => hw_inner(block, "result", false).is_some() },
-      name: match said { Some(c) => hw_cap(c, 2).unwrap_or(""); None => summary },
+      agent: match said { Some((is_agent, _)) => is_agent; None => hw_inner(block, "result", false).is_some() },
+      name: match said { Some((_, name)) => name; None => summary },
       status: hw_inner(block, "status", false).unwrap_or(""),
       code,
       result,
@@ -829,30 +1098,162 @@ pub fn task_text(task : HistTask, lang : String) -> String {
 
 // ── thoughts ──
 
-let g_hw_thought_boilerplate : regex::Regex = ts_re(
-  "(?i)^(?:I'm thinking(?: through how to approach this)?\\.?|I am thinking(?: through how to approach this)?\\.?|Let's think(?:" + TS_S +
-  "+through" + TS_S + "+this|" + TS_S + "+about" + TS_S + "+this)?\\.?|Thinking(?:" + TS_S +
-  "+process)?(?:\\.{3}|…|:)?|Thought" + TS_S +
-  "+process:?|Process:?|Reasoning:?|(?:[0-9]+\\." + TS_S +
-  "*)?(?:\\*\\*)?(?:Analyze the Request|Analysis|Summary|Plan|Context|Goal|Steps|Next Steps|Approach|Findings|Observations):(?:\\*\\*)?|`?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z`?[),.;:]*)$",
-)
+/// Match lowercase ASCII `lit` against `s[pos..to)` under `regex v0.2.5` UCD 16.0.0
+/// simple case folding (`s`/`S` <-> U+017F, `k`/`K` <-> U+212A). Returns end offset or -1.
+fn hw_match_ci(s : String, pos : Int, to : Int, lit : String) -> Int {
+  let mut i = pos
+  for j in 0..<lit.length() {
+    if i >= to { return -1 }
+    let (want, b) = (lit.code_unit_at(j), s.code_unit_at(i))
+    if b == want || (want >= 97 && want <= 122 && b == want - 32) { i += 1 }
+    else if want == 115 && b == 0xC5 && i + 1 < to && s.code_unit_at(i + 1) == 0xBF { i += 2 }
+    else if want == 107 && b == 0xE2 && i + 2 < to && s.code_unit_at(i + 1) == 0x84 && s.code_unit_at(i + 2) == 0xAA { i += 3 }
+    else { return -1 }
+  }
+  i
+}
+
+fn hw_ci_opt_dot_end(s : String, pos : Int, to : Int) -> Bool {
+  pos == to || (pos + 1 == to && s.code_unit_at(pos) == 46)
+}
+
+fn hw_ci_opt_colon_end(s : String, pos : Int, to : Int) -> Bool {
+  pos == to || (pos + 1 == to && s.code_unit_at(pos) == 58)
+}
+
+fn hw_match_thought_header(s : String, pos : Int, to : Int) -> Bool {
+  if pos >= to { return false }
+  let b = s.code_unit_at(pos)
+  let e = match b {
+    97 | 65 => {
+      let p1 = hw_match_ci(s, pos, to, "analyze the request")
+      if p1 >= 0 { p1 } else { let p2 = hw_match_ci(s, pos, to, "analysis"); if p2 >= 0 { p2 } else { hw_match_ci(s, pos, to, "approach") } }
+    }
+    115 | 83 | 0xC5 => { let p1 = hw_match_ci(s, pos, to, "summary"); if p1 >= 0 { p1 } else { hw_match_ci(s, pos, to, "steps") } }
+    112 | 80 => hw_match_ci(s, pos, to, "plan")
+    99 | 67 => hw_match_ci(s, pos, to, "context")
+    103 | 71 => hw_match_ci(s, pos, to, "goal")
+    110 | 78 => hw_match_ci(s, pos, to, "next steps")
+    102 | 70 => hw_match_ci(s, pos, to, "findings")
+    111 | 79 => hw_match_ci(s, pos, to, "observations")
+    _ => -1
+  }
+  e >= 0 && e < to && s.code_unit_at(e) == 58 && (e + 1 == to || (e + 3 == to && s.code_unit_at(e + 1) == 42 && s.code_unit_at(e + 2) == 42))
+}
+
+fn hw_match_thought_ts(s : String, from : Int, to : Int) -> Bool {
+  let p0 = if from < to && s.code_unit_at(from) == 96 { from + 1 } else { from }
+  if to - p0 < 13 || hw_skip_digits(s, p0, p0 + 4) != p0 + 4 || s.code_unit_at(p0 + 4) != 45 ||
+  hw_skip_digits(s, p0 + 5, p0 + 7) != p0 + 7 || s.code_unit_at(p0 + 7) != 45 ||
+  hw_skip_digits(s, p0 + 8, p0 + 10) != p0 + 10 { return false }
+  let tb = s.code_unit_at(p0 + 10)
+  if tb != 84 && tb != 116 { return false }
+  let mut p = p0 + 11
+  while p < to {
+    let b = s.code_unit_at(p)
+    if !hw_is_digit(b) && b != 58 && b != 46 { break }
+    p += 1
+  }
+  if p == p0 + 11 || p >= to || (s.code_unit_at(p) != 90 && s.code_unit_at(p) != 122) { return false }
+  p += 1
+  if p < to && s.code_unit_at(p) == 96 { p += 1 }
+  while p < to {
+    let b = s.code_unit_at(p)
+    if b != 41 && b != 44 && b != 46 && b != 59 && b != 58 { return false }
+    p += 1
+  }
+  true
+}
+
+/// Exact matcher for `g_hw_thought_boilerplate` on `s[from..to)`.
+fn hw_is_thought_boilerplate(s : String, from : Int, to : Int) -> Bool {
+  if from >= to { return false }
+  let b = s.code_unit_at(from)
+  if b == 105 || b == 73 {
+    let p0 = hw_match_ci(s, from, to, "i'm thinking")
+    let p = if p0 >= 0 { p0 } else { hw_match_ci(s, from, to, "i am thinking") }
+    if p < 0 { return false }
+    if hw_ci_opt_dot_end(s, p, to) { return true }
+    let p2 = hw_match_ci(s, p, to, " through how to approach this")
+    return p2 >= 0 && hw_ci_opt_dot_end(s, p2, to)
+  }
+  if b == 108 || b == 76 {
+    let p = hw_match_ci(s, from, to, "let's think")
+    if p < 0 { return false }
+    if hw_ci_opt_dot_end(s, p, to) { return true }
+    let p1 = ts_skip_start(s, p, to)
+    if p1 == p { return false }
+    let p2 = hw_match_ci(s, p1, to, "through")
+    let pm = if p2 >= 0 { p2 } else { hw_match_ci(s, p1, to, "about") }
+    let p3 = if pm >= 0 { ts_skip_start(s, pm, to) } else { -1 }
+    let p4 = if p3 > pm { hw_match_ci(s, p3, to, "this") } else { -1 }
+    return p4 >= 0 && hw_ci_opt_dot_end(s, p4, to)
+  }
+  if b == 116 || b == 84 {
+    let p = hw_match_ci(s, from, to, "thinking")
+    if p >= 0 {
+      let p1 = ts_skip_start(s, p, to)
+      let p2 = if p1 > p { hw_match_ci(s, p1, to, "process") } else { -1 }
+      let e = if p2 >= 0 { p2 } else { p }
+      return e == to || (to - e == 1 && s.code_unit_at(e) == 58) ||
+      (to - e == 3 && (hw_match_lit_to(s, e, to, "...") || hw_match_lit_to(s, e, to, "…")))
+    }
+    let q = hw_match_ci(s, from, to, "thought")
+    let q1 = if q >= 0 { ts_skip_start(s, q, to) } else { -1 }
+    let q2 = if q1 > q { hw_match_ci(s, q1, to, "process") } else { -1 }
+    return q2 >= 0 && hw_ci_opt_colon_end(s, q2, to)
+  }
+  if b == 114 || b == 82 {
+    let p = hw_match_ci(s, from, to, "reasoning")
+    return p >= 0 && hw_ci_opt_colon_end(s, p, to)
+  }
+  if b == 112 || b == 80 {
+    let p = hw_match_ci(s, from, to, "process")
+    return (p >= 0 && hw_ci_opt_colon_end(s, p, to)) || hw_match_thought_header(s, from, to)
+  }
+  if b == 96 { return hw_match_thought_ts(s, from, to) }
+  if b == 42 { return from + 2 < to && s.code_unit_at(from + 1) == 42 && hw_match_thought_header(s, from + 2, to) }
+  if hw_is_digit(b) {
+    if hw_match_thought_ts(s, from, to) { return true }
+    let p = hw_skip_digits(s, from, to)
+    if p >= to || s.code_unit_at(p) != 46 { return false }
+    let h0 = ts_skip_start(s, p + 1, to)
+    let h = if h0 + 2 < to && s.code_unit_at(h0) == 42 && s.code_unit_at(h0 + 1) == 42 { h0 + 2 } else { h0 }
+    return hw_match_thought_header(s, h, to)
+  }
+  hw_match_thought_header(s, from, to)
+}
 
 /// `history.ts` `cleanThoughtText`: a thought without the lines that only say it is thinking.
 pub fn clean_thought_text(raw : String) -> String {
-  let lines = js_lines(raw)
-  let mut i = 0
-  while i < lines.length() && (js_trim(lines[i]).length() == 0 || g_hw_thought_boilerplate.is_match(js_trim(lines[i]))) {
-    i += 1
+  let n = raw.length()
+  let mut from = 0
+  while from <= n {
+    let mut i = from
+    while i < n && raw.code_unit_at(i) != 10 { i += 1 }
+    let end = if i < n && i > from && raw.code_unit_at(i - 1) == 13 { i - 1 } else { i }
+    let a = ts_skip_start(raw, from, end)
+    let b = ts_skip_end(raw, a, end)
+    if a < b && !hw_is_thought_boilerplate(raw, a, b) {
+      let mut has_crlf = false
+      for k in from..<n {
+        if k + 1 < n && raw.code_unit_at(k) == 13 && raw.code_unit_at(k + 1) == 10 { has_crlf = true; break }
+      }
+      if !has_crlf { return js_trim(if from == 0 { raw } else { raw.slice(from, n) }) }
+      let sb = StringBuilder::new()
+      let mut seg = from
+      for p in from..<n {
+        if p + 1 < n && raw.code_unit_at(p) == 13 && raw.code_unit_at(p + 1) == 10 {
+          if p > seg { sb.write_substring(raw, seg, p) }
+          seg = p + 1
+        }
+      }
+      if seg < n { sb.write_substring(raw, seg, n) }
+      return js_trim(sb.to_string())
+    }
+    from = i + 1
   }
-  if i == 0 && !raw.contains("\r") {
-    return js_trim(raw)
-  }
-  let kept : Array[String] = []
-  while i < lines.length() {
-    kept.push(lines[i])
-    i += 1
-  }
-  js_trim(hw_join(kept, "\n"))
+  ""
 }
 
 // ── who said it ──
@@ -945,7 +1346,18 @@ pub fn without_mentions(text : String) -> String {
   out.to_string()
 }
 
-let g_hw_ws_in_link : regex::Regex = ts_re(TS_S)
+fn hw_has_ts_ws(s : String) -> Bool {
+  let n = s.length()
+  for i in 0..<n {
+    let b = s.code_unit_at(i)
+    if b < 0x80 {
+      if b == 32 || (b >= 9 && b <= 13) { return true }
+    } else if ts_space_at(s, i, n) > 0 {
+      return true
+    }
+  }
+  false
+}
 
 // The headings a station writes on what one chat's agent sends another, read back (`sent-from.ts`).
 let HW_FROM_ZH : String = "来自 " // non-ui: a station's heading, read back
@@ -1008,7 +1420,7 @@ pub fn sent_head(text : String) -> Option[(String, String, String, Bool)] {
   } else {
     return None
   }
-  if title.length() == 0 || !link.starts_with("http") || g_hw_ws_in_link.is_match(link) {
+  if title.length() == 0 || !link.starts_with("http") || hw_has_ts_ws(link) {
     return None
   }
   Some((title, link, rest, opened))
