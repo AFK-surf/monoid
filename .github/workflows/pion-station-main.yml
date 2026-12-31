@@ -1428,7 +1428,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit-mesh] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
@@ -3804,7 +3804,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
@@ -4260,7 +4260,7 @@ jobs:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
               print(f"[unit-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
-                  print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+                  print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('output', '')}")
           if rc != 0:
               for line in lines[-60:]:
                   if not line.startswith('{"ok":'):
