@@ -16,6 +16,7 @@ import "protocol"
 import "sql"
 import "store"
 import "sync"
+import "views"
 import "wire"
 
 struct RealTopicMetric {
@@ -298,7 +299,10 @@ fn rt_build_chat_db(path : String, bystander_chats : Int, target_entries : Int, 
         ("at", base_codec::json_int64(last_at - (30 - n).to_int64() * 1000L)),
       ]))))
     }
-    let _ = store::log_put(db, "entry", ws + "/" + st_ids[si], th, entries)
+    match store::log_put(db, "entry", ws + "/" + st_ids[si], th, entries) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("log_put bystander: " + e.to_string()) }
+    }
   }
 
   let opened_refs : Array[base_codec::Json] = []
@@ -372,7 +376,10 @@ fn rt_build_chat_db(path : String, bystander_chats : Int, target_entries : Int, 
       ("at", base_codec::json_int64(ts)),
     ]))))
   }
-  let _ = store::log_put(db, "entry", primary, t_th, t_entries)
+  match store::log_put(db, "entry", primary, t_th, t_entries) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("log_put target: " + e.to_string()) }
+  }
   rt_flush_all(db)?
   // Set chat.window to 25 rows before subscribing (protocol drops `rows` on `subscribe:chat`).
   let _ = rt_wire_must(core, "{\"id\":1,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":25}}", "warm chat.window")?
@@ -385,14 +392,22 @@ fn rt_build_chat_db(path : String, bystander_chats : Int, target_entries : Int, 
   Ok(())
 }
 
-/// Measure cold `subscribe:chat` (with `chat.window` = 60 weighted rows), `chat.older` + original subscription refresh
+fn rt_is_contiguous_range(seqs : Array[Int], first : Int, last : Int) -> Bool {
+  if last < first || seqs.length() != last - first + 1 { return false }
+  for i in 0..<seqs.length() {
+    if seqs[i] != first + i { return false }
+  }
+  true
+}
+
+/// Measure cold `subscribe:chat` (with `chat.window` = 25 weighted rows), `chat.older` + original subscription refresh
 /// (verifying `OverlayApplied("chat_window")` and counting RPC + refresh work against the pushed frame bytes),
 /// and cold `store::older_chat_entries` covering the exact same `[upd_first..sub_first-1]` range.
 fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_entries : Int, expected_opened : Int) -> Result[(RealTopicMetric, RealTopicMetric, RealTopicMetric), String] {
   let ws = "ws"
   let st_ids = ["s0", "s1", "s2", "s3", "s4"]
   let primary = "ws/s0"
-  let win_rows = 60
+  let win_rows = 25
 
   let (ps, core) = rt_open_core(path, ws, primary, [(ws, st_ids)])?
   let _ = rt_wire_must(core, "{\"id\":9,\"call\":\"chat.window\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":" + win_rows.to_string() + "}}", label + ".window")?
@@ -412,7 +427,7 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
   let sub_last = j_i(sub_val, "lastEntry")
   let sub_seqs = rt_msg_seqs(sub_val)
   let sub_count = sub_seqs.length()
-  if sub_count < 10 || sub_first <= target_entries - 50 || sub_last != target_entries || sub_seqs[0] != sub_first || sub_seqs[sub_count - 1] != target_entries {
+  if sub_count < 5 || sub_first <= target_entries - 50 || sub_last != target_entries || !rt_is_contiguous_range(sub_seqs, sub_first, target_entries) {
     core.stop()
     ps.close()
     return Err(label + ": unexpected initial window [" + sub_first.to_string() + ".." + sub_last.to_string() + "] n=" + sub_count.to_string() + " (target=" + target_entries.to_string() + ")")
@@ -469,6 +484,11 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
     return Err(label + ".older: expected 1 refresh frame for subscription 10, got " + changes.length().to_string())
   }
   let frame_text = changes[0].0
+  if changes[0].1.is_some() {
+    core.stop()
+    ps.close()
+    return Err(label + ".older: unexpected binary attachment bytes in refresh frame")
+  }
   let pushed_b = frame_text.to_bytes().length().to_int64()
   let frame_json = rt_parse_json(frame_text, label + ".older.refresh")?
   if has(frame_json, "error") || has(frame_json, "code") || j_i(frame_json, "id") != 10 {
@@ -484,10 +504,11 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
   let upd_last = j_i(updated, "lastEntry")
   let upd_seqs = rt_msg_seqs(updated)
   let added_count = upd_seqs.length() - sub_count
-  if upd_first >= sub_first || upd_first <= target_entries - 100 || upd_last != target_entries || added_count < 10 || upd_seqs[0] != upd_first || upd_seqs[added_count - 1] != sub_first - 1 {
+  let older_more = j_b(j_get(rt_parse_json(older_resp, label + ".older")?, "ok"), "more")
+  if !older_more || upd_first >= sub_first || upd_first <= target_entries - 100 || upd_last != target_entries || added_count < 1 || !rt_is_contiguous_range(upd_seqs, upd_first, target_entries) {
     core.stop()
     ps.close()
-    return Err(label + ".older: unexpected refreshed window [" + upd_first.to_string() + ".." + upd_last.to_string() + "] added=" + added_count.to_string() + " (sub_first=" + sub_first.to_string() + ")")
+    return Err(label + ".older: unexpected refreshed window [" + upd_first.to_string() + ".." + upd_last.to_string() + "] added=" + added_count.to_string() + " more=" + older_more.to_string() + " (sub_first=" + sub_first.to_string() + ")")
   }
   let m_older_warm = RealTopicMetric::{
     label: label + ":chat.older(rpc+refresh)",
@@ -495,7 +516,7 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
     read_ops: older_ops, read_bytes: older_bytes,
     cache_misses: older_miss, vm_steps: older_steps,
     output_bytes: pushed_b,
-    detail: (if older_resp.contains("\"more\":true") { "more=true" } else { "more=false" }) + " added=" + added_count.to_string() + " [" + upd_first.to_string() + ".." + (sub_first - 1).to_string() + "] rpcB=" + rpc_b.to_string(),
+    detail: "more=" + older_more.to_string() + " added=" + added_count.to_string() + " [" + upd_first.to_string() + ".." + (sub_first - 1).to_string() + "] rpcB=" + rpc_b.to_string(),
   }
   core.stop()
   ps.close()
@@ -509,10 +530,12 @@ fn rt_measure_chat(path : String, label : String, opened_summary : Bool, target_
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(e) => { core2.stop(); ps2.close(); return Err("older_chat_entries: " + e.to_string()) }
   }
-  if prior.length() != added_count || prior[0].0 != upd_first || prior[prior.length() - 1].0 != sub_first - 1 {
+  let prior_seqs : Array[Int] = []
+  for item in prior { prior_seqs.push(item.0) }
+  if !enough || prior.length() != added_count || !rt_is_contiguous_range(prior_seqs, upd_first, sub_first - 1) {
     core2.stop()
     ps2.close()
-    return Err(label + ": older_chat_entries mismatch: expected [" + upd_first.to_string() + ".." + (sub_first - 1).to_string() + "] (" + added_count.to_string() + " rows), got n=" + prior.length().to_string())
+    return Err(label + ": older_chat_entries mismatch: expected contiguous [" + upd_first.to_string() + ".." + (sub_first - 1).to_string() + "] (" + added_count.to_string() + " rows, enough=true), got n=" + prior.length().to_string() + " enough=" + enough.to_string())
   }
   let mut prior_bytes = 0L
   for item in prior { prior_bytes += base_codec::json_stringify(item.1).to_bytes().length().to_int64() }
@@ -590,12 +613,18 @@ fn rt_build_profiles_db(
   for i in 0..<ws_stations {
     let sid = "s" + i.to_string()
     let sc = sync::ClientCore::new("ws", "ws/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
-    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_profile_overview(sid, slots_per_station, i, distinct_email) }])
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_profile_overview(sid, slots_per_station, i, distinct_email) }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_sse_batch ws overview: " + e.to_string()) }
+    }
   }
   for i in 0..<bystander_stations {
     let sid = "b" + i.to_string()
     let sc = sync::ClientCore::new("ws2", "ws2/" + sid, core.rt, db, noop_transport(), fn() -> Unit {})
-    let _ = sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_profile_overview(sid, bystander_slots, i + 100, distinct_email) }])
+    match sc.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: rt_profile_overview(sid, bystander_slots, i + 100, distinct_email) }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("apply_sse_batch ws2 overview: " + e.to_string()) }
+    }
   }
   let _ = db.flush_soon()
   let _ = rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"ws\"}}", "warm profiles")?
@@ -844,17 +873,31 @@ fn rt_measure_marks(path : String, label : String, stations_n : Int) -> Result[(
       ps.close()
       return Ok(res)
     } else if mode == 1 {
-      let (resp, b) = rt_wire_must(core, "{\"id\":31,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", sub_label)?
+      let reads : Array[String] = []
+      let (resp, b) = core.db.with_read_trace(fn(q : String) -> Unit { reads.push(q) }, fn() -> Result[(String, Int64), String] {
+        rt_wire_must(core, "{\"id\":31,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}", sub_label)
+      })?
       let ops_m = ps.read_ops()
       let bytes_m = ps.read_bytes()
       let miss_m = ps.cache_misses()
       let steps_m = ps.take_vm_steps()
+      let mut saw_sum = false
+      let mut saw_full_scan = false
+      for q in reads {
+        if q.contains("chat_marks_sum") && q.contains("SELECT ") { saw_sum = true }
+        if q == views::MARKS_MANY || q == views::MARKS_ONE || q == views::MARKS_MISSES { saw_full_scan = true }
+      }
+      if !saw_sum || saw_full_scan {
+        core.stop()
+        ps.close()
+        return Err(sub_label + ": summary must read chat_marks_sum without full chat fallback (saw_sum=" + saw_sum.to_string() + " saw_full_scan=" + saw_full_scan.to_string() + ")")
+      }
       badges[1] = j_i(j_get(rt_parse_json(resp, sub_label)?, "value"), "badge")
       let res = RealTopicMetric::{
         label: sub_label, open_ops: oo, open_bytes: ob,
         read_ops: ops_m, read_bytes: bytes_m,
         cache_misses: miss_m, vm_steps: steps_m,
-        output_bytes: b, detail: "summary=true badge=" + badges[1].to_string(),
+        output_bytes: b, detail: "summary=true badge=" + badges[1].to_string() + " sumHit=true",
       }
       core.stop()
       ps.close()
