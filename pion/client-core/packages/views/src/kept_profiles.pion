@@ -904,6 +904,7 @@ fn kept_stations_for_profiles(
         None => None
       }
     }
+    let mut cache_empty = false
     let (part, part_said) = match (read_part, sql::col_opt_text(r, 7), sql::col_opt_text(r, 8)) {
       // (a part of no profiles' part kept: none of its fields, as `->` reads none)
       (None, brief_opt, meta_opt) => {
@@ -913,7 +914,17 @@ fn kept_stations_for_profiles(
       }
       (Some(ov), _, _) => {
         // (its part as the statement makes it of a part kept whole: its brief of the overview, the rest of the part)
-        let text = if slimmed.is_some() || slotted { profile_part_of_kept(ov, sql::col_text(r, 4)) } else { store::merge_overview_profiles_json(ov, cold_profiles.get(address)) }
+        let text = if slimmed.is_some() || slotted {
+          profile_part_of_kept(ov, sql::col_text(r, 4))
+        } else {
+          let merged = store::merge_overview_profiles_json(ov, cold_profiles.get(address))
+          if !db.is_read_only() && sql::col_opt_text(r, 3).is_none() && by_slots.is_none() && can_cache_empty_profile_row(sql::col_opt_text(r, 4), r[5], merged, cold_profiles.get(address)) {
+            cache_empty = true
+            profile_part_of_kept(merged, sql::col_text(r, 4))
+          } else {
+            merged
+          }
+        }
         (text, text)
       }
     }
@@ -999,7 +1010,14 @@ fn kept_stations_for_profiles(
     let raw = slimmed.unwrap_or(sql::col_text(r,4))
     let doc = parse_json_or_null(raw)
     let profs = j_arr(doc, "profiles")
-    if profs.length() == 0 { continue }
+    if profs.length() == 0 {
+      if cache_empty {
+        let items : Array[base_codec::Json] = []
+        pending_inserts.push((address, "[]", rows_digest_of([]), r[5], items, profiled_meta(doc, raw=Some(raw)), []))
+        prepared.set(address, items)
+      }
+      continue
+    }
     let items : Array[base_codec::Json] = Array::with_capacity(profs.length())
     let (texts, digests) = prepare_profile_items(address, profs, lang, served, decorate, items)
     if !db.is_read_only() {
@@ -1146,6 +1164,34 @@ fn machine_profile_bindings_of(items : Array[base_codec::Json]) -> Array[base_co
   out
 }
 
+fn can_cache_empty_profile_row(
+  profiled_opt : Option[String],
+  rev : base_codec::Json,
+  merged_ov : String,
+  cold_profiles : Option[String],
+) -> Bool {
+  if !(rev is base_codec::Json::Num(_, _)) { return false }
+  let raw = match profiled_opt { Some(s) => s; None => return false }
+  let raw_doc = match base_codec::json_parse_strict(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return false
+  }
+  let profiled_ok = match (cold_profiles, base_codec::json_get(raw_doc, "profiles")) {
+    (Some("[]"), Some(base_codec::Json::Num(n, repr))) => n == 0.0 && (repr == "" || repr == "0")
+    (None, Some(base_codec::Json::Arr(xs))) => xs.length() == 0
+    _ => false
+  }
+  if !profiled_ok { return false }
+  match base_codec::json_parse_strict(merged_ov) {
+    base_codec::JsonParseResult::Ok(ov_doc) =>
+    match base_codec::json_get(ov_doc, "profiles") {
+      Some(base_codec::Json::Arr(xs)) => xs.length() == 0 && extract_overview_profiles_mpv(ov_doc).length() == 0
+      _ => false
+    }
+    _ => false
+  }
+}
+
 fn attach_machine_profile_bindings(doc : base_codec::Json, items : Array[base_codec::Json]) -> base_codec::Json {
   let has_logins = match base_codec::json_get(doc, "machineLogins") {
     Some(base_codec::Json::Arr(xs)) => xs.length() > 0
@@ -1157,6 +1203,9 @@ fn attach_machine_profile_bindings(doc : base_codec::Json, items : Array[base_co
   match base_codec::json_get(doc, "machineProfileBindings") {
     Some(base_codec::Json::Arr(_)) => return doc
     _ => ()
+  }
+  if items.length() == 0 && extract_overview_profiles_mpv(doc).length() == 0 {
+    return doc
   }
   match doc {
     base_codec::Json::Obj(fs) => {

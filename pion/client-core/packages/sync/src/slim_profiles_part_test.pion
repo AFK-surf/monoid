@@ -418,17 +418,29 @@ test "slim profiles part: the accounts' rows made again of parts kept slim read 
   sh.dispose()
 }
 
-test "slim profiles part: a part kept slim of no profiles reads its overview whole, for the roster's merge" {
+test "slim profiles part: a part kept slim of explicit empty profiles caches profile_row and falls back when absent" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "spp-none")
   owf_whole(core, sab_fields([]))
   spp_must(spp_presence(core) == 0, "kept slim of none")
-  let at = sh.ran.length()
-  let parts = spp_parts(core, views::ProfilePartsMemo::new())
-  spp_must(parts.get("ws/a").is_some() && spp_row(core, "ws/a") == "", "read, no rows")
-  let reads = spp_statement_reads(core, sh, at)
-  spp_must(reads.get("ws/a") == Some(Some(spp_text(core, "SELECT json FROM station WHERE address = 'ws/a' AND kind = 'overview'"))), "its overview whole")
+  let memo = views::ProfilePartsMemo::new()
+  let parts = spp_parts(core, memo)
+  let kept = spp_row(core, "ws/a")
+  spp_must(parts.get("ws/a").is_some() && kept.starts_with("[]\u{1}{") && kept.contains("\"sharing\":true"), "explicit empty cached with digest and meta: " + kept)
+  let at_warm = sh.ran.length()
+  let warm = spp_parts(core, memo)
+  spp_must(warm.get("ws/a") == parts.get("ws/a"), "warm output matches cold")
+  let mut warm_stmt = ""
+  for i in at_warm..<sh.ran.length() {
+    if warm_stmt == "" && sh.ran[i].starts_with("SELECT s.address,s.confirmed,CASE") { warm_stmt = sh.ran[i] }
+  }
+  spp_must(warm_stmt != "", "warm accounts' statement ran")
+  let params = [base_codec::json_str(sab_key()), base_codec::json_str("ws/"), base_codec::json_str("ws0")]
+  let warm_rows = pcb_ok(core.db.all(warm_stmt, params=params))
+  spp_must(warm_rows.length() == 1 && sql::col_opt_text(warm_rows[0], 2).is_none(), "warm read skips overview")
+  let reads = spp_statement_reads(core, sh, at_warm)
+  spp_must(reads.get("ws/a") == Some(Some(spp_text(core, "SELECT json FROM station WHERE address = 'ws/a' AND kind = 'overview'"))), "deleted profile_row falls back to overview whole")
   sh.dispose()
 }
 
