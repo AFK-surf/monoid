@@ -19,8 +19,8 @@ let CMFT_AUTO_MIN_TIER_KEY : String = "_auto_min_tier"
 // Last runtime/model actually landed by auto-tiering (spoof-proof internal keys for manual-override detection).
 let CMFT_AUTO_LANDED_RUNTIME_KEY : String = "_auto_landed_runtime"
 let CMFT_AUTO_LANDED_MODEL_KEY : String = "_auto_landed_model"
-// The runtime the session's last target names, however the session landed (a tier's too; "": none): `asks_runtime`.
-let CMFT_ASKED_RUNTIME_KEY : String = "_asked_runtime"
+// The runtime a person last moved the session to (spoof-proof too): `asks_runtime`.
+let CMFT_MOVED_RUNTIME_KEY : String = "_moved_runtime"
 // The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
 let CMFT_SESSION_MCP_FRAME_ID_KEY : String = "_session_mcp_frame_id"
 let CMFT_SESSION_MCP_SHA256_KEY : String = "_session_mcp_sha256"
@@ -156,7 +156,7 @@ fn cmft_read_session_mcp_sha256(meta_json : String) -> String {
 /// `mergeSessionMetaJson`: what Cue said of the session now over what it said before (empty values left out), and the
 /// target applied where one is given. `clear_auto_tier` strips any stale `_auto_tier` (used when a persistent Router
 /// converges off legacy `bind.auto`).
-fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, auto_min_tier : Option[String] = None, auto_landed : Option[(String, String)] = None, clear_auto_tier : Bool = false, mcp_frame_id : Option[String] = None, mcp_sha256 : Option[String] = None, asked_runtime : Option[String] = None) -> String {
+fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, auto_min_tier : Option[String] = None, auto_landed : Option[(String, String)] = None, clear_auto_tier : Bool = false, mcp_frame_id : Option[String] = None, mcp_sha256 : Option[String] = None) -> String {
   let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) {
     Ok(Obj(fs)) => {
       if clear_auto_tier {
@@ -173,13 +173,12 @@ fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Op
   }
   match incoming {
     Obj(fs) => { for it__ in fs { let (k, v) = it__;
-      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_ASKED_RUNTIME_KEY || k == CMFT_AUTO_TIER_KEY || k == CMFT_AUTO_MIN_TIER_KEY || k == CMFT_AUTO_LANDED_RUNTIME_KEY || k == CMFT_AUTO_LANDED_MODEL_KEY || k == CMFT_SESSION_MCP_FRAME_ID_KEY || k == CMFT_SESSION_MCP_SHA256_KEY || v is Null || v is Str("") { continue }
+      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_MOVED_RUNTIME_KEY || k == CMFT_AUTO_TIER_KEY || k == CMFT_AUTO_MIN_TIER_KEY || k == CMFT_AUTO_LANDED_RUNTIME_KEY || k == CMFT_AUTO_LANDED_MODEL_KEY || k == CMFT_SESSION_MCP_FRAME_ID_KEY || k == CMFT_SESSION_MCP_SHA256_KEY || v is Null || v is Str("") { continue }
       base_codec::json_obj_set(merged, k, v)
     } }
     _ => ()
   }
   match applied { Some(sig) => base_codec::json_obj_set(merged, CMFT_APPLIED_TARGET_SIG_KEY, base_codec::json_str(sig)); None => () }
-  match asked_runtime { Some(rt) => base_codec::json_obj_set(merged, CMFT_ASKED_RUNTIME_KEY, base_codec::json_str(rt)); None => () }
   match auto_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_TIER_KEY, base_codec::json_str(t)); None => () }
   match auto_min_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_MIN_TIER_KEY, base_codec::json_str(t)); None => () }
   match auto_landed {
@@ -658,13 +657,13 @@ fn cmft_tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDeci
   }
   let _ = if lrt != "" {
     db.run(
-      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._auto_landed_runtime',?3,'$._auto_landed_model',?4,'$._asked_runtime',?6) WHERE chat_key=?5",
-      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), base_codec::json_str(lrt), base_codec::json_str(lm), k, base_codec::json_str(effective.runtime)],
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._auto_landed_runtime',?3,'$._auto_landed_model',?4) WHERE chat_key=?5",
+      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), base_codec::json_str(lrt), base_codec::json_str(lm), k],
     )
   } else {
     db.run(
-      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._asked_runtime',?4) WHERE chat_key=?3",
-      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), k, base_codec::json_str(effective.runtime)],
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2) WHERE chat_key=?3",
+      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), k],
     )
   }
 }

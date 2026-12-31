@@ -45,14 +45,17 @@ fn level_crossing(held : Array[String], only_paid : Bool, asked : () -> Bool, pa
   if only_paid || asked() || held_at(paid) { None } else { Some(true) }
 }
 
-/// Whether chat `key` is a CMFT one whose last target names `runtime` (`CMFT_ASKED_RUNTIME_KEY`): nothing takes it to
-/// another one only to pay less there, or for its level.
+/// Whether chat `key` is a CMFT one asked to run on `runtime`: where it last landed for its target (anywhere while the
+/// target is not met: its next message tries again), or where a person moved it. Nothing takes it to another one only to
+/// pay less there, or for its level.
 fn asks_runtime(db : sql_db::Db, key : String, runtime : String) -> Bool {
-  if key == "" || runtime == "" { return false }
-  match cmft_session_row(db, key) {
-    Some(row) => match base_codec::json_parse(text_column(row, "meta_json")) { Ok(meta) => field(meta, CMFT_ASKED_RUNTIME_KEY) == runtime; Err(_) => false }
-    None => false
+  let meta = match cmft_session_row(db, key) { Some(row) => text_column(row, "meta_json"); None => return false }
+  let landed = match (cmft_read_auto_landed(meta), cmft_read_target_sig(meta)) {
+    (Some((rt, _)), _) => rt
+    (None, Some("")) => runtime
+    (None, sig) => match cmft_sig_landed_rt_model(sig, cmft_read_auto_tier(meta).unwrap_or("medium")) { Some((rt, _, _)) => rt; None => "" }
   }
+  landed == runtime || (match base_codec::json_parse(meta) { Ok(j) => field(j, CMFT_MOVED_RUNTIME_KEY) == runtime; Err(_) => false })
 }
 
 /// Whether a chat of `runtime` that leaves `left` leaves a key billed per use. It goes back to no subscription with little
@@ -83,6 +86,13 @@ fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg 
     Some(only_paid) => fn(p : station_drivers::Profile) -> Bool { !only_paid || !station_drivers::billed_per_use(p) }
     None => fn(_ : station_drivers::Profile) -> Bool { false }
   }
+}
+
+/// Whether chat `chat` at level `effort` that is to leave account `own` is given another account now, by the pick that
+/// moves it as its turn begins (`maybe_failover_before_turn_with_config`).
+fn level_moves(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], listed : Array[String], effort : String, snap : ProfileStatusSnapshot, chat~ : String, speed~ : String = "", any_room~ : Bool = false) -> Bool {
+  let (listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home, snap=Some(snap), console_only=is_console_only_mode(owner.borrow.share))
+  select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, [own], strict, exclude_key=chat, moving=!any_room, snap=Some(snap), speed~, effort~).is_ok()
 }
 
 /// Why the launch would refuse `effort` on account `id` of `cfg`, if it would. MAR and Pi alone are held to a level there:

@@ -233,6 +233,8 @@ fn pe_reported(w : World, db : sql_db::Db, id : String, levels : String) -> Unit
   fo_set_status(db, id, "{\"state\":\"ok\",\"models\":[\"a\",\"b\"],\"checkedAt\":" + now.to_string() + efforts + "}", ccpp_quota_ok(now, 0, 0))
 }
 
+fn pe_on(row : Map[String, base_codec::Json]) -> String { text_column(row, "runtime") + " " + text_column(row, "profile") + " " + text_column(row, "effort") }
+
 // The level chat `key` keeps, once its next turn is seen to start with it.
 fn pe_kept(w : World, db : sql_db::Db, dir : String, key : String, why : String) -> String {
   let row = htsc_first(db, "SELECT runtime,profile,model,effort FROM sessions WHERE key=?1", [base_codec::json_str(key)])
@@ -245,12 +247,14 @@ fn pe_kept(w : World, db : sql_db::Db, dir : String, key : String, why : String)
 }
 
 // The level the chat of `thread` keeps once Cue's message `id` for it is taken, its frame naming level `effort` ("": none).
-fn pe_dispatched(w : World, db : sql_db::Db, dir : String, thread : String, id : String, effort : String, why : String) -> String {
+fn pe_dispatched(w : World, db : sql_db::Db, dir : String, thread : String, id : String, effort : String, why : String, role~ : String = "router") -> String {
   let owner = wt_test_owner(dir)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = r2_test_engine(dir, admin)
-  let frame = "{\"id\":\"" + id + "\",\"thread_key\":\"" + thread + "\",\"text\":\"hi\",\"metadata\":{\"role\":\"router\"}" + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + "}"
+  let frame = "{\"id\":\"" + id + "\",\"thread_key\":\"" + thread + "\",\"text\":\"hi\",\"metadata\":{\"role\":\"" + role + "\"}" + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + "}"
+  // (an automatic run's first turn waits for what says its tier, which no test asks)
+  if role == "worker" { let _ = owner.tiers.hold("channel:c:comma-1:" + thread, owner.mono_ms()) }
   scope(w, fn(s : Scope) -> Unit {
     match cmft_dispatch(w, s, engine, db, owner, "comma-1", "ws1", "https://comma.example", frame) { Ok(_) => (); Err(e) => panic(why + ": " + e) }
   })
@@ -384,6 +388,52 @@ test "provider efforts: a CMFT chat stays on the runtime it is asked to run on, 
         let on = text_column(row(), "runtime") + " " + text_column(row(), "profile") + " " + text_column(row(), "effort")
         ds_must(if asks { on == "mar one max" } else { on.starts_with("claude claude") }, why + ": its turn begins on " + on)
       }
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "provider efforts: an automatic CMFT chat stays on the runtime it landed on or a person moved it to, not where a limit took it" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("efforts-cmft-auto-runtime")
+  let sub = fn(id : String, runs : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\"," + runs + ",\"models\":[\"a\",\"b\"],\"access\":{\"kind\":\"subscription\"}}" }
+  let mar = "\"runtime\":\"mar\",\"model\":\"a\",\"effort\":\"max\""
+  let low = "{\"runtime\":\"agy\",\"profiles\":[\"off\"]}"
+  let worker = "{" + mar + ",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":" + low + ",\"medium\":{" + mar + "},\"high\":{" + mar + "}}}}"
+  let cfg_text = pe_config("{" + mar + "},\"workerBind\":" + worker).replace("{\"profiles\":[", "{\"profiles\":[" + sub("claude", "\"runtime\":\"claude\"") + "," + sub("off", "\"runtime\":\"agy\",\"enabled\":false") + ",")
+  // (a subscription of the runtime it left too)
+  let with_mar = cfg_text.replace("{\"profiles\":[", "{\"profiles\":[" + sub("back", "\"runtime\":\"codex\",\"runtimes\":[\"mar\"]") + ",")
+  let db = ccpp_setup(dir, cfg_text)
+  ds_must(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let now = clock_now_ms(w)
+  for id in ["one", "two"] { pe_reported(w, db, id, "{\"a\":[\"high\",\"max\"]}") }
+  pe_reported(w, db, "claude", "")
+  pe_reported(w, db, "back", "{\"a\":[\"high\",\"max\"]}")
+  for way in ["moved", "moved, then a message", "its tier runs nowhere", "a limit took it to pi"] {
+    let thread = "cmft:worker:" + way.replace(" ", "-").replace(",", "")
+    let key = "channel:c:comma-1:" + thread
+    let row = fn() -> Map[String, base_codec::Json] { htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
+    let sent = fn(id : String) -> Unit { let _ = pe_dispatched(w, db, dir, thread, thread + id, "", way, role="worker"); () }
+    sent("-1")
+    let owner = wt_test_owner(dir)
+    if way.starts_with("moved") {
+      match configure_settings_db(Some(w), db, owner, key, cc_json("{\"runtime\":\"pi\",\"model\":\"a\",\"effort\":\"max\"}"), now) { Ok(_) => (); Err(e) => panic(way + ": " + e.message) }
+      if way != "moved" { sent("-2") }
+    } else if way == "a limit took it to pi" {
+      ds_must(db.run("UPDATE sessions SET runtime='pi' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), way)
+    } else {
+      let due = owner.tiers.hold(key, owner.mono_ms())
+      let target = CmftTarget::{ runtime: "mar", model: Some("a"), effort: "max", profiles: None, from_bind: true }
+      let targets : Map[String, CmftTarget] = Map::new()
+      for t in TIERS { targets.set(t, if t == "low" { CmftTarget::{ runtime: "agy", model: None, effort: "", profiles: Some(["off"]), from_bind: true } } else { target }) }
+      tier_decided(w, db, owner, TierDecided::{ key, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due })
+    }
+    let before = pe_on(row())
+    ds_must(before == (if way == "its tier runs nowhere" { "mar one max" } else { "pi one max" }), way + ": on " + before)
+    for text in (if way.starts_with("moved") { [cfg_text, with_mar] } else { [cfg_text] }) {
+      let _ = maybe_failover_before_turn_with_config(Some(w), db, wt_test_owner(dir), cc_json(text), Some("ws1"), now, row(), key, text_column(row(), "runtime"), "one", false)
+      ds_must(if way == "a limit took it to pi" { pe_on(row()).starts_with("claude claude") } else { pe_on(row()) == before }, way + ": its turn begins on " + pe_on(row()))
     }
   }
   db.close()

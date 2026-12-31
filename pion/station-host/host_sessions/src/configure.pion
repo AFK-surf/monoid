@@ -861,6 +861,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     let context = match base_codec::json_get(change,"context") { Some(v) => v; None => base_codec::json_null() }
     let chosen_profiles = if runtime == "acp" { Some([profile.id]) } else { json_profiles(profiles_json) }
     let _ = station_store::set_session_runtime(t,key,runtime,profile.id,pinned,json_opt_text(model),json_opt_text(effort),json_flag(settings_flag(prop(change,"fast"))),json_whole(context),profiles=Some(chosen_profiles))?
+    let _ = t.run("UPDATE cloud_channel_sessions SET meta_json=json_set(meta_json,'$._moved_runtime',?1) WHERE chat_key=?2 AND json_valid(meta_json)",[base_codec::json_str(runtime),k])
     if acp_switch {
       let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL WHERE key=?1",[k])?
       let _ = t.run("DELETE FROM session_compactions WHERE session=?1",[k])?
