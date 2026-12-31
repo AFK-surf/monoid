@@ -111,14 +111,14 @@ fn w189_assert_zero_marks_sql(c : (Int, Int, Int, Int, Int), what : String) -> U
 
 fn w189_eval_summary(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=true) {
-    Ok(v) => base_codec::json_stringify(v)
+    Ok(v) => base_codec::json_stringify(wmt_json(v))
     Err(e) => panic("w189 own_workspace_marks(summary=true): " + e)
   }
 }
 
 fn w189_eval_full(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=false) {
-    Ok(v) => base_codec::json_stringify(v)
+    Ok(v) => base_codec::json_stringify(wmt_json(v))
     Err(e) => panic("w189 own_workspace_marks(summary=false): " + e)
   }
 }
@@ -126,7 +126,7 @@ fn w189_eval_full(core : ClientCore) -> String {
 fn w189_cold_summary(db : sql::Sql) -> String {
   let m = views::MarksMemo::new()
   match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", memo=Some(m), summary=true) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic("w189 cold summary: " + e.message)
   }
 }
@@ -145,7 +145,7 @@ fn w189_cold_marks_for_core(core : ClientCore, summary : Bool) -> String {
     summary=summary,
     muted=core.notify_muted,
   ) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, summary, sparse=false))
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(core.apply_inbox_phase2_marks(v, None, summary, sparse=false)))
     sql::SqlResult::Err(e) => panic("w189 cold marks: " + e.message)
   }
 }
@@ -365,7 +365,7 @@ test "w189 2: pending marks_pending.sums survive unmarked SSE updates until flus
   let q_fresh = sh.ran.length()
   let _ = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(fresh), summary=true,
     summary_keys=Some(fn(_ : String) -> Array[String] { [] })) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let cf = w189_marks_sql_counts(sh, q_fresh)
@@ -653,7 +653,7 @@ test "w189 12: inbox want.ids referencing an unmarked chat keeps 0 SQL on unmark
   // Warm summary with want.ids containing unmarked `u-ref`.
   let want_keys = fn(_ : String) -> Array[String] { ["chat:" + st1 + "/u-ref"] }
   let warm0 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
   w189_must(warm0 == w189_cold_summary(core.db), "initial want.ids matches cold")
@@ -661,7 +661,7 @@ test "w189 12: inbox want.ids referencing an unmarked chat keeps 0 SQL on unmark
   w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ref", 2702, "Referenced Plain 2", 1795460005000L)]) == 1, "unmarked edit on referenced chat")
   let q1 = sh.ran.length()
   let warm1 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
   w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q1), "want.ids unmarked edit kept 0 SQL")
@@ -670,7 +670,7 @@ test "w189 12: inbox want.ids referencing an unmarked chat keeps 0 SQL on unmark
   w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ref", 2702, "Referenced Marked", 1795460009000L, mine=true, unread=true, tone_kind="alert")]) == 1, "referenced becomes marked")
   let q2 = sh.ran.length()
   let warm2 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(wmt_json(v))
     sql::SqlResult::Err(e) => panic(e.message)
   }
   w189_must(w189_marks_sql_counts(sh, q2).1 + w189_marks_sql_counts(sh, q2).2 > 0, "referenced becoming marked invalidated")

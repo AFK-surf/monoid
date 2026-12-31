@@ -1,7 +1,34 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sfbase"
 import "signals"
+
+fn tmi(j : codec::Json) -> core_bus::TypedMarkItem {
+  let filled = match j {
+    codec::Json::Object(m) => {
+      let out = collections::ordered_map_new()
+      for k in ["kind", "workspace", "station", "stationName", "title", "what"] {
+        out.set(k, codec::Json::String(""))
+      }
+      out.set("at", codec::Json::Number(0.0, Option::None))
+      m.each(fn(k, v) {
+        out.set(k, v)
+      })
+      codec::Json::Object(out)
+    }
+    _ => j
+  }
+  let raw = "{\"workspaces\":{\"w\":{\"items\":[" + filled.stringify() + "]}}}"
+  match core_bus::view_read("workspaceMarks", raw) {
+    Some(core_bus::TypedView::WorkspaceMarks(v)) => v.workspaces.items[0].1.items[0]
+    _ => panic("bad TypedMarkItem fixture: " + filled.stringify())
+  }
+}
+
+fn tmis(xs : Array[codec::Json]) -> Array[core_bus::TypedMarkItem] {
+  collections::arr_map(xs, tmi)
+}
 
 // Whether the bell has its dot of the chats in 待处理 (bell_lit's attention_any, stopping at the first chat listed) as
 // what it reads changes under a reader that follows it: the core's marks (a chat come, gone, another left) and what was
@@ -9,7 +36,18 @@ import "signals"
 
 ///|
 fn aa_item(station : String, session : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("wait")), ("station", codec::Json::String(station)), ("session", codec::Json::String(session)), ("thread", codec::Json::Number(1.0, Option::None)), ("seq", codec::Json::Number(1.0, Option::None))]))
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("wait")),
+    ("workspace", codec::Json::String("ws1")),
+    ("station", codec::Json::String(station)),
+    ("stationName", codec::Json::String("st1")),
+    ("session", codec::Json::String(session)),
+    ("thread", codec::Json::Number(1.0, Option::None)),
+    ("title", codec::Json::String(session)),
+    ("what", codec::Json::String("")),
+    ("seq", codec::Json::Number(1.0, Option::None)),
+    ("at", codec::Json::Number(0.0, Option::None)),
+  ]))
 }
 
 ///|
@@ -47,13 +85,13 @@ test "the bell lit by the chats in 待处理 as they come, go and are let go her
   marks.set(aa_marks([("ws1", [a, b]), ("ws2", [c])]))
   check("three listed", true)
   // (the first let go, then the second: the other workspace's keeps it lit)
-  attention.gone.put(attention_key(a), true)
+  attention.gone.put(attention_key(tmi(a)), true)
   check("the first let go", true)
-  attention.gone.put(attention_key(b), true)
+  attention.gone.put(attention_key(tmi(b)), true)
   check("its workspace's all let go", true)
-  attention.gone.put(attention_key(c), true)
+  attention.gone.put(attention_key(tmi(c)), true)
   check("all let go", false)
-  attention.gone.remove(attention_key(b))
+  attention.gone.remove(attention_key(tmi(b)))
   check("one taken back", true)
   attention.gone.clear()
   // (the first gone from the core's marks, the second left; then both, the other workspace's too)
@@ -67,7 +105,7 @@ test "the bell lit by the chats in 待处理 as they come, go and are let go her
   marks.set(aa_marks([("ws2", [d])]))
   check("one come", true)
   // (one come that was let go here: not lit by it)
-  attention.gone.put(attention_key(d), true)
+  attention.gone.put(attention_key(tmi(d)), true)
   check("the one come let go", false)
   marks.set(aa_marks([("ws2", [d, c])]))
   check("another come beside it", true)
@@ -89,15 +127,15 @@ test "a chat of 待处理 waiting on them opens at what waits, an unread one whe
     codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String(session)), ("thread", codec::Json::Number(1.0, Option::None)), ("seq", codec::Json::Number(seq, Option::None))]))
   }
   let goes = fn(session : String) { sfbase::message_target("ws1/st1\u{1}" + session) }
-  attention_go(src, w, "ws1", item("wait", "sW", 42.0), fn() { })
+  attention_go(src, w, "ws1", tmi(item("wait", "sW", 42.0)), fn() { })
   if !(goes("sW") == Some(42.0)) {
     panic("waiting on them: gone to its post")
   }
-  attention_go(src, w, "ws1", item("done", "sD", 50.0), fn() { })
+  attention_go(src, w, "ws1", tmi(item("done", "sD", 50.0)), fn() { })
   if !(goes("sD") == Option::None) {
     panic("unread: where it was left, its unread line kept")
   }
-  attention_go(src, w, "ws1", item("alert", "sA", 60.0), fn() { })
+  attention_go(src, w, "ws1", tmi(item("alert", "sA", 60.0)), fn() { })
   if !(goes("sA") == Option::None) {
     panic("gone wrong: where it was left")
   }

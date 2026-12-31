@@ -29,10 +29,10 @@ test "收件箱: a system item handled is taken out by × and 清除已读 like 
   let handled = ahd_sys("lock_pair", "dev-1", true)
   let waiting = ahd_sys("lock_pending", "p-1", false)
   let s = apv_source([waiting, handled])
-  if attention_remove(s.src, waiting) is Some(_) {
+  if attention_remove(s.src, tmi(waiting)) is Some(_) {
     panic("a system item still waiting has no ×")
   }
-  match attention_remove(s.src, handled) {
+  match attention_remove(s.src, tmi(handled)) {
     Some(f) => f()
     Option::None => panic("a system item handled has its ×")
   }
@@ -42,8 +42,8 @@ test "收件箱: a system item handled is taken out by × and 清除已读 like 
   if removed.length() != 1 || collections::arr_iter(s.calls).any(fn(c) { c.0 == "chat.read" }) {
     panic("× takes it out by its key, reading no chat: " + s.calls.length().to_string())
   }
-  let read = attention_read_in([("ws1", "a", waiting), ("ws1", "b", handled)])
-  if read.length() != 1 || settings::text(Some(read[0]), "dismissKey") != "lock_pair:ws1:dev-1" {
+  let read = attention_read_in([("ws1", "a", tmi(waiting)), ("ws1", "b", tmi(handled))])
+  if read.length() != 1 || read[0].dismiss_key.unwrap_or("") != "lock_pair:ws1:dev-1" {
     panic("清除已读 takes the handled one alone: " + read.length().to_string())
   }
   s.calls.clear()
@@ -53,7 +53,7 @@ test "收件箱: a system item handled is taken out by × and 清除已读 like 
     panic("清除已读 says its key: " + s.calls.length().to_string())
   }
   // (pressed, it opens nothing: nothing of it waits in the prompts)
-  if attention_system_sheet(s.src, handled) is Some(_) {
+  if attention_system_sheet(s.src, tmi(handled)) is Some(_) {
     panic("a handled item opens no sheet")
   }
 }
@@ -68,7 +68,7 @@ test "收件箱: 清除已读 says 256 chats and the system items handled beside
   }
   list.push(ahd_sys("lock_pair", "dev-1", true))
   let s = apv_source(list)
-  attention_clear_read(s.src, apv_ws(), list)
+  attention_clear_read(s.src, apv_ws(), tmis(list))
   let said = collections::arr_filter(s.calls, fn(c) { c.0 == "inbox.clearRead" })
   if said.length() != 1 {
     panic("one write a workspace: " + said.length().to_string())
@@ -96,12 +96,13 @@ test "attention: quick read keeps the chat, acknowledges its own event and reads
     }
     if kind != "done" { fields.push(("lastSeq", apv_n(7.0))) }
     let item = apv_obj(fields)
+    let ti = tmi(item)
     let s = apv_source([item])
-    let read = collections::opt_unwrap(attention_read_one(s.src, item))
+    let read = collections::opt_unwrap(attention_read_one(s.src, ti))
     read()
     let names = collections::arr_map(s.calls, fn(c) { c.0 })
     let expected = if kind == "done" { ["inbox.keep", "chat.read"] } else { ["inbox.keep", if kind == "alert" { "inbox.dismiss" } else { "decision.dismiss" }, "chat.read"] }
-    if names != expected || attention.gone.contains(attention_key(item)) { panic(kind + ": " + names.join(" ")) }
+    if names != expected || attention.gone.contains(attention_key(ti)) { panic(kind + ": " + names.join(" ")) }
     let kept = Some(s.calls[0].1)
     if kind != "done" && settings::number(kept, "seq") != 7.0 { panic("wrong retention position") }
     if settings::text(kept, "key") != "chat:ws1/st1/c1" || settings::flag(kept, "remove") { panic("wrong retention key") }
@@ -110,7 +111,7 @@ test "attention: quick read keeps the chat, acknowledges its own event and reads
     let last = Some(s.calls[names.length() - 1].1)
     if settings::field(last, "keep") is Some(_) || settings::number(last, "seq") != (if kind == "done" { 5.0 } else { 7.0 }) { panic("wrong read position") }
     s.calls.clear()
-    let remove = collections::opt_unwrap(attention_remove(s.src, item))
+    let remove = collections::opt_unwrap(attention_remove(s.src, ti))
     remove()
     let end = s.calls[s.calls.length() - 1]
     if end.0 != "inbox.keep" || !settings::flag(Some(end.1), "remove") || settings::text(Some(end.1), "key") != "chat:ws1/st1/c1" { panic("chat still kept") }
@@ -118,8 +119,9 @@ test "attention: quick read keeps the chat, acknowledges its own event and reads
   }
   for source in ["lock_pair", "lock_pending", "vault_ask"] {
     let item = ahd_sys(source, "id", false)
+    let ti = tmi(item)
     let s = apv_source([item])
-    if attention_read_one(s.src, item) is Some(_) || attention_remove(s.src, item) is Some(_) { panic("system action bypassed") }
+    if attention_read_one(s.src, ti) is Some(_) || attention_remove(s.src, ti) is Some(_) { panic("system action bypassed") }
   }
   attention_reset()
 }

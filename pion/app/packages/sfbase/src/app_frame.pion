@@ -1049,16 +1049,16 @@ pub fn workspace_among(src : Source, id : String) -> Option[Workspace] {
 /// Each frame signed in: the number on the app's icon (the desktop app's followBadge), the core's badge, else what is
 /// wrong and what waits in every workspace; told as it changes, once the frame's builds are over.
 pub fn badge_frame(c : ui::Ctx, src : Source) -> Unit {
-  let marks = src.topic("workspaceMarks", marks_asked()).get().value
-  let badge = match settings::field(marks, "badge") {
-    Some(codec::Json::Number(_, _)) => count(marks, "badge")
-    _ =>
-    match settings::field(marks, "workspaces") {
-      Some(codec::Json::Object(m)) => collections::ordered_map_values_iter(m).fold(init=0, fn(n, x) { n + count(Some(x), "alert") + count(Some(x), "wait") })
-      _ => 0
+  guard marks_view_of(src.topic("workspaceMarks", marks_asked()).get().value) is Some(m) else { return }
+  let badge = match m.badge {
+    Some(n) => mark_count_i32(n)
+    Option::None => {
+      let mut sum = 0
+      for kv in m.workspaces.items { sum = mark_add_i32(mark_add_i32(sum, kv.1.alert), kv.1.wait.unwrap_or(0L)) }
+      sum
     }
   }
-  if marks is Some(_) && badge != badge_told.get() {
+  if badge != badge_told.get() {
     c.after_build("badge", fn() {
       badge_told.set(badge)
       ui::set_badge(badge)

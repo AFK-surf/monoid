@@ -802,13 +802,18 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
     match ws() {
       // (nothing asked for in one its organization keeps this device out of)
       Some(w) if !sfbase::workspace_device_out(w.id) => {
-        let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
-        let here = settings::field(settings::field(marks, "workspaces"), w.id)
-        match place {
-          "chats" => settings::text(here, "tone")
-          "mine" => settings::text(here, "mineTone")
-          "watching" => settings::text(here, "watchingTone")
-          _ => ""
+        let here = match sfbase::marks_view_of(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) {
+          Some(mv) => mv.workspaces.get(w.id)
+          Option::None => Option::None
+        }
+        match here {
+          Some(m) => match place {
+            "chats" => m.tone.unwrap_or("")
+            "mine" => m.mine_tone.unwrap_or("")
+            "watching" => m.watching_tone.unwrap_or("")
+            _ => ""
+          }
+          Option::None => ""
         }
       }
       _ => ""
@@ -1124,7 +1129,10 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
   let ws = fn() { sfbase::workspace_in_view(src).0 }
   let marks = fn() {
     match ws() {
-      Some(_) => settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces")
+      Some(_) => match sfbase::marks_view_of(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) {
+        Some(mv) => Some(mv.workspaces)
+        Option::None => Option::None
+      }
       Option::None => Option::None
     }
   }
@@ -1148,7 +1156,10 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
     let mut best = ""
     for w in others() {
       if sfbase::workspace_device_out(w.id) { continue }
-      let t = settings::text(settings::field(marks(), w.id), "tone")
+      let t = match marks() {
+        Some(ws) => match ws.get(w.id) { Some(m) => m.tone.unwrap_or(""); Option::None => "" }
+        Option::None => ""
+      }
       if rail_tone_rank(t) > rail_tone_rank(best) {
         best = t
       }
@@ -1182,10 +1193,12 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
         let here = fn() { here_is(id) }
         let marked = fn() { collections::opt_map(it(), sfpages::workspace_marked).unwrap_or(false) }
         // (what waits there, the one in view's said by the page itself)
-        let kept_tone = fn() { if here() { "" } else { settings::text(settings::field(marks(), id), "tone") } }
+        let kept_tone = fn() {
+          if here() { "" } else { match marks() { Some(ms) => match ms.get(id) { Some(m) => m.tone.unwrap_or(""), None => "" }, None => "" } }
+        }
         let kept_label = fn() {
           let name = collections::opt_map(it(), fn(x) { x.name }).unwrap_or("")
-          let waiting = if here() { "" } else { settings::text(settings::field(marks(), id), "label") }
+          let waiting = if here() { "" } else { match marks() { Some(ms) => match ms.get(id) { Some(m) => m.label.unwrap_or(""), None => "" }, None => "" } }
           if waiting == "" { name } else { name + " · " + waiting }
         }
         let key = rail_key_node(row, tips, at, here, kept_label, fn() {

@@ -99,9 +99,10 @@ fn measure_summary_work(count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int,
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let w0 = base_codec::json_get(base_codec::json_get(s0, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  let w1 = base_codec::json_get(base_codec::json_get(s1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  assert_eq(physical_equal(w0, w1), true)
+  match (s0.workspaces.get("ws-main"), s1.workspaces.get("ws-main")) {
+    (Some(w0), Some(w1)) => assert_eq(physical_equal(w0, w1), true)
+    _ => panic("missing ws-main in typed marks summary")
+  }
   let warm_sql = fake.ran.length() - warm_sql_0
   let warm_rebuilds = memo.ordered_rebuilds - warm_rebuilds_0
   let warm_rows = memo.summary_rows_touched - warm_rows_0
@@ -129,7 +130,7 @@ fn measure_summary_work(count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int,
   }
   memo.changed("ws-main/st-1", ["c-2"])
   let s2 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let dirty_sql = fake.ran.length() - dirty_sql_0
@@ -171,7 +172,7 @@ fn measure_summary_work(count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int,
   })
   memo.changed("ws-other/st-2", ["o-1"])
   let s3 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let other_sql = fake.ran.length() - other_sql_0
@@ -333,11 +334,11 @@ test "project_workspace_marks summary vs full equivalence across muted, fails_go
         ])),
       ])
       let sum_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", prefs=Some(prefs), memo=Some(memo), summary=true) {
-        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Ok(v) => wmt_json(v)
         sql::SqlResult::Err(e) => panic(e.message)
       }
       let full_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", prefs=Some(prefs), memo=Some(memo), summary=false) {
-        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Ok(v) => wmt_json(v)
         sql::SqlResult::Err(e) => panic(e.message)
       }
       let ws_s = base_codec::json_get(base_codec::json_get(sum_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
@@ -460,7 +461,7 @@ fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int, 
   let memo = MarksMemo::new()
   // Cold seed
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
 
@@ -468,7 +469,7 @@ fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int, 
   let r0 = fake.ran.length()
   let t0 = memo.summary_unsent_touched
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let warm_by_th = count_ran_by_thread(fake.ran, r0)
@@ -492,7 +493,7 @@ fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int, 
   let t1 = memo.summary_unsent_touched
   memo.changed("ws-1/st-1", ["unrelated-0"])
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let unrelated_by_th = count_ran_by_thread(fake.ran, r1)
@@ -504,7 +505,7 @@ fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int, 
   let r_ch = fake.ran.length()
   let t_ch = memo.summary_unsent_touched
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let ch_by_th = count_ran_by_thread(fake.ran, r_ch)
@@ -525,14 +526,14 @@ fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int, 
   let t2 = memo.summary_unsent_touched
   memo.changed("ws-1/st-1", ["q-fail-0"])
   let sum_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let edit_by_th = count_ran_by_thread(fake.ran, r2)
   let edit_total = fake.ran.length() - r2
   let edit_touched = memo.summary_unsent_touched - t2
   let full_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let ws_s = base_codec::json_get(base_codec::json_get(sum_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
@@ -634,11 +635,11 @@ test "workspaceMarks active outbox settles non-system wait cards in both summary
   let read_both = fn(allow_st : Bool) -> (base_codec::Json, base_codec::Json) {
     let pred : Option[(String) -> Bool] = Some(fn(_ : String) -> Bool { allow_st })
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", allow_station=pred, memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", allow_station=pred, memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -725,7 +726,7 @@ test "workspaceMarks unsent_chats_for drops station cache atomically on transien
 
   // Seed cache with thread A.
   let v0 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let ws0 = base_codec::json_get(base_codec::json_get(v0, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
@@ -743,11 +744,11 @@ test "workspaceMarks unsent_chats_for drops station cache atomically on transien
   // Clear error injection: both summary and full MUST immediately recover both A and B!
   fake.fail_by_thread.remove("ws-1/st-1:2002")
   let vs = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let vf = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let wss = base_codec::json_get(base_codec::json_get(vs, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
@@ -802,7 +803,7 @@ test "workspaceMarks interleaved summary=true -> mutate quiet failed chat -> sum
 
   // Call 1 (summary=true): seeds outbox_summary_by_station with mine_alert=1 -> mineTone="alert".
   let s1 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_str(s1, "mineTone"), Some("alert"))
@@ -815,7 +816,7 @@ test "workspaceMarks interleaved summary=true -> mutate quiet failed chat -> sum
 
   // Call 2 (summary=false): consumes dirty_ids and advances unsent_rev while outbox_summary_delta does not run.
   let f2 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_str(f2, "mineTone"), None)
@@ -824,7 +825,7 @@ test "workspaceMarks interleaved summary=true -> mutate quiet failed chat -> sum
 
   // Call 3 (summary=true): MUST consume persistent dirty_summary_threads and drop mineTone to None!
   let s3 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_str(s3, "mineTone"), None)
@@ -889,11 +890,11 @@ test "workspaceMarks changing decision.dismiss and decision.close settle cards b
   let memo = MarksMemo::new()
   let read_both = fn() -> (base_codec::Json, base_codec::Json) {
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -972,11 +973,11 @@ test "workspaceMarks outbox_resolved sent_in keeps card settled after outbox ret
   let memo = MarksMemo::new()
   let read_both = fn() -> (base_codec::Json, base_codec::Json) {
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -1061,11 +1062,11 @@ test "workspaceMarks full outbox reload from another station's bypass write keep
   let memo = MarksMemo::new()
   let read_both = fn() -> (base_codec::Json, base_codec::Json) {
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -1077,7 +1078,7 @@ test "workspaceMarks full outbox reload from another station's bypass write keep
   assert_opt_eq(j_opt_int(s0, "wait"), Some(1))
   let read_full = fn() -> base_codec::Json {
     match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -1151,11 +1152,11 @@ test "workspaceMarks sent_in holds across a language change and an authorization
   let memo = MarksMemo::new()
   let read_both = fn() -> (base_codec::Json, base_codec::Json) {
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -1173,7 +1174,7 @@ test "workspaceMarks sent_in holds across a language change and an authorization
   assert_opt_eq(j_opt_int(s2, "wait"), None)
   // Read in another language: the memo makes its rows again, keeping sent_in.
   let en = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(j_opt_int(en, "wait"), None)
@@ -1235,11 +1236,11 @@ test "workspaceMarks the last active message discarded across a failed outbox re
   let memo = MarksMemo::new()
   let read_both = fn() -> (base_codec::Json, base_codec::Json) {
     let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     (s, f)
@@ -1282,7 +1283,7 @@ fn measure_overlay_rows_touched(held : Int) -> (Int, Int) {
   let memo = MarksMemo::new()
   let read = fn() -> base_codec::Json {
     match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(wmt_json(v), "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -1391,7 +1392,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let memo = MarksMemo::new()
   // Cold seed
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
 
@@ -1404,7 +1405,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let _ = db.run("UPDATE outbox SET json = json")
   memo.outbox_changed("ws-1/st-b", 5001, gb0, db.table_generation("outbox"))
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let b_all = count_ran_stmt(fake.ran, r_b0, store::sql_outbox_all())
@@ -1428,7 +1429,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
     }
     memo.outbox_changed(st, th, g0, db.table_generation("outbox"))
     let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Ok(v) => wmt_json(v)
       sql::SqlResult::Err(e) => panic(e.message)
     }
     assert_eq(count_ran_stmt(fake.ran, r0, store::sql_outbox_all()), 0)
@@ -1447,7 +1448,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let _ = db.run("UPDATE outbox SET json = json")
   memo.outbox_changed("ws-1/st-a", 5002, ga0, db.table_generation("outbox"))
   let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let a_all = count_ran_stmt(fake.ran, r_a0, store::sql_outbox_all())
@@ -1462,7 +1463,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   fake.outbox.set("ws-1/st-a:5002", "[{\"id\":\"ob-a2\",\"text\":\"hi\",\"state\":\"failed\"}]")
   let _ = db.run("UPDATE outbox SET json = json")
   let v_raw = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => wmt_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_eq(count_ran_stmt(fake.ran, r_raw, store::sql_outbox_all()), 1)
@@ -1511,7 +1512,7 @@ test "a_workspace_turned_off_on_the_notifications_page_says_so_and_adds_nothing_
   for summary in [true, false] {
     let project = fn(muted : Array[String]) -> base_codec::Json {
       match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=summary, muted=muted) {
-        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Ok(v) => wmt_json(v)
         sql::SqlResult::Err(e) => panic(e.message)
       }
     }
@@ -1534,7 +1535,7 @@ test "a_workspace_turned_off_on_the_notifications_page_says_so_and_adds_nothing_
     assert_opt_eq(j_opt_int(main_off, "badge"), j_opt_int(main, "badge"))
     assert_opt_eq(j_opt_int(off, "badge"), Some(badge - j_opt_int(main, "badge").unwrap_or(0)))
     // (put together with another account's: still nothing of it on the badge)
-    let merged = merge_workspace_marks([("ws-main", main_off), ("ws-other", ws_of(off, "ws-other"))], base_codec::Json::Null)
+    let merged = wmt_json(merge_workspace_marks([("ws-main", wmt_mark(main_off)), ("ws-other", wmt_mark(ws_of(off, "ws-other")))], core_bus::TypedBadgeKinds::all()))
     assert_opt_eq(j_opt_int(merged, "badge"), j_opt_int(off, "badge"))
     assert_eq(base_codec::json_get(ws_of(merged, "ws-main"), "muted") is Some(base_codec::Json::Bool(true)), true)
     let again = project([])
