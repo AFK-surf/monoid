@@ -495,13 +495,19 @@ test "verified_packs R5: lock-busy ordering, cancel preserves disk, post-evict r
     Catalog::open(level_sw.client, "w1", ORIGIN, Some(access))
   }
   let mut retry_reasons : Array[String] = []
+  let ss_sw = S3StepStats::new()
   let res_sw = live_publish(
     level_sw, rig.root, test_head(1L, [b0], files.copy()), open_sw, lpv_sources(paths),
     fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, verified_packs=Some(vp_sw),
+    now_mono_ms=fn() { mono0 + 10000L }, step_stats=Some(ss_sw),
     on_retry=fn(r, _, _) { retry_reasons.push(r) },
   )
   debug_assert(res_sw.is_ok() && did_sweep, "live_publish converged after sweep")
-  debug_assert(station_sys::entry_info(path).kind == 0, "live_publish sweep retry deleted disk file: retries=" + retry_reasons.join(","))
+  debug_assert(vp_sw.packs.contains(loc1) && station_sys::entry_info(path).kind == 1 && ss_sw.vp_clear_reason == "",
+    "live_publish sweep retry retains packs and disk file: packs=" + vp_sw.packs.length().to_string() +
+    " kind=" + station_sys::entry_info(path).kind.to_string() + " clear=" + ss_sw.vp_clear_reason +
+    " retries=" + retry_reasons.join(","))
+  debug_assert(vp_sw.step.pin == "", "live_publish sweep retry cleared vp.step")
   let _ = bumped
   rig.close()
 }

@@ -59,13 +59,14 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
   let mut lock_entries = 0
   let mut locked_non_root_gets = 0
   let mut cas_put_paths : Array[String] = []
+  let fence_key = catalog_fence_key(target, "w1", ORIGIN)
   let level = lpu_level(target, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target.bucket, url)
     let locked = catalog_write_locks_held() > 0
     if method == "PUT" && named.contains("/objects/cas/") {
       cas_put_paths.push(named)
     }
-    if injected && locked && method == "GET" && named.ends_with("/fence.enc") {
+    if injected && w10j6b_in_commit_lock(fence_key) && method == "GET" && named.ends_with("/fence.enc") {
       lock_entries += 1
     }
     if injected && locked && method == "GET" && named.contains("/idx/") {
@@ -90,7 +91,7 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
   })
   debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "P1-1 publish succeeds")
   debug_assert(injected && side_root_pending != "", "P1-1 side commit injected on first prewrite /idx/ PUT")
-  debug_assert(lock_entries == 1, "P1-1 expected 1 commit write-lock entry (0 Retry(false)), got " + lock_entries.to_string())
+  debug_assert(lock_entries == 0, "P1-1 expected 0 locked commit fence GETs (unlocked rebase converged), got " + lock_entries.to_string())
   debug_assert(locked_non_root_gets == 0, "P1-1 expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
   lpu_verify_all(plain_level.client, next_head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
@@ -122,6 +123,7 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
   let mut step2_locked_non_root_gets = 0
   let mut step2_cas_paths : Array[String] = []
   let mut step2_done = false
+  let fence_key = catalog_fence_key(target, "w1", ORIGIN)
   let level = lpu_level(target, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target.bucket, url)
     let locked = catalog_write_locks_held() > 0
@@ -129,7 +131,7 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
       cas_puts += 1
       if step1_committed && !step2_done { step2_cas_paths.push(named) }
     }
-    if step2_injected && !step2_done && locked && method == "GET" && named.ends_with("/fence.enc") {
+    if step2_injected && !step2_done && w10j6b_in_commit_lock(fence_key) && method == "GET" && named.ends_with("/fence.enc") {
       step2_lock_entries += 1
     }
     if step2_injected && !step2_done && locked && method == "GET" && named.contains("/idx/") {
@@ -171,7 +173,7 @@ test "s3_wave10c_contended: P1-2A step 2 existing entries perform zero locked id
   )
   debug_assert(live_ok(res) == 0, "P1-2A stepped publish succeeds")
   debug_assert(step1_committed && step2_injected && step2_done && cas_puts >= 2, "P1-2A exercised step 2 contention")
-  debug_assert(step2_lock_entries == 1, "P1-2A expected 1 step-2 lock entry, got " + step2_lock_entries.to_string())
+  debug_assert(step2_lock_entries == 0, "P1-2A expected 0 step-2 locked commit fence GETs, got " + step2_lock_entries.to_string())
   debug_assert(step2_locked_non_root_gets == 0, "P1-2A expected 0 step-2 locked non-root /idx/ GETs, got " + step2_locked_non_root_gets.to_string())
   lpu_verify_all(plain_level.client, next_head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
@@ -212,12 +214,13 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   let mut lock_entries = 0
   let mut locked_non_root_gets = 0
   let mut cas_paths : Array[String] = []
+  let fence_key = catalog_fence_key(target, "w1", ORIGIN)
   let level = lpu_level(target, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target.bucket, url)
     let locked = catalog_write_locks_held() > 0
     if method == "PUT" && named.contains("/objects/cas/") { cas_paths.push(named) }
     if injected && !locked && method == "PUT" && named.contains("/idx/") { prewrite_started = true }
-    if prewrite_started && locked && method == "GET" && named.ends_with("/fence.enc") { lock_entries += 1 }
+    if prewrite_started && w10j6b_in_commit_lock(fence_key) && method == "GET" && named.ends_with("/fence.enc") { lock_entries += 1 }
     if prewrite_started && locked && method == "GET" && named.contains("/idx/") {
       let id = dcu_idx_id(named)
       if !known_roots.contains(id) { locked_non_root_gets += 1 }
@@ -238,7 +241,7 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   })
   let pub_res = live_ok(lpu_publish(level, rig, next_head))
   debug_assert(pub_res == 1, "P1-2B skip publish reports 1 broken missing attachment, got " + pub_res.to_string())
-  debug_assert(injected && prewrite_started && lock_entries == 1, "P1-2B skip expected 1 commit lock entry, got " + lock_entries.to_string())
+  debug_assert(injected && prewrite_started && lock_entries == 0, "P1-2B skip expected 0 locked commit fence GETs, got " + lock_entries.to_string())
   debug_assert(locked_non_root_gets == 0, "P1-2B skip expected 0 locked non-root /idx/ GETs, got " + locked_non_root_gets.to_string())
   brd_rm_rf(rig.root)
 
@@ -274,11 +277,12 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   let mut saw_u404_2 = false
   let mut lock_entries2 = 0
   let mut new_obj2 = ""
+  let fence_key2 = catalog_fence_key(target2, "w1", ORIGIN)
   let level2 = lpu_level(target2, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target2.bucket, url)
     let locked = catalog_write_locks_held() > 0
     if repaired && !locked && method == "PUT" && named.contains("/idx/") { prewrite_started2 = true }
-    if prewrite_started2 && locked && method == "GET" && named.ends_with("/fence.enc") { lock_entries2 += 1 }
+    if prewrite_started2 && w10j6b_in_commit_lock(fence_key2) && method == "GET" && named.ends_with("/fence.enc") { lock_entries2 += 1 }
     let resp = base2(method, url, headers, body)
     if repaired && !locked && method == "GET" && named.contains("/idx/") {
       if let Ok(r) = resp { if r.status == 404 { saw_u404_2 = true } }
@@ -301,7 +305,7 @@ test "s3_wave10c_contended: P1-2B P0-2 safety net skips unchanged broken previou
   })
   let pub_res2 = live_ok(lpu_publish(level2, rig2, next_head2))
   debug_assert(pub_res2 == 0, "P1-2B repair publish succeeds with 0 missing, got " + pub_res2.to_string())
-  debug_assert(repaired && !saw_u404_2 && prewrite_started2 && lock_entries2 == 1, "P1-2B repair must trigger pre-lock bail (1 commit lock entry, u404=" + saw_u404_2.to_string() + "), got " + lock_entries2.to_string())
+  debug_assert(repaired && !saw_u404_2 && prewrite_started2 && lock_entries2 == 0, "P1-2B repair must trigger pre-lock bail (0 locked commit fence GETs, u404=" + saw_u404_2.to_string() + "), got " + lock_entries2.to_string())
   let after2 = open2()
   let got_obj2 = match live_ok(after2.get("c:" + bh2)) { Some(r) => live_ok(live_key(after2, "cas", r)); None => "" }
   debug_assert(got_obj2 == new_obj2, "repaired object preserved")

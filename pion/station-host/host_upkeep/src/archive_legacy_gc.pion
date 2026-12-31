@@ -281,6 +281,8 @@ fn catalog_apply_sweep_buckets(
       complete = false
       break
     }
+    if to_retire.length() > 0 { cat.sweep_effect = 2 }
+    else if to_mark.length() > 0 && cat.sweep_effect < 1 { cat.sweep_effect = 1 }
     for mark in to_mark { cat.set(mark, Some(now_str))? }
     for k in to_retire {
       cat.retired.set(k, true)

@@ -1,0 +1,255 @@
+// Regression tests for unlocked incremental prewrite rebase, commit-time sweep_seq vs
+// sweep_retire_seq separation, and vp.packs decoupling from Catalog::sweep (zero sleep).
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn lpr_sources(rig : LpuRig) -> (Array[String]) -> Result[Map[String, String], String] {
+  fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+    Ok(out)
+  }
+}
+
+fn lpr_count_idx_leaves_put(puts : Array[String], root_id : String) -> Int {
+  let mut n = 0
+  for k in puts {
+    if w8b_is_idx_enc(k) && dcu_idx_id(k) != root_id { n += 1 }
+  }
+  n
+}
+
+test "T1: concurrent non-overlapping mutation during prewrite converges via unlocked rebase with 0 full retries and zero orphans" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr-t1")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let log2 = "0000000003-0000000004-deadbeef.ndjson.zst"
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + log2, "log".to_bytes()), "log2")
+  let (new_files, _) = w8b_bucket_chunks(rig, "lpr-t1", 1)
+  let big_files = rig.parts("lpr-t1-big", 1, small=false)
+  for h in big_files.keys() { new_files.set(h, big_files[h]) }
+  let next_head = w8b_make_head(2L, new_files, [S3_BATCH, log2])
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let mut injected = false
+  let mut idx_puts_before = 0
+  let mut idx_puts_after = 0
+  let mut head_puts_total = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_idx_puts = 0
+  let all_pw_puts : Array[String] = []
+  let mut markers : Array[(String, String)] = []
+  let mut archive_marker_val = ""
+  let mut last_cat : Option[Catalog] = None
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/head/") { head_puts_total += 1 }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        if injected { idx_puts_after += 1 } else { idx_puts_before += 1 }
+        let resp = base_send(method, url, h, body)
+        if !injected && idx_puts_before >= 1 {
+          injected = true
+          // Inject concurrent non-overlapping mutation + an `a:` archive marker outside our live dirty leaves.
+          let other = w10j4_open(plain_client, pin_ref)
+          markers = w8d_mutate_buckets(other, ["B0", "B1"], "lpr-t1-seal", 1700000000001L)
+          archive_marker_val = "seal-a"
+        }
+        return resp
+      }
+    }
+    if w10j6b_in_commit_lock(fence_key) && !url.contains("list-type=2") {
+      if method == "GET" && key.contains("/idx/") {
+        let is_root = match last_cat {
+          Some(c) => match c.state { Some(s) => s.root == Some(dcu_idx_id(key)); None => false }
+          None => false
+        }
+        if !is_root { locked_leaf_gets += 1 }
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) { locked_idx_puts += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    let c = w10j4_open(level.client, pin_ref)
+    last_cat = Some(c)
+    Ok(c)
+  }
+  let retries : Array[String] = []
+  let got = live_publish(
+    level, rig.root, next_head, open_cat, lpr_sources(rig),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    on_retry=fn(r, _, _) { retries.push(r) },
+  )
+  debug_assert(got == Ok(0) && injected, "T1 converged after concurrent mutation")
+  debug_assert(retries.length() == 0, "T1 must converge via unlocked rebase with 0 full live_retry, got " + retries.join(","))
+  debug_assert(head_puts_total == 1, "T1 must reuse prewritten h:<gen> with 1 head PUT, got " + head_puts_total.to_string())
+  debug_assert(locked_idx_puts == 0 && locked_leaf_gets == 0,
+    "T1 must enter short lock with 0 locked idx PUTs and 0 leaf GETs, got puts=" + locked_idx_puts.to_string() + " gets=" + locked_leaf_gets.to_string())
+  let cat = match last_cat { Some(c) => c; None => panic("no cat") }
+  debug_assert(cat.last_stats.pw_root == "hit" && cat.last_stats.pw_miss == 0,
+    "T1 expected pw_root=hit pw_miss=0, got " + cat.commit_detail())
+  let _ = archive_marker_val
+  let verify_cat = lpu_open(plain_client)
+  for pair in markers {
+    debug_assert(live_ok(verify_cat.get(pair.0)) == Some(pair.1), "T1 concurrent marker preserved: " + pair.0)
+  }
+  w8d_assert_no_orphan_idx(verify_cat, rig.bucket.objects_in(rig.target.bucket), all_pw_puts, "T1")
+  lpu_verify_all(plain_client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "T1 no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "T2: prewrite_dirty_leaves early-stops on mod_seq change and rebase accumulates progress with 0 duplicate leaf PUTs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpr-t2")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let cat = lpu_open(plain_client)
+  let prefixes : Array[String] = ["B0", "B1", "B2", "B3"]
+  for bp in prefixes {
+    let k = "x:" + w7a_marker_in_bucket(bp, "t2-seed-" + bp)
+    let v = crypto::sha256_hex(("t2-val-" + bp).to_bytes())
+    match cat.set(k, Some(v)) { Ok(()) => (); Err(e) => panic("T2 set " + bp + ": " + e) }
+  }
+  let mut stop_at = 2
+  let mut aborted_early = false
+  let tracked_r1 : Array[String] = []
+  let tracked_all : Array[String] = []
+  let snap1 = cat.clone_readonly_snapshot()
+  let r1 = match snap1.prewrite_dirty_leaves(
+    fn(p) { tracked_r1.push(p); tracked_all.push(p) },
+    fn() { false },
+    should_abort=fn() {
+      if tracked_r1.length() >= stop_at { aborted_early = true; true } else { false }
+    },
+  ) { Ok(v) => v; Err(e) => panic("T2 snap1 failed: " + e) }
+  debug_assert(aborted_early && r1.length() >= 1 && r1.length() < prefixes.length(),
+    "T2 round 1 early-stopped with partial leaves, got " + r1.length().to_string())
+  snap1.release_caches()
+
+  // Round 2 reuses every leaf uploaded in round 1 and only uploads the remaining dirty leaves.
+  let tracked_r2 : Array[String] = []
+  let mut puts_r2 = 0
+  let snap2 = cat.clone_readonly_snapshot()
+  let r2 = match snap2.prewrite_dirty_leaves(
+    fn(p) {
+      tracked_r2.push(p)
+      if !tracked_r1.contains(p) { puts_r2 += 1; tracked_all.push(p) }
+    },
+    fn() { false },
+    reuse_leaves=Some(r1),
+  ) { Ok(v) => v; Err(e) => panic("T2 snap2 failed: " + e) }
+  debug_assert(r2.length() == prefixes.length(), "T2 round 2 completed all dirty leaves")
+  debug_assert(puts_r2 == prefixes.length() - r1.length(),
+    "T2 round 2 must upload only remaining leaves: r1=" + r1.length().to_string() + " puts_r2=" + puts_r2.to_string())
+  // Verify reused leaf paths match byte-for-byte with zero re-PUTs (and total tracked_r2 == all leaves).
+  debug_assert(tracked_r2.length() == prefixes.length(), "T2 round 2 tracked all leaves")
+  for p in r1.keys() {
+    debug_assert(r2[p].paths.length() == r1[p].paths.length() && r2[p].paths[0] == r1[p].paths[0],
+      "T2 reused leaf path preserved for " + p)
+  }
+  snap2.release_caches()
+  // Cleanup leaves zero orphans.
+  live_delete_prewritten_best_effort(lpu_level(rig.target, base_send), paths=tracked_all)
+  for p in tracked_all {
+    debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(p), "T2 cleaned path " + p)
+  }
+  brd_rm_rf(rig.root)
+}
+
+test "T3: commit-time sweep_seq vs sweep_retire_seq separation and vp.packs retention across sweeps" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpr-t3-sweep")
+  let target = rig.target
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let wall0 = 1700000000000L
+  let mono0 = 1000L
+
+  // Seed one live catalog object and one real bundle pack entry in vp.
+  let b0 = rig.write_batch(1L, 1L, "t3-b0", 128)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let _ = lpv_add_file(rig, "t3-f0", 512, files, paths, hashes)
+  debug_assert(live_ok(live_publish(
+    rig.level, rig.root, test_head(1L, [b0], files.copy()),
+    fn() { Ok(rig.open()) }, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )) == 0, "T3 seed publish")
+
+  let seq0 = catalog_sweep_seq(target, "w1", ORIGIN)
+  let ret0 = catalog_sweep_retire_seq(target, "w1", ORIGIN)
+
+  // (a) No-op / to_clear-only sweep bumps neither sweep_seq nor sweep_retire_seq.
+  let cat_a = rig.open()
+  let stale_z = cat_a.base + "/objects/cas/" + crypto::sha256_hex("t3-stale-z".to_bytes()) + ".enc"
+  live_ok(cat_a.set("z:" + stale_z, Some((wall0 - 1000L).to_string())))
+  live_ok(cat_a.commit([], wall0))
+  debug_assert(catalog_sweep_seq(target, "w1", ORIGIN) == seq0 && catalog_sweep_retire_seq(target, "w1", ORIGIN) == ret0,
+    "T3a pre-check seqs unchanged")
+  let cat_a2 = rig.open()
+  let _ = live_ok(cat_a2.sweep(wall0))
+  debug_assert(cat_a2.sweep_effect == 0, "T3a to_clear-only sweep_effect must be 0, got " + cat_a2.sweep_effect.to_string())
+  live_ok(cat_a2.commit([], wall0))
+  debug_assert(catalog_sweep_seq(target, "w1", ORIGIN) == seq0 && catalog_sweep_retire_seq(target, "w1", ORIGIN) == ret0,
+    "T3a to_clear-only sweep must bump neither seq")
+
+  // (b) Mark-only sweep bumps sweep_seq ONLY (not sweep_retire_seq) and does NOT abort live_inventory_verified.
+  let orphan = cat_a2.base + "/objects/cas/" + crypto::sha256_hex("t3-orphan".to_bytes()) + ".enc"
+  live_ok(ca_s3_put(rig.level.client, orphan, "orphan-bytes".to_bytes()))
+  let cat_b = rig.open()
+  let _ = live_ok(cat_b.sweep(wall0))
+  debug_assert(cat_b.sweep_effect == 1, "T3b mark-only sweep_effect must be 1, got " + cat_b.sweep_effect.to_string())
+  live_ok(cat_b.commit([], wall0))
+  let seq1 = catalog_sweep_seq(target, "w1", ORIGIN)
+  let ret1 = catalog_sweep_retire_seq(target, "w1", ORIGIN)
+  debug_assert(seq1 == seq0 + 1 && ret1 == ret0, "T3b mark-only bumps sweep_seq only: seq=" + seq1.to_string() + " ret=" + ret1.to_string())
+
+  // Mark-only sweep during live_inventory_verified does not throw LIVE_PLAN_SWEEP_RETRY_SENTINEL.
+  let cat_inv = rig.open()
+  let view_inv = live_ok(LiveView::new(rig.level.client, "w1", ORIGIN, cat_inv))
+  let snap_inv = LiveSnapshot::{ cat: cat_inv, view: view_inv, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
+  catalog_note_sweep_mark(target, "w1", ORIGIN)
+  let inv_res = live_inventory_verified(snap_inv, Map::new(), None, seq1, 60000L, fn() { false }, fn() { mono0 }, init_sweep_retire_seq=ret1)
+  debug_assert(inv_res.is_ok(), "T3b mark-only sweep must not abort inventory")
+  let seq2 = catalog_sweep_seq(target, "w1", ORIGIN)
+  let ret2 = catalog_sweep_retire_seq(target, "w1", ORIGIN)
+  debug_assert(seq2 == seq1 + 1 && ret2 == ret1, "T3b catalog_note_sweep_mark bumps sweep_seq only")
+
+  // (c) Retire sweep (aged z: >= 24h) bumps BOTH seqs, clears vp.step, and RETAINS vp.packs in memory and on disk.
+  let vp = LiveVerifiedPacks::new()
+  vp.bind_target("w1", target.id, ORIGIN)
+  vp.prepare(seq2)
+  let dummy_entries : Map[String, Bool] = Map::new()
+  let dummy_h = crypto::sha256_hex("t3-vp-entry".to_bytes())
+  dummy_entries.set("b:s:" + dummy_h, true)
+  let dummy_loc = vpt_make_locator(vpt_hex64("t3-vp-pack"), vpt_hex64("t3-vp-dir"), 12, 34)
+  debug_assert(vp.record(dummy_loc, dummy_entries, mono0, now_wall_ms=wall0), "T3c seed vp")
+  vp.step.pin = "armed-step"
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, vp, boot_id=None) is VerifiedPacksWriteStatus::Written, "T3c persist vp")
+  debug_assert(station_sys::entry_info(path).kind == 1, "T3c vp file on disk")
+
+  let cat_c = rig.open()
+  let _ = live_ok(cat_c.sweep(wall0 + 86400001L))
+  debug_assert(cat_c.sweep_effect == 2, "T3c retire sweep_effect must be 2, got " + cat_c.sweep_effect.to_string())
+  live_ok(cat_c.commit([], wall0 + 86400001L))
+  let seq3 = catalog_sweep_seq(target, "w1", ORIGIN)
+  let ret3 = catalog_sweep_retire_seq(target, "w1", ORIGIN)
+  debug_assert(seq3 == seq2 + 1 && ret3 == ret2 + 1, "T3c retire sweep bumps both seqs")
+  vp.prepare(seq3)
+  debug_assert(vp.step.pin == "", "T3c prepare cleared vp.step")
+  debug_assert(vp.packs.length() == 1 && vp.packs.contains(dummy_loc), "T3c prepare retained vp.packs")
+  debug_assert(station_sys::entry_info(path).kind == 1, "T3c disk vp file retained across sweep")
+
+  // (d) replayed == true still performs full clear in memory and on disk.
+  vp.clear()
+  let _ = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 86400002L, mono0 + 1L, vp, boot_id=None)
+  debug_assert(vp.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "T3d full clear empties mem and disk")
+  rig.close()
+}

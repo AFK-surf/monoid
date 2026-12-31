@@ -52,7 +52,7 @@ fn w10f_pick_disjoint_b_hashes(cat : Catalog, cas_files : Map[String, Int64], co
 
 fn w10f_init(level : S3Level, cat : Catalog) -> LiveInit {
   let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
-  LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN) }
+  LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN), sweep_retire_seq: catalog_sweep_retire_seq(level.client.target, "w1", ORIGIN) }
 }
 
 fn w10f_commit_marker_in_bucket(

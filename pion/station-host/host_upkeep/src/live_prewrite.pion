@@ -230,6 +230,9 @@ fn live_prewrite_pass(
   stager : LiveStagedPass,
   archive_releases : Option[ArchiveReleaseCheck],
   step_stats : Option[S3StepStats] = None,
+  reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
+  reuse_head : Option[PrewrittenHead] = None,
+  should_abort : () -> Bool = fn() { false },
 ) -> Result[LivePrewrite, String] {
   if stager.logs_left || (plan.hot && stager.missing > 0) { return Ok(live_empty_prewrite()) }
   match plan.current {
@@ -352,9 +355,20 @@ fn live_prewrite_pass(
     let chunks : Map[String, Bool] = Map::new()
     match pub_head.transcript_files { Some(tmap) => { for hash in tmap.keys() { chunks.set(hash, true) } }; None => () }
     if let Some(logs) = pub_logs {
+      let head_bytes = live_head_bytes(snap, pub_head, pub_meta, logs)?
+      let computed_sha = host_shim::sha256_hex(head_bytes)
+      let reused_head_opt : Option[PrewrittenHead] = match reuse_head {
+        Some(rh) if rh.gen == gen && rh.bytes_sha256 == computed_sha &&
+        snap.valid_object(rh.key) && rh.key.starts_with(snap.base + "/objects/head/") &&
+        !prior_objects.contains(rh.key) && !prev_set.contains(rh.key) && !snap.retired.contains(rh.key) => Some(rh)
+        _ => None
+      }
       // Independent random nonce key so a rejected prewritten head never collides with
       // lock-time `plan.cat.allocate("head")` (which shares `plan.cat`'s `(seed, seq)`).
-      let cand_key = snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
+      let cand_key = match reused_head_opt {
+        Some(rh) => rh.key
+        None => snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
+      }
       kept.set(gen, LiveHead::{
         has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
         legacy: false, digest: "", logs: logs, chunks: chunks, manifests: Map::new(),
@@ -370,16 +384,21 @@ fn live_prewrite_pass(
       if !bad_obj {
         pw_phase = 2
         t_phase0 = clock_monotonic_us() / 1000L
-        let head_bytes = live_head_bytes(snap, pub_head, pub_meta, logs)?
         if stop() { return Err(S3_STOPPED) }
         // Track before PUT so a lost response still gets cleaned up if unadopted.
         pw.all_paths.push(cand_key)
-        let head_put_ms = snap.client.catalog_time()
-        match snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true) {
+        let (put_res, head_put_ms) = match reused_head_opt {
+          Some(rh) => (Ok(()), rh.uploaded_at_ms)
+          None => {
+            let t_put = snap.client.catalog_time()
+            (snap_view.put(cand_key, "head/" + gen, head_bytes, tagged=true, control=true), t_put)
+          }
+        }
+        match put_res {
           Ok(()) => {
             head_ok = true
             head_key = cand_key
-            head_bytes_sha = host_shim::sha256_hex(head_bytes)
+            head_bytes_sha = computed_sha
             plan_logs = Some(logs)
             plan_kept_objects = Some(kept_objects)
             pw.head = Some(PrewrittenHead::{
@@ -445,14 +464,21 @@ fn live_prewrite_pass(
       pw_phase = 3
       paths_before_leaves = pw.all_paths.length()
       leaves_started = true
+      let mut early_stopped = false
+      let check_abort = fn() -> Bool {
+        if should_abort() { early_stopped = true; true } else { false }
+      }
       let leaves = snap.prewrite_dirty_leaves(
         fn(path : String) { pw.all_paths.push(path) },
         stop,
         stopped_err=S3_STOPPED,
         on_abort=fn() { pw.aborted = true },
         on_abort_err=fn(e : String) { if pw.put_err.is_none() { pw.put_err = Some(e) } },
+        should_abort=check_abort,
+        reuse_leaves=reuse_leaves,
       )?
       pw.leaves = leaves
+      if early_stopped { pw.aborted = true }
       if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
         if let (Some(plogs), Some(pkobjs)) = (plan_logs, plan_kept_objects) {
           pw.plan = Some(PrewrittenPublishPlan::{

@@ -358,8 +358,8 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
   )
   sweep_once.store(0)
-  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "commit_retry" && vp.step.pin == "",
-    "sweep retry succeeded and cleared vp.step")
+  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "" && vp.step.pin == "",
+    "sweep retry succeeded, kept vp.packs, and cleared vp.step")
 
   // 3) Direct deferral proof for Err, Retry(true), and RetryKeepPacks.
   let h_d = lps_head(5L, rig.parts("w10j10-re-d", 1), Map::new())

@@ -14,7 +14,7 @@ let LIVE_INVENTORY_LOADED_LIMIT : Int = 16
 let LIVE_PLAN_RETRY_SENTINEL : String = "__live_plan_retry__"
 let LIVE_PLAN_SWEEP_RETRY_SENTINEL : String = "__live_plan_sweep_retry__"
 
-struct LiveInit { cat : Catalog; view : LiveView; mod_seq : Int; sweep_seq : Int }
+struct LiveInit { cat : Catalog; view : LiveView; mod_seq : Int; sweep_seq : Int; sweep_retire_seq : Int }
 
 struct LiveSnapshot {
   mut cat : Catalog
@@ -322,6 +322,7 @@ fn live_build_plan(
       can_seed_step=(legacy.length() == 0 && !init.cat.replayed),
       seed_existing=seed_existing, seed_reused_absent=reused_absent,
       seed_init_pages=init_pages, init_mod_seq=init.mod_seq,
+      init_sweep_retire_seq=init.sweep_retire_seq,
     )
   }) {
     Ok(s) => s
@@ -385,7 +386,7 @@ fn live_build_plan(
     verified_c_pages: inv_state.verified_c_pages, verified_b_pages: inv_state.verified_b_pages,
     confirmed_broken_paths: inv_state.confirmed_broken_paths,
     confirmed_broken_locators: inv_state.confirmed_broken_locators,
-    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq, sweep_retire_seq: init.sweep_retire_seq,
     inv_refreshed: inv_refreshed, inv_absent: inv_absent,
   }))
 }

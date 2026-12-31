@@ -99,6 +99,13 @@ fn replica_level_s3_stale(on_trace : Option[(base_codec::Json) -> Unit], start_m
   ], true, true)
 }
 
+fn replica_level_s3_retry(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64) -> Unit {
+  replica_level_tell(on_trace, start_ms, end_ms, [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str("live_retry")),
+  ], true, true)
+}
+
 fn replica_level_s3_failed(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, why : String, reason : String) -> Unit {
   let said = if reason == "offline" { "offline" } else { "error" }
   replica_level_tell(on_trace, start_ms, end_ms, [

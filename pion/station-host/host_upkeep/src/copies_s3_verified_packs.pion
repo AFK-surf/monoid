@@ -496,12 +496,8 @@ fn s3_verified_packs_hydrate(
     min_wall_ms=min_wall, min_mono_ms=min_mono,
   ) {
     Ok(n) => {
-      if catalog_sweep_seq(target, ws, origin) != seq_before {
-        vp.clear()
-        vp_mark_cleared(real, ws, target.id, origin, vp)
-        return
-      }
-      vp.sweep_seq = seq_before
+      // Decoupled from Catalog::sweep: keep immutable verified packs across sweeps; step cache already cleared above.
+      vp.sweep_seq = catalog_sweep_seq(target, ws, origin)
       if n == 0 {
         vp_mark_cleared(real, ws, target.id, origin, vp)
       } else if vp.disk_dirty {

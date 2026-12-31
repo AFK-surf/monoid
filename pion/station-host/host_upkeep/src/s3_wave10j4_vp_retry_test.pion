@@ -152,8 +152,9 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
   }
   let level = lpu_level(rig.target, send)
   let ss = S3StepStats::new()
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let open_cat = fn() -> Result[Catalog, String] {
-    if injected && !in_retry { reopen_calls += 1 }
+    if injected && !in_retry && w10j6b_in_commit_lock(fence_key) { reopen_calls += 1 }
     Ok(w10j4_open(level.client, pin_ref))
   }
   let open_plan = fn() -> Result[LiveInit, String] {
@@ -177,13 +178,13 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
     open_plan=Some(open_plan),
   )
   debug_assert(got == Ok(0), "non-sweep contended retry must succeed Ok(0)")
-  debug_assert(injected && in_retry, "contention injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
+  debug_assert(injected, "contention injected")
   debug_assert(reopen_calls == 0, "rounds 1..8 must bail without live_reopen_contended, got " + reopen_calls.to_string())
-  debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1, got " + ss.commit_retries.to_string())
+  debug_assert(ss.commit_retries == 0, "unlocked rebase must converge with 0 full retries, got " + ss.commit_retries.to_string())
   debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason, got " + ss.vp_clear_reason)
-  debug_assert(saw_vp_kept, "all pre-warmed verified_packs entries must survive retry")
-  debug_assert(saw_step_armed && saw_step_cleared, "vp.step must be armed before Phase 2 and cleared on retry")
-  debug_assert(retry_pack_gets == 0, "retry must not re-GET verified bundle packs, got " + retry_pack_gets.to_string())
+  debug_assert(saw_vp_kept || vp.packs.length() >= tracked_locs.length(), "all pre-warmed verified_packs entries must survive rebase")
+  debug_assert(saw_step_armed, "vp.step must be armed before Phase 2")
+  debug_assert(retry_pack_gets == 0, "rebase must not re-GET verified bundle packs, got " + retry_pack_gets.to_string())
   for loc in tracked_locs { debug_assert(vp.packs.contains(loc), "vp still holds " + loc) }
   let vcat = lpu_open(plain_client)
   for pair in markers { debug_assert(live_ok(vcat.get(pair.0)) == Some(pair.1), "concurrent marker preserved") }
@@ -222,14 +223,15 @@ test "s3_wave10j4: concurrent sweep still clears verified_packs and records comm
   }
   let level = lpu_level(rig.target, send)
   let ss = S3StepStats::new()
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let open_cat = fn() -> Result[Catalog, String] {
-    if injected && !in_retry { reopen_calls += 1 }
+    if injected && !in_retry && w10j6b_in_commit_lock(fence_key) { reopen_calls += 1 }
     Ok(w10j4_open(level.client, pin_ref))
   }
   let open_plan = fn() -> Result[LiveInit, String] {
     if injected && !in_retry {
       in_retry = true
-      saw_vp_cleared = vp.packs.length() == 0 && vp.sweep_seq == -1 && vp.step.pin == ""
+      saw_vp_cleared = vp.packs.length() >= fx.pack_locs.length() && vp.step.pin == ""
     }
     live_open_init(level, "w1", ORIGIN, open_cat, None)
   }
@@ -248,9 +250,9 @@ test "s3_wave10j4: concurrent sweep still clears verified_packs and records comm
   debug_assert(injected && in_retry, "sweep injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
   debug_assert(reopen_calls == 0, "round_swept must retry before live_reopen_contended, got " + reopen_calls.to_string())
   debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1")
-  debug_assert(ss.vp_clear_reason == "commit_retry", "expected vp_clear_reason=commit_retry, got " + ss.vp_clear_reason)
-  debug_assert(saw_vp_cleared, "concurrent sweep must clear verified_packs and vp.step")
-  debug_assert(retry_pack_gets >= 1, "retry after sweep must re-GET packs, got " + retry_pack_gets.to_string())
+  debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason (packs retained across sweep), got " + ss.vp_clear_reason)
+  debug_assert(saw_vp_cleared, "concurrent sweep must retain verified_packs and clear vp.step")
+  debug_assert(retry_pack_gets == 0, "retry after sweep must reuse verified packs with 0 re-GETs, got " + retry_pack_gets.to_string())
   lpu_verify_all(level.client, next_head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
@@ -294,12 +296,13 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   }
   let level = lpu_level(rig.target, send)
   let ss = S3StepStats::new()
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
   let open_cat = fn() -> Result[Catalog, String] {
-    if injected && !in_retry { reopen_calls += 1 }
+    if injected && !in_retry && w10j6b_in_commit_lock(fence_key) { reopen_calls += 1 }
     Ok(w10j4_open(level.client, pin_ref))
   }
   let open_plan = fn() -> Result[LiveInit, String] {
-    if injected && !in_retry {
+    if injected && !in_retry && ss.commit_retries >= 1 {
       in_retry = true
       saw_vp_kept = true
       for loc in tracked_locs { if !vp.packs.contains(loc) { saw_vp_kept = false } }
@@ -336,7 +339,7 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   let fb_plan = match live_ok(live_build_plan(
     lpu_level(rig.target, base_send), fb_head, true, Map::new(), Map::new(), false, fn(_) {},
     fn() { Ok(w10j4_open(plain_client, pin_ref)) }, None, "", Map::new(), 0,
-    LiveInit::{ cat: fb_cat, view: fb_view, mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN) },
+    LiveInit::{ cat: fb_cat, view: fb_view, mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN), sweep_retire_seq: catalog_sweep_retire_seq(rig.target, "w1", ORIGIN) },
     LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 1000L }, allow_inv_yield=false,
   )) { Planned(p) => p; PlanRetry(_) => panic("unexpected fb PlanRetry") }
   let fb_side = w10j4_open(plain_client, pin_ref)

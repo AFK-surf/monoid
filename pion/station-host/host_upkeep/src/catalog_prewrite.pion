@@ -9,6 +9,19 @@ let CATALOG_WARM_LOADED_MAX : Int = 4096
 let CATALOG_WARM_OPENED_LIMIT : Int = 512
 let CATALOG_WARM_OPENED_MAX : Int = 2048
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
+let CATALOG_SWEEP_RETIRE_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+
+fn catalog_sweep_retire_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_RETIRE_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
+}
+
+fn catalog_note_sweep_mark(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+}
+
+fn catalog_note_sweep_retire_key(k : String) -> Unit {
+  CATALOG_SWEEP_RETIRE_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+}
 
 struct PrewrittenLeaf {
   base_page_id : Option[String]
@@ -384,6 +397,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     retired: retired,
     released: released,
     archive_mutated: self.archive_mutated,
+    sweep_effect: 0,
     allocated: allocated,
     unpublished: None,
     seed: self.seed,
@@ -505,12 +519,12 @@ fn Catalog::prewrite_dirty_leaves(
   on_abort : () -> Unit = fn() {},
   on_abort_err : (String) -> Unit = fn(_) {},
   should_abort : () -> Bool = fn() { false },
+  reuse_leaves : Option[Map[String, PrewrittenLeaf]] = None,
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
   dirty_prefixes.sort()
   for p in dirty_prefixes {
-    before_put()
     if stop() { return Err(stopped_err) }
     if should_abort() { return Ok(out) }
     let src = match self.loaded.get(p) {
@@ -519,6 +533,22 @@ fn Catalog::prewrite_dirty_leaves(
     }
     if src.length() == 0 { continue }
     let base_page_id = self.pages.get(p)
+    match reuse_leaves {
+      Some(map) => match map.get(p) {
+        Some(pw) if pw.base_page_id == base_page_id && pw.children.length() > 0 &&
+        catalog_rows_equal(src, pw.rows) => {
+          for path in pw.paths { track_path(path) }
+          self.shared_leaves.set(p, true)
+          out.set(p, pw)
+          continue
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    before_put()
+    if stop() { return Err(stopped_err) }
+    if should_abort() { return Ok(out) }
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
     let paths : Array[String] = []

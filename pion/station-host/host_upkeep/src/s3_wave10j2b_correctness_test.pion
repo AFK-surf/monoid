@@ -536,6 +536,7 @@ test "s3_wave10j2b: contended z: prewarm leaf GETs are counted in pw_leaf_gets" 
     cat: cat0, view: view0,
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    sweep_retire_seq: catalog_sweep_retire_seq(target, "w1", ORIGIN),
   }
   let plan0 = match live_ok(live_build_plan(
     plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },
