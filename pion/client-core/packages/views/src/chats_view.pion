@@ -587,6 +587,7 @@ pub fn project_chats(
   arc_pins : Option[Array[core_bus::TypedChatItem]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
   arc_prefetched : Array[store::ArcApartRow] = [],
+  pre_pinned~ : Array[(store::ChatWindowRow, Option[Int64], Option[String])] = [],
   moved_rows~ : Option[(sql::Sql, Array[String]) -> Option[(Int64, Array[(String, String)])]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
@@ -805,21 +806,22 @@ pub fn project_chats(
   let totals : Map[String, GroupCounts] = Map::new()
   // Without station buckets the group read can also supply the list count.
   let need_totals = filter.group_by_project || personal_collapsed
-  let groups_first = need_totals && !db.verified_tables.contains("chat_counts")
+  let groups_first = need_totals && (store_filter.tag.is_none() || !db.verified_tables.contains("chat_counts"))
+  let apart_cache = if need_totals && store_filter.tag.is_none() && db.verified_tables.contains("chat_counts") { Some(store::ChatApartScanCache::new()) } else { None }
   if groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
   if memo.stops() { return memo.stopped() }
-  let mut total = match memo.reading(db, fn() { list.count(db, wq, store_filter, pre=arc_prefetched) }) {
+  let mut total = match memo.reading(db, fn() { list.count(db, wq, store_filter, pre=arc_prefetched, apart_cache~) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
   if memo.stops() { return memo.stopped() }
   if need_totals && !groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -897,7 +899,7 @@ pub fn project_chats(
     apart_threads: apart_threads,
     apart_sessions: changed_sessions,
     limit: 0,
-  }) {
+  }, pre_pinned~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => {
       for i in 0..<rs.length() {
@@ -1320,29 +1322,9 @@ pub fn project_chats(
   // or un-sent empty `chat.create` drafts (`ask` present, `made` null, empty `queue`).
   for st_brief in stations {
     let pends = pending_by_station.get(st_brief.address).unwrap_or([])
-    for j in 0..<pends.length() {
-      let pr = pends[j]
-      if seen_client_keys.get(st_brief.address + "\u{01}" + pr.key).is_some() {
-        continue
-      }
-      let pj = parse_json_or_null(pr.json)
-      let made = pending_made_of(pj)
-      if pending_unshown(pj, made) {
-        continue
-      }
-      match made {
-        Some((ms, _)) => {
-          if seen_rows.get(memo_key(st_brief.address, ms)).is_some() || chat_record_for_session_any(db, st_brief.address, ms).is_some() {
-            continue
-          }
-        }
-        None => ()
-      }
-      match store::get_chat_by_client_key(db, st_brief.address, pr.key, active_only=false) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(_)) => continue
-        sql::SqlResult::Ok(None) => ()
-      }
+    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+    for item in ready {
+      let (pr, pj, made) = item
       let (row_id, is_pending, p_at, row0) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
       // (its first message that did not go is said before it is counted: an `unsent` row is a priority one)
       let row = pending_row_unsent(row0, pj, is_pending, lang)

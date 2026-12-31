@@ -58,16 +58,16 @@ test "chat move counts in one cross-station list follow the committed stream" {
       ts_must(bound == expected, why + " " + mode + " read " + bound + " expected " + expected)
     }
   }
-  check("cold",both,both,2,both + ";" + both)
+  check("cold",both,both,2,both)
   let tag_gen = db.table_generation("chat_tag")
   ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "move")
-  check("move",source,if db.table_generation("chat_tag") == tag_gen { source } else { both },1,source + ";" + source)
+  check("move",source,if db.table_generation("chat_tag") == tag_gen { source } else { both },1,source)
   ts_must(core.events.apply_sse_batch([away]) is sql::SqlResult::Ok(1), "replay")
-  check("replay",source,source,1,source + ";" + source)
+  check("replay",source,source,1,source)
   ts_must(core.events.apply_sse_batch([back]) is sql::SqlResult::Ok(1), "return")
-  check("return",source,source,1,source + ";" + source)
+  check("return",source,source,1,source)
   mt_run(db, "DELETE FROM changing WHERE station='ws/b'")
-  check("remove overlay",other,other,1,other + ";" + other)
+  check("remove overlay",other,other,1,other)
   mt_run(db, "UPDATE chat_tag SET hidden=hidden WHERE station='ws/b'")
   check("tag generation","",both,1,"")
   let put = wire::Event::{ name: "chat-shared", id: None, data: cf_doc(8,"c-8",8) }
@@ -79,7 +79,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
   ts_must(db.flush_soon() is sql::SqlResult::Err(_), "failed commit")
   core.events.handle_deferred_commit_loss()
   ts_must(mt_rows(db, "SELECT session FROM moved").length() == 0, "rollback kept the route home")
-  check("rollback",both,both,2,both + ";" + both)
+  check("rollback",both,both,2,both)
   check("warm","","",2,"")
   s.dispose()
 }
@@ -111,7 +111,7 @@ test "chat move counts keep a renamed group and recover the next project maximum
   }
   write("a","first",90)
   write("b","second",80)
-  check("cold",90,2,0)
+  check("cold",90,1,0)
   write("a","renamed",90)
   check("rename",90,0,0)
   write("a","renamed",70)

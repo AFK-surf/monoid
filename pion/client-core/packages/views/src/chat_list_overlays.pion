@@ -66,10 +66,11 @@ pub struct ListOverlayMemo {
   mut next : Int
   mut db : Option[sql::Sql]
   guard_ : store::DbGuard
+  client_keys : store::DbKeyedCache[Bool]
 }
 
 pub fn ListOverlayMemo::new() -> ListOverlayMemo {
-  ListOverlayMemo::{ slots: Map::new(), keys: [], next: 0, db: None, guard_: store::DbGuard::new(OVERLAY_TABLES) }
+  ListOverlayMemo::{ slots: Map::new(), keys: [], next: 0, db: None, guard_: store::DbGuard::new(OVERLAY_TABLES), client_keys: store::DbKeyedCache::new(["chat"], max_entries=256) }
 }
 
 fn ListOverlayMemo::same_db(self : ListOverlayMemo, db : sql::Sql) -> Bool {
@@ -82,6 +83,7 @@ fn ListOverlayMemo::clear(self : ListOverlayMemo) -> Unit {
   self.next = 0
   self.db = None
   self.guard_.clear()
+  self.client_keys.clear()
 }
 
 // The slot of `stations` on `db`: a fresh one, held by none, where what is read is not to be trusted.

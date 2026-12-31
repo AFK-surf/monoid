@@ -878,6 +878,25 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         }
       }
     }
+  } else if stmt == sql_chat_client_keys_exist() {
+    let st = param_str(p, 0)
+    let want : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(param_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => { for x in xs { if x is base_codec::Json::Str(s) { want.set(s, true) } } }
+      _ => ()
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for c in self.chats {
+      if c.station == st {
+        match base_codec::json_parse(c.json) {
+          base_codec::JsonParseResult::Ok(cj) => match base_codec::json_get(cj, "clientKey") {
+            Some(base_codec::Json::Str(k)) if want.contains(k) && !seen.contains(k) => { seen.set(k, true); rows.push(base_codec::json_arr([base_codec::json_str(k)])) }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
   } else if stmt == sql_chat_by_client_key() || stmt == sql_chat_by_client_key_any() {
     let active_only = stmt == sql_chat_by_client_key()
     let st = param_str(p, 0)

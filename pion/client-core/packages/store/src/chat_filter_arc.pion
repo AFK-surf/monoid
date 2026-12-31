@@ -388,19 +388,75 @@ fn sort_overlaid(rows : Array[ChatWindowRow], stations : Array[String]) -> Unit 
   for i in 0..<n { rows[i] = src[i].1 }
 }
 
-/// `query_chat_overlaid` of `q`, the rows `pre` holds taken from it rather than read again (`arc_split`).
-pub fn query_chat_overlaid_with(pre : Array[ArcApartRow], db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult[Array[ChatWindowRow]] {
-  let (rest, covered) = arc_split(q, pre)
-  if covered.length() == 0 { return query_chat_overlaid(db, q) }
-  let out = match query_chat_overlaid(db, rest) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
+/// `query_chat_overlaid` of `q`, skipping rows already supplied by `pre` (`arc_split`) and `pre_pinned`
+/// (from `query_chat_window_pinned` on the same handle/generation/filters, where `pre_pinned` rows carry the
+/// exact `ChatWindowRow` columns and matched `mine`/`hidden`/`watching`/`led=0`/`archived=0`).
+pub fn query_chat_overlaid_with(
+  pre : Array[ArcApartRow],
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  pre_pinned~ : Array[(ChatWindowRow, Option[Int64], Option[String])] = [],
+) -> sql::SqlResult[Array[ChatWindowRow]] {
+  let (rest0, covered) = arc_split(q, pre)
+  let pin_covered : Array[ChatWindowRow] = []
+  let rest = if pre_pinned.length() == 0 || (rest0.apart_threads.length() == 0 && rest0.apart_sessions.length() == 0) {
+    rest0
+  } else {
+    let want_t : Map[String, Bool] = Map::new()
+    let want_s : Map[String, Bool] = Map::new()
+    for k in rest0.apart_threads { want_t.set(k, false) }
+    for k in rest0.apart_sessions { want_s.set(k, false) }
+    let in_q : Map[String, Bool] = Map::new()
+    for st in q.stations { in_q.set(st, true) }
+    let seen_pin : Map[String, Bool] = Map::new()
+    for pair in pre_pinned {
+      let (wr, th, sess) = pair
+      if !in_q.contains(wr.station) { continue }
+      let tk = match th { Some(t) => Some(wr.station + "\u{1}" + t.to_string()); None => None }
+      let sk = match sess { Some(s) if s.length() > 0 => Some(wr.station + "\u{1}" + s); _ => None }
+      let by_t = match tk { Some(k) => want_t.contains(k); None => false }
+      let by_s = match sk { Some(k) => want_s.contains(k); None => false }
+      if !by_t && !by_s { continue }
+      if by_t { want_t.set(tk.unwrap_or(""), true) }
+      if by_s { want_s.set(sk.unwrap_or(""), true) }
+      let dk = wr.station + "\u{1}" + wr.id
+      if seen_pin.contains(dk) { continue }
+      seen_pin.set(dk, true)
+      pin_covered.push(wr)
+    }
+    if pin_covered.length() == 0 {
+      rest0
+    } else {
+      let rt : Array[String] = []
+      for k in rest0.apart_threads { if want_t.get(k) != Some(true) { rt.push(k) } }
+      let rs : Array[String] = []
+      for k in rest0.apart_sessions { if want_s.get(k) != Some(true) { rs.push(k) } }
+      ChatWindowQuery::{ ..rest0, apart_threads: rt, apart_sessions: rs }
+    }
+  }
+  if covered.length() == 0 && pin_covered.length() == 0 { return query_chat_overlaid(db, q) }
+  let out = if rest.apart_threads.length() == 0 && rest.apart_sessions.length() == 0 {
+    []
+  } else {
+    match query_chat_overlaid(db, rest) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
   }
   let read : Map[String, Bool] = Map::new()
   for r in out { read.set(r.station + "\u{1}" + r.id, true) }
   for r in covered {
-    if arc_overlaid_keeps(r, q) && (read.length() == 0 || !read.contains(r.station + "\u{1}" + r.id)) {
+    let dk = r.station + "\u{1}" + r.id
+    if arc_overlaid_keeps(r, q) && !read.contains(dk) {
+      read.set(dk, true)
       out.push(ChatWindowRow::{ station: r.station, archived: 0, id: r.id, pinned_at: r.pinned_at, last_active: r.last_active, ord: r.ord })
+    }
+  }
+  for wr in pin_covered {
+    let dk = wr.station + "\u{1}" + wr.id
+    if !read.contains(dk) {
+      read.set(dk, true)
+      out.push(wr)
     }
   }
   sort_overlaid(out, q.stations)

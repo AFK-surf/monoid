@@ -1336,6 +1336,29 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
+  } else if stmt_id == queries.q_sql_chat_client_keys_exist {
+    let st = p_str(p, 0)
+    let want : Map[String, Bool] = Map::new()
+    match base_codec::json_parse(p_str(p, 1)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => { for x in xs { if x is base_codec::Json::Str(s) { want.set(s, true) } } }
+      _ => ()
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for ok_key in self.chat_order {
+      match self.chats.get(ok_key) {
+        Some(c) if c.station == st => {
+          let col_ck = match self.chat_columns.get(ok_key) {
+            Some(cols) if cols.client_key.is_some() => cols.client_key
+            _ => match base_codec::json_parse(c.json) { base_codec::JsonParseResult::Ok(cj) => j_opt_str(cj, "clientKey"); _ => None }
+          }
+          match col_ck {
+            Some(k) if want.contains(k) && !seen.contains(k) => { seen.set(k, true); rows.push(base_codec::json_arr([base_codec::json_str(k)])) }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
   } else if stmt_id == queries.q_sql_chat_by_client_key || stmt_id == queries.q_sql_chat_by_client_key_any {
     let active_only = stmt_id == queries.q_sql_chat_by_client_key
     let st = p_str(p, 0)
@@ -8337,6 +8360,7 @@ struct SimAnswerQueries {
   q_sql_chat_client_key_by_id_0 : Int
   q_sql_chat_client_key_by_id_1 : Int
   q_sql_chat_by_key : Int
+  q_sql_chat_client_keys_exist : Int
   q_sql_chat_by_client_key : Int
   q_sql_chat_by_client_key_any : Int
   q_sql_chat_by_session_any : Int
@@ -8675,6 +8699,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_sql_chat_client_key_by_id_0: add(store::sql_chat_client_key_by_id(0)),
       q_sql_chat_client_key_by_id_1: add(store::sql_chat_client_key_by_id(1)),
       q_sql_chat_by_key: add(store::sql_chat_by_key()),
+      q_sql_chat_client_keys_exist: add(store::sql_chat_client_keys_exist()),
       q_sql_chat_by_client_key: add(store::sql_chat_by_client_key()),
       q_sql_chat_by_client_key_any: add(store::sql_chat_by_client_key_any()),
       q_sql_chat_by_session_any: add(store::sql_chat_by_session_any()),
