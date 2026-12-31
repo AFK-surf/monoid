@@ -654,13 +654,15 @@ pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_code
     }
     let fields = [("attachments", base_codec::json_arr(files)), ("quotes", cj_at(m, "quotes"))]
     if agent {
-      match cj_get(m, "placed") {
+      let use_rest = cp_agent(agents, author.unwrap_or("")).is_none()
+      let cached = if use_rest && cj_get(m, "placedRest").is_some() { cj_get(m, "placedRest") } else { cj_get(m, "placed") }
+      match cached {
         Some(names) => fields.push(("placed", names))
         None => {
           let mut text = cj_text(m, "text").unwrap_or("")
           let card = cj_at(m, "card")
           if text.contains("](") || cj_is_obj(card) {
-            if text.contains("](") && cp_agent(agents, author.unwrap_or("")).is_none() {
+            if text.contains("](") && use_rest {
               if sent_head(text) is Some((_, _, rest, _)) { text = rest }
             }
             if text.contains("<@") { text = mentions(text, [], members) }
