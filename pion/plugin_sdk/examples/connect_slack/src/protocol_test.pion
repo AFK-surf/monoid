@@ -1,0 +1,137 @@
+// Unit tests for `connect_slack` pure protocol helpers and state machine invariants.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+fn slt_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("connect_slack test FAIL: " + msg)
+  }
+}
+
+test "connect_slack fatal auth classification" {
+  for code in ["invalid_auth", "account_inactive", "token_revoked", "not_authed", "invalid_app_token", "token_expired"] {
+    slt_ck(sl_is_fatal_auth(code), "fatal auth: " + code)
+  }
+  slt_ck(!sl_is_fatal_auth("ratelimited"), "ratelimited is transient")
+  slt_ck(!sl_is_fatal_auth("internal_error"), "internal_error is transient")
+  let (_, fatal401) = match sl_check_api_ok(401, "{}") { Err(p) => p; Ok(_) => ("", false) }
+  slt_ck(fatal401, "HTTP 401 is fatal auth")
+  let (_, fatal_body) = match sl_check_api_ok(200, "{\"ok\":false,\"error\":\"token_revoked\"}") { Err(p) => p; Ok(_) => ("", false) }
+  slt_ck(fatal_body, "ok:false token_revoked is fatal auth")
+}
+
+test "connect_slack URL validation blocks untrusted and non-TLS hosts" {
+  slt_ck(sl_validate_ws_url("wss://wss-primary.slack.com/link/?ticket=abc").is_ok(), "primary slack wss allowed")
+  slt_ck(sl_validate_ws_url("ws://wss-primary.slack.com/link/").is_err(), "plaintext ws refused")
+  slt_ck(sl_validate_ws_url("wss://evil.example.com/link/").is_err(), "evil wss host refused")
+  slt_ck(sl_validate_download_url("https://files.slack.com/files-pri/T1/a.png").is_ok(), "files.slack.com allowed")
+  slt_ck(sl_validate_download_url("https://a.slack-edge.com/img.png").is_ok(), "slack-edge.com allowed")
+  slt_ck(sl_validate_download_url("https://evil.com/files-pri/a.png").is_err(), "evil download host refused")
+  slt_ck(sl_validate_upload_url("https://files.slack.com/upload/v1/abc").is_ok(), "upload url allowed")
+  slt_ck(sl_validate_upload_url("https://attacker.com/upload").is_err(), "evil upload url refused")
+}
+
+test "connect_slack envelope dedup is bounded and ack format matches Socket Mode" {
+  slt_ck(sl_ack_json("env-123") == "{\"envelope_id\":\"env-123\"}", "ack json exact")
+  let seen : Array[String] = []
+  for i in 0..<(SLACK_MAX_SEEN_ENVELOPES + 20) {
+    sl_record_envelope(seen, "e-" + i.to_string())
+  }
+  slt_ck(seen.length() == SLACK_MAX_SEEN_ENVELOPES, "dedup buffer capped")
+  slt_ck(!sl_has_seen_envelope(seen, "e-0"), "oldest envelope evicted")
+  slt_ck(sl_has_seen_envelope(seen, "e-" + (SLACK_MAX_SEEN_ENVELOPES + 19).to_string()), "newest envelope kept")
+}
+
+test "connect_slack table rendering and UTF-8/Slack-byte truncation" {
+  let msg = match proto::parse_json("{\"text\":\"Summary\",\"blocks\":[{\"type\":\"table\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"A\"},{\"type\":\"raw_text\",\"text\":\"B\"}],[{\"type\":\"raw_text\",\"text\":\"1|2\"},{\"type\":\"raw_text\",\"text\":\"ok\"}]]}]}") {
+    Ok(j) => j
+    Err(e) => { slt_ck(false, e); proto::obj([]) }
+  }
+  let rendered = sl_message_text(msg)
+  slt_ck(rendered.contains("Summary"), "base text preserved")
+  slt_ck(rendered.contains("| A | B |"), "table header rendered")
+  slt_ck(rendered.contains("| 1\\|2 | ok |"), "pipe escaped in cell")
+  let weighted = sl_update_text("a&b<c>d", 10)
+  slt_ck(weighted.ends_with("…"), "truncated with ellipsis on Slack weighted bytes")
+  let cut = sl_cut_utf8_bytes("你好世界", 7)
+  slt_ck(cut == "你好", "utf8 cut respects multibyte boundary")
+}
+
+test "connect_slack ws_frame emits ACK first and filters own bot except U+2063 notice" {
+  reset_state()
+  ST.bot_uid = "U_BOT"
+  ST.bot_id = "B_BOT"
+  let ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: 1000L }
+  let hello_res = ws_frame(ctx, 7L, "{\"type\":\"hello\"}", false)
+  match hello_res {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "", "hello finishes in one batch")
+      slt_ck(es.length() == 1, "hello emits connected status")
+    }
+    _ => slt_ck(false, "hello expected Pending")
+  }
+  let own_talk = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-own-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"1.1\",\"user\":\"U_BOT\",\"text\":\"echo\"}}}", false)
+  match own_talk {
+    proto::InvokeResult::Pending(es, _) => {
+      slt_ck(es.length() == 1, "own non-notice emits only ACK")
+      match es[0] {
+        proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-own-1\"}", "own ACK exact")
+        _ => slt_ck(false, "expected WsSend ACK")
+      }
+    }
+    _ => slt_ck(false, "own talk expected Pending")
+  }
+  let user_msg = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-u-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.2\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}", false)
+  match user_msg {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "", "event finishes in 0 continuations")
+      slt_ck(es.length() == 2, "ACK + connect_event emitted")
+      match es[0] {
+        proto::Effect::WsSend(_, 7L, body, false, "") => slt_ck(body == "{\"envelope_id\":\"env-u-1\"}", "ACK emitted FIRST")
+        _ => slt_ck(false, "first effect must be WsSend ACK")
+      }
+      match es[1] {
+        proto::Effect::EmitConnectEvent(_, ev) => {
+          slt_ck(proto::jstr_or(ev, "type", "") == "message", "message type")
+          slt_ck(proto::jbool(ev, "addressed").unwrap_or(false), "app_mention addressed=true")
+        }
+        _ => slt_ck(false, "second effect must be EmitConnectEvent")
+      }
+    }
+    _ => slt_ck(false, "user msg expected Pending")
+  }
+  let dup = ws_frame(ctx, 7L, "{\"type\":\"events_api\",\"envelope_id\":\"env-u-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"1.2\",\"user\":\"U_ALICE\",\"text\":\"<@U_BOT> hi\"}}}", false)
+  match dup {
+    proto::InvokeResult::Pending(es, _) => slt_ck(es.length() == 1, "duplicate envelope emits ACK only")
+    _ => slt_ck(false, "dup expected Pending")
+  }
+}
+
+test "connect_slack block_actions extracts choices and disconnect closes ws" {
+  reset_state()
+  ST.team_id = "T1"
+  ST.ws_conn = 9L
+  let ctx = sdk::Ctx::{ request: proto::obj([]), config: proto::obj([]), now_ms: 2000L }
+  let press_frame = "{\"type\":\"interactive\",\"envelope_id\":\"env-p-1\",\"payload\":{\"type\":\"block_actions\",\"team\":{\"id\":\"T1\"},\"user\":{\"id\":\"U1\"},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"10.1\",\"thread_ts\":\"10.0\"},\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"10.2\",\"value\":\"{\\\"l\\\":[\\\"Yes\\\",\\\"No\\\"]}\"}],\"state\":{\"values\":{\"b1\":{\"sf_pick\":{\"selected_option\":{\"value\":\"1\"}}}}}}}"
+  match ws_frame(ctx, 9L, press_frame, false) {
+    proto::InvokeResult::Pending(es, st) => {
+      slt_ck(st == "" && es.length() == 2, "press emits ACK + card.answered")
+      match es[1] {
+        proto::Effect::EmitConnectEvent(_, ev) => {
+          slt_ck(proto::jstr_or(ev, "type", "") == "card.answered", "card.answered event")
+          slt_ck(proto::jstr_or(ev, "cardId", "") == "10.1", "cardId matches message ts")
+          slt_ck(proto::jstr_or(ev, "text", "") == "No", "choice label resolved from index")
+        }
+        _ => slt_ck(false, "expected card.answered event")
+      }
+    }
+    _ => slt_ck(false, "press expected Pending")
+  }
+  match ws_frame(ctx, 9L, "{\"type\":\"disconnect\",\"reason\":\"refresh_requested\"}", false) {
+    proto::InvokeResult::Pending(es, _) => {
+      slt_ck(es.length() == 2 && ST.ws_conn == 0L, "disconnect emits degraded + ws_close")
+    }
+    _ => slt_ck(false, "disconnect expected Pending")
+  }
+}

@@ -1,0 +1,669 @@
+// Differential parity & full-stack `ConnectDriver` + `effect_policy` tests for the
+// built-in Slack plugin bridge (`builtin_slack.pion`, `connect_slack.wasm`).
+//
+// State transition table verified here:
+// | # | Test                                               | Transition / Invariant |
+// |---|----------------------------------------------------|------------------------|
+// | 1 | `builtin_slack_toggle_and_wasm_verify`             | Default off; `STILLFAIL_SLACK_PLUGIN=1` loads SHA-256 verified embedded Wasm; manifest has `allowPrivateIp:true`, dual secrets |
+// | 2 | `builtin_slack_secret_isolation_and_echo_block`    | `bot_token` (`xoxb-...`) & `app_token` (`xapp-...`) injected strictly by host; echoed secrets withheld before reaching Wasm/events |
+// | 3 | `builtin_slack_burst_and_large_payload_no_oof`     | >=25 burst events + >60 KiB payload w/ table & 16 files pass `ConnectDriver` + `effect_policy` with 0 continuations, ACK first, dedup |
+// | 4 | `builtin_slack_parity_lifecycle_and_features`      | Full mock Slack flow: `auth.test` -> `apps.connections.open` -> `hello` -> mention/DM/thread/edit/stop/notice/card/upload/download/typing/disconnect |
+// | 5 | `builtin_slack_fatal_auth_stops_without_retry`     | `invalid_auth` / HTTP 401 -> `stopped_auth`, `auth_stopped=true`, no retry storm |
+// | 6 | `builtin_slack_move_pause_and_drain`               | Shared `BuiltinConnectRegistry` move pause & bounded shutdown drain |
+// | 7 | `builtin_slack_api_override_loopback_only`         | `STILLFAIL_SLACK_API` accepts loopback only, rejects remote/userinfo/query |
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+let SLDIFF_BOT_TOKEN : String = "xoxb-test-secret-bot-9876543210"
+let SLDIFF_APP_TOKEN : String = "xapp-1-test-secret-app-1234567890"
+let SLDIFF_WS : String = "ws-sldiff"
+
+fn sldiff_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sldiff FAIL: " + msg)
+  }
+}
+
+fn sldiff_tmpdir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-sldiff-" + tag + "-" + clock_monotonic_us().to_string()
+  sldiff_ck(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn sldiff_set_env(key : String, v : String) -> Unit {
+  if v == "" {
+    let _ = unsafe { unsetenv(key.as_cstr()) }
+  } else {
+    let _ = unsafe { setenv(key.as_cstr(), v.as_cstr(), 1) }
+  }
+}
+
+fn sldiff_cfg(id : String) -> host_connects::LiveConnectConfig {
+  host_connects::LiveConnectConfig::{
+    id,
+    name: "SlackDiff",
+    bot_name: "SlackDiff",
+    kind: "slack",
+    workspace: SLDIFF_WS,
+    enabled: true,
+    hub_transfer_pending: false,
+    mode: "multi-session",
+    require_mention: false,
+    bind_runtime: "claude",
+    bind_profile: "",
+    bind_json: base_codec::json_obj([]),
+    slack_app_token: SLDIFF_APP_TOKEN,
+    slack_bot_token: SLDIFF_BOT_TOKEN,
+    feishu_app_id: "",
+    feishu_app_secret: "",
+    feishu_domain: "",
+    feishu_threads: false,
+    feishu_direct_threads: false,
+    feishu_shared: false,
+    feishu_bot_open_id: "",
+    comma_server: "",
+    comma_token: "",
+    comma_product: "",
+    comma_tenant_name: "",
+    comma_group_name: "",
+    group_server: "",
+    group_relays: [],
+    group_ips: [],
+    group_key: "",
+    group_code: "",
+    group_bound: "",
+    group_member_id: "",
+    group_name: "",
+    group_bot_name: "",
+    weixin_bot_token: "",
+    weixin_bot_id: "",
+    weixin_base_url: "",
+    weixin_cdn_base_url: "",
+    weixin_user_id: "",
+    weixin_bot_name: "",
+    weixin_route_tag: "",
+    telegram_bot_token: "",
+    telegram_bot_id: "",
+    telegram_username: "",
+    telegram_bot_name: "",
+    telegram_users: [],
+    plugin_id: "",
+    plugin_config_json: "{}",
+    plugin_bot_name: "",
+    plugin_bot_id: "",
+    plugin_secret_ref: "",
+    plugin_secrets: Map::new(),
+    weixin_binding_id: "",
+    owner_email: "owner@example.com",
+    starts_on: None,
+    starts_on_stations: None,
+    starts_on_auto: false,
+  }
+}
+
+fn sldiff_write_config(data : String, cfg_id : String) -> Unit {
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(cfg_id)),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str(SLDIFF_WS)),
+        ("slack", base_codec::json_obj([
+          ("botToken", base_codec::json_str(SLDIFF_BOT_TOKEN)),
+          ("appToken", base_codec::json_str(SLDIFF_APP_TOKEN)),
+        ])),
+      ]),
+    ])),
+  ]))
+  sldiff_ck(station_sys::write_file_atomic(data + "/config.json", raw.to_bytes(), mode=384), "write config.json")
+}
+
+fn sldiff_mock_answer(status : Int, body : String) -> Result[host_plugins::HttpAnswer, String] {
+  let sent = AtomicInt::new(0)
+  Ok(host_plugins::HttpAnswer::{
+    head: fn(_ms) { Ok(host_plugins::HttpHead::{ status, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) },
+    read: fn(_ms) {
+      if sent.fetch_add(1) == 0 { Ok(Some(body.to_bytes())) } else { Ok(None) }
+    },
+    read_poll: fn(_ms) {
+      if sent.fetch_add(1) == 0 { Ok(Some(body.to_bytes())) } else { Ok(None) }
+    },
+    close: fn() { () },
+  })
+}
+
+fn sldiff_header(hs : Array[proto::Header], name : String) -> String {
+  let want = proto::ascii_lower(name)
+  for h in hs {
+    if proto::ascii_lower(h.name) == want { return h.value }
+  }
+  ""
+}
+
+fn sldiff_wire(sent_ws : Mutex[Array[String]], closes : AtomicInt) -> host_plugins::Wire {
+  let next_id = AtomicInt::new(1)
+  host_plugins::Wire::{
+    open: fn(_m, url, secret_ref, _given, _dl) {
+      sldiff_ck(secret_ref == "", "Slack Socket Mode WS opens without secret in URL/upgrade header")
+      sldiff_ck(url.starts_with("wss://wss-primary.slack.com/"), "WS dials validated Slack wss URL")
+      Ok(next_id.fetch_add(1).to_int64())
+    },
+    send: fn(_conn, payload, binary) {
+      sldiff_ck(!binary, "Slack ACK sent as text frame (binary=false)")
+      sent_ws.with_lock(fn(xs) { xs.push(payload) })
+      Ok(())
+    },
+    close: fn(_conn) { let _ = closes.fetch_add(1) },
+  }
+}
+
+fn sldiff_secret_fn(stop : host_runtime::CancelToken) -> (String, String, String) -> Result[host_plugins::Secret, proto::PolicyError] {
+  fn(_pid, key, host) {
+    if key == "bot_token" && (host == "slack.com" || host == "files.slack.com") {
+      Ok(host_plugins::Secret::{ value: SLDIFF_BOT_TOKEN, active: fn() { !host_runtime::cancelled(stop) } })
+    } else if key == "app_token" && host == "slack.com" {
+      Ok(host_plugins::Secret::{ value: SLDIFF_APP_TOKEN, active: fn() { !host_runtime::cancelled(stop) } })
+    } else {
+      Err(proto::policy_err("secret_unavailable", "denied"))
+    }
+  }
+}
+
+test "builtin_slack_toggle_and_wasm_verify" (w : World) {
+  let _ = w
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
+  sldiff_ck(!host_connects::slack_plugin_enabled(), "default toggle is off")
+  sldiff_ck(!host_connects::slack_plugin_active(), "default active is false")
+  let wasm = match load_builtin_slack_wasm() {
+    Ok(b) => b
+    Err(e) => { sldiff_ck(false, "load_builtin_slack_wasm: " + e); Bytes::new(0) }
+  }
+  sldiff_ck(wasm.length() > 0 && wasm.length() < 122880, "connect_slack.wasm strictly < 122,880 B (got " + wasm.length().to_string() + ")")
+  sldiff_ck(crypto::sha256_hex(wasm) == host_connects::BUILTIN_SLACK_WASM_SHA256, "embedded wasm sha256 matches")
+  let m = match builtin_slack_manifest() {
+    Ok(v) => v
+    Err(e) => { sldiff_ck(false, e); return }
+  }
+  sldiff_ck(m.capabilities.http.allow_private_ip && m.capabilities.ws.allow_private_ip, "builtin manifest sets allowPrivateIp: true")
+  sldiff_ck(m.capabilities.secrets.length() == 2, "manifest declares dual secrets (bot_token, app_token)")
+  sldiff_ck(m.capabilities.kv.is_none(), "no KV declared (zero secret/state persistence in KV)")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "1")
+  sldiff_ck(host_connects::slack_plugin_enabled(), "toggle on with STILLFAIL_SLACK_PLUGIN=1")
+  sldiff_ck(host_connects::slack_plugin_active(), "active when toggle=1 and embedded wasm verifies")
+  sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
+}
+
+test "builtin_slack_api_override_loopback_only" (w : World) {
+  let _ = w
+  sldiff_ck(host_connects::slack_api_override("http://127.0.0.1:8080/api/") == Some("http://127.0.0.1:8080/api"), "loopback ipv4 accepted")
+  sldiff_ck(host_connects::slack_api_override("http://localhost:9000") == Some("http://localhost:9000"), "localhost accepted")
+  sldiff_ck(host_connects::slack_api_override("https://[::1]:8443/api") == Some("https://[::1]:8443/api"), "ipv6 loopback accepted")
+  sldiff_ck(host_connects::slack_api_override("https://evil.example.com/api").is_none(), "remote host rejected")
+  sldiff_ck(host_connects::slack_api_override("http://user:pass@127.0.0.1:8080").is_none(), "userinfo rejected")
+  sldiff_ck(host_connects::slack_api_override("http://127.0.0.1:8080?x=1").is_none(), "query rejected")
+}
+
+test "builtin_slack_secret_isolation_and_echo_block" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("sec")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  // Phase A: auth.test echoes bot_token -> host withholds it before Wasm sees it or calls apps.connections.open.
+  let seen_a : Mutex[Array[String]] = Mutex::new([])
+  let sent_ws_a : Mutex[Array[String]] = Mutex::new([])
+  let closes_a = AtomicInt::new(0)
+  let net_a = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      seen_a.with_lock(fn(xs) { xs.push(ask.url + "|" + sldiff_header(ask.headers, "Authorization")) })
+      sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\",\"team\":\"" + SLDIFF_BOT_TOKEN + "\"}")
+    },
+  }
+  let tools_a = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
+  let driver_a = host_plugins::ConnectDriver::new(
+    tools_a, SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws_a, closes_a),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net: net_a, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-sec-a",
+    on_event=Some(fn(ev) {
+      let raw = proto::json_text(ev.payload)
+      sldiff_ck(!raw.contains(SLDIFF_BOT_TOKEN), "bot_token NEVER enters connect_event")
+      sldiff_ck(!raw.contains(SLDIFF_APP_TOKEN), "app_token NEVER enters connect_event")
+      Ok(())
+    }),
+    enforce_emit_rate_limit=false,
+  )
+  let _ = driver_a.start()
+  seen_a.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 1 && xs[0].contains("/auth.test|Bearer " + SLDIFF_BOT_TOKEN), "auth.test echoed bot_token stopped before apps.connections.open")
+  })
+  sldiff_ck(driver_a.conns().length() == 0, "socket not opened when bot_token echoed")
+  // Phase B: auth.test clean, apps.connections.open echoes app_token -> host withholds it before ws_connect.
+  let seen_b : Mutex[Array[String]] = Mutex::new([])
+  let sent_ws_b : Mutex[Array[String]] = Mutex::new([])
+  let closes_b = AtomicInt::new(0)
+  let net_b = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      seen_b.with_lock(fn(xs) { xs.push(ask.url + "|" + sldiff_header(ask.headers, "Authorization")) })
+      if ask.url.ends_with("/auth.test") {
+        return sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+      }
+      if ask.url.ends_with("/apps.connections.open") {
+        return sldiff_mock_answer(200, "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=" + SLDIFF_APP_TOKEN + "\"}")
+      }
+      sldiff_mock_answer(200, "{\"ok\":true}")
+    },
+  }
+  let driver_b = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws_b, closes_b),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net: net_b, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-sec-b",
+    on_event=Some(fn(ev) {
+      let raw = proto::json_text(ev.payload)
+      sldiff_ck(!raw.contains(SLDIFF_BOT_TOKEN), "bot_token NEVER enters connect_event (B)")
+      sldiff_ck(!raw.contains(SLDIFF_APP_TOKEN), "app_token NEVER enters connect_event (B)")
+      Ok(())
+    }),
+    enforce_emit_rate_limit=false,
+  )
+  let _ = driver_b.start()
+  seen_b.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 2, "auth.test and apps.connections.open called")
+    sldiff_ck(xs[0].contains("/auth.test|Bearer " + SLDIFF_BOT_TOKEN), "auth.test received bot_token")
+    sldiff_ck(xs[1].contains("/apps.connections.open|Bearer " + SLDIFF_APP_TOKEN), "apps.connections.open received app_token")
+  })
+  sldiff_ck(driver_b.conns().length() == 0, "echoed app_token withheld from Wasm; socket not opened with leaked token")
+  // Verify secret scope boundaries across hosts.
+  sldiff_ck((sldiff_secret_fn(stop))(BUILTIN_SLACK_PLUGIN_ID, "app_token", "files.slack.com").is_err(), "app_token denied on files.slack.com")
+  sldiff_ck((sldiff_secret_fn(stop))(BUILTIN_SLACK_PLUGIN_ID, "bot_token", "evil.example.com").is_err(), "bot_token denied on evil.example.com")
+}
+
+test "builtin_slack_burst_and_large_payload_no_oof" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("burst")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let closes = AtomicInt::new(0)
+  let got_events : Mutex[Array[String]] = Mutex::new([])
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      if ask.url.ends_with("/auth.test") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T1\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+      } else if ask.url.ends_with("/apps.connections.open") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=ok\"}")
+      } else {
+        sldiff_mock_answer(200, "{\"ok\":true}")
+      }
+    },
+  }
+  let driver = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-burst",
+    on_event=Some(fn(ev) {
+      if ev.event_type == "message" {
+        got_events.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "messageId", "")) })
+      }
+      Ok(())
+    }),
+    enforce_emit_rate_limit=false,
+  )
+  sldiff_ck(driver.start().is_ok(), "driver start ok")
+  let conn = driver.conns()[0]
+  sldiff_ck(driver.frame(conn, "{\"type\":\"hello\"}").is_ok(), "hello frame ok")
+  // 1. Send 25 burst events + 1 duplicate envelope_id.
+  for i in 0..<25 {
+    let f = "{\"type\":\"events_api\",\"envelope_id\":\"burst-" + i.to_string() + "\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"100." + i.to_string() + "\",\"user\":\"U1\",\"text\":\"<@U_BOT> msg " + i.to_string() + "\"}}}"
+    sldiff_ck(driver.frame(conn, f).is_ok(), "burst frame " + i.to_string() + " ok (no maxAsyncSteps/OOF)")
+  }
+  let dup = "{\"type\":\"events_api\",\"envelope_id\":\"burst-0\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"100.0\",\"user\":\"U1\",\"text\":\"<@U_BOT> msg 0\"}}}"
+  sldiff_ck(driver.frame(conn, dup).is_ok(), "dup frame ok")
+  // 2. Large Slack payload (>62 KiB text + table block + 16 attachments) must be clipped cleanly without failing effect_policy or OOF.
+  let sb = StringBuilder::new()
+  for _ in 0..<650 { sb.write_string("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789") }
+  let files_sb = StringBuilder::new()
+  files_sb.write_string("[")
+  for fi in 0..<16 {
+    if fi > 0 { files_sb.write_string(",") }
+    files_sb.write_string("{\"id\":\"F")
+    files_sb.write_string(fi.to_string())
+    files_sb.write_string("\",\"name\":\"file-")
+    files_sb.write_string(fi.to_string())
+    files_sb.write_string(".txt\",\"size\":123,\"url_private_download\":\"https://files.slack.com/files-pri/T1/f")
+    files_sb.write_string(fi.to_string())
+    files_sb.write_string(".txt\"}")
+  }
+  files_sb.write_string("]")
+  let big_frame = "{\"type\":\"events_api\",\"envelope_id\":\"big-1\",\"payload\":{\"team_id\":\"T1\",\"event\":{\"type\":\"message\",\"channel_type\":\"im\",\"channel\":\"D1\",\"ts\":\"200.1\",\"user\":\"U1\",\"text\":\"" + sb.to_string() + "\",\"blocks\":[{\"type\":\"table\",\"rows\":[[{\"type\":\"raw_text\",\"text\":\"ColA\"},{\"type\":\"raw_text\",\"text\":\"ColB\"}],[{\"type\":\"raw_text\",\"text\":\"v1\"},{\"type\":\"raw_text\",\"text\":\"v2\"}]]}],\"files\":" + files_sb.to_string() + "}}}"
+  sldiff_ck(driver.frame(conn, big_frame).is_ok(), "large payload frame w/ table and 16 files ok")
+  // Assert 25 burst + 1 big = 26 unique message events (dup dropped), and 27 ACKs sent.
+  got_events.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 26, "expected 26 unique events, got " + xs.length().to_string())
+  })
+  sent_ws.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 27, "expected 27 envelope ACKs (incl dup), got " + xs.length().to_string())
+    sldiff_ck(xs[0] == "{\"envelope_id\":\"burst-0\"}", "first ACK matches exact Socket Mode envelope_id")
+  })
+  driver.drain()
+}
+
+test "builtin_slack_parity_lifecycle_and_features" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("parity")
+  sldiff_write_config(dir, "sl-parity")
+  let cfg = sldiff_cfg("sl-parity")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let closes = AtomicInt::new(0)
+  let api_calls : Mutex[Array[(String, String)]] = Mutex::new([])
+  let mapped_events : Mutex[Array[host_connects::ConnectInboundEvent]] = Mutex::new([])
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let staged_in = media_dir + "/up-1.bin"
+  sldiff_ck(station_sys::write_file_atomic(staged_in, "hello-slack-file".to_bytes(), mode=384), "write outbound test file")
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(ask, _ms) {
+      let body_s = match ask.body { Some(b) => b.to_string(); None => "" }
+      api_calls.with_lock(fn(xs) { xs.push((ask.url, body_s)) })
+      if ask.url.ends_with("/auth.test") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"team_id\":\"T_PAR\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+      } else if ask.url.ends_with("/apps.connections.open") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"url\":\"wss://wss-primary.slack.com/link/?ticket=t1\"}")
+      } else if ask.url.ends_with("/chat.postMessage") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"ts\":\"500.1\"}")
+      } else if ask.url.ends_with("/files.getUploadURLExternal") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"upload_url\":\"https://files.slack.com/upload/v1/u1\",\"file_id\":\"F_UP_1\"}")
+      } else if ask.url.starts_with("https://files.slack.com/upload/v1/u1") {
+        sldiff_ck(body_s == "hello-slack-file", "zero-copy upload bytes match verbatim")
+        sldiff_mock_answer(200, "ok")
+      } else if ask.url.ends_with("/files.completeUploadExternal") {
+        sldiff_mock_answer(200, "{\"ok\":true,\"ts\":\"500.2\"}")
+      } else if ask.url.ends_with("/agents.sessions.setStatus") {
+        sldiff_mock_answer(200, "{\"ok\":false,\"error\":\"missing_scope\"}")
+      } else if ask.url.ends_with("/assistant.threads.setStatus") {
+        sldiff_mock_answer(200, "{\"ok\":false,\"error\":\"missing_scope\"}")
+      } else if ask.url.contains("/files-pri/T_PAR/ok.txt") {
+        sldiff_mock_answer(200, "0123456789abcdef")
+      } else {
+        sldiff_mock_answer(200, "{\"ok\":true}")
+      }
+    },
+  }
+  let driver = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-parity",
+    on_event=Some(fn(ev) {
+      match builtin_slack_map_event(cfg, ev, None) {
+        Some(mapped) => mapped_events.with_lock(fn(xs) { xs.push(mapped) })
+        None => ()
+      }
+      Ok(())
+    }),
+    media=Some(host_plugins::disk_media_hooks(media_dir)),
+    media_dir=media_dir,
+    enforce_emit_rate_limit=false,
+  )
+  sldiff_ck(driver.start().is_ok(), "start ok")
+  let conn = driver.conns()[0]
+  sldiff_ck(driver.frame(conn, "{\"type\":\"hello\"}").is_ok(), "hello ok")
+  // mention, DM, edit, stop, own notice, card press
+  sldiff_ck(driver.frame(conn, "{\"type\":\"events_api\",\"envelope_id\":\"p1\",\"payload\":{\"team_id\":\"T_PAR\",\"event\":{\"type\":\"app_mention\",\"channel\":\"C1\",\"ts\":\"10.1\",\"user\":\"U1\",\"text\":\"<@U_BOT> hi\"}}}").is_ok(), "mention ok")
+  sldiff_ck(driver.frame(conn, "{\"type\":\"events_api\",\"envelope_id\":\"p2\",\"payload\":{\"team_id\":\"T_PAR\",\"event\":{\"type\":\"message\",\"channel_type\":\"im\",\"channel\":\"D1\",\"ts\":\"10.2\",\"user\":\"U1\",\"text\":\"dm\"}}}").is_ok(), "dm ok")
+  sldiff_ck(driver.frame(conn, "{\"type\":\"events_api\",\"envelope_id\":\"p3\",\"payload\":{\"team_id\":\"T_PAR\",\"event\":{\"type\":\"message\",\"subtype\":\"message_changed\",\"channel\":\"C1\",\"message\":{\"ts\":\"10.1\",\"thread_ts\":\"10.1\",\"user\":\"U1\",\"text\":\"edited\"}}}}").is_ok(), "edit ok")
+  sldiff_ck(driver.frame(conn, "{\"type\":\"events_api\",\"envelope_id\":\"p4\",\"payload\":{\"team_id\":\"T_PAR\",\"event\":{\"type\":\"agent_session_stopped\",\"channel\":\"C1\",\"thread_ts\":\"10.1\",\"event_ts\":\"10.3\",\"user\":\"U1\"}}}").is_ok(), "stop ok")
+  sldiff_ck(driver.frame(conn, "{\"type\":\"events_api\",\"envelope_id\":\"p5\",\"payload\":{\"team_id\":\"T_PAR\",\"event\":{\"type\":\"message\",\"channel\":\"C1\",\"ts\":\"10.4\",\"user\":\"U_BOT\",\"text\":\"note\u{2063}\"}}}").is_ok(), "own notice ok")
+  sldiff_ck(driver.frame(conn, "{\"type\":\"interactive\",\"envelope_id\":\"p6\",\"payload\":{\"type\":\"block_actions\",\"team\":{\"id\":\"T_PAR\"},\"user\":{\"id\":\"U1\"},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"10.5\",\"thread_ts\":\"10.1\"},\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"10.6\",\"value\":\"{\\\"l\\\":[\\\"A\\\",\\\"B\\\"]}\"}],\"state\":{\"values\":{\"x\":{\"sf_pick\":{\"selected_option\":{\"value\":\"0\"}}}}}}}").is_ok(), "press ok")
+  mapped_events.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 6, "6 mapped events expected, got " + xs.length().to_string())
+    sldiff_ck(xs[0].kind == "slack" && xs[0].surface == "slack:T_PAR" && xs[0].is_mention, "mention mapped")
+    sldiff_ck(xs[1].kind == "slack" && xs[1].channel == "D1" && xs[1].is_mention, "dm mapped")
+    sldiff_ck(xs[2].kind == "slack-edit" && xs[2].text == "edited", "edit mapped")
+    sldiff_ck(xs[3].kind == "slack-stop" && xs[3].message_ts == "10.3" && xs[3].text == "", "stop mapped parity")
+    sldiff_ck(xs[4].kind == "slack-own-notice" && xs[4].from_bot, "own notice mapped")
+    sldiff_ck(xs[5].kind == "slack-press" && xs[5].card_choices.length() == 1 && xs[5].card_choices[0] == "A", "card press mapped")
+  })
+  // Outbound post with card
+  let pr = driver.post_v2(host_plugins::ConnectPostReq::{
+    channel: "C1", thread_id: "10.1", reply_to: "", text: "Choose:",
+    card: "{\"type\":\"options\",\"options\":[{\"label\":\"Opt1\",\"recommended\":true}]}",
+    attachments: [].to_imm(),
+  })
+  sldiff_ck(match pr { Ok(r) => r.message_id == "500.1"; Err(_) => false }, "post card returned ts 500.1")
+  // Outbound zero-copy file upload
+  let ur = driver.post_v2(host_plugins::ConnectPostReq::{
+    channel: "C1", thread_id: "10.1", reply_to: "", text: "File:",
+    card: "",
+    attachments: ["{\"fileId\":\"up-1.bin\",\"name\":\"report.txt\",\"size\":16}"].to_imm(),
+  })
+  sldiff_ck(match ur { Ok(r) => r.message_id == "500.2"; Err(_) => false }, "zero-copy upload returned ts 500.2")
+  // Outbound typing fallback: agents -> assistant -> reactions.add eyes
+  sldiff_ck(driver.typing("C1", thread_id="10.1", message_id="10.1", status="thinking").is_ok(), "typing fallback chain ok")
+  api_calls.with_lock(fn(xs) {
+    let mut saw_react = false
+    for pair in xs { if pair.0.ends_with("/reactions.add") { saw_react = true } }
+    sldiff_ck(saw_react, "typing fell back to reactions.add")
+  })
+  // Positive zero-copy media_download through ConnectDriver + effect_policy (validates timeoutMs <= 90000L)
+  let dl_ok = driver.media_download("{\"url\":\"https://files.slack.com/files-pri/T_PAR/ok.txt\"}", "1024")
+  sldiff_ck(match dl_ok { Ok(r) => r.size == 16L; Err(e) => { panic("dl_ok failed: " + e); false } }, "zero-copy media_download ok")
+  // Untrusted download URL refused
+  let dl_bad = driver.media_download("{\"url\":\"https://evil.example.com/x.png\"}", "1000")
+  sldiff_ck(dl_bad.is_err(), "untrusted download host refused")
+  // Disconnect closes socket
+  sldiff_ck(driver.frame(conn, "{\"type\":\"disconnect\",\"reason\":\"refresh_requested\"}").is_ok(), "disconnect frame ok")
+  sldiff_ck(closes.load() == 1 && driver.conns().length() == 0, "disconnect closed socket for reconnect")
+  let _ = w
+}
+
+test "builtin_slack_fatal_auth_stops_without_retry" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("auth401")
+  let wasm = match load_builtin_slack_wasm() { Ok(b) => b; Err(e) => { sldiff_ck(false, e); return } }
+  let m = match builtin_slack_manifest() { Ok(v) => v; Err(e) => { sldiff_ck(false, e); return } }
+  let stop = host_runtime::CancelToken::new()
+  let sent_ws : Mutex[Array[String]] = Mutex::new([])
+  let closes = AtomicInt::new(0)
+  let calls = AtomicInt::new(0)
+  let statuses : Mutex[Array[String]] = Mutex::new([])
+  let net = host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["23.21.0.1"]) },
+    send: fn(_ask, _ms) {
+      let _ = calls.fetch_add(1)
+      sldiff_mock_answer(200, "{\"ok\":false,\"error\":\"invalid_auth\"}")
+    },
+  }
+  let driver = host_plugins::ConnectDriver::new(
+    host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new()), SLDIFF_WS, BUILTIN_SLACK_PLUGIN_ID, m, host_connects::BUILTIN_SLACK_WASM_SHA256, wasm,
+    sldiff_wire(sent_ws, closes),
+    host_plugins::CallEnv::{ secret: sldiff_secret_fn(stop), net, stop, now_ms: 1000L, clock: fn() { 1000L } },
+    fn(_m) { () },
+    instance_id="sl-auth",
+    on_event=Some(fn(ev) {
+      if ev.event_type == "status" {
+        statuses.with_lock(fn(xs) { xs.push(proto::jstr_or(ev.payload, "state", "")) })
+      }
+      Ok(())
+    }),
+    enforce_emit_rate_limit=false,
+  )
+  let _ = driver.start()
+  sldiff_ck(driver.auth_stopped, "invalid_auth sets auth_stopped=true")
+  sldiff_ck(driver.next_due() < 0L, "no reconnect timer scheduled after fatal auth")
+  sldiff_ck(calls.load() == 1, "auth.test called once, no retry storm")
+  statuses.with_lock(fn(xs) {
+    sldiff_ck(xs.contains("stopped_auth"), "stopped_auth status emitted")
+  })
+}
+
+test "builtin_slack_move_pause_and_drain" (w : World) {
+  let _ = w
+  let gstop = host_runtime::CancelToken::new()
+  let reg = BuiltinConnectRegistry::new("slack-test")
+  let t1 = BuiltinConnectTarget::{ connect_id: "sl-mv", config_hash: "h1", media_dir: "/tmp/sl-mv" }
+  let spawned = reg.settle(gstop, fn() { Ok([t1]) }, fn(_id) { false })
+  sldiff_ck(spawned.length() == 1, "slack target registered via BuiltinConnectRegistry")
+  let (r1, _) = spawned[0]
+  let op_id = "op-sl-mv"
+  let op_gen = plugin_move_pause_register_sync(op_id, ["sl-mv"].to_imm())
+  let paused_runs = reg.collect_for_move_pause(["sl-mv"].to_imm(), op_id, op_gen)
+  sldiff_ck(paused_runs.length() == 1 && host_runtime::cancelled(r1.stop), "move pause cancels run")
+  reg.finish_run(r1, gstop, fn() { () })
+  sldiff_ck(reg.drained_in(paused_runs, 1000L), "move pause drain finishes cleanly")
+  let _ = plugin_move_pause_release_op(op_id)
+}
+
+fn sldiff_read_http(w : World, fd : Int) -> (String, String, Bytes) {
+  let mut raw = ""
+  let mut hdr_end = -1
+  let mut content_len = 0
+  while true {
+    let chunk = tcp_read(w, fd, 65536)
+    if chunk.length() == 0 { break }
+    raw = raw + chunk
+    let n = raw.length()
+    if hdr_end < 0 {
+      let at = raw.index_of("\r\n\r\n")
+      if at >= 0 {
+        hdr_end = at + 4
+        let low = proto::ascii_lower(raw.slice(0, at))
+        let cl_at = low.index_of("content-length:")
+        if cl_at >= 0 {
+          let rest = low.slice(cl_at + 15, low.length())
+          let nl = rest.index_of("\r\n")
+          let num_s = (if nl >= 0 { rest.slice(0, nl) } else { rest }).trim()
+          content_len = num_s.to_int().unwrap_or(0)
+        }
+      }
+    }
+    if hdr_end >= 0 && n >= hdr_end + content_len {
+      let line_end = raw.index_of("\r\n")
+      let req_line = if line_end >= 0 { raw.slice(0, line_end) } else { raw }
+      let sp1 = req_line.index_of(" ")
+      let rest = if sp1 >= 0 { req_line.slice(sp1 + 1, req_line.length()) } else { "" }
+      let sp2 = rest.index_of(" ")
+      let path = if sp2 >= 0 { rest.slice(0, sp2) } else { rest }
+      return (path, raw.slice(0, hdr_end - 4), raw.slice(hdr_end, hdr_end + content_len).to_bytes())
+    }
+  }
+  ("", "", Bytes::new(0))
+}
+
+fn sldiff_http_reply(w : World, fd : Int, status : Int, ct : String, body : String) -> Unit {
+  let b = body.to_bytes()
+  let st = if status == 200 { "200 OK" } else if status == 401 { "401 Unauthorized" } else { "404 Not Found" }
+  let head = "HTTP/1.1 " + st + "\r\nContent-Type: " + ct + "\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n"
+  let _ = tcp_write(w, fd, head + body)
+}
+
+test "builtin_slack_loopback_media_and_slack_api_parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = sldiff_tmpdir("loopback")
+  sldiff_write_config(dir, "sl-lb")
+  let cfg = sldiff_cfg("sl-lb")
+  let media_dir = dir + "/media"
+  let _ = station_sys::mkdir_p(media_dir)
+  let stop = host_runtime::CancelToken::new()
+  let dl_auth : Mutex[Array[String]] = Mutex::new([])
+  let api_hits : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    sldiff_ck(lfd >= 0, "tcp_listen loopback slack standin")
+    let port = tcp_local_port(w, lfd)
+    let base = "http://127.0.0.1:" + port.to_string() + "/api"
+    sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "1")
+    sldiff_set_env("STILLFAIL_SLACK_API", base)
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(stop) { tcp_close(w, cfd); break }
+        let (path, hdr, _body) = sldiff_read_http(w, cfd)
+        api_hits.with_lock(fn(xs) { xs.push(path) })
+        if path.starts_with("/api/auth.test") {
+          sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"team_id\":\"T_LB\",\"user_id\":\"U_BOT\",\"bot_id\":\"B_BOT\"}")
+        } else if path.starts_with("/api/chat.postMessage") {
+          sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true,\"ts\":\"700.1\"}")
+        } else if path.starts_with("/files-pri/") {
+          dl_auth.with_lock(fn(xs) { xs.push(hdr) })
+          sldiff_http_reply(w, cfd, 200, "application/octet-stream", "private-slack-bytes")
+        } else {
+          sldiff_http_reply(w, cfd, 200, "application/json", "{\"ok\":true}")
+        }
+        tcp_close(w, cfd)
+      }
+    })
+    // 1. Zero-copy inbound media download via `builtin_slack_media_hook` on real loopback HTTP.
+    let mh = host_plugins::disk_media_hooks(media_dir)
+    let hook = builtin_slack_media_hook(w, dir, cfg, mh)
+    let req = proto::ConnectHttpReq::{
+      method: "GET",
+      url: "https://files.slack.com/files-pri/T_LB/secret.bin",
+      headers: [],
+      body: "",
+      secret_ref: "bot_token",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 5000L,
+      body_file: None,
+      response_mode: "stage_media",
+    }
+    match hook(1L, req, 1024L * 1024L, 0L, stop) {
+      Some(proto::AsyncResult::MediaStaged(1L, 200, _, handle, size, _sha, _ct)) => {
+        sldiff_ck(size == 19L, "staged size exact (got " + size.to_string() + ")")
+        let got = station_sys::read_file_strict_capped(media_dir + "/" + handle, 1024L)
+        sldiff_ck(match got { Ok(b) => b.to_string() == "private-slack-bytes"; Err(_) => false }, "staged bytes match verbatim")
+      }
+      _ => sldiff_ck(false, "expected MediaStaged from builtin_slack_media_hook")
+    }
+    // Untrusted download origin refused by media_hook.
+    let bad_req = proto::ConnectHttpReq::{ ..req, url: "https://evil.example.com/files-pri/T_LB/secret.bin" }
+    match hook(2L, bad_req, 1024L, 0L, stop) {
+      Some(proto::AsyncResult::Failed(2L, "slack_download", _)) => ()
+      _ => sldiff_ck(false, "expected untrusted download host refusal")
+    }
+    // 2. Native `slack_api_call` & `slack_post_message` continue working when STILLFAIL_SLACK_PLUGIN=1.
+    let api_res = host_connects::slack_api_call(w, dir, "sl-lb", SLDIFF_WS, SLDIFF_WS, "auth.test", base_codec::json_obj([]))
+    sldiff_ck(match api_res { Ok(s) => s.contains("T_LB"); Err(_) => false }, "slack_api_call works alongside plugin toggle")
+    let post_res = host_connects::slack_post_message(w, dir, "sl-lb", SLDIFF_WS, SLDIFF_WS, "C1", "", "native-post")
+    sldiff_ck(post_res == Ok("700.1"), "slack_post_message works alongside plugin toggle")
+    host_runtime::cancel(stop)
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    sldiff_set_env("STILLFAIL_SLACK_API", "")
+    sldiff_set_env("STILLFAIL_SLACK_PLUGIN", "")
+  })
+  dl_auth.with_lock(fn(xs) {
+    sldiff_ck(xs.length() == 1 && xs[0].contains(SLDIFF_BOT_TOKEN), "bot_token sent strictly by host on private download")
+  })
+  api_hits.with_lock(fn(xs) {
+    sldiff_ck(xs.length() >= 3, "loopback server received download + auth.test + postMessage")
+  })
+}

@@ -956,7 +956,7 @@ pub fn slack_api_call(
   Ok(resp)
 }
 
-fn slack_download_private_bounded(
+pub fn slack_download_private_bounded(
   w : World,
   data : String,
   connect_id : String,

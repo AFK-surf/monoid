@@ -862,6 +862,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let plugin_kinds_arr : Array[String] = []
         if host_connects::telegram_plugin_active(w) { plugin_kinds_arr.push("telegram") }
         if host_connects::weixin_plugin_active() { plugin_kinds_arr.push("weixin") }
+        if host_connects::slack_plugin_active() { plugin_kinds_arr.push("slack") }
         let plugin_kinds : ImmArray[String] = plugin_kinds_arr.to_imm()
         match connects {
           Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()), plugin_handled_kinds=plugin_kinds)

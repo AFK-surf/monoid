@@ -654,7 +654,7 @@ fn run_connects(
     let fp = connect_worker_fingerprint(data, cfg)
     // (connects/connects.ts `reconcile`: in line with config.json while in the workspace; out of it, none connected)
     let (in_scope, _) = if cfg.kind == "slack" || cfg.kind == "feishu" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
-    let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" && in_scope
+    let slack = cfg.enabled && cfg.kind == "slack" && cfg.slack_app_token != "" && cfg.slack_bot_token != "" && in_scope && !plugin_handled_kinds.contains("slack")
     let feishu = cfg.enabled && cfg.kind == "feishu" && cfg.feishu_app_id != "" && cfg.feishu_app_secret != "" && in_scope
     let (wx_in_scope, _) = if cfg.kind == "weixin" { comma_workspace_in_scope(data, cfg.workspace) } else { (false, "") }
     let weixin = cfg.enabled && cfg.kind == "weixin" && cfg.weixin_bot_token != "" && cfg.weixin_bot_id != "" && wx_in_scope && !plugin_handled_kinds.contains("weixin")

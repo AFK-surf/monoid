@@ -484,12 +484,14 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
       }
       let wx_id = weixin_resave_id(call)
       if wx_id != "" { request_builtin_weixin_reconnect(wx_id) }
+      let sl_id = slack_resave_id(call)
+      if sl_id != "" { request_builtin_slack_reconnect(sl_id) }
     }
     _ => ()
   }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
-    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect); request_builtin_weixin_reconnect(done.reconnect) }
+    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect); request_builtin_weixin_reconnect(done.reconnect); request_builtin_slack_reconnect(done.reconnect) }
     owner.comma_bridge.reconcile_connects()
     owner.group_bridge.reconcile_connects()
     host_plugins::connects_changed()
