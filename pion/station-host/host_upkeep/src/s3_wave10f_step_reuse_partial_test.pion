@@ -35,9 +35,10 @@ fn w10f_b_pages(cat : Catalog) -> Map[String, String] {
   out
 }
 
-fn w10f_pick_disjoint_b_hashes(cat : Catalog, cas_files : Map[String, Int64], count : Int) -> Array[String] {
+fn w10f_pick_disjoint_b_hashes(cat : Catalog, cas_files : Map[String, Int64], count : Int, exclude : Array[String] = []) -> Array[String] {
   let chosen : Array[String] = []
   let used_b : Map[String, Bool] = Map::new()
+  for b in exclude { used_b.set(b, true) }
   for h in cas_files.keys() {
     let cb = cat.bucket("c:" + h)
     let fb = cat.bucket("f:" + h)
@@ -291,7 +292,12 @@ test "s3_wave10f: contended=true live_commit_pass preserves untouched present/ab
   debug_assert(pages_n >= 40, "seeded split catalog")
 
   let cb = open_cat()
-  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 3)
+  let added = rig.parts("w10f-contended-new-", 1, small=false)
+  let new_h = added.keys()[0]
+  let new_bytes = match s3_replica_bytes(rig.paths[new_h]) { Ok(b) => b; Err(e) => panic("read new_h: " + e.why) }
+  let (m, body) = cas_pack(new_bytes)
+  let picked = w10f_pick_disjoint_b_hashes(cb, cas_files, 3,
+    exclude=[cb.bucket("c:" + new_h), cb.bucket("c:" + m.stored_sha256)])
   let rot_abs_h = picked[0]
   let untouch_abs_h = picked[1]
   let sample_present_h = picked[2]
@@ -307,9 +313,6 @@ test "s3_wave10f: contended=true live_commit_pass preserves untouched present/ab
   let _ = rig.paths.remove(rot_abs_h)
   let _ = rig.paths.remove(untouch_abs_h)
 
-  let added = rig.parts("w10f-contended-new-", 1, small=false)
-  let mut new_h = ""
-  for h in added.keys() { new_h = h; break }
   let check_cat = open_cat()
   let new_cb = check_cat.bucket("c:" + new_h)
   debug_assert(new_cb != rot_b && new_cb != untouch_b, "new_h bucket disjoint from absent test buckets")
@@ -341,8 +344,6 @@ test "s3_wave10f: contended=true live_commit_pass preserves untouched present/ab
 
   // Stage new_h on a p: bucket disjoint from rot_b/untouch_b/present_b, then write side_h inside rot_b.
   let stager = live_ok(LiveStagedPass::new(view0))
-  let new_bytes = match s3_replica_bytes(rig.paths[new_h]) { Ok(b) => b; Err(e) => panic("read new_h: " + e.why) }
-  let (m, body) = cas_pack(new_bytes)
   let mut cas_key = stager.allocate("cas")
   for _ in 0..<256 {
     let pb = check_cat.bucket("p:" + cas_key)

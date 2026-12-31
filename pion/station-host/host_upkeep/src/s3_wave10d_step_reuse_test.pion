@@ -16,7 +16,8 @@ fn w10d_seed_pure_cas_split(
   open_cat : () -> Catalog,
   cas_count : Int,
 ) -> (Map[String, Int64], Int) {
-  let cas_files = rig.parts("w10d-cas-", cas_count, small=false)
+  // These 60 fixed inputs cover 42 leaves without the random p: object paths.
+  let cas_files = rig.parts("w10d-split-leaf-", cas_count, small=false)
   let hd = lps_head(2L, cas_files, Map::new())
   debug_assert(live_ok(lpu_publish(level, rig, hd)) == 0, "seed pure CAS head")
   let cat = open_cat()
@@ -35,6 +36,11 @@ fn w10d_seed_pure_cas_split(
   live_ok(cat.commit([], 1700000000000L))
   let check = open_cat()
   debug_assert(check.pages.length() >= 40, "expected >=40 split pages, got " + check.pages.length().to_string())
+  let cas_leaves : Map[String, Bool] = Map::new()
+  for k in b_rows.keys() {
+    if k.starts_with("c:") { cas_leaves.set(check.bucket(k), true) }
+  }
+  debug_assert(cas_leaves.length() >= 40, "CAS keys alone must cover at least 40 leaves")
   (cas_files, check.pages.length())
 }
 
