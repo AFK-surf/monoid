@@ -107,24 +107,43 @@ fn let_go_here(here : MessageNodeHere, seq : Double) -> Option[Bool] {
 }
 
 ///|
+/// How long what was pressed stands once the core took it, the chat's view still saying otherwise: over what the view
+/// takes after the answer.
+let let_go_waits_ms : Double = 3000.0
+
+///|
 /// While `v` shows what post `seq` asks: what was pressed here about it stands till the chat's view says the same
 /// (`told`, given whether it was let go of), and that view alone from then on. The core answers before it says it: let go
-/// at the answer, the card would be there again for a moment. What was answered before `v` was made is the view's to say.
+/// at the answer, the card would be there again for a moment. A view that never says it (another device pressed the
+/// other way meanwhile) is taken at its word let_go_waits_ms after the answer. What was answered before `v` was made is
+/// the view's to say.
 fn let_go_told(v : view::View, here : MessageNodeHere, seq : () -> Double, told : (Bool) -> Bool) -> Unit {
   if here.picture is Some(_) { return }
   let over = fn() {
-    let at = signals::untracked(fn() { (decision_thread(here), seq()) })
-    if at.0 is Some(thread) {
-      let_go_said.remove(sfbase::seq_key(here.station, thread, at.1), loc="src/sfpages/message_decision_node.pion@stillfail")
-    }
+    signals::untracked(fn() {
+      if decision_thread(here) is Some(thread) && let_go_last(here, seq()) is Some(s) && s.answered {
+        let_go_said.remove(sfbase::seq_key(here.station, thread, seq()), loc="src/sfpages/message_decision_node.pion@stillfail")
+      }
+    })
   }
-  if signals::untracked(fn() { let_go_last(here, seq()) }) is Some(s) && s.answered { over() }
-  v.reacts(fn() {
-    match let_go_last(here, seq()) {
-      Some(s) => s.answered && told(s.gone)
-      Option::None => false
+  over()
+  let unwait = signals::ref_new(fn() { })
+  // (the answered press the view is waited for on, and whether it said it)
+  v.reacts(fn() -> Option[(Double, Int, Bool)] {
+    let at = seq()
+    match let_go_last(here, at) {
+      Some(s) if s.answered => Some((at, s.press, told(s.gone)))
+      _ => Option::None
     }
-  }, fn(now) { if now { over() } })
+  }, fn(now) {
+    (unwait.v)()
+    unwait.v = fn() { }
+    match now {
+      Some((_, _, true)) => over()
+      Some(_) => unwait.v = ui::after(v, let_go_waits_ms, over, later=true)
+      Option::None => ()
+    }
+  })
 }
 
 ///|
@@ -484,8 +503,10 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       question_picks.remove(ck) |> ignore
       question_notes.remove(ck) |> ignore
     }
-    // (what was picked and written in it goes with it, but one that can be asked again has it still as it comes back)
-    rooms.reacts(fn() { settled() && !(let_go_of() && asks_again(here, m().seq)) }, at_start=true, fn(over) { if over { clear_card_drafts() } })
+    // (what was picked and written in it goes with it; let go of, not before the core took it, as it is back where that
+    // fails, nor while it can be asked again)
+    let let_go_held = fn() { let_go_of() && (asks_again(here, m().seq) || (let_go_last(here, m().seq) is Some(s) && !s.answered)) }
+    rooms.reacts(fn() { settled() && !let_go_held() }, at_start=true, fn(over) { if over { clear_card_drafts() } })
     cut_as_it_opens(rooms, settled)
     rooms.pick(settled, leave=msg_part_leave_ms, fn(side, is_settled) {
       sf::style_node(side, fn() { decision_rooms() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -3284,8 +3305,14 @@ fn chat_state_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     about.v
   }
   let_go_told(v, here, seq, fn(gone) { if gone { lead() != "need" || ask() is Option::None } else { lead() != "dismissed" } })
-  // (what the viewer did about it is so here at once; in the old look its card stays till the core says so, 忽略 faded)
-  let pressed = fn() { if comma { let_go_here(here, seq()) } else { Option::None } }
+  // (what the viewer did about it is so here at once; in the old look a card let go of stays till the core says so, 忽略
+  // faded)
+  let pressed = fn() {
+    match let_go_here(here, seq()) {
+      Some(true) if !comma => Option::None
+      did => did
+    }
+  }
   // (the card let go, its line in its place: one thing changing look, the card fading where it is while its room gives
   // way, as decision_rooms_node's)
   let stands = fn() -> StateStands {

@@ -9,7 +9,7 @@ import "view"
 // A panel of the presenters' opened by nothing (panel_centred's: the library's dialog, a panel in the middle of the
 // window) as nodes of the window's tree: the presenters' dialog layer (dialog_layer_node: a press outside it closes it,
 // as a dialog's does), its frame as dialog draws it (dialog_w wide, or an explicit `x.w` greater than panel_w, or at
-// least dialog_wide_w where `wide` while respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; 24 in, a line round it, dialog_r round, the panel's ground
+// least dialog_wide_w where `wide` while respecting a larger `x.w`, the window less dialog_margin at most, no taller than it less dialog_room; dialog_pad in, a line round it, dialog_r round, the panel's ground
 // and shadow); its head (its title and its close button, what it says under them, or its close button alone in its top
 // corner where it has no title), what it holds and its foot its nodes (panel_nodes), out to the dialog's edges they
 // stand by, the dialog's padding inside them, what it holds scrolling where the window leaves the dialog short of room. Escape, back, a press outside and its close button close it (its gone told); what it holds
@@ -123,7 +123,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       .width(.By(fn() { Some(w()) }), loc="src/controls/panel_centred_node.pion@ui")
       // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that)
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, w()))) }), loc="src/controls/panel_centred_node.pion@ui")
-      // (dialog_box: 24 over its title, 24 in at its sides; each part out to them, the padding inside it)
+      // (dialog_box: dialog_pad over its title and in at its sides; each part out to them, the padding inside it)
       .padding(.Is(if top_share > 0.0 { (top_pad, top_pad, top_pad, top_pad) } else { (dialog_pad(), dialog_pad(), dialog_pad(), 0.0) }), loc="src/controls/panel_centred_node.pion@ui")
       .radius(.Is(r), loc="src/controls/panel_centred_node.pion@ui")
       |> ignore
@@ -155,7 +155,8 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       // (how far in its close button's end stands from the dialog's: concentric in its corner, or on its words' line)
       let close_end = fn() { if x.nodes.close_on_words { dialog_pad() } else { dialog_corner_key_inset() } }
       let close_under = fn() {
-        // 0 with dialog_r=38 and dialog_corner_key_side=36 (capsule_in(38, 36) = 20 <= dialog_pad = 24);
+        // 0 in both looks (its key no further in than dialog_pad: capsule_in(dialog_r, dialog_corner_key_side), Comma's
+        // dialog_pad itself);
         // kept parameterized in case dialog_r or key diameter changes.
         if top_share == 0.0 && !x.nodes.heads &&
         !untitled() &&

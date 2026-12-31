@@ -51,7 +51,8 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
     line.margin(.Is((-outset, 0.0, -outset, if last && comma { -outset } else { 0.0 }))) |> ignore
     let said = fn() { match value { Some(words) if words() != "" => title() + ", " + words(); _ => title() } }
     sf::panel_content_row_node(line, said, fn(_) { open() }, fn(row) {
-      sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+      // (in Comma's look its scale's, concentric with the sheet's foot corners where the last row stands 8 in from them)
+      sf::concentric_radius_node(row, fn() { sf::look_corner(sf::quiet_row_corner) }, loc="src/sfpages/arc_filter_list.pion@stillfail")
       row.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).focus_ring_theme() |> ignore
       // (the values end on one line, beside a clear target too)
       row.padding(if comma { .By(fn() { (outset, 0.0, if clear is Some(_) && active() { 8.0 } else { 0.0 }, 0.0) }) } else { .Is((outset, 0.0, if last { 0.0 } else { 8.0 }, 0.0)) }) |> ignore

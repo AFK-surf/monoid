@@ -510,7 +510,7 @@ fn share_stop_foot_node(v : view::View, press : () -> Unit) -> Unit {
   if sf::look_node(v) is .Narrow {
     return
   }
-  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, pad_x=sf::button_padx, loc="src/sfpages/share_pick.pion@stillfail").margin(.By(fn() { ((if sf::comma_look() { sf::card_pad_now() } else { sf::panel_words }) - sf::dialog_foot_inset() - sf::button_padx, 0.0, 0.0, 0.0) }), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+  sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, tone=.GhostDanger, pad_x=sf::button_padx, loc="src/sfpages/share_pick.pion@stillfail").margin(.By(fn() { (sf::card_pad_now() - sf::dialog_foot_inset() - sf::button_padx, 0.0, 0.0, 0.0) }), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
   sf::foot_spacer_node(v, loc="src/sfpages/share_pick.pion@stillfail")
 }
 

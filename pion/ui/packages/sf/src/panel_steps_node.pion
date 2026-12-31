@@ -506,7 +506,7 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
   }
   let has_own_back = k != 0 || keyed.under is Some(_)
   page.box(made_for=loc, fn(part) {
-    // (aligned on the dialog's 24pt padding with corner keys shifted to concentric (20,20) and right clearance for
+    // (aligned on the dialog's padding (dialog_pad), its corner keys dialog_corner_key_inset in, and right clearance for
     // the stationary top-right 36pt close button)
     style_node(part, fn() { centred_part_in(dialog_pad(), 0.0) }, loc="src/controls/panel_steps_node.pion@ui")
     part.alpha(.By(fn() { look().words }), loc="src/controls/panel_steps_node.pion@ui") |> ignore

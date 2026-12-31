@@ -362,11 +362,7 @@ fn login_foot_node(p : view::View, step : () -> Option[LoginStep], way : Option[
       |> ignore
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     if way is Some((busy, cancel)) {
-      r.box(fn(end) {
-        end.row(.Is(true), loc="src/sfbase/login_step_card_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
-        sf::link_node(end, fn() { sf::t("android-misc.signin.cancel") }, cancel, style=fn() { away_words }, busy=busy, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
-      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-      |> ignore
+      away_end_node(r, fn() { sf::t("android-misc.signin.cancel") }, fn(_) { cancel() }, busy=busy, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   |> ignore

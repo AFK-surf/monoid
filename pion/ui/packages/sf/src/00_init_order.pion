@@ -4556,7 +4556,10 @@ let sheet_row_words : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 let sheet_row_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: presenters.mbt:2242:5:37:37
-pub let sheet_panel_foot : Double = 24.0
+/// What a sheet with no keys at its foot leaves under what it holds: as much as at its sides (a dialog's, dialog_body_end).
+pub fn sheet_panel_foot() -> Double {
+  dialog_pad()
+}
 
 // origin: presenters.mbt:2277:1:34:34
 let sheet_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted)
@@ -5539,12 +5542,12 @@ fn sheet_title_room() -> ui::Style {
 
 // origin: sheet_node.mbt:123:1:36:36
 fn sheet_flush_held() -> ui::Style {
-  css_kept(309, "w=Full pb=S6")
+  style_kept(309, fn() { ui::style(w=.Full, pb=room(sheet_panel_foot())) })
 }
 
 // origin: sheet_node.mbt:128:1:37:37
 fn sheet_flush_panel() -> ui::Style {
-  style_kept(310, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(310, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot()))) })
 }
 
 // origin: sheet_node.mbt:1733:1:30:30
@@ -6980,7 +6983,7 @@ fn sheet_grows() -> ui::Style {
 
 // origin: presenters.mbt:2247:1:37:37
 fn sheet_capped_room() -> ui::Style {
-  style_kept(361, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(361, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot()))) })
 }
 
 // origin: presenters.mbt:2332:1:31:31
@@ -7951,7 +7954,7 @@ let sheet_row_sides : Double = panel_card_in
 
 // origin: presenters.mbt:2252:1:30:30
 fn sheet_held() -> ui::Style {
-  style_kept(398, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=.S6) })
+  style_kept(398, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=room(sheet_panel_foot())) })
 }
 
 // origin: presenters.mbt:2257:1:36:36
@@ -8646,7 +8649,7 @@ let sheet_title_words_one_line : ui::TextStyle = ui::text_style(size=.Xl, leadin
 
 // origin: presenters.mbt:2238:1:31:31
 fn sheet_panel() -> ui::Style {
-  style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides()), pb=room(sheet_panel_foot), gap=.S2_5) })
+  style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides()), pb=room(sheet_panel_foot()), gap=.S2_5) })
 }
 
 // origin: presenters.mbt:2266:1:34:34

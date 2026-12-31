@@ -816,11 +816,7 @@ fn vd_join_card_node(row : view::View, req : () -> core_bus::TypedVaultJoinReque
     c.box(fn(foot) {
       sf::style_node(foot, fn() { vd_join_foot() }, loc=loc)
       sf::button_node(foot, fn() { sf::t("web-pages.vault.members.approve") }, approve, tone=.Primary, compact=true, busy=approving, disabled=held, loc=loc) |> ignore
-      foot.box(fn(end) {
-        end.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).lies_along(.Is(.End), loc=loc) |> ignore
-        sf::link_opens_node(end, fn() { sf::t("web-pages.vault.members.dismiss") }, fn(_) { dismiss() }, style=fn() { sfbase::away_words }, on=fn() { !approving() }, busy=dismissing, loc=loc) |> ignore
-      }, loc=loc)
-      |> ignore
+      sfbase::away_end_node(foot, fn() { sf::t("web-pages.vault.members.dismiss") }, fn(_) { dismiss() }, on=fn() { !approving() }, busy=dismissing, loc=loc) |> ignore
     }, loc=loc)
     |> ignore
   }, loc=loc)

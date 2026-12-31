@@ -1967,7 +1967,7 @@ fn sheet_chat_room(p : view::View) -> Unit {
   .shrink(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail")
   .basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail")
-  .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot)), loc="src/sfapp/sheets.pion@stillfail")
+  .margin(.Is((0.0, 0.0, 0.0, -sf::sheet_panel_foot())), loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
   sfpages::composer_in_sheet(p)
 }

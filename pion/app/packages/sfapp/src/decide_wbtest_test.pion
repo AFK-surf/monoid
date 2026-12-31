@@ -275,7 +275,7 @@ test "the chat's sheet and an agent's card as tall as what they show: their last
     let t = decide_core(calls, mode)
     sheet_rested(t, "sf-present")
     let (sx, sy, sw, sh) = t.get(view::Role::Dialog).rect
-    let foot = sf::sheet_panel_foot + nav_foot()
+    let foot = sf::sheet_panel_foot() + nav_foot()
     // (the words read out over its foot and bar: the composer under them is the page's, behind the sheet)
     let inside = collections::arr_filter(t
       .words_said(), fn(w) { w.0 != "" && w.5 > 0.0 && w.1 >= sx && w.1 < sx + sw && w.2 >= sy && w.2 + w.4 <= sy + sh - foot })
@@ -547,7 +547,7 @@ test "小屏: the chat's sheet with nothing in its thread holds what is done in 
   if !(t.find(sf::t("web-main.things.title")) is Option::None) { panic("assertion failed at decide_wbtest.mbt:548: expected true") }
   // its last row's words over the sheet's foot, no more than a row's room and a card's under them
   let (sx, sy, sw, sh) = t.get(view::Role::Dialog).rect
-  let foot = sf::sheet_panel_foot + nav_foot()
+  let foot = sf::sheet_panel_foot() + nav_foot()
   let inside = collections::arr_filter(t
     .words_said(), fn(w) { w.0 != "" && w.5 > 0.0 && w.1 >= sx && w.1 < sx + sw && w.2 >= sy && w.2 + w.4 <= sy + sh - foot })
 

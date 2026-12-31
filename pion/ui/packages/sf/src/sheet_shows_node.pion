@@ -223,7 +223,7 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
       let ft_x = (p.round_across)()
       if ft > 0.001 || ft_x > 0.001 {
         let at = dialog_foot_inset()
-        sheet_actions_at().then(ui::style(mr=room((at - sheet_panel_sides()) * ft_x), mb=room((at - sheet_panel_foot) * ft)))
+        sheet_actions_at().then(ui::style(mr=room((at - sheet_panel_sides()) * ft_x), mb=room((at - sheet_panel_foot()) * ft)))
       } else {
         sheet_actions_at()
       }
@@ -424,7 +424,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
     if many {
       // (its list down to the sheet's foot, as the host's long pick had it: past the room its column leaves under it,
       // sheet_capped_room's)
-      all.grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui").margin(.Is((0.0, 0.0, 0.0, -sheet_panel_foot)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+      all.grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui").margin(.Is((0.0, 0.0, 0.0, -sheet_panel_foot())), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
     }
     if tick is Some(k) && k.sum is Some(sum) {
       all.show(at_once=true, fn() { sum() != "" }, fn(e) {

@@ -207,7 +207,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that, its title, warning
     // and buttons staying, as ask_node's)
     .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, dmin(confirm_w, over_room(layer).0 - dialog_margin)))) }), loc="src/controls/confirm_node.pion@ui")
-    // (confirm_box: 24 in at its sides, 28 over its title, 8 between its title, its words and its foot)
+    // (confirm_box: dialog_pad in at its sides and over its title, 8 between its title, its words and its foot)
     .padding(.Is((dialog_pad(), dialog_pad(), dialog_pad(), 0.0)), loc="src/controls/confirm_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
     .radius(.Is(r), loc="src/controls/confirm_node.pion@ui")

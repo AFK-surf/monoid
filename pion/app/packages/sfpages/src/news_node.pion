@@ -725,11 +725,7 @@ fn restart_waits_node(parent : view::View, src : sfbase::Source, cut : RestartCu
         let resume = fn() { sf::t(if alone() { "web-main.restartInterrupted.resume" } else { "web-main.restartInterrupted.resumeAll" }) }
         let leave = fn() { sf::t(if alone() { "web-main.restartInterrupted.dismiss" } else { "web-main.restartInterrupted.dismissAll" }) }
         sf::button_node(foot, resume, fn() { (cut.resume)(resume()) }, tone=.Primary, compact=true, loc=loc) |> ignore
-        foot.box(fn(end) {
-          end.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).lies_along(.Is(.End), loc=loc) |> ignore
-          sf::link_opens_node(end, leave, fn(_) { (cut.leave)(leave()) }, style=fn() { sfbase::away_words }, loc=loc) |> ignore
-        }, loc=loc)
-        |> ignore
+        sfbase::away_end_node(foot, leave, fn(_) { (cut.leave)(leave()) }, loc=loc) |> ignore
       }, loc=loc)
       |> ignore
     }, loc=loc)

@@ -38,10 +38,9 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 
   let is_action = icon != "" && lead is Option::None
 
-  // (a row of the panel's own `panel_card_in` from its sides: its mark and words on the panel's words' line, every
-  // row's on one)
+  // (its ground where a panel's rows' stand, its mark and words on the panel's words' line, every row's on one)
   parent.box(made_for=loc, fn(o) {
-    sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(o, fn() { ws_row_in().then(sf::panel_row_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
       // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: on desktop mouse,
       // inset by corner_inset so the 24pt workspace tile sits concentrically inside the active/hover pill; on touch,
@@ -244,7 +243,7 @@ pub fn invitation_line_node(parent : view::View, words : () -> String, account :
 /// (`decline`, quiet; waiting while `ignoring`) at the row's end.
 pub fn invitation_row_node(parent : view::View, name : () -> String, said : () -> String, account : () -> String, join : () -> Unit, decline : () -> Unit, joining~ : () -> Bool, ignoring~ : () -> Bool, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(o) {
-    sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(o, fn() { ws_row_in().then(sf::panel_row_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
       let small = sf::in_small_panel_node(r)
       let pill_row = small && !sf::theme().touch
@@ -259,11 +258,7 @@ pub fn invitation_row_node(parent : view::View, name : () -> String, said : () -
         words.box(fn(foot) {
           sf::style_node(foot, fn() { invite_row_foot() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
           sf::button_node(foot, fn() { sf::t("android-misc.invite.join") }, join, tone=.Primary, busy=joining, compact=true, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-          foot.box(fn(end) {
-            end.row(.Is(true), loc="src/sfbase/workspace_row_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/workspace_row_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-            sf::link_opens_node(end, fn() { sf::t("android-misc.invite.ignore") }, fn(_) { decline() }, style=fn() { away_words }, busy=ignoring, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-          }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-          |> ignore
+          away_end_node(foot, fn() { sf::t("android-misc.invite.ignore") }, fn(_) { decline() }, busy=ignoring, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/workspace_row_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")

@@ -5592,7 +5592,7 @@ fn ws_row_in() -> ui::Style {
 
 // origin: workspace_row_node.mbt:239:1:26:26
 fn ws_row() -> ui::Style {
-  style_kept("ws_row", fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
+  style_kept("ws_row", fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::corner_inset))) })
 }
 
 // origin: workspace_row_node.pion

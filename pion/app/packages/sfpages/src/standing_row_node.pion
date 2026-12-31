@@ -545,12 +545,7 @@ fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNo
             line.box(fn(q) { quiet(q, others.0, others.1, others.2) }, loc=loc) |> ignore
           }
           match put_away {
-            Some(a) =>
-            line.box(fn(end) {
-              end.row(.Is(true), loc=loc).grow(.Is(1.0), loc=loc).lies_along(.Is(.End), loc=loc) |> ignore
-              sf::link_opens_node(end, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, style=fn() { sfbase::away_words }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> standing_whose(s)
-            }, loc=loc)
-            |> ignore
+            Some(a) => sfbase::away_end_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> standing_whose(s)
             Option::None => ()
           }
         }, loc=loc)
