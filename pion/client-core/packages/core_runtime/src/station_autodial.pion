@@ -354,7 +354,17 @@ fn autodial_same_peer_and_relays_str(was : String, peer : String, relays_str : S
       return false
     }
   }
-  true
+  // A valid four-segment signature (`peer\nrelays\ntheirs\noff`) has exactly one newline after `relays`.
+  let mut trailing_newlines = 0
+  for i in (after_relays + 1)..<was.length() {
+    if was.code_unit_at(i) == 10 {
+      trailing_newlines += 1
+      if trailing_newlines > 1 {
+        return false
+      }
+    }
+  }
+  trailing_newlines == 1
 }
 
 /// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`), as the core says it
@@ -586,24 +596,25 @@ fn empty_listed_workspaces() -> ListedWorkspaces {
   ListedWorkspaces::{ stations: Map::new(), rigs: Map::new(), revs: Map::new() }
 }
 
-/// Read the effective `/v1/me` document for `listed_workspaces`, distinguishing `SqlResult::Err` from `Ok(None)`.
-/// Normal `Ok(Some)` / `Ok(None)` results perform at most one lookup; transient SQL errors retry up to `retries`.
-fn listed_me_doc(sess : RuntimeSession, retries : Int) -> Option[base_codec::Json] {
+/// Read the effective `/v1/me` document for `listed_workspaces`, distinguishing `SqlResult::Err` exhaustion
+/// (`Err(())`) from normal missing/corrupt rows (`Ok(None)`). Normal `Ok` results perform strictly one lookup;
+/// transient SQL errors retry up to `retries`.
+fn listed_me_doc(sess : RuntimeSession, retries : Int) -> Result[Option[base_codec::Json], Unit] {
   let sub = sess.core.membership.effective_sub()
   let sid = sess.core.account_sessions.get(sub).unwrap_or("")
   match sess.core.pending_account_me(sub, sid) {
-    Some(doc) => return Some(doc)
+    Some(doc) => return Ok(Some(doc))
     None => ()
   }
   let mut attempt = 0
   while attempt <= retries {
     match store::get_account_doc_json(sess.db, "me") {
-      sql::SqlResult::Ok(Some(Ok(j))) => return Some(j)
-      sql::SqlResult::Ok(_) => return None
+      sql::SqlResult::Ok(Some(Ok(j))) => return Ok(Some(j))
+      sql::SqlResult::Ok(_) => return Ok(None)
       sql::SqlResult::Err(_) => attempt += 1
     }
   }
-  None
+  Err(())
 }
 
 /// Read `ws`'s cached workspace document, distinguishing `SqlResult::Err` from `Ok(None)`.
@@ -619,13 +630,17 @@ fn workspace_doc_with_retry(sess : RuntimeSession, ws : String, retries : Int) -
   None
 }
 
-/// Use the committed summary's optional `stations`, `rigs`, and `rev` entries in a single pass.
-/// A concurrent workspace write can supersede part of the incoming list; `rigs`/`rev` are omitted by older clouds.
-fn listed_workspaces(sess : RuntimeSession, with_rigs : Bool = true) -> ListedWorkspaces {
+/// Return `None` only when every `me` lookup attempt exhausted `SqlResult::Err`.
+/// Normal rows and normal missing/corrupt rows return `Some(...)` so callers do not re-read `"me"`.
+fn listed_workspaces_opt(sess : RuntimeSession, with_rigs : Bool = true) -> Option[ListedWorkspaces] {
   let out = empty_listed_workspaces()
   let retries = if with_rigs { 2 } else { 1 }
-  guard listed_me_doc(sess, retries) is Some(me) else { return out }
-  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return out }
+  let me = match listed_me_doc(sess, retries) {
+    Ok(Some(doc)) => doc
+    Ok(None) => return Some(out)
+    Err(()) => return None
+  }
+  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return Some(out) }
   for item in items {
     guard opt_str_param(item, "id") is Some(id) else { continue }
     if base_codec::json_get(item, "stations") is Some(base_codec::Json::Num(n, _)) && n >= 0.0 {
@@ -642,7 +657,16 @@ fn listed_workspaces(sess : RuntimeSession, with_rigs : Bool = true) -> ListedWo
       }
     }
   }
-  out
+  Some(out)
+}
+
+/// Use the committed summary's optional `stations`, `rigs`, and `rev` entries in a single pass.
+/// A concurrent workspace write can supersede part of the incoming list; `rigs`/`rev` are omitted by older clouds.
+fn listed_workspaces(sess : RuntimeSession, with_rigs : Bool = true) -> ListedWorkspaces {
+  match listed_workspaces_opt(sess, with_rigs=with_rigs) {
+    Some(out) => out
+    None => empty_listed_workspaces()
+  }
 }
 
 /// Use the committed summary's optional `rev` versions (omitted by older clouds or before the first tracked change).
@@ -820,8 +844,11 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
     return
   }
   let need_listed = after_list.is_some() || only_unfetched
-  let need_recap = !sess.core.other_workspaces_on() && sess.core.router.active_subs_named("usageRecap").length() > 0
-  let listed = if need_listed || need_recap { listed_workspaces(sess, with_rigs=need_listed) } else { empty_listed_workspaces() }
+  let pre_listed : Option[ListedWorkspaces] = if need_listed { listed_workspaces_opt(sess, with_rigs=true) } else { None }
+  let listed = match pre_listed {
+    Some(v) => v
+    None => empty_listed_workspaces()
+  }
   let counts = listed.stations
   let rig_counts = listed.rigs
   let revs = listed.revs
@@ -829,8 +856,8 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list 
   let cached_revs = after_revs.unwrap_or(Map::new())
   let ids = sess.core.linked_workspaces()
   // The account list can arrive after the person opens the recap.
-  if need_recap {
-    read_recap_rosters(sess, skip=skip, listed=Some(listed))
+  if !sess.core.other_workspaces_on() && sess.core.router.active_subs_named("usageRecap").length() > 0 {
+    read_recap_rosters(sess, skip=skip, listed=pre_listed)
   }
   // Check subscriptions only for stale rows. An unfocused workspace with no viewers waits until focus returns.
   if after_list is Some(cached) && !sess.core.other_workspaces_on() {
