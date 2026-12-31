@@ -894,11 +894,20 @@ pub fn threads_owned_answer(w : World, data : String, here : String, home : Stri
   let id = if jstr(known,"origin") == "plugin" { "plugin:" + jstr(known,"id") } else { local_of(known,here) }
   if id == "" { return Err("no such connect") }
   let none = base_codec::json_obj([("threads",base_codec::json_arr([])),("nextCursor",base_codec::json_null())])
-  let of_ws = match entry_of(w,data,id)? {
-    Some(e) => connect_ws(e,home) == ws
-    None => match jget(read_json(w,data + "/remote-connects.json")?,id) {
-      Obj(_) => jstr(jget(jget(read_json(w,data + "/remote-connects.json")?,id),"described"),"workspace") == ws
-      _ => directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")) is Some(_)
+  let (of_ws, is_plugin) = match entry_of(w,data,id)? {
+    Some(e) => (connect_ws(e,home) == ws, id.starts_with("plugin:") || jstr(e,"kind") == "plugin")
+    None => {
+      let rec = jget(read_json(w,data + "/remote-connects.json")?,id)
+      match rec {
+        Obj(_) => {
+          let desc = jget(rec,"described")
+          (jstr(desc,"workspace") == ws, id.starts_with("plugin:") || jstr(desc,"kind") == "plugin")
+        }
+        _ => match directory_get(w,data,ws,jstr(known,"id"),jstr(known,"origin")) {
+          Some(c) => (true, id.starts_with("plugin:") || jstr(c,"kind") == "plugin")
+          None => (false, false)
+        }
+      }
     }
   }
   if !of_ws { return Ok(none) }
@@ -954,7 +963,7 @@ pub fn threads_owned_answer(w : World, data : String, here : String, home : Stri
     }
     Err(e) => { db.close(); return Err(e.message) }
   }
-  if next is Null && id.starts_with("plugin:") {
+  if next is Null && is_plugin {
     match db.all("SELECT 1 AS x FROM entries e JOIN threads t ON t.id=e.thread WHERE e.kind='message' AND e.ts != '' AND EXISTS (SELECT 1 FROM thread_sessions s JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE h.session IS NULL AND s.thread=t.id AND s.connect=?1 AND (x.ws=?2 OR (?3 AND x.ws IS NULL))) LIMIT 1",[base_codec::json_str(id),base_codec::json_str(ws),base_codec::json_int(ws_home)]) {
       Ok(rs) if rs.length() > 0 => next = base_codec::json_str(msg_prefix)
       _ => ()

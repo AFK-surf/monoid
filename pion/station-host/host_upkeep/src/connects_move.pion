@@ -706,7 +706,7 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
           }
           let is_plugin = m.kind == "plugin" || jstr(entry,"kind") == "plugin"
           let plugin_id = if m.plugin_id != "" { m.plugin_id } else { jstr(jget(entry,"plugin"),"pluginId") }
-          if is_plugin && m.kind == "" {
+          if is_plugin && (m.kind == "" || (m.plugin_id == "" && plugin_id != "")) {
             match ensure_moving_plugin_meta(w,data,m.id,plugin_id) {
               Ok(_) => ()
               Err(e) => { io_eprintln(w,"connects: moving plugin metadata not kept yet: " + e); continue }

@@ -378,6 +378,63 @@ test "R10 #1: takeover threads_owned_answer syncs pluginThreadId and msgRoutes a
   r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_omitted, home_ws="ws_a").0 == "", "m-new without threadId stays on B")
   r9_ck(plugin_thread_station(db_b, "ws_a", "acme.t", ev_new_t3, home_ws="ws_a").0 == "", "m-new with T3 stays on B")
   db_b.close()
+
+  // Also verify multi-instance kind:"plugin" (id without "plugin:" prefix) syncs pluginThreadId + msgRoutes
+  let db_ai = match sql_db::Db::attach(data_a + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  r9_ck(db_ai.run("INSERT INTO threads(id,surface,channel,thread_ts,links,created_at) VALUES(3,'plugin:acme.t','room-i','room-i','{\"pluginThreadId\":\"T2-i\"}',0)", []) is Ok(_), "thread i")
+  r9_ck(db_ai.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('si','tg-1','si','u','claude','p','/w','ws_a','ti',0,0)", []) is Ok(_), "session i")
+  r9_ck(db_ai.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'si','tg-1',0)", []) is Ok(_), "ts i")
+  r9_ck(db_ai.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,1,'message','m-inst','person','plugin:acme.t:u','hi-i',3)", []) is Ok(_), "entry i")
+  db_ai.close()
+  let claim_i = base_codec::json_obj([
+    ("known", host_upkeep::known_of("tg-1", "st-a")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("holder", base_codec::json_str("st-a")),
+    ("epoch", base_codec::json_int64(1L)),
+    ("kind", base_codec::json_str("plugin")),
+    ("fingerprint", base_codec::json_str("fp-i")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws_a", "tg-1", "st-a", "st-a", 1L, "fp-i", false))),
+  ])
+  r9_ck(host_upkeep::directory_merge(w, data_a, [claim_i]).is_ok(), "seed dir i")
+  let req_i1 = base_codec::json_obj([("connect", host_upkeep::known_of("tg-1", "st-a")), ("after", base_codec::json_str(""))])
+  let ans_i1 = match host_upkeep::threads_owned_answer(w, data_a, "st-a", "ws_a", "ws_a", req_i1, 5) { Ok(a) => a; Err(e) => panic("threads_owned_answer tg-1 p1: " + e) }
+  let mut saw_ti2 = false
+  match prop(ans_i1, "threads") {
+    Arr(ts) => {
+      for t in ts {
+        if field(t, "channel") == "room-i" && field(t, "threadTs") == "room-i" && field(t, "pluginThreadId") == "T2-i" { saw_ti2 = true }
+      }
+    }
+    _ => ()
+  }
+  r9_ck(saw_ti2, "multi-instance plugin emits pluginThreadId T2-i")
+  r9_ck(field(ans_i1, "nextCursor") == "\u{1}m\u{0}", "multi-instance plugin transitions to msgRoutes phase")
+  r9_ck(host_upkeep::route_threads_owned(data_b, "tg-1", "st-a", ans_i1) == Ok(1), "route tg-1 primary thread")
+  let req_i2 = base_codec::json_obj([("connect", host_upkeep::known_of("tg-1", "st-a")), ("after", base_codec::json_str("\u{1}m\u{0}"))])
+  let ans_i2 = match host_upkeep::threads_owned_answer(w, data_a, "st-a", "ws_a", "ws_a", req_i2, 5) { Ok(a) => a; Err(e) => panic("threads_owned_answer tg-1 p2: " + e) }
+  let mut saw_mi = false
+  match prop(ans_i2, "msgRoutes") {
+    Arr(ms) => {
+      for m in ms {
+        if field(m, "channel") == "room-i" && field(m, "messageTs") == "m-inst" && field(m, "routedTs") == "room-i" { saw_mi = true }
+      }
+    }
+    _ => ()
+  }
+  r9_ck(saw_mi, "multi-instance plugin emits msgRoutes for m-inst")
+  r9_ck(host_upkeep::route_threads_owned(data_b, "tg-1", "st-a", ans_i2) == Ok(0), "route tg-1 msgRoutes")
+  let db_bi = match sql_db::Db::attach(data_b + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ct_station = fn(conn : String, ch : String, ts : String) -> String {
+    match db_bi.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(conn), base_codec::json_str(ch), base_codec::json_str(ts)]) {
+      Ok(Some(r)) => text_column(r, "station")
+      _ => ""
+    }
+  }
+  r9_ck(ct_station("tg-1", "room-i", "room-i") == "st-a", "multi-instance tg-1 primary route persisted")
+  r9_ck(ct_station("tg-1", "room-i", "T2-i") == "st-a", "multi-instance tg-1 pluginThreadId route persisted")
+  r9_ck(ct_station("tg-1\u{1}msg", "room-i", "m-inst") == "room-i", "multi-instance tg-1 msgRoute persisted")
+  db_bi.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_a)
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
 }
