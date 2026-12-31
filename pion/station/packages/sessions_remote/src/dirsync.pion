@@ -5,7 +5,6 @@
 import "base_codec"
 import "effect"
 import "js_json"
-import "jscase"
 import "sessions_core"
 import "transcript_io"
 
@@ -805,79 +804,93 @@ fn untouched(
   true
 }
 
-/// What tells a file or link of the mirror from every other, by its entry `e`: the same under each name that the disk finds
-/// it by, as many do not tell upper from lower case. The name is part of it, its case left out, where the inode does not
-/// tell them apart: on Windows, which gives none, and among hard links (`shared`).
-fn identity_of(host : RemoteHost, path : String, e : base_codec::Json, shared : Bool) -> String {
-  let ino = entry_at(e, 4)
-  let name = if shared || json_equal(ino, sessions_core::jnum(0.0)) { jscase::lower(path) } else { "" }
-  (host.js_text)(base_codec::json_arr([ino, entry_at(e, 2), entry_at(e, 3), entry_at(e, 5), sessions_core::jstr(name)]))
-}
-
-/// What stands in the way of a file at the path that goes through `names`: the first thing there or above it that is no
-/// directory, or the directory there.
+/// What stands in the way of a file at the path that goes through `names`, and its kind: the first thing there or above it
+/// that is no directory, or the directory there.
 async fn dirsync_in_the_way_k(
   host : RemoteHost,
   root : String,
   names : Array[String],
-) -> effect::Exit[Option[(String, base_codec::Json)]] {
+) -> effect::Exit[Option[(String, String)]] {
   let mut at = ""
   for i, name in names {
     at = if i == 0 { name } else { at + "/" + name }
-    let st = match host.lstat(dirsync_rjoin(host, [root, at])).await? { Some(st) => st; None => break }
-    if i == names.length() - 1 || kind_of_stat(st) != "dir" { return effect::Exit::Succeeded(Some((at, st))) }
+    let kind = match host.lstat(dirsync_rjoin(host, [root, at])).await? { Some(st) => kind_of_stat(st); None => break }
+    if i == names.length() - 1 || kind != "dir" { return effect::Exit::Succeeded(Some((at, kind))) }
   }
   effect::Exit::Succeeded(None)
 }
 
-/// Whether what stands at `at` goes in this sync (`going`): a file or link itself, a directory with all that is in it.
-/// One with an empty directory in it stays, as a sync takes out only those it empties.
-async fn dirsync_goes_k(
-  host : RemoteHost,
-  root : String,
-  at : String,
-  st : base_codec::Json,
-  going : Map[String, Bool],
-) -> effect::Exit[Bool] {
-  let goes = fn(at : String, st : base_codec::Json) -> Bool {
-    let links = sessions_core::num_of(sessions_core::jget(st, "nlink")).unwrap_or(1.0)
-    going.contains(identity_of(host, at, entry_of_stat("", "", st), links > 1.0))
+/// The files and links that a sync removes, to be asked whether one found by another path is among them. Many disks find a
+/// file by several names, as those that do not tell upper from lower case. Each has rules of its own, so the disk is asked.
+struct Going {
+  host : RemoteHost
+  root : String
+  paths : Map[String, Bool]
+  /// The directory that has an empty file at each of `paths`, once it is `made`.
+  twins : String
+  mut made : Bool
+}
+
+/// Whether the file or link found at `path` goes.
+async fn Going::has_k(self : Going, path : String) -> effect::Exit[Bool] {
+  if self.paths.contains(path) { return effect::Exit::Succeeded(true) }
+  let host = self.host
+  if !self.made {
+    let paths = self.paths.keys()
+    sort_strings_js(paths)
+    for each in paths {
+      let twin = dirsync_rjoin(host, [self.twins, each])
+      host.mkdirs(dirsync_rdirname(host, twin)).await?
+      let _ = dirsync_fs_k(host, "fs.put", [("path", sessions_core::jstr(twin))], None).await?
+    }
+    self.made = true
   }
-  if kind_of_stat(st) != "dir" { return effect::Exit::Succeeded(goes(at, st)) }
+  let twin = host.lstat(dirsync_rjoin(host, [self.twins, path])).await?
+  effect::Exit::Succeeded(match twin { Some(st) => kind_of_stat(st) == "file"; None => false })
+}
+
+/// Whether what stands at `at` goes: a file or link itself, a directory with all that is in it. One with an empty directory
+/// in it stays, as a sync takes out only those it empties.
+async fn Going::takes_k(self : Going, at : String, kind : String) -> effect::Exit[Bool] {
+  if kind != "dir" { return self.has_k(at).await }
   let dirs = [at]
   let mut next = 0
   while next < dirs.length() {
     let dir = dirs[next]
     next += 1
-    let args = [("path", sessions_core::jstr(dirsync_rjoin(host, [root, dir])))]
-    let names = match attempt(dirsync_fs_k(host, "fs.readdir", args, None).await)? {
-      Some(Arr(names)) if names.length() > 0 => names
+    let args = [("path", sessions_core::jstr(dirsync_rjoin(self.host, [self.root, dir]))), ("types", sessions_core::jbool(true))]
+    let entries = match attempt(dirsync_fs_k(self.host, "fs.readdir", args, None).await)? {
+      Some(Arr(entries)) if entries.length() > 0 => entries
       _ => return effect::Exit::Succeeded(false)
     }
-    for name in names {
-      let path = match name { Str(name) => dir + "/" + name; _ => return effect::Exit::Succeeded(false) }
-      let st = match host.lstat(dirsync_rjoin(host, [root, path])).await? { Some(st) => st; None => return effect::Exit::Succeeded(false) }
-      if kind_of_stat(st) == "dir" { dirs.push(path) } else if !goes(path, st) { return effect::Exit::Succeeded(false) }
+    for entry in entries {
+      let (name, kind) = match (entry_at(entry, 0), entry_at(entry, 1)) {
+        (Str(name), Str(kind)) => (name, kind)
+        _ => return effect::Exit::Succeeded(false)
+      }
+      let path = dir + "/" + name
+      if kind == "dir" { dirs.push(path) } else if !self.has_k(path).await? { return effect::Exit::Succeeded(false) }
     }
   }
   effect::Exit::Succeeded(true)
 }
 
-/// What is in the mirror at `paths`, which no sync put there. What goes in this sync (`going`, by `identity_of`) gives
-/// way, a file is given as changed there, and anything else is a conflict.
+/// What is in the mirror at `paths`, which no sync put there. What goes in this sync gives way, a file is given as changed
+/// there, and anything else is a conflict.
 async fn dirsync_unsynced_k(
   host : RemoteHost,
   root : String,
   paths : Array[String],
-  going : Map[String, Bool],
+  going : Going,
 ) -> effect::Exit[Map[String, base_codec::Json]] {
   let there : Map[String, base_codec::Json] = Map::new()
   for path in paths {
-    let conflict = "sync conflict at " + path + ": an existing remote path would be overwritten"
-    let names = match names_below(host.sep, path) { Some(names) => names; None => return refuse(conflict) }
-    let (at, st) = match dirsync_in_the_way_k(host, root, names).await? { Some(found) => found; None => continue }
-    if dirsync_goes_k(host, root, at, st, going).await? { continue }
-    if at != names.join("/") || kind_of_stat(st) != "file" { return refuse(conflict) }
+    let names = names_below(host.sep, path).unwrap_or([])
+    let (at, kind) = match dirsync_in_the_way_k(host, root, names).await? { Some(found) => found; None => continue }
+    if going.takes_k(at, kind).await? { continue }
+    if at != names.join("/") || kind != "file" {
+      return refuse("sync conflict at " + path + ": an existing remote path would be overwritten")
+    }
     there.set(path, entry_without_stat("", ""))
   }
   dirsync_actual_k(host, root, there, Map::new()).await
@@ -986,18 +999,21 @@ pub async fn dirsync_sync_commit_ex_k(
 
   // What the mirror has now of the files that the last sync left and of those that this one touches: kept true from here on.
   let verify : Map[String, Bool] = Map::new()
-  for item in set { verify.set(item.0, true) }
+  for item in set {
+    if names_below(host.sep, item.0) is None { return refuse("cannot write " + item.0 + " on the target: " + NOT_BELOW) }
+    verify.set(item.0, true)
+  }
   for path in remove { verify.set(path, true) }
   let files = dirsync_actual_k(host, root, base, verify).await?
   let to_remove : Array[String] = []
-  let going : Map[String, Bool] = Map::new()
+  let going = Going::{ host: host, root: root, paths: Map::new(), twins: dirsync_rjoin(host, [syncing, "going"]), made: false }
   for path in remove {
     if !base.contains(path) { continue }
     if files.contains(path) && !same_content(base.get(path), files.get(path)) {
       return refuse("sync conflict at " + path + ": the remote file changed before removal")
     }
     to_remove.push(path)
-    if let Some(e) = files.get(path) { for shared in [false, true] { going.set(identity_of(host, path, e, shared), true) } }
+    if files.contains(path) { going.paths.set(path, true) }
   }
   if root_exists {
     let unknown : Array[String] = []

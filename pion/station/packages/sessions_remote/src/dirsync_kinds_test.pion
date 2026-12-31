@@ -2,12 +2,11 @@
 // path is made each other, under the same name and under one that a disk may take for it: on a disk that tells all names
 // apart, on a Mac's (upper and lower case are one, and so are an accent beside its letter and the letter that has it), and
 // on Windows' (upper and lower case are one, and there is no inode). Where the task's record cannot be written after the
-// sync, all is as before. What no sync put there is never taken away.
+// sync, all is as before, each name too. What no sync put there is never taken away.
 
 import "base_codec"
 import "effect"
 import "fs"
-import "jscase"
 import "sessions_core"
 import "station_fs_ops"
 
@@ -23,7 +22,7 @@ struct KdDisk {
 /// `name` as the disk compares it.
 fn KdDisk::compared(self : KdDisk, name : String) -> String {
   if self.tells_case { return name }
-  let lower = jscase::lower(name)
+  let lower = ascii_lower(name).replace("\u{3a3}", "\u{3c3}")
   if self.inodes { lower.replace("e\u{301}", "\u{e9}") } else { lower }
 }
 
@@ -35,6 +34,15 @@ fn KdDisk::spelled(self : KdDisk, path : String) -> String {
   let there = match fs::read_dir_unsorted(self.w, dir) { Ok(there) => there; Err(_) => [] }
   for entry in there { if self.compared(entry.name) == self.compared(name) { return dir + "/" + entry.name } }
   dir + "/" + name
+}
+
+/// Where what is renamed to `path` comes: under that name, also in the place of a file that the disk had there by another.
+fn KdDisk::renamed(self : KdDisk, path : String) -> String {
+  let was = self.spelled(path)
+  let named = self.spelled(sessions_core::rdirname("/", path)) + "/" + sessions_core::rbasename("/", path)
+  match fs::lstat(self.w, was) { Ok(m) if m.kind == fs::FileKind::Dir => return was; Err(_) => return named; _ => () }
+  if was != named { kd_done(fs::remove_file(self.w, was)) }
+  named
 }
 
 fn KdDisk::run(self : KdDisk, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Result[base_codec::Json, String] {
@@ -52,6 +60,7 @@ fn KdDisk::answer(self : KdDisk, call : sessions_core::MemShellCall) -> (String,
   let args : Array[(String, base_codec::Json)] = []
   for each in given {
     args.push(match each {
+      ("to", Str(path)) if call.op == "fs.rename" => ("to", sessions_core::jstr(self.renamed(path)))
       (name, Str(path)) if name == "path" || name == "from" || name == "to" => (name, sessions_core::jstr(self.spelled(path)))
       _ => each
     })
@@ -79,6 +88,13 @@ fn KdDisk::answer(self : KdDisk, call : sessions_core::MemShellCall) -> (String,
 }
 
 fn kd_done[T, E](r : Result[T, E]) -> T { match r { Ok(v) => v; Err(_) => panic("a file operation of the test failed") } }
+
+/// Puts a named pipe, which is no file, link or directory, in the place of the file at `path`.
+fn kd_pipe(w : World, path : String) -> Unit {
+  kd_done(fs::remove_file(w, path))
+  let args = [("command", sessions_core::jstr("mkfifo")), ("args", base_codec::json_arr([sessions_core::jstr(path)]))]
+  assert(!(kd_done(station_fs_ops::op_proc_run(w, base_codec::json_obj(args))) is Null))
+}
 
 /// A session's one mirror on such a disk.
 struct KdMirror {
@@ -145,7 +161,12 @@ fn KdMirror::said(self : KdMirror, name : String) -> Map[String, (String, String
 
 /// Syncs `tree` as a source does: what the mirror's manifest does not have so, with those contents alone that the
 /// mirror has nowhere. `recorded`: whether the task's record can be written after it.
-fn KdMirror::sync(self : KdMirror, tree : Map[String, (String, String)], recorded : Bool = true) -> Result[base_codec::Json, String] {
+fn KdMirror::sync(
+  self : KdMirror,
+  tree : Map[String, (String, String)],
+  recorded : Bool = true,
+  submodules : Array[(String, String, String)] = [],
+) -> Result[base_codec::Json, String] {
   let syncing = self.room + "/syncing"
   let manifest = self.room + "/mirrors/m.json"
   kd_done(fs::create_dir_all(self.disk.w, syncing + "/blobs"))
@@ -175,7 +196,7 @@ fn KdMirror::sync(self : KdMirror, tree : Map[String, (String, String)], recorde
   }
   let ended = self.ended(async fn() -> effect::Exit[base_codec::Json] {
     dirsync_sync_commit_ex_k(
-      host, self.room + "/work", "m", syncing, manifest, sessions_core::jnum(version), "/src", [],
+      host, self.room + "/work", "m", syncing, manifest, sessions_core::jnum(version), "/src", submodules,
       "", "", "", false, Map::new(), fn(bk) { bk(effect::Exit::Succeeded(())) },
       final_plan=Some(plan), publish_task_k=Some(record),
     ).await
@@ -198,6 +219,7 @@ fn KdMirror::listed(self : KdMirror) -> Array[String] {
       match entry.kind {
         fs::FileKind::Dir => { out.push("directory " + path); dirs.push(path + "/") }
         fs::FileKind::Symlink => out.push(LINK_MODE + " " + path + " " + kd_done(fs::read_link(self.disk.w, abs)))
+        fs::FileKind::Other => out.push("pipe " + path)
         _ => {
           let st = kd_done(self.disk.run("fs.lstat", base_codec::json_obj([("path", sessions_core::jstr(abs))]), None))
           let mode = mode_of_bits(sessions_core::num_of(sessions_core::jget(st, "mode")).unwrap_or(0.0))
@@ -210,9 +232,18 @@ fn KdMirror::listed(self : KdMirror) -> Array[String] {
   out
 }
 
-/// That the mirror holds `tree` (a path's mode and content, a link's target) and nothing else. `any_name`: under names that
-/// the disk takes for these.
-fn KdMirror::holds(self : KdMirror, tree : Map[String, (String, String)], what : String, any_name : Bool = false) -> Unit {
+/// Whether another task may take the mirror over: nothing is in it but what the last sync put there, by the same names.
+fn KdMirror::clean(self : KdMirror) -> Bool {
+  let host = self.ctx.remote_host()
+  let said = self.ended(async fn() -> effect::Exit[Bool] {
+    let manifest = dirsync_read_manifest_k(host, self.room + "/mirrors/m.json").await?
+    dirsync_mirror_handoff_clean_k(host, self.room + "/work/m", manifest, Map::new()).await
+  })
+  match said { Ok(clean) => clean; Err(why) => panic(why) }
+}
+
+/// That the mirror holds `tree` (a path's mode and content, a link's target) and nothing else.
+fn KdMirror::holds(self : KdMirror, tree : Map[String, (String, String)], what : String) -> Unit {
   let lines : Map[String, Bool] = Map::new()
   for path in tree.keys() {
     lines.set(tree[path].0 + " " + path + " " + tree[path].1, true)
@@ -221,13 +252,13 @@ fn KdMirror::holds(self : KdMirror, tree : Map[String, (String, String)], what :
   }
   let want = lines.keys()
   want.sort()
-  kd_alike(self.listed(), want, what, fn(line) { if any_name { self.disk.compared(line) } else { line } })
+  kd_alike(self.listed(), want, what)
 }
 
-fn kd_alike(got : Array[String], want : Array[String], what : String, key : (String) -> String) -> Unit {
+fn kd_alike(got : Array[String], want : Array[String], what : String) -> Unit {
   let seen : Map[String, Int] = Map::new()
-  for line in want { seen.set(key(line), seen.get(key(line)).unwrap_or(0) + 1) }
-  for line in got { seen.set(key(line), seen.get(key(line)).unwrap_or(0) - 1) }
+  for line in want { seen.set(line, seen.get(line).unwrap_or(0) + 1) }
+  for line in got { seen.set(line, seen.get(line).unwrap_or(0) - 1) }
   let wrong : Array[String] = []
   for line in seen.keys() { if seen[line] != 0 { wrong.push((if seen[line] > 0 { "not there: " } else { "there: " }) + line) } }
   wrong.sort()
@@ -250,19 +281,19 @@ fn kd_kinds() -> Array[Array[(String, String, String)]] {
     [("", EXEC_MODE, "one")],
     [("", LINK_MODE, "kept/file")],
     [("", LINK_MODE, "kept")],
-    [("/x", FILE_MODE, "one")],
-    [("/x", LINK_MODE, "../kept/file"), ("/y/z", FILE_MODE, "two")],
+    [("/k", FILE_MODE, "kept"), ("/x", FILE_MODE, "one")],
+    [("/k", FILE_MODE, "kept"), ("/x", LINK_MODE, "../kept/file"), ("/y/z", FILE_MODE, "two")],
   ]
 }
 
-/// A directory before and after: a name for each kind that becomes each, and three that change with it.
+/// A directory before and after: a name for each kind that becomes each, and four that change with it.
 fn kd_trees() -> (Map[String, (String, String)], Map[String, (String, String)]) {
   let before : Map[String, (String, String)] = Map::new()
   let after : Map[String, (String, String)] = Map::new()
   for tree in [before, after] { tree.set("kept/file", (FILE_MODE, "kept")) }
   for i, was in kd_kinds() {
     for j, now in kd_kinds() {
-      for letter in [("a", "a"), ("B", "b"), ("c", "C"), ("e\u{301}", "\u{e9}")] {
+      for letter in [("a", "a"), ("B", "b"), ("c", "C"), ("e\u{301}", "\u{e9}"), ("o\u{3a3}", "o\u{3c3}")] {
         let name = i.to_string() + j.to_string()
         for each in was { before.set(letter.0 + name + each.0, (each.1, each.2)) }
         for each in now { after.set(letter.1 + name + each.0, (each.1, each.2)) }
@@ -293,9 +324,11 @@ test "dirsync kinds: each becomes each other, under its name or one that the dis
       Err(why) => assert(why == "the record cannot be written")
       Ok(_) => panic(disk.2 + ": there is no record")
     }
-    m.holds(before, disk.2 + ", taken back", any_name=true)
+    m.holds(before, disk.2 + ", taken back")
+    assert(m.clean())
     let _ = kd_count(m.sync(after), disk.2)
     m.holds(after, disk.2)
+    assert(m.clean())
     let host = m.ctx.remote_host()
     let changed = m.ended(async fn() -> effect::Exit[base_codec::Json] { dirsync_sync_changes_k(host, m.room + "/mirrors/m.json", m.room + "/work/m").await })
     match changed {
@@ -309,62 +342,118 @@ test "dirsync kinds: each becomes each other, under its name or one that the dis
 
 test "dirsync kinds: what no sync put in the way stays, and nothing is changed before it is found" (w : World) {
   let one = (FILE_MODE, "one")
-  // What a command made, what the directory has new, and where the two meet.
+  let taken = fn(path : String) -> String { "sync conflict at " + path + ": an existing remote path would be overwritten" }
+  let bad = fn(path : String) -> String { "cannot write " + path + " on the target: file path must be relative, without . or .." }
+  // What a command made, what the directory has new, and what is said of it.
   let cases : Array[(String, (String) -> Unit, Array[(String, (String, String))], String)] = [
-    ("a file above", fn(m) { kd_done(fs::write_file(w, m + "/out", "mine".to_bytes())) }, [("out/x", one), ("dir/x", one)], "out/x"),
-    ("a link above", fn(m) { kd_done(fs::symlink(w, "dir", m + "/out")) }, [("out/x", one), ("dir/x", one)], "out/x"),
-    ("a link", fn(m) { kd_done(fs::symlink(w, "dir/x", m + "/out")) }, [("out", one), ("dir/x", one)], "out"),
-    ("a file more", fn(m) { kd_done(fs::write_file(w, m + "/dir/more", "mine".to_bytes())) }, [("dir", one)], "dir"),
-    ("a hard link more", fn(m) { kd_done(fs::hard_link(w, m + "/dir/x", m + "/dir/more")) }, [("dir", one)], "dir"),
-    ("a directory more", fn(m) { kd_done(fs::create_dir_all(w, m + "/dir/more")) }, [("dir", one)], "dir"),
+    ("a file above", fn(m) { kd_done(fs::write_file(w, m + "/out", "mine".to_bytes())) }, [("out/x", one), ("dir/x", one)], taken("out/x")),
+    ("a link above", fn(m) { kd_done(fs::symlink(w, "dir", m + "/out")) }, [("out/x", one), ("dir/x", one)], taken("out/x")),
+    ("a link", fn(m) { kd_done(fs::symlink(w, "dir/x", m + "/out")) }, [("out", one), ("dir/x", one)], taken("out")),
+    ("a file more", fn(m) { kd_done(fs::write_file(w, m + "/dir/more", "mine".to_bytes())) }, [("dir", one)], taken("dir")),
+    ("a hard link more", fn(m) { kd_done(fs::hard_link(w, m + "/dir/x", m + "/dir/more")) }, [("dir", one)], taken("dir")),
+    ("a directory more", fn(m) { kd_done(fs::create_dir_all(w, m + "/dir/more")) }, [("dir", one)], taken("dir")),
+    ("a directory for a file that goes", fn(m) {
+      kd_done(fs::remove_file(w, m + "/gone"))
+      kd_done(fs::create_dir_all(w, m + "/gone/more"))
+    }, [("gone/more", one), ("dir/x", one)], taken("gone/more")),
+    ("a pipe for a file that goes", fn(m) { kd_pipe(w, m + "/gone") }, [("gone/x", one), ("dir/x", one)], taken("gone/x")),
+    ("a link for the directory of one that goes", fn(m) {
+      kd_done(fs::rename(w, m + "/dir", m + "/other"))
+      kd_done(fs::symlink(w, "other", m + "/dir"))
+    }, [("dir/y", one), ("gone", one)], taken("dir/y")),
     ("a file of the size and time of one that goes", fn(m) {
       for path in [m + "/gone", m + "/out"] {
         kd_done(fs::write_file(w, path, "one".to_bytes()))
         kd_done(fs::set_times(w, path, 1797952595000L, 1797952595000L))
       }
-    }, [("out/x", one), ("dir/x", one)], "out/x"),
-    ("a hard link to one that goes", fn(m) { kd_done(fs::hard_link(w, m + "/gone", m + "/out")) }, [("out/x", one), ("dir/x", one)], "out/x"),
-    ("a path that leads out", fn(_m) { () }, [("../out", one), ("dir/x", one)], "../out"),
-    ("a path that starts with a dot", fn(_m) { () }, [("./out", one), ("dir/x", one)], "./out"),
+    }, [("out/x", one), ("dir/x", one)], taken("out/x")),
+    ("a hard link to one that goes", fn(m) { kd_done(fs::hard_link(w, m + "/gone", m + "/out")) }, [("out/x", one), ("dir/x", one)], taken("out/x")),
+    ("a path that leads out", fn(_m) { () }, [("../out", one), ("dir/x", one)], bad("../out")),
+    ("a path that leads out of an old submodule", fn(_m) { () }, [("sub/../out", one), ("dir/x", one)], bad("sub/../out")),
+    ("a path that starts with a dot", fn(_m) { () }, [("./out", one), ("dir/x", one)], bad("./out")),
+  ]
+  // A command's hard link to a file that goes, its name in another case: where the disk tells case, it is a name of its own.
+  let in_other_case : Array[(String, (String) -> Unit, Array[(String, (String, String))], String)] = [
+    ("a link in another case", fn(m) { kd_done(fs::hard_link(w, m + "/gone", m + "/GONE")) }, [("GONE", (FILE_MODE, "two")), ("dir/x", one)],
+      "sync conflict at GONE: source and remote both changed; preserve the remote result and reconcile the files"),
+    ("a link in another case above", fn(m) { kd_done(fs::hard_link(w, m + "/gone", m + "/GONE")) }, [("GONE/x", one), ("dir/x", one)], taken("GONE/x")),
+    ("a link in another case more", fn(m) { kd_done(fs::hard_link(w, m + "/dir/x", m + "/dir/X")) }, [("dir", one)], taken("dir")),
   ]
   for disk in kd_disks(w) {
-    for case in cases {
+    let all = cases.copy()
+    if disk.0 { for case in in_other_case { all.push(case) } }
+    for case in all {
       let m = kd_mirror(w, disk.0, disk.1)
       let had : Map[String, (String, String)] = Map::new()
       had.set("dir/x", one)
       had.set("gone", one)
-      let _ = kd_count(m.sync(had), case.0)
+      let _ = kd_count(m.sync(had, submodules=[("sub", "url", "commit")]), case.0)
+      kd_done(fs::create_dir_all(w, m.room + "/work/m/sub"))
       (case.1)(m.room + "/work/m")
       let made = m.listed()
       let tree : Map[String, (String, String)] = Map::new()
       for file in case.2 { tree.set(file.0, file.1) }
       match m.sync(tree) {
-        Err(why) => assert(why == "sync conflict at " + case.3 + ": an existing remote path would be overwritten")
+        Err(why) => if why != case.3 { panic(disk.2 + ", " + case.0 + ": " + why) }
         Ok(_) => panic(disk.2 + ", " + case.0 + ": overwritten")
       }
-      kd_alike(m.listed(), made, disk.2 + ", " + case.0, fn(line) { line })
+      kd_alike(m.listed(), made, disk.2 + ", " + case.0)
       kd_done(fs::remove_all(w, m.room))
     }
   }
 
-  // A file that a command made a hard link to goes as any other. The link stays.
+  // The first sync looks at each path before it makes the mirror.
+  let m = kd_mirror(w, true, true)
+  let tree : Map[String, (String, String)] = Map::new()
+  tree.set("../out", one)
+  tree.set("dir/x", one)
+  match m.sync(tree) { Err(why) => assert(why == bad("../out")); Ok(_) => panic("written outside") }
+  assert(fs::lstat(w, m.room + "/work/m").is_err())
+  kd_done(fs::remove_all(w, m.room))
+}
+
+test "dirsync kinds: a file that a command made a hard link to goes as any other, and the link stays" (w : World) {
+  // A file becomes one by another name, or one in the place of its directory.
+  let names = [("dir/x", "dir/X"), ("dir/e\u{301}", "dir/\u{e9}"), ("dir/o\u{3a3}", "dir/o\u{3c3}"), ("dir/x", "dir")]
   for disk in kd_disks(w) {
-    for path in ["dir", "dir/X"] {
-      let m = kd_mirror(w, disk.0, disk.1)
-      let tree : Map[String, (String, String)] = Map::new()
-      tree.set("dir/x", one)
-      let _ = kd_count(m.sync(tree), disk.2)
-      kd_done(fs::hard_link(w, m.room + "/work/m/dir/x", m.room + "/work/m/link"))
-      let after : Map[String, (String, String)] = Map::new()
-      after.set(path, one)
-      assert(kd_count(m.sync(after), disk.2 + ", " + path) == (1, 1))
-      after.set("link", one)
-      m.holds(after, disk.2 + ", " + path)
-      kd_done(fs::remove_all(w, m.room))
+    for name in names {
+      for link in (if name.1 == "dir" { ["link"] } else { ["link", "dir/link"] }) {
+        for content in ["one", "two"] {
+          let what = disk.2 + ", " + name.1 + ", " + link + ", " + content
+          let m = kd_mirror(w, disk.0, disk.1)
+          let tree : Map[String, (String, String)] = Map::new()
+          tree.set(name.0, (FILE_MODE, "one"))
+          let _ = kd_count(m.sync(tree), what)
+          kd_done(fs::hard_link(w, m.room + "/work/m/" + name.0, m.room + "/work/m/" + link))
+          let after : Map[String, (String, String)] = Map::new()
+          after.set(name.1, (FILE_MODE, content))
+          assert(kd_count(m.sync(after), what) == (1, 1))
+          after.set(link, (FILE_MODE, "one"))
+          m.holds(after, what)
+          kd_done(fs::remove_all(w, m.room))
+        }
+      }
     }
   }
+}
 
-  // A command's file under another case of a new one's name: where they are one file, it is no less the command's.
+test "dirsync kinds: a pipe that a command made of a file stays, also where the sync is taken back" (w : World) {
+  let m = kd_mirror(w, kd_disks(w)[0].0, true)
+  let tree : Map[String, (String, String)] = Map::new()
+  for path in ["dir/x", "gone"] { tree.set(path, (FILE_MODE, "one")) }
+  let _ = kd_count(m.sync(tree), "at first")
+  kd_pipe(w, m.room + "/work/m/gone")
+  let made = m.listed()
+  let _ = tree.remove("gone")
+  for recorded in [false, true] {
+    assert(m.sync(tree, recorded=recorded).is_ok() == recorded)
+    kd_alike(m.listed(), made, "a pipe")
+  }
+  kd_done(fs::remove_all(w, m.room))
+}
+
+test "dirsync kinds: a command's file under another case of a new one's name is no less the command's" (w : World) {
+  let one = (FILE_MODE, "one")
   for disk in kd_disks(w) {
     let m = kd_mirror(w, disk.0, disk.1)
     let tree : Map[String, (String, String)] = Map::new()

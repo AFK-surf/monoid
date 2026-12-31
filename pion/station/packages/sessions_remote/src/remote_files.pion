@@ -676,6 +676,8 @@ pub fn RemoteCtx::update_json_k(
   )
 }
 
+let NOT_BELOW : String = "file path must be relative, without . or .."
+
 /// The names that `relative` goes through, of a path below a directory. `None` for any other: one with nothing in it, a
 /// leading `.`, a `..`, a drive, a share or a stream.
 fn names_below(sep : String, relative : String) -> Option[Array[String]] {
@@ -712,7 +714,7 @@ pub fn RemoteCtx::file_path_k(
         let parts = match names_below(self.sep, relative) {
           Some(parts) => parts
           None => {
-            k(effect::Exit::Failed(sessions_core::FsError::new("file path must be relative, without . or ..").to_effect_error()))
+            k(effect::Exit::Failed(sessions_core::FsError::new(NOT_BELOW).to_effect_error()))
             return
           }
         }

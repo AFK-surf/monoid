@@ -19,19 +19,19 @@ struct SyncUndo {
   removed_submodules : Array[(String, String)]
 }
 
-/// `paths` and all that they are in, each after what it is in: by depth, as a disk that does not tell upper from lower
-/// case may have it under another spelling.
+/// `paths` and all that they are in, each after what it is in, otherwise in the order given: where the disk takes two names
+/// for one, the first is the one put back.
 fn sync_undo_paths(host : RemoteHost, root : String, paths : Array[String]) -> Array[String] {
-  let ordered : Map[String, Bool] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
   for path in paths {
     let mut abs = dirsync_rjoin(host, [root, path])
-    while abs.starts_with(root + host.sep) && !ordered.contains(abs) {
-      ordered.set(abs, true)
+    while abs.starts_with(root + host.sep) && !seen.contains(abs) {
+      seen.set(abs, true)
+      out.push(abs)
       abs = dirsync_rdirname(host, abs)
     }
   }
-  let out = ordered.keys()
-  sort_strings_js(out)
   let depth = fn(abs : String) -> Int { split_char(abs, host.sep.to_bytes()[0]).length() }
   merge_sort_by(out, fn(a, b) { depth(a) - depth(b) })
   out
@@ -100,8 +100,12 @@ async fn SyncUndo::restore_k(self : SyncUndo, host : RemoteHost) -> effect::Exit
 /// `abs` as the mirror names it.
 fn SyncUndo::relative(self : SyncUndo, abs : String) -> String { abs.slice(self.root.length() + 1, abs.length()) }
 
-/// Removes what the sync may have put at `abs`. A directory where one stood before stays.
+/// Removes what the sync may have put at `abs`. A directory where one stood before stays while there is something in it. An
+/// empty one is made again: the sync may have made it, under another name.
 async fn SyncUndo::clear_k(self : SyncUndo, host : RemoteHost, abs : String) -> effect::Exit[Unit] {
+  let stood = self.originals[abs].kind
+  // (what is no file, link or directory, no sync takes away)
+  if stood == "other" { return effect::Exit::Succeeded(()) }
   let checked = attempt(host.file_path(self.root, self.relative(abs), false, true).await)?
   if checked is None { return effect::Exit::Succeeded(()) }
   let now = match host.lstat(abs).await {
@@ -109,8 +113,10 @@ async fn SyncUndo::clear_k(self : SyncUndo, host : RemoteHost, abs : String) -> 
     ex => ex?
   }
   let st = match now { Some(st) => st; None => return effect::Exit::Succeeded(()) }
-  if self.originals[abs].kind == "dir" && kind_of_stat(st) == "dir" { return effect::Exit::Succeeded(()) }
-  host.remove(abs, false).await
+  match host.remove(abs, false).await {
+    Failed(_) if stood == "dir" && kind_of_stat(st) == "dir" => effect::Exit::Succeeded(())
+    ex => ex
+  }
 }
 
 /// Whether a look at a path failed because it, or a directory above it, is not there.
@@ -128,6 +134,8 @@ async fn SyncUndo::put_back_k(self : SyncUndo, host : RemoteHost, abs : String) 
     match now { Some(st) if kind_of_stat(st) == "dir" => return effect::Exit::Succeeded(()); _ => () }
     host.mkdirs(abs).await?
   } else {
+    // (what is there by now was put back under another name)
+    if dirsync_there_k(host, abs).await? { return effect::Exit::Succeeded(()) }
     host.rename(original.backup, abs).await?
     if original.kind == "link" { return effect::Exit::Succeeded(()) }
   }
