@@ -653,180 +653,47 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
   }
 }
 
-// Stored in `db.row_caches` rather than `DbKeyedCache`/`DbGuard`: `sql::Sql` exposes only `row_caches` maps,
-// `cc_core.pion` sits at 1494/1500 lines, and this read combines per-station `station_overview_row_gen_sync`
-// (which includes `any_table_gen`, so rollbacks invalidate it) with a pre-query `PRAGMA data_version` probe.
-let ULTRA_OVERVIEW_CACHE : String = "station_ultra_overview"
-pub let ULTRA_OVERVIEW_CACHE_MAX : Int = 128
-let ULTRA_DV_KEY : String = "\u{0}dv"
-
-fn ultra_data_version(db : sql::Sql) -> Option[Int64] {
-  if db.is_closed() || !row_cache_trusted(db) { return None }
-  match db.all("PRAGMA data_version") {
-    sql::SqlResult::Ok(rs) if rs.length() == 1 =>
-    match sql::col_opt_int64(rs[0], 0) {
-      Some(v) if v >= 0L => Some(v)
-      _ => None
-    }
-    _ => None
-  }
+fn ultra_overview_project(jb : String, u : String) -> String {
+  "json_object('updates', CASE WHEN json_type(" + u + ") = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(" + u + ") AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
+  "'ultraRuntimes', CASE WHEN json_type(" + jb + ", '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(" + jb + ", '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END)"
 }
 
-fn ultra_split_seq(raw : String) -> Option[(Int64, String)] {
-  let n = raw.length()
-  let mut i = 0
-  while i < n && raw.code_unit_at(i) != 58 {
-    i += 1
-  }
-  if i == 0 || i >= n { return None }
-  match base_codec::parse_int64_str(raw.slice(0, i)) {
-    Some(seq) if seq >= 0L => Some((seq, raw.slice(i + 1, n)))
-    _ => None
-  }
-}
-
-fn ultra_cache_map(db : sql::Sql, dv : Int64, rb : Int64, create : Bool = false) -> Option[Map[String, (Option[Int64], String)]] {
-  match db.row_caches.get(ULTRA_OVERVIEW_CACHE) {
-    Some((cached_rb, map)) if cached_rb == rb => {
-      if map.get(ULTRA_DV_KEY) is Some((Some(d), _)) && d == dv {
-        return Some(map)
-      }
-      map.clear()
-      if !create { return None }
-      map.set(ULTRA_DV_KEY, (Some(dv), "0"))
-      Some(map)
-    }
-    Some(_) => {
-      db.row_caches.remove(ULTRA_OVERVIEW_CACHE)
-      if !create { return None }
-      let map : Map[String, (Option[Int64], String)] = Map::new()
-      map.set(ULTRA_DV_KEY, (Some(dv), "0"))
-      db.row_caches.set(ULTRA_OVERVIEW_CACHE, (rb, map))
-      Some(map)
-    }
-    None => {
-      if !create { return None }
-      let map : Map[String, (Option[Int64], String)] = Map::new()
-      map.set(ULTRA_DV_KEY, (Some(dv), "0"))
-      db.row_caches.set(ULTRA_OVERVIEW_CACHE, (rb, map))
-      Some(map)
-    }
-  }
-}
-
-fn ultra_cache_evict_one(map : Map[String, (Option[Int64], String)]) -> Unit {
-  let mut victim : Option[String] = None
-  let mut oldest : Int64 = 0L
-  for k in map.keys() {
-    if k == ULTRA_DV_KEY { continue }
-    let seq = match map.get(k) {
-      Some((_, raw)) => match ultra_split_seq(raw) { Some((s, _)) => s; None => -1L }
-      None => -1L
-    }
-    if victim.is_none() || seq < oldest {
-      victim = Some(k)
-      oldest = seq
-    }
-  }
-  if victim is Some(k) { map.remove(k) }
-}
-
-fn ultra_cache_put(db : sql::Sql, dv : Int64, rb : Int64, key : String, gen : Int64, text : String) -> Unit {
-  match ultra_cache_map(db, dv, rb, create=true) {
-    Some(map) => {
-      let mut seq = match map.get(ULTRA_DV_KEY) {
-        Some((_, s)) => base_codec::parse_int64_str(s).unwrap_or(0L)
-        None => 0L
-      }
-      if seq < 0L || seq >= 9223372036854775000L {
-        map.clear()
-        seq = 0L
-      } else if map.get(key).is_none() && map.length() >= ULTRA_OVERVIEW_CACHE_MAX + 1 {
-        ultra_cache_evict_one(map)
-      }
-      map.set(ULTRA_DV_KEY, (Some(dv), (seq + 1L).to_string()))
-      map.set(key, (Some(gen), seq.to_string() + ":" + text))
-    }
-    None => ()
-  }
-}
-
-fn ultra_cache_drop(db : sql::Sql, rb : Int64, key : String) -> Unit {
-  match db.row_caches.get(ULTRA_OVERVIEW_CACHE) {
-    Some((cached_rb, map)) if cached_rb == rb => map.remove(key)
-    Some(_) => db.row_caches.remove(ULTRA_OVERVIEW_CACHE)
-    None => ()
-  }
-}
-
-/// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
-/// query: as much whatever else the overview holds. Cached per `Sql` handle with bounded FIFO eviction and fail-closed
-/// invalidation on local table/field/rollback changes and external WAL commits (`PRAGMA data_version` read before
-/// lookup/SELECT). Enabled only on trusted, non-closed handles in `confirmed_autocommit()` (and outside savepoints):
-/// read-only, untrusted, savepoint, bare transaction, and deferred `soon` batch handles bypass cache reads and writes
-/// completely so `ROLLBACK`/`ROLLBACK TO` via `db.all`/`db.query_each` (including user savepoints inside `in_soon_tx`)
-/// can never leave dirty values cached; relaxing the 4s `soon` write window waits on global `sql` rollback invalidation.
-pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
-  let has_fields = has_overview_fields(db)
-  let can_cache = !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && db.confirmed_autocommit()
-  let dv_opt = if can_cache { ultra_data_version(db) } else { None }
-  if can_cache && dv_opt.is_none() {
-    db.row_caches.remove(ULTRA_OVERVIEW_CACHE)
-  }
-  let rb = if dv_opt.is_some() { db.soon_rollback_count() } else { 0L }
-  let entry_key = (if has_fields { "1:" } else { "0:" }) + station
-  let gen = if dv_opt.is_some() { station_overview_row_gen_sync(db, station) } else { 0L }
-  if dv_opt is Some(dv) {
-    match ultra_cache_map(db, dv, rb) {
-      Some(map) =>
-      match map.get(entry_key) {
-        Some((Some(g), raw)) if g == gen =>
-        match ultra_split_seq(raw) {
-          Some((_, text)) =>
-          if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(v) {
-            return v
-          }
-          None => ()
-        }
+/// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read from the
+/// materialized `station_model_head` row (maintained by SQLite triggers on `station` and `station_overview_field`),
+/// falling back to `station` (and staging backfill in `fills`) when the head row is absent, stale (missing `ultraRuntimes`), or unavailable.
+pub fn station_ultra_overview(db : sql::Sql, station : String, fills : Option[ModelRowFills] = None) -> base_codec::Json {
+  let mut head_err = false
+  if can_use_model_head(db) {
+    let head_q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' AND json_type(json, '$.ultraRuntimes') IS NOT NULL THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT " +
+    ultra_overview_project("head.jb", "head.jb -> '$.updates'") + " FROM head WHERE head.jb IS NOT NULL"
+    match row_typed(db, head_q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Ok(Some(text)) =>
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => return v
         _ => ()
       }
-      None => ()
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Err(_) => head_err = true
     }
   }
+  let has_fields = has_overview_fields(db)
   let raw_head = "WITH raw AS MATERIALIZED (SELECT address, CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = 'overview')"
   let q = if has_fields {
     let at = " FROM station_overview_field WHERE address=raw.address AND field='updates'"
     let ov = "CASE WHEN json_type(raw.jb)='object' AND EXISTS(SELECT 1" + at + " AND (present=0 OR (present=1 AND json_valid(json)))) THEN (SELECT CASE WHEN present=1 THEN jsonb(json) ELSE jsonb_remove(raw.jb,'$.updates') -> '$.updates' END" + at + ") ELSE raw.jb -> '$.updates' END"
-    raw_head + ", upd AS MATERIALIZED (SELECT raw.jb, " + ov + " AS u FROM raw WHERE raw.jb IS NOT NULL) " +
-    "SELECT json_object('updates', CASE WHEN json_type(upd.u) = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(upd.u) AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
-    "'ultraRuntimes', CASE WHEN json_type(upd.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(upd.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM upd"
+    raw_head + ", upd AS MATERIALIZED (SELECT raw.jb, " + ov + " AS u FROM raw WHERE raw.jb IS NOT NULL) SELECT " + ultra_overview_project("upd.jb", "upd.u") + " FROM upd"
   } else {
-    raw_head + " SELECT json_object('updates', CASE WHEN json_type(raw.jb, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(raw.jb, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
-    "'ultraRuntimes', CASE WHEN json_type(raw.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(raw.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM raw WHERE raw.jb IS NOT NULL"
-  }
-  let store_ok = fn() -> Bool {
-    !db.is_closed() && row_cache_trusted(db) && !db.in_savepoint() && db.confirmed_autocommit() && db.soon_rollback_count() == rb && has_overview_fields(db) == has_fields && station_overview_row_gen_sync(db, station) == gen
+    raw_head + " SELECT " + ultra_overview_project("raw.jb", "raw.jb -> '$.updates'") + " FROM raw WHERE raw.jb IS NOT NULL"
   }
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(text)) =>
-    match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(v) => {
-        if dv_opt is Some(dv) && store_ok() { ultra_cache_put(db, dv, rb, entry_key, gen, text) }
-        v
-      }
-      _ => {
-        if dv_opt.is_some() { ultra_cache_drop(db, rb, entry_key) }
-        base_codec::json_obj([])
+    sql::SqlResult::Ok(Some(text)) => {
+      if !head_err { model_head_stage(db, fills, station, text) }
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => v
+        _ => base_codec::json_obj([])
       }
     }
-    sql::SqlResult::Ok(None) => {
-      if dv_opt is Some(dv) && store_ok() { ultra_cache_put(db, dv, rb, entry_key, gen, "{}") }
-      base_codec::json_obj([])
-    }
-    sql::SqlResult::Err(_) => {
-      if dv_opt.is_some() { ultra_cache_drop(db, rb, entry_key) }
-      base_codec::json_obj([])
-    }
+    _ => base_codec::json_obj([])
   }
 }
 

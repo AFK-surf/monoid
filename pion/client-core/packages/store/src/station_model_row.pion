@@ -1,4 +1,4 @@
-// Kept 7-field model-overview head (`station_model_head`, normal rowid table) + `station_profile` join and
+// Kept 8-field model-overview head (`station_model_head`, normal rowid table) + `station_profile` join and
 // write-lock `INSERT OR IGNORE ... SELECT` deferred backfill.
 import "base_codec"
 import "sql"
@@ -12,6 +12,7 @@ fn model_overview_raw_jb(fields : Bool, batch : Bool) -> String {
 }
 
 let MODEL_DUP_CHECK : String = "coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 AND coalesce(sum(o.key = 'features'), 0) <= 1"
+let MODEL_HEAD_DUP_CHECK : String = MODEL_DUP_CHECK + " AND coalesce(sum(o.key = 'ultraRuntimes'), 0) <= 1 AND coalesce(sum(instr(o.key, 'updates' || char(0)) = 1), 0) = 0 AND coalesce(sum(instr(o.key, 'ultraRuntimes' || char(0)) = 1), 0) = 0"
 
 fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false, batch : Bool = false) -> String {
   let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END" } else { "raw.jb -> o.fullkey" }
@@ -22,14 +23,14 @@ fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false
 }
 
 fn model_head_fill_sql(fields : Bool) -> String {
-  "INSERT OR IGNORE INTO station_model_head (address, json, profiles_n) WITH raw AS MATERIALIZED (SELECT address, made, CASE WHEN json_valid(json) THEN " + model_overview_raw_jb(fields, true) + " END AS jb FROM station WHERE address IN (SELECT value FROM json_each(?1)) AND kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_model_head h WHERE h.address = station.address)), sliced AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN " + MODEL_DUP_CHECK + " THEN coalesce(json_group_object(o.key, CASE WHEN o.key = 'profiles' THEN o.value ELSE raw.jb -> o.fullkey END), '{}') ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced', 'features')) END AS head_json, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) = 0 THEN -1 WHEN count(*) = 1 AND raw.made IN (2, -2) AND max(CASE WHEN o.key = 'profiles' THEN o.type END) = 'integer' AND max(CASE WHEN o.key = 'profiles' THEN o.value END) >= 0 THEN CAST(max(CASE WHEN o.key = 'profiles' THEN o.value END) AS INTEGER) END FROM json_each(raw.jb) AS o WHERE o.key = 'profiles' OR instr(o.key, 'profiles' || char(0)) = 1) END AS profiles_n FROM raw) SELECT address, head_json, profiles_n FROM sliced WHERE head_json IS NOT NULL AND head_json <> '' AND profiles_n IS NOT NULL"
+  "INSERT INTO station_model_head (address, json, profiles_n) WITH raw AS MATERIALIZED (SELECT address, made, CASE WHEN json_valid(json) THEN " + model_overview_raw_jb(fields, true) + " END AS jb FROM station WHERE address IN (SELECT value FROM json_each(?1)) AND kind = 'overview' AND NOT EXISTS (SELECT 1 FROM station_model_head h WHERE h.address = station.address AND json_valid(h.json) AND json_type(h.json, '$.ultraRuntimes') IS NOT NULL)), sliced AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN " + MODEL_HEAD_DUP_CHECK + " THEN coalesce(json_group_object(o.key, CASE WHEN o.key = 'profiles' THEN o.value ELSE raw.jb -> o.fullkey END) FILTER (WHERE o.key <> 'profiles' OR (raw.made IN (2, -2) AND o.type = 'integer' AND o.value >= 0)), '{}') ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced', 'features', 'ultraRuntimes') OR instr(o.key, 'updates' || char(0)) = 1 OR instr(o.key, 'ultraRuntimes' || char(0)) = 1) END AS head_json, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) = 0 THEN -1 WHEN count(*) = 1 AND raw.made IN (2, -2) AND max(CASE WHEN o.key = 'profiles' THEN o.type END) = 'integer' AND max(CASE WHEN o.key = 'profiles' THEN o.value END) >= 0 THEN CAST(max(CASE WHEN o.key = 'profiles' THEN o.value END) AS INTEGER) WHEN count(*) = 1 AND max(CASE WHEN o.key = 'profiles' THEN o.type END) = 'array' THEN -2 END FROM json_each(raw.jb) AS o WHERE o.key = 'profiles' OR instr(o.key, 'profiles' || char(0)) = 1) END AS profiles_n FROM raw) SELECT address, CASE WHEN json_type(head_json, '$.ultraRuntimes') IS NULL THEN json_set(head_json, '$.ultraRuntimes', json('[]')) ELSE head_json END, profiles_n FROM sliced WHERE head_json IS NOT NULL AND head_json <> '' AND profiles_n IS NOT NULL ON CONFLICT (address) DO UPDATE SET json = excluded.json, profiles_n = excluded.profiles_n WHERE NOT (json_valid(station_model_head.json) AND json_type(station_model_head.json, '$.ultraRuntimes') IS NOT NULL)"
 }
 
 let MODEL_HEAD_PROF_SQL : String = "CASE WHEN h.profiles_n >= 0 THEN (SELECT CASE WHEN count(*) = h.profiles_n AND coalesce(sum(json_valid(sp.json)), 0) = count(*) THEN json('[' || coalesce(group_concat(sp.json, ','), '') || ']') END FROM (SELECT json FROM station_profile WHERE address = h.address ORDER BY ord) AS sp) END"
 pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)
 pub let STATION_MODEL_OVERVIEW_BATCH_SQL : String = model_overview_sql(true, fields=true, batch=true)
-pub let STATION_MODEL_HEAD_ONE_SQL : String = "SELECT h.json, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address = ?1"
-pub let STATION_MODEL_HEAD_BATCH_SQL : String = "SELECT h.address, h.json, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address IN (SELECT value FROM json_each(?1))"
+pub let STATION_MODEL_HEAD_ONE_SQL : String = "SELECT CASE WHEN json_valid(h.json) THEN json_remove(h.json, '$.ultraRuntimes') ELSE h.json END, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address = ?1"
+pub let STATION_MODEL_HEAD_BATCH_SQL : String = "SELECT h.address, CASE WHEN json_valid(h.json) THEN json_remove(h.json, '$.ultraRuntimes') ELSE h.json END, h.profiles_n, " + MODEL_HEAD_PROF_SQL + " FROM station_model_head h WHERE h.address IN (SELECT value FROM json_each(?1))"
 let MODEL_HEAD_FILL_FIELDS_SQL : String = model_head_fill_sql(true)
 let MODEL_HEAD_FILL_RAW_SQL : String = model_head_fill_sql(false)
 let MODEL_INLINE_SQL : String = model_overview_sql(false)
@@ -44,18 +45,20 @@ fn station_model_head_of(value : base_codec::Json, split : Bool) -> Option[(Stri
   for pair in fs {
     let k = pair.0
     if k.starts_with("profiles\u{0}") { has_nul_profiles = true; continue }
-    if k != "profiles" && k != "sharing" && k != "modelMakers" && k != "contextCaps" && k != "updates" && k != "schedulingEnforced" && k != "features" { continue }
+    if k.starts_with("updates\u{0}") || k.starts_with("ultraRuntimes\u{0}") { return None }
+    if k != "profiles" && k != "sharing" && k != "modelMakers" && k != "contextCaps" && k != "updates" && k != "schedulingEnforced" && k != "features" && k != "ultraRuntimes" { continue }
     if seen.contains(k) { return None }
     seen.set(k, true)
     if k == "profiles" {
-      if !split { return None }
       match pair.1 {
-        base_codec::Json::Arr(xs) => { profiles_n = xs.length(); parts.push("\"profiles\":" + profiles_n.to_string()) }
+        base_codec::Json::Arr(xs) if split => { profiles_n = xs.length(); parts.push("\"profiles\":" + profiles_n.to_string()) }
+        base_codec::Json::Arr(_) => profiles_n = -2
         _ => return None
       }
     } else { parts.push("\"" + k + "\":" + base_codec::json_stringify(pair.1)) }
   }
   if profiles_n >= 0 && has_nul_profiles { return None }
+  if !seen.contains("ultraRuntimes") { parts.push("\"ultraRuntimes\":[]") }
   Some(("{" + parts.join(",") + "}", profiles_n))
 }
 fn write_station_model_head(b : sql::Burst, station : String, value : base_codec::Json, split : Bool, fields_only : Bool) -> sql::SqlResult[Int] {
