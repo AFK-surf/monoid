@@ -166,7 +166,7 @@ test "host_mesh multi-peer admission checks waiting_for_lock once per workspace 
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None,
+    membership_token: None, disk_writer: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
