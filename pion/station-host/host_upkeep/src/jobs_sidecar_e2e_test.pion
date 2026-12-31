@@ -4,7 +4,8 @@
 //   (`unindexed_jobs`), rowid=0, negative & >JOBS_SIDECAR_MAX_ROWID explicit rowids
 //   (`unindexed_jobs`), non-TEXT name/command/cwd (`unindexed_jobs`), short+long multi-word.
 // - Delta rows `(last_rowid, end]` searchable immediately, wake threshold (>=256), overflow (>2048).
-// - Dense hit fallback (`too_many_candidates`, `needs_build=false`, `invalidate_reader=false`).
+// - Dense hit fallback (`too_many_candidates` when `candidate_cap=0`, `needs_build=false`, `invalidate_reader=false`).
+// - Descending prefix truncation + lossless continuation (`truncated_below = Some(floor)`).
 // - Mid-pagination `data_version` drift seamless fallback with zero duplicates/gaps.
 // - `BOUNDED_SESSION_CHANGED` semantics preserved on session move between batches.
 // - Corrupt posting CRC32 triggers `invalidate_reader=true` + fail-open parity.
@@ -97,6 +98,7 @@ fn jse_run_bounded(
   prefilter : Bool,
   jobs_sc : Option[sql_db::Db],
   fid : Option[String],
+  jobs_candidate_cap~ : Int = builders_search::JOBS_SIDECAR_CANDIDATE_CAP,
 ) -> (String, (String, Int, Int, Bool, Bool)) {
   let client = builders_core::ShellClient::new()
   let st = builders_search::ReadingStepper::new(
@@ -112,6 +114,7 @@ fn jse_run_bounded(
     until_ms=Some(9999999999999L),
     now_ms=fn() -> Int64 { 1000L },
     jobs_sidecar_db=jobs_sc,
+    jobs_candidate_cap=jobs_candidate_cap,
     expected_main_file_id=fid,
   )
   for _ in 0..<2000 {
@@ -122,6 +125,59 @@ fn jse_run_bounded(
     }
   }
   panic("did not finish: " + query)
+}
+
+fn jse_assert_strict_desc(xs : Array[Int64], label : String) -> Unit {
+  for i in 1..<xs.length() {
+    debug_assert(xs[i - 1] > xs[i], label + ": not strictly descending at " + i.to_string())
+  }
+}
+
+fn jse_assert_i64s_eq(got : Array[Int64], want : Array[Int64], label : String) -> Unit {
+  debug_assert(
+    got.length() == want.length(),
+    label + ": len got=" + got.length().to_string() + " want=" + want.length().to_string(),
+  )
+  for i in 0..<got.length() {
+    debug_assert(
+      got[i] == want[i],
+      label + ": idx " + i.to_string() + " got=" + got[i].to_string() + " want=" + want[i].to_string(),
+    )
+  }
+}
+
+fn jse_query_cands(
+  db : sql_db::Db,
+  sc_r : sql_db::Db,
+  query : String,
+  end_rowid : Int64,
+  fid : Option[String],
+  cap : Int,
+) -> builders_search::JobsSidecarLookup {
+  let mut res : Option[builders_search::JobsSidecarLookup] = None
+  builders_search::with_jobs_sidecar_candidates(
+    db,
+    sc_r,
+    builders_search::terms(query),
+    end_rowid,
+    builders_search::read_jobs_sidecar_epoch,
+    fn(lk : builders_search::JobsSidecarLookup) -> Unit { res = Some(lk) },
+    expected_main_file_id=fid,
+    candidate_cap=cap,
+  )
+  match res {
+    Some(v) => v
+    None => panic("lookup callback not invoked for " + query)
+  }
+}
+
+fn jse_sql_rowids(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  debug_assert(
+    db.each_row(sql, args, fn(c : sql_db::RowCursor) -> Unit { out.push(c.raw_i64(0)) }).is_ok(),
+    "sql rowids: " + sql,
+  )
+  out
 }
 
 test "jobs_sidecar e2e: 3-way parity (ASCII, CJK, :port, unindexed_jobs rowids/types, non-tail prune)" (w : World) {
@@ -328,22 +384,28 @@ test "jobs_sidecar e2e: delta rows, wake threshold, overflow, dense cap, drift f
   let (_, t_wake) = jse_run_bounded(db, dir, asker, "wakeitem", 20, true, Some(sc_r), fid)
   debug_assert(t_wake.0 == "hit" && t_wake.2 == 261 && t_wake.3, "delta >= 256 sets needs_build=true while hitting")
 
-  // 5. Dense candidate_cap fallback returns too_many_candidates with needs_build=false.
-  let mut dense_fb = ""
-  builders_search::with_jobs_sidecar_candidates(
-    db, sc_r, builders_search::terms("batchhit"), 1000L, builders_search::read_jobs_sidecar_epoch,
-    fn(lk : builders_search::JobsSidecarLookup) -> Unit {
-      match lk {
-        builders_search::JobsSidecarLookup::Fallback(r) => dense_fb = r
-        _ => ()
-      }
-    },
-    expected_main_file_id=fid,
-    candidate_cap=50,
-  )
-  debug_assert(dense_fb == "too_many_candidates", "candidate_cap fallback: " + dense_fb)
+  // 5. candidate_cap=0 still returns too_many_candidates (needs_build=false);
+  //    candidate_cap=50 returns the newest 50 descending candidates + truncated_below floor.
+  let dense_fb = match jse_query_cands(db, sc_r, "batchhit", 1000L, fid, 0) {
+    builders_search::JobsSidecarLookup::Fallback(r) => r
+    _ => ""
+  }
+  debug_assert(dense_fb == "too_many_candidates", "candidate_cap=0 fallback: " + dense_fb)
   debug_assert(!builders_search::sidecar_reason_needs_build(dense_fb), "too_many_candidates must not trigger rebuild")
   debug_assert(!builders_search::sidecar_reason_invalidates_reader(dense_fb), "too_many_candidates must not invalidate reader")
+  let want_top50 = jse_sql_rowids(
+    db,
+    "SELECT rowid FROM jobs WHERE rowid <= 1000 AND name LIKE '%batchhit%' ORDER BY rowid DESC LIMIT 50",
+    [],
+  )
+  match jse_query_cands(db, sc_r, "batchhit", 1000L, fid, 50) {
+    builders_search::JobsSidecarLookup::Candidates(c) => {
+      jse_assert_strict_desc(c.rowids, "cap50")
+      jse_assert_i64s_eq(c.rowids, want_top50, "cap50 rowids")
+      debug_assert(c.truncated_below == Some(want_top50[49]), "cap50 truncated_below")
+    }
+    builders_search::JobsSidecarLookup::Fallback(r) => panic("cap50 unexpected fallback: " + r)
+  }
 
   // 6. Delta overflow (>2048) returns delta_too_large with needs_build=true.
   let ok3 = db_writer.tx_err(
