@@ -843,13 +843,21 @@ test "C5 P2-4: run_plugin_connect threads secret_ref and waits for persistence a
         Ok(Some(e)) => e
         _ => panic("expected inbound message event from run_plugin_connect")
       }
-      // Kills C2-callback-not-used: event MUST carry an ack channel and MUST NOT have advanced to status before ack.
+      // With store-first disk spooling, the plugin receives Ok(()) once durably persisted to disk while
+      // the spool lane still delivers `ev.ack` to the actor and holds the entry on disk until Taken/Dropped.
       c5_ck(ev.ack.is_some(), "run_plugin_connect must deliver v2 events with persistence ack")
-      c5_ck(plugin_connect_status_get(ws, inst).is_none(), "plugin must not run follow-up before ack")
+      let spool_p = plugin_inbound_spool_path(dir, ws, inst)
+      c5_ck(match station_sys::read_file_strict(spool_p) { Ok(b) => b.to_string().contains("m-rpc-1"); Err(_) => false }, "event persisted to disk spool before ack")
       match ev.ack {
         Some(ch) => { let _ = ch.send(host_connects::InboundAck::Taken) }
         None => ()
       }
+      let mut sp_tries = 0
+      while station_sys::read_file_strict(spool_p) is Ok(_) && sp_tries < 200 {
+        let _ = stop.wait_ms(10L)
+        sp_tries = sp_tries + 1
+      }
+      c5_ck(station_sys::read_file_strict(spool_p) is Err(NotFound), "spool cleared after ack")
       let deadline = clock_monotonic_us() / 1000L + 5000L
       let mut got_detail = ""
       while got_detail == "" && clock_monotonic_us() / 1000L < deadline {

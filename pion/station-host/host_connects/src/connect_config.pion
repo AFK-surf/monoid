@@ -797,8 +797,22 @@ pub fn apply_connect_config_patch(
         for pair in ppatch {
           if pair.0 == "pluginId" || pair.0 == "botName" || pair.0 == "botId" || pair.0 == "secretRef" {
             match pair.1 {
-              Str(s) => base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(s.trim()))
-              Null => base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(""))
+              Str(s) => {
+                let v = s.trim()
+                if pair.0 == "pluginId" {
+                  let cur_pid = j_str(base_codec::json_obj(cur_p), "pluginId").trim()
+                  if cur_pid != "" && v != cur_pid {
+                    return Err("plugin.pluginId cannot be changed on an existing connect")
+                  }
+                }
+                base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(v))
+              }
+              Null => {
+                if pair.0 == "pluginId" && j_str(base_codec::json_obj(cur_p), "pluginId").trim() != "" {
+                  return Err("plugin.pluginId cannot be changed on an existing connect")
+                }
+                base_codec::json_obj_set(next_p, pair.0, base_codec::json_str(""))
+              }
               _ => return Err("plugin." + pair.0 + " must be a string")
             }
           } else if pair.0 == "config" {

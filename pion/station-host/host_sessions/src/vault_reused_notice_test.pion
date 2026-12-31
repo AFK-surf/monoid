@@ -31,10 +31,13 @@ test "parity(vault-mine): a use granted at once by its owner's approval says one
   debug_assert(text_column(rows[0], "author_kind") == "station" && sql_db::row_val(rows[0], "card") is Null, "said by the station, no card")
   let notice = text_column(rows[0], "notice")
   debug_assert(notice.contains("station.notice.vaultReused") && notice.contains("GitHub"), "the reuse notice with the item's name: " + notice)
-  match box.receive() {
-    Some(Request::Told("thread", _, _, _)) => ()
-    _ => panic("its chat told")
+  let n = match box.receive() {
+    Some(Request::StationSaid(1L, seq, "s2")) => seq
+    _ => panic("its chat told via Request::StationSaid without empty thread_told")
   }
+  let rows = station_said_rows(db, [(1L, n, "s2")])
+  let s = base_codec::json_stringify(base_codec::json_arr(rows))
+  debug_assert(s.contains("\"entries\":[") && s.contains("\"authorKind\":\"station\"") && s.contains("\"noticeCode\"") && s.contains("station.notice.vaultReused"), "station_said_rows emits real entry with noticeCode: " + s)
   box.stop()
   db.close()
   let _ = station_sys::unlink(path)

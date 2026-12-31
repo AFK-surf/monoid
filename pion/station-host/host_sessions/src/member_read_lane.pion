@@ -743,6 +743,8 @@ pub fn MemberReadLane::status_json(self : MemberReadLane) -> base_codec::Json {
   for f in self.actor.fields() { fields.push(f) }
   fields.push(("handles", base_codec::json_obj([
     ("connections", base_codec::json_int64(dbs)), ("connectionsMost", base_codec::json_int64(dbs_most)),
+    ("derivedConnections", base_codec::json_int64(sql_db::derived_db_count())),
+    ("derivedConnectionsMost", base_codec::json_int64(sql_db::derived_db_peak())),
     ("statements", base_codec::json_int64(stmts)), ("statementsMost", base_codec::json_int64(stmts_most)),
   ])))
   base_codec::json_obj(fields)

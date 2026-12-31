@@ -439,7 +439,7 @@ fn create_chat_in_db(
     made.push(key)
     let link = peer_chat_link(cloud,ws,key)
     match say_opened_in_tx(t,lang,session,args,link,now)? {
-      Some((tid, _)) => told.push(comma_thread_row(sql_db::int64_to_json(tid)))
+      Some((tid, n, noted)) => if !noted { told.push(station_thread_entry_change(t, tid, n)) }
       None => ()
     }
     let address = match t.first("SELECT channel,thread_ts FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)])? { Some(r) => text_column(r,"channel")+"/"+text_column(r,"thread_ts"); None => key }

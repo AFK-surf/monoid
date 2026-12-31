@@ -118,15 +118,15 @@ fn opened_before(db : sql_db::Db, cloud : base_codec::Json, session : String, ke
 
 // Says in the opener's chat, for people, that it opened a chat (`sayOpened`): kept in the store and said in the platform
 // thread it is in, once, as the chat is recorded. The entry written, where the opener has a thread.
-fn say_opened_in_tx(t : sql_db::Db, lang : host_upkeep::Words, session : String, args : base_codec::Json, link : String, now : Int64) -> Result[Option[(Int64, Int64)], sql_db::SqlError] {
+fn say_opened_in_tx(t : sql_db::Db, lang : host_upkeep::Words, session : String, args : base_codec::Json, link : String, now : Int64) -> Result[Option[(Int64, Int64, Bool)], sql_db::SqlError] {
   let tid = match resolve_latest_thread_bounded(t, session) { Ok(Some(id)) => id; _ => return Ok(None) }
   let surface = match t.first("SELECT surface FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)])? { Some(r) => text_column(r, "surface"); None => return Ok(None) }
   let title = optional(field(args, "title").trim()).unwrap_or(station_common::truncate_utf16(field(args, "text").trim().split("\n")[0], 60))
   let chat = chat_named(surface, title, optional(link))
   let word = if field(args, "for") == "me" { "station.session.opened" } else { "station.session.openedForPerson" }
   let code = station_ops::notice_code(word, args=[("chat", base_codec::json_str(chat))])
-  let (n, _) = station_says_in_tx(t, session, tid, lang.tr(word, [("chat", chat)]), now, notice=Some(station_store::EntryNotice::coded(code)))?
-  Ok(Some((tid, n)))
+  let (n, _, noted) = station_says_in_tx_noted(t, session, tid, lang.tr(word, [("chat", chat)]), now, notice=Some(station_store::EntryNotice::coded(code)))?
+  Ok(Some((tid, n, noted)))
 }
 
 // The account the person a chat is opened for is known by here ("": none known, or several): the opener's own where it is

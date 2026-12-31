@@ -448,17 +448,14 @@ pub fn open_sidecar_writer(
   }
   // Before deleting the clean-shutdown seal, verify it into `VERIFIED_SIDECARS` so a
   // background builder waking ahead of the first reader after a clean restart still skips
-  // full `PRAGMA quick_check`. The seal is then unconditionally unlinked before opening
-  // the writer so any crash during writing leaves no valid seal.
+  // full `PRAGMA quick_check`. Unlink the seal only after the writer opens and passes
+  // identity checks so a quota rejection (`SQLITE_NOMEM`) or busy error leaves a healthy seal intact.
   if is_real_file_path(path) {
     match sql_db::file_id_of(path) {
       Some(fid) if fid != "" && !is_sidecar_verified(path, fid) && !is_sidecar_suspect(path, fid) => {
         let _ = try_verify_sidecar_seal(path, fid)
       }
       _ => ()
-    }
-    if !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
-      return Err("seal_unlink_failed")
     }
   }
   let db = if is_real_file_path(path) && sql_db::file_stat_of(path).is_some() {
@@ -488,6 +485,10 @@ pub fn open_sidecar_writer(
       }
       _ => ()
     }
+  }
+  if is_real_file_path(path) && !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
+    let _ = db.close()
+    return Err("seal_unlink_failed")
   }
   match apply_sidecar_pragmas(db, true) {
     Ok(_) => Ok(db)

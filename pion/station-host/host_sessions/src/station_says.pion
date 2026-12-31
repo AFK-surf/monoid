@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "readops_views"
 import "sql_db"
 import "station_store"
 
@@ -261,7 +262,26 @@ fn mark_station_notice(text : String) -> String {
 }
 
 // Writes the station's words `text` to `thread` for `session` and, when `mirror` is true, notes them to be said in its
-// platform thread: their number and `ts`.
+// platform thread: their number, `ts`, and whether this connection recorded the tx note (`open_station_said`).
+fn station_says_in_tx_noted(
+  t : sql_db::Db,
+  session : String,
+  thread : Int64,
+  text : String,
+  at : Int64,
+  notice : Option[station_store::EntryNotice] = None,
+  deliver_to : Array[String] = [],
+  mirror~ : Bool = true,
+) -> Result[(Int64, String, Bool), sql_db::SqlError] {
+  let msg = station_store::NewMessage::{
+    thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(text),
+    attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at,
+  }
+  let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice)?
+  let noted = if mirror { t.record_tx_note(thread, n, session) } else { false }
+  Ok((n, station_store::format_message_ts(at, n), noted))
+}
+
 fn station_says_in_tx(
   t : sql_db::Db,
   session : String,
@@ -272,15 +292,8 @@ fn station_says_in_tx(
   deliver_to : Array[String] = [],
   mirror~ : Bool = true,
 ) -> Result[(Int64, String), sql_db::SqlError] {
-  let msg = station_store::NewMessage::{
-    thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(text),
-    attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at,
-  }
-  let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice)?
-  if mirror {
-    note_station_said_in_tx(t, thread, n, session)?
-  }
-  Ok((n, station_store::format_message_ts(at, n)))
+  let (n, ts, _) = station_says_in_tx_noted(t, session, thread, text, at, notice=notice, deliver_to=deliver_to, mirror=mirror)?
+  Ok((n, ts))
 }
 
 // The actor's connection says what it writes through `station_says_in_tx` (made once as it opens): a connection with
@@ -540,7 +553,7 @@ fn say_station_only(w : World, actor : TurnOwner, sayer : StationSayer, said : S
 // to is told to members' streams first, once (store.ts `addEntries`' thread change): its devices read the new rows.
 fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : StationSayer, said : Array[(Int64, Int64, String)]) -> Unit {
   if said.length() == 0 { return }
-  told_rows(actor, station_said_rows(said))
+  told_rows(actor, station_said_rows(db, said))
   let owner = actor.poster()
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let words = Some(host_upkeep::config_lang(w, owner.data))
@@ -897,15 +910,69 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, mode : St
   }
 }
 
-// One `thread` change for each thread the station's words were written to, in the order first written.
-fn station_said_rows(said : Array[(Int64, Int64, String)]) -> Array[base_codec::Json] {
-  let seen : Map[Int64, Bool] = Map::new()
-  let rows : Array[base_codec::Json] = []
+fn station_thread_entry_change(db : sql_db::Db, thread : Int64, n : Int64) -> base_codec::Json {
+  let tid_json = sql_db::int64_to_json(thread)
+  match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [tid_json, sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => base_codec::json_obj([
+      ("type", base_codec::json_str("thread")),
+      ("id", tid_json),
+      ("entries", base_codec::json_arr([readops_views::thread_entry_view(r)])),
+    ])
+    _ => comma_thread_row(tid_json)
+  }
+}
+
+// One `thread` change for each thread the station's words were written to, in the order first written, carrying the
+// real wire entries sorted by `n` ascending (deduplicated) so clients apply them without sequence holes.
+fn station_said_rows(db : sql_db::Db, said : Array[(Int64, Int64, String)]) -> Array[base_codec::Json] {
+  let order : Array[Int64] = []
+  let by_thread : Map[Int64, Array[Int64]] = Map::new()
   for item in said {
-    let (thread, _, _) = item
-    if thread == 0L || seen.contains(thread) { continue }
-    seen.set(thread, true)
-    rows.push(comma_thread_row(sql_db::int64_to_json(thread)))
+    let (thread, n, _) = item
+    if thread == 0L { continue }
+    match by_thread.get(thread) {
+      Some(ns) => {
+        let mut seen = false
+        for prev in ns { if prev == n { seen = true; break } }
+        if !seen { ns.push(n) }
+      }
+      None => {
+        order.push(thread)
+        by_thread.set(thread, [n])
+      }
+    }
+  }
+  let rows : Array[base_codec::Json] = []
+  for thread in order {
+    let tid_json = sql_db::int64_to_json(thread)
+    let ns = match by_thread.get(thread) { Some(xs) => xs; None => [] }
+    // Insertion sort by `n` ascending (typically 1-3 items per tick).
+    for i in 1..<ns.length() {
+      let cur = ns[i]
+      let mut j = i
+      while j > 0 && ns[j - 1] > cur {
+        ns[j] = ns[j - 1]
+        j -= 1
+      }
+      ns[j] = cur
+    }
+    let entries : Array[base_codec::Json] = []
+    for n in ns {
+      if n <= 0L { continue }
+      match db.first("SELECT * FROM entries WHERE thread=?1 AND n=?2", [tid_json, sql_db::int64_to_json(n)]) {
+        Ok(Some(r)) => entries.push(readops_views::thread_entry_view(r))
+        _ => ()
+      }
+    }
+    if entries.length() > 0 {
+      rows.push(base_codec::json_obj([
+        ("type", base_codec::json_str("thread")),
+        ("id", tid_json),
+        ("entries", base_codec::json_arr(entries)),
+      ]))
+    } else {
+      rows.push(comma_thread_row(tid_json))
+    }
   }
   rows
 }

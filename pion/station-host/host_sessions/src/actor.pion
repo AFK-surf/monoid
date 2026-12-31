@@ -2065,7 +2065,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              Some(DeleteConnectFinish(done)) => { directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)) }
+              Some(DeleteConnectFinish(done)) => { host_plugins::connects_changed(); directory_soon(moves); publish(); let _ = done.send(admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)) }
               Some(JobUpkeepDone) => upkeep_gate.poll(waits, box, data, jobs, clock_now_ms(w))
               Some(RemoteUpkeep(task)) => remoting.remote_upkeep(task)
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
@@ -2198,6 +2198,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                     let res = admin_put_connect(w,db,data,cid,body,connects,owner,admin,events,member_events=Some(remoting.events),profile_logins=Some(profile_logins),machine_logins=machine_logins,pending=Some(profiles.pending_overviews),elevation=ops.elevation)
                     let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+                    host_plugins::connects_changed()
                     directory_soon(moves)
                     owner.comma_bridge.reconcile_connects()
                     owner.comma_bridge.push_metadata_all()
@@ -2205,10 +2206,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     res
                   }
                   DeleteConnect(cid) => {
-                    match admin_delete_connect_begin(w, db, data, cid, connects, owner, profiles.pending_overviews) {
+                    match admin_delete_connect_begin(w, s, db, data, cid, connects, owner, profiles.pending_overviews) {
                       Err(err_reply) => err_reply
                       Ok(grp_ended) => {
-                        let _ = db.run("DELETE FROM bindings WHERE connect = ?1", [base_codec::json_str(cid)])
                         let gb = owner.group_bridge.clone()
                         let cb = owner.comma_bridge.clone()
                         let cr = connects_reload
@@ -2229,6 +2229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                             true
                           }
                           if !grp_ok || !sync_ok {
+                            host_plugins::connects_changed()
                             let _ = done.send(reply(504, "{\"error\":\"timed out waiting for connect worker to stop\"}"))
                             return
                           }

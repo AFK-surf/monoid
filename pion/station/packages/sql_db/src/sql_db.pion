@@ -946,6 +946,68 @@ fn Db::errmsg(self : Db) -> String {
   decode_utf8_lossy_bytes(self.raw.errmsg_bytes())
 }
 
+fn is_memory_db_path(path : String) -> Bool {
+  if path == ":memory:" {
+    return true
+  }
+  if !path.starts_with("file:") {
+    return false
+  }
+  let n = path.length()
+  for i in 0..<n {
+    let cu = path.code_unit_at(i)
+    if cu == 0 || cu == 37 {
+      return false
+    }
+  }
+  let mut end = n
+  for i in 5..<n {
+    if path.code_unit_at(i) == 35 {
+      end = i
+      break
+    }
+  }
+  let mut qpos = -1
+  for i in 5..<end {
+    if path.code_unit_at(i) == 63 {
+      qpos = i
+      break
+    }
+  }
+  let target = if qpos >= 0 { path.slice(5, qpos) } else { path.slice(5, end) }
+  if target == ":memory:" {
+    return true
+  }
+  let mut last_mode : Option[String] = None
+  if qpos >= 0 {
+    let mut start = qpos + 1
+    let mut i = start
+    while i <= end {
+      if i == end || path.code_unit_at(i) == 38 {
+        let part = path.slice(start, i)
+        let pn = part.length()
+        let mut eq = -1
+        for j in 0..<pn {
+          if part.code_unit_at(j) == 61 {
+            eq = j
+            break
+          }
+        }
+        if eq >= 0 && part.slice(0, eq) == "mode" {
+          last_mode = Some(part.slice(eq + 1, pn))
+        }
+        start = i + 1
+      }
+      i += 1
+    }
+  }
+  last_mode == Some("memory")
+}
+
+fn derived_open_flag(path : String, derived : Bool) -> Int {
+  if derived && !is_memory_db_path(path) { sqlite_ffi::OPEN_DERIVED } else { 0 }
+}
+
 // `kept`: an open connection to use and the key of the file it is on. It serves only where that is the file at `path`
 // both before and after: replaced since it was taken, it is closed and the one there now opened.
 fn open_db(
@@ -954,6 +1016,7 @@ fn open_db(
   wait_ms : Int,
   kept~ : Option[(sqlite_ffi::Db, String)] = None,
   stat_path~ : String = "",
+  derived~ : Bool = false,
 ) -> Result[Db, SqlError] {
   let id_path = if stat_path != "" { stat_path } else { path }
   let key_before = file_stamp_key_for_path(id_path)
@@ -962,7 +1025,7 @@ fn open_db(
       let lost_dms = file_open_conns_begin_close(key, no_ckpt_on_close=NO_CKPT_ON_CLOSE_ALL.load() != 0)
       let _ = raw.close()
       file_open_conns_end_close(key, lost_dms)
-      return open_db(path, extra_flags, wait_ms, stat_path=stat_path)
+      return open_db(path, extra_flags, wait_ms, stat_path=stat_path, derived=derived)
     }
     None => ()
   }
@@ -972,7 +1035,8 @@ fn open_db(
   } else {
     sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   }
-  let flags = extra_flags | base_flags
+  let derived_flag = derived_open_flag(path, derived)
+  let flags = extra_flags | base_flags | derived_flag
   let no_ckpt_before = NO_CKPT_ON_CLOSE_ALL.load() != 0
   let opened = match kept { Some((d, _)) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
   let initial_raw = match opened {
@@ -995,7 +1059,7 @@ fn open_db(
           let _ = initial_raw.close()
         }
       }
-      return open_db(path, extra_flags, wait_ms)
+      return open_db(path, extra_flags, wait_ms, derived=derived)
     }
     let k = if key_before == key_after { key_after } else { None }
     (initial_raw, k)
@@ -1017,7 +1081,7 @@ fn open_db(
       None => {
         let _ = initial_raw.close()
         let re_before = file_stamp_key_for_path(path)
-        match sqlite_ffi::Db::open(path, base_flags, busy_timeout_ms=wait_ms) {
+        match sqlite_ffi::Db::open(path, base_flags | derived_flag, busy_timeout_ms=wait_ms) {
           Ok(reopened) => {
             let re_after = file_stamp_key_for_path(path)
             let k = match re_before {
@@ -1383,15 +1447,15 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 
 /// Only for separate files whose writes cannot change any shared main-database answer.
 /// All writers of that file must use the same isolation policy.
-pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  let db = open_db(path, 0, wait_ms)?
+pub fn Db::attach_isolated(path : String, wait_ms : Int = 250, derived~ : Bool = true) -> Result[Db, SqlError] {
+  let db = open_db(path, 0, wait_ms, derived=derived)?
   db.isolated_shared_writes = true
   Ok(db)
 }
 
 /// Opens an existing separate file strictly read-only (`SQLITE_OPEN_READONLY`), isolated from main-DB caches.
 pub fn Db::attach_readonly_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms)?
+  let db = open_db(path, sqlite_ffi::OPEN_READONLY, wait_ms, derived=true)?
   db.isolated_shared_writes = true
   db.query_only = true
   Ok(db)
@@ -1433,17 +1497,17 @@ pub fn Db::attach_readonly_immutable_isolated(path : String, wait_ms : Int = 250
   } else {
     "file:" + sqlite_uri_encode_path(norm) + "?immutable=1"
   }
-  let db = open_db(uri, sqlite_ffi::OPEN_READONLY, wait_ms, stat_path=path)?
+  let db = open_db(uri, sqlite_ffi::OPEN_READONLY, wait_ms, stat_path=path, derived=true)?
   db.isolated_shared_writes = true
   db.query_only = true
   Ok(db)
 }
 
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
-pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+pub fn Db::create_isolated(path : String, wait_ms : Int = 250, derived~ : Bool = true) -> Result[Db, SqlError] {
   let pre_id = file_stamp_key_for_path(path)
   drop_brief(path=path)
-  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
+  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms, derived=derived)?
   db.isolated_shared_writes = true
   shared_schema_forget_path_with_id(path, pre_id)
   file_stamp_forget_path_with_id(path, pre_id)
@@ -2064,6 +2128,16 @@ pub fn Db::stop_said(self : Db) -> Bool {
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()
+}
+
+/// `sqlite_ffi::derived_db_count`: derived connections now (incl. in-flight open/close).
+pub fn derived_db_count() -> Int64 {
+  sqlite_ffi::derived_db_count()
+}
+
+/// `sqlite_ffi::derived_db_peak`: peak derived connections held at once (incl. in-flight open/close).
+pub fn derived_db_peak() -> Int64 {
+  sqlite_ffi::derived_db_peak()
 }
 
 /// `sqlite_ffi::memory_used`: the bytes SQLite's allocator holds now, the whole process's.
