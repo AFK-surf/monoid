@@ -372,30 +372,74 @@ test "what a card asks let go of and answered: held by its post till its view sa
 }
 
 ///|
-test "忽略 where it cannot be taken back (an older station): what was ticked is there still where it was not done, and gone once it was" {
-  let tick = "构建发布包, 跳过签名与公证步骤"
+test "忽略 where it cannot be taken back (an older station): what was picked is there still where it was not done, that heard a frame before the view says so, and gone once it was" {
+  let cards : Array[(String, (String) -> sfbase::Message, (ui::Tester) -> Unit, String)] = [
+    ("several choices", fn(state) { dec_multi_msg(state) }, fn(t) { t.click(.Checkbox, label="构建发布包, 跳过签名与公证步骤") }, "回复 1 项"),
+    ("questions", fn(state) { dec_questions_msg(state) }, fn(t) { t.click(.Button, label="生产集群") }, "回复 (1/2)"),
+  ]
+  for comma in [true, false] { for card in cards {
+    let (name, msg, pick, reply) = card
+    let at = (if comma { "Comma's look, " } else { "the old look, " }) + name
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(msg("asked"))
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, comma=comma, view=dec_still())
+    let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
+    settle()
+    pick(t)
+    settle()
+    if !lgu_offers(t, reply) { panic(at + ": what was picked not counted") }
+    t.click(.Button, label="忽略")
+    m.set(msg("dismissed"))
+    settle()
+    if lgu_offers(t, reply) || lgu_offers(t, "撤销") { panic(at + ": not let go of, or said to be taken back") }
+    // (the core answers, then says the chat as it was: a frame may come between)
+    (held[0])(lgu_failed())
+    t.run_for(1000.0 / 60.0)
+    if !lgu_offers(t, reply) { panic(at + ": not back at the answer as it was") }
+    m.set(msg("asked"))
+    settle()
+    if !lgu_offers(t, reply) || !lgu_offers(t, "忽略") || let_go_said.length() != 0 { panic(at + ": what was picked is gone, 忽略 not done") }
+    t.click(.Button, label="忽略")
+    m.set(msg("dismissed"))
+    settle()
+    if option_picks.is_empty() && question_picks.is_empty() { panic(at + ": what was picked gone before the core took it") }
+    (held[1])(lgu_done())
+    settle()
+    if !option_picks.is_empty() || !question_picks.is_empty() { panic(at + ": what was picked kept once let go of") }
+  } }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "忽略 and 撤销 pressed before either is answered, neither done: asked all along, never let go of again on its way" {
   for comma in [true, false] {
     let at = if comma { "Comma's look" } else { "the old look" }
     sf::presenters_reset()
     rows_reset()
     decision_reply_reset()
     let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), [], held=held), fn() { dec_multi_msg("asked") }, comma=comma, view=dec_still())
+    let m = signals::signal(dec_msg("asked"))
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, comma=comma, view=dec_still(back=8.0))
     let settle = fn() { t.run_for(msg_part_leave_ms + ui::move_most_ms) }
     settle()
-    t.click(.Checkbox, label=tick)
-    settle()
-    t.click(.Button, label="忽略")
-    settle()
-    if t.query(.Checkbox, label=tick) is Some(_) || lgu_offers(t, "撤销") { panic(at + ": not let go of, or said to be taken back") }
-    (held[0])(lgu_failed())
-    settle()
-    if t.get(.Checkbox, label=tick).check != Some(.On) || !lgu_offers(t, "回复 1 项") { panic(at + ": what was ticked is gone, 忽略 not done") }
-    t.click(.Button, label="忽略")
-    settle()
-    (held[1])(lgu_done())
-    settle()
-    if !option_picks.is_empty() { panic(at + ": what was ticked kept once let go of") }
+    for press in [("忽略", "dismissed"), ("撤销", "asked")] {
+      t.click(.Button, label=press.0)
+      m.set(dec_msg(press.1))
+      settle()
+    }
+    for answer in held {
+      answer(lgu_failed())
+      for _ in 0..<12 {
+        t.run_for(1000.0 / 60.0)
+        if t.find("已忽略") is Some(_) || !lgu_offers(t, "忽略") { panic(at + ": said let go of") }
+      }
+    }
+    if held.length() != 2 || let_go_said.length() != 0 { panic(at + ": held after both answers") }
   }
   sf::set_comma_look(false)
   rows_reset()

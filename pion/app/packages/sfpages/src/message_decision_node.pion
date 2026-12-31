@@ -83,7 +83,7 @@ fn decision_settled(m : sfbase::Message) -> Bool {
 
 ///|
 /// One press of 忽略 or 撤销 on what a post asks: whether it was let go of (`gone`) or asked again, which press it is of those
-/// not told yet, and whether the core took it.
+/// not told yet, and whether the core answered it (one that failed says how it was before).
 pub struct LetGoSaid {
   pub gone : Bool
   pub press : Int
@@ -107,7 +107,7 @@ fn let_go_here(here : MessageNodeHere, seq : Double) -> Option[Bool] {
 }
 
 ///|
-/// How long what was pressed stands once the core took it, the chat's view still saying otherwise: over what the view
+/// How long what was pressed stands once the core answered it, the chat's view still saying otherwise: over what the view
 /// takes after the answer.
 let let_go_waits_ms : Double = 3000.0
 
@@ -3245,6 +3245,8 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double, undo~ : Bo
   let last = fn() { signals::untracked(fn() { let_go_said.get(k) }) }
   if last() is Some(s) && s.gone == !undo { return }
   let press = match last() { Some(s) => s.press + 1; Option::None => 1 }
+  // (one before it on its way too: how it was before this one is the view's to say)
+  let after_one = last() is Some(s) && !s.answered
   let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: false })
   ui::haptic(.Confirm)
   let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
@@ -3259,7 +3261,11 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double, undo~ : Bo
   sfbase::act(src, what, "", "decision.dismiss", codec::Json::Object(p), ok=fn(_) {
     if stands() { let_go_said.put(k, LetGoSaid::{ gone: !undo, press: press, answered: true }) }
   }, failed=fn() {
-    if stands() { let_go_said.remove(k, loc="src/sfpages/message_decision_node.pion@stillfail") }
+    // (how it was before, said till the view says it too: that says what was pressed still, and what was picked in the
+    // card would go by it)
+    if stands() {
+      if after_one { let_go_said.remove(k, loc="src/sfpages/message_decision_node.pion@stillfail") } else { let_go_said.put(k, LetGoSaid::{ gone: undo, press: press, answered: true }) }
+    }
   })
   settings::answer_process.v = was
 }

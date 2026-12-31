@@ -1328,6 +1328,12 @@ fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbas
       ("dismissed", codec::Json::False),
       ("text", codec::Json::String("你已回复")),
     ])))
+  } else if state == "dismissed" {
+    raw.set("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::False),
+      ("dismissed", codec::Json::True),
+      ("text", codec::Json::String("已忽略")),
+    ])))
   }
   sfbase::message_of(codec::Json::Object(raw))
 }

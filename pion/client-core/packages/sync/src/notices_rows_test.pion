@@ -11,7 +11,8 @@ import "sqlite_shell"
 import "wire"
 
 /// A chat row of Maple as its station lists it: `state` of its agent (`run`, `block`, `failed`, else done), its last
-/// message `seq` by `by` (`agent` or a person's email), unread or not; `need_gone`: what it needs let go of.
+/// message `seq` by `by` (`agent` or a person's email), unread or not; `need_seq`: the message that says what it needs
+/// (another agent's while this one runs), `need_gone`: that let go of.
 fn nr_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, by : String, text : String, need_seq : Int = 0, need_gone : Bool = false) -> String {
   let (process, declared, outcome) = if state == "run" {
     ("running", "null", "completed")
@@ -23,7 +24,7 @@ fn nr_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, b
     ("warm", "\"final\"", "completed")
   }
   let ns = (if need_seq > 0 { need_seq } else { seq }).to_string()
-  let need = if state == "block" { "\"need\":{" + (if need_gone { "\"dismissed\":true," } else { "" }) + "\"seq\":" + ns + ",\"message\":{\"seq\":" + ns + ",\"text\":\"x\"}}," } else { "" }
+  let need = if state == "block" || need_seq > 0 { "\"need\":{" + (if need_gone { "\"dismissed\":true," } else { "" }) + "\"seq\":" + ns + ",\"message\":{\"seq\":" + ns + ",\"text\":\"x\"}}," } else { "" }
   let (kind, author) = if by == "agent" { ("agent", id) } else if by == "station" { ("station", "station") } else { ("person", by) }
   "{" + need + "\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() + ",\"title\":\"Deploy\",\"mine\":true,\"unread\":" +
   (if unread { "true" } else { "false" }) + ",\"connect\":null,\"lastActiveAt\":" + seq.to_string() +
@@ -232,6 +233,30 @@ test "notices: what a chat needs let go of is told by none: asked again, it is n
   needs(core, 4, 4, true)
   needs(core, 4, 4, false)
   ch_must(nr_kinds(core) == "", "let go of at first: " + nr_kinds(core))
+}
+
+test "notices: two agents of a chat wait, the need of one let go of: said of the chat while the other works on, it makes no news of what the other was told to wait on, nor is it news asked again" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let says = fn(state : String, seq : Int, need : Int, gone : Bool) {
+    nr_listed(core, [nr_row("c1", 7, state, seq, false, "agent", "need a key", need_seq=need, need_gone=gone), nr_row("c2", 8, "run", 3, true, "agent", "on it")])
+  }
+  says("block", 6, 6, false)
+  says("block", 6, 6, true)
+  says("block", 8, 8, false)
+  ch_must(nr_kinds(core) == "block;block;", "each as it came: " + nr_kinds(core))
+  // the other woken by a job, then blocked on the same again
+  says("run", 8, 6, true)
+  says("block", 9, 8, false)
+  ch_must(nr_kinds(core) == "block;block;", "the other's told again: " + nr_kinds(core))
+  // the one let go of asked again meanwhile, and all the chat waits on once the other is answered
+  says("run", 9, 6, true)
+  says("run", 9, 6, false)
+  says("block", 10, 8, false)
+  says("block", 11, 6, false)
+  ch_must(nr_kinds(core) == "block;block;", "asked again: " + nr_kinds(core))
+  says("block", 12, 12, false)
+  ch_must(nr_kinds(core) == "block;block;block;", "the next need: " + nr_kinds(core))
 }
 
 test "notices: a card is told once: let go of and asked again, with its chat told between, it is no news; the next card is" {
