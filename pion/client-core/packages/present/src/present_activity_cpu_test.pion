@@ -413,14 +413,23 @@ test "present-activity-cpu: chat links parity and boundaries" {
     "https://app.monoid.build/o/ws/st-0/c-t0/extra",
     "https://app.monoid.build/o/ws/st-0/c-t0#frag",
     "https://app.monoid.build/w/ws/s//chats/c-t1",
+    "/o/a/b/%ZZ?history=/w/x/s/y/chats/z",
+    "/o/o/a/b/c",
+    "/w/w/a/s/b/chats/c",
   ]
   for u in urls {
-    let want_o = pac_opt_triple(re_o.captures(u))
-    let want = match want_o { Some(p) => Some(p); None => pac_opt_triple(re_w.captures(u)) }
+    let want_m = match re_o.captures(u) {
+      Some(c) => Some(c)
+      None => re_w.captures(u)
+    }
+    let want = pac_opt_triple(want_m)
     pac_assert_link_tuple("chat_of_link(" + u + ")", chat_of_link(u), want)
     let want_id = match want { Some((_, _, id)) => Some(id); None => None }
     pac_assert_opt_str("act_chat_of_link(" + u + ")", act_chat_of_link(u), want_id)
   }
+  pac_assert_link_tuple("chat_of_link bad pct o over w", chat_of_link("/o/a/b/%ZZ?history=/w/x/s/y/chats/z"), None)
+  pac_assert_link_tuple("chat_of_link double o prefix", chat_of_link("/o/o/a/b/c"), Some(("a", "b", "c")))
+  pac_assert_link_tuple("chat_of_link double w prefix", chat_of_link("/w/w/a/s/b/chats/c"), Some(("a", "b", "c")))
 
   let known = act_known([("st-0", "Station Alpha")], [("st-0/k1", "Build")])
   pac_assert_eq("short_chat_ref angle", act_short_chat_ref("@<https://app.monoid.build/o/ws/st-0/c-t0>", known), "c-t0")
@@ -452,12 +461,21 @@ test "present-activity-cpu: tasks_of_entry mcp precheck and end-to-end activity 
     "{\"ServerName\":\"stillfail\",\"ToolName\":\"read_file\",\"Arguments\":{\"Path\":\"a.pion\"}}",
     "2026-11-17T09:00:02Z",
   )
+  let e_argonly = pac_entry(
+    "tool_call",
+    "m4",
+    "MCP Tool station_task",
+    "{\"Arguments\":{\"action\":\"prepare\",\"station\":\"st-0\",\"key\":\"k-arg\",\"name\":\"ArgOnly Task\"}}",
+    "2026-11-17T09:00:03Z",
+  )
   tasks_of_entry(e_escaped, out)
   tasks_of_entry(e_plain, out)
   tasks_of_entry(e_other, out)
+  tasks_of_entry(e_argonly, out)
   pac_assert_opt_str("tasks_of_entry escaped", out.get("st-0/k-esc"), Some("Escaped Task"))
   pac_assert_opt_str("tasks_of_entry plain", out.get("st-0/k-plain"), Some("Plain Task"))
   pac_assert_opt_str("tasks_of_entry other", out.get("st-0/k3"), None)
+  pac_assert_opt_str("tasks_of_entry argonly", out.get("st-0/k-arg"), Some("ArgOnly Task"))
 
   let known = act_known([("st-0", "Station Alpha")], [("st-0/k1", "Build")])
   // Doing parity across MCP, sleep, arr args, File, unknown tool, and told hits.
@@ -477,16 +495,59 @@ test "present-activity-cpu: tasks_of_entry mcp precheck and end-to-end activity 
     mcp_doing,
     told("MCP Tool station_task", "{\"ServerName\":\"stillfail\",\"ToolName\":\"station_task\",\"Arguments\":{\"action\":\"list\",\"station\":\"0123456789abcdef0123456789abcdef\"}}", known, "zh").unwrap_or(""),
   )
+  let mcp_argonly_input = "{\"Arguments\":{\"action\":\"list\",\"station\":\"st-0\"}}"
+  pac_assert_eq(
+    "doing mcp argonly fallback",
+    doing("MCP Tool station_task", mcp_argonly_input, known, "zh"),
+    told("MCP Tool station_task", mcp_argonly_input, known, "zh").unwrap_or(""),
+  )
   let web_long_s = doing("web__run", "{\"open\":[{\"ref_id\":\"http" + pac_u("017f") + "://example.com\"}]}", known, "zh")
   pac_assert_bool("doing web long-s url", web_long_s.contains("example.com"), true)
 
-  // TimelineLog::activity (exercises TimelineActivity::start inlined CallClass)
+  // P1 regression: double-wrapped `MCP Tool MCP Tool edit_file` must still invoke `kind_of` on the remaining wrapper.
+  let dw_tool = "MCP Tool MCP Tool edit_file"
+  let dw_input = "{\"Arguments\":{\"Arguments\":{}}}"
+  pac_assert_eq("doing double-wrapped mcp edit", doing(dw_tool, dw_input, known, "zh"), "编辑")
+  let dw_entries : Array[base_codec::Json] = []
+  for i in 0..<14 {
+    let rid = "r" + i.to_string()
+    dw_entries.push(pac_entry("tool_call", rid, "Read", "{\"file_path\":\"src/f" + i.to_string() + ".pion\"}", "2026-11-17T09:00:00Z"))
+    dw_entries.push(pac_entry("tool_result", rid, "", "ok", "2026-11-17T09:00:00Z"))
+  }
+  dw_entries.push(pac_entry("tool_call", "dw1", dw_tool, dw_input, "2026-11-17T09:00:01Z"))
+  dw_entries.push(pac_entry("tool_result", "dw1", "", "ok", "2026-11-17T09:00:02Z"))
+  let dw_live = base_codec::json_obj([
+    ("timeline", base_codec::json_arr(dw_entries)),
+    ("loaded", base_codec::json_bool(true)),
+    ("first", base_codec::json_int(0)),
+  ])
+  let dw_view = present_history(dw_live, pac_cx())
+  pac_assert_eq("double-wrapped mcp splits 14 reads into 2 groups", dw_view.items.items.length().to_string(), "2")
+
+  // TimelineLog::activity fast path (no ex1#0 child, so incremental TurnCalls stays active with fallback == false).
   let log = TimelineLog::new(0)
-  let _ = log.put(0, pac_entry("tool_call", "ex1", "exec", "await tools.read_file()", "2026-11-17T09:00:00Z"))
-  let _ = log.put(1, pac_entry("tool_call", "ex1#0", "edit_file", "{\"Path\":\"a.pion\"}", "2026-11-17T09:00:01Z"))
-  let _ = log.put(2, pac_entry("tool_call", "p1", "mcp__stillfail__chat_post", "{\"to\":\"CHAT/1\",\"text\":\"hi\"}", "2026-11-17T09:00:02Z"))
-  let _ = log.put(3, pac_entry("tool_call", "m1", "MCP Tool edit_file", "{\"ServerName\":\"s\",\"ToolName\":\"edit_file\",\"Arguments\":{\"Path\":\"b.pion\"}}", "2026-11-17T09:00:03Z"))
+  let _ = log.put(0, pac_entry("tool_call", "p1", "mcp__stillfail__chat_post", "{\"to\":\"CHAT/1\",\"text\":\"hi\"}", "2026-11-17T09:00:00Z"))
+  let _ = log.put(1, pac_entry("tool_call", "l1", "ToolSearch", "{\"query\":\"foo\"}", "2026-11-17T09:00:01Z"))
+  let _ = log.put(2, pac_entry("tool_call", "m1", "MCP Tool edit_file", "{\"ServerName\":\"stillfail\",\"ToolName\":\"edit_file\",\"Arguments\":{\"Path\":\"b.pion\"}}", "2026-11-17T09:00:02Z"))
   let (act, _) = log.activity([("st-0", "Station Alpha")], "zh")
+  match log.active {
+    Some(state) => {
+      pac_assert_bool("log activity incremental fallback false", state.calls.fallback, false)
+      pac_assert_eq("log activity posts len", state.calls.posts.length().to_string(), "1")
+      pac_assert_eq("log activity post id", state.calls.posts[0].id, "p1")
+      pac_assert_eq("log activity loading len", state.calls.loading.length().to_string(), "1")
+      pac_assert_eq("log activity loading id", state.calls.loading[0].id, "l1")
+      pac_assert_eq("log activity important len", state.calls.important.length().to_string(), "1")
+      pac_assert_eq("log activity important id", state.calls.important[0].id, "m1")
+      let chosen_id = match state.selected.chosen {
+        Some(c) => c.key
+        None => ""
+      }
+      pac_assert_eq("log activity chosen id", chosen_id, "m1")
+      pac_assert_bool("log activity selected important", state.selected.important, true)
+    }
+    None => panic("log.active must be Some")
+  }
   pac_assert_bool("log activity has call", act.has_call(), true)
   pac_assert_bool("log activity replying", act.replying, true)
   let imp = match act.call {

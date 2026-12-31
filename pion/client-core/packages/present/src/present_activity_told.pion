@@ -553,7 +553,7 @@ pub fn doing(tool : String, input : String, known : ActKnown, lang : String) -> 
   if said.length() > 0 {
     return said
   }
-  let kind = activity_kind(tname, Some(a), false)
+  let kind = if unwrapped_tool.starts_with("MCP Tool ") { kind_of(unwrapped_tool, Some(a)) } else { activity_kind(tname, Some(a), false) }
   let keys = if kind == "search" { SEARCH_KEYS } else { OTHER_KEYS }
   let mut target = ""
   for key in keys {

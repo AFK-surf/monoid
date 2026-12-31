@@ -331,7 +331,7 @@ fn hi_read_only_command(name : String, a : Option[base_codec::Json]) -> Bool {
 
 /// `itemsOf`'s `phaseOf`: whether a call explores or acts.
 fn hi_phase_of(call : HistoryCall) -> Option[String] {
-  let (_, a) = call.pair
+  let (unwrapped_tool, a) = call.pair
   let name = call.name
   if name == "station_task" {
     let act = hs_arg_str(a, "action")
@@ -343,7 +343,7 @@ fn hi_phase_of(call : HistoryCall) -> Option[String] {
   if name == "job_list" || name == "job_log" || name == "station_list" || name == "device_list" || name == "adb_devices" || name == "screen" {
     return Some("explore")
   }
-  let k = activity_kind(name, a, false)
+  let k = if unwrapped_tool.starts_with("MCP Tool ") { kind_of(unwrapped_tool, a) } else { activity_kind(name, a, false) }
   if k == "read" || k == "search" || k == "web" || k == "thread" {
     return Some("explore")
   }
