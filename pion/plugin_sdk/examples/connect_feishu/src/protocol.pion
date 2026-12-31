@@ -346,10 +346,8 @@ pub fn fs_parse_im_event(
     let cl = fs_lower(cb)
     if cl == "-stop" || cl == "-compact" || cl == "-clear" { said = cb }
   }
-  // Truncate oversized message text safely under proto::MAX_MESSAGE_TEXT (64 KiB)
-  if said.length() > proto::MAX_MESSAGE_TEXT - 64 {
-    said = said.slice(0, proto::MAX_MESSAGE_TEXT - 64)
-  }
+  // Truncate oversized message text safely on a UTF-8 boundary under proto::MAX_MESSAGE_TEXT (64 KiB)
+  said = fs_utf8_prefix(said, proto::MAX_MESSAGE_TEXT - 64)
   let topic = fs_trim(proto::jstr_or(m, "thread_id", ""))
   let root_id = proto::jstr_or(m, "root_id", "")
   let parent_id = proto::jstr_or(m, "parent_id", "")
@@ -419,6 +417,16 @@ pub fn fs_parse_card_event(env : proto::Json) -> Option[proto::Json] {
     ("text", proto::js(text_val)),
     ("meta", meta),
   ]))
+}
+
+pub fn fs_utf8_prefix(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  if s.length() <= max_bytes { return s }
+  let mut n = max_bytes
+  while n > 0 && (s.code_unit_at(n) & 0xC0) == 0x80 {
+    n = n - 1
+  }
+  s.slice(0, n)
 }
 
 pub fn fs_parse_resource_ref(ref_str : String) -> Option[(String, String, String)] {

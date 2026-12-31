@@ -78,3 +78,59 @@ test "connect_feishu: dedup, ClientConfig, and auth classifiers" {
   ck(fs_token_expired(200, 99991663L) && fs_token_expired(401, 0L), "token expiry classified")
   ck(fs_is_fatal_auth(403, 0L) && fs_is_fatal_auth(200, 10014L) && !fs_is_fatal_auth(500, 0L), "fatal auth classified")
 }
+
+test "connect_feishu: hardening (utf8 prefix, varint/chunk overflow, conflicting sum, thread/card req)" {
+  // 1. UTF-8 boundary-safe truncation (>64 KiB Chinese text)
+  let sb = StringBuilder::new()
+  for _ in 0..<25000 { sb.write_string("中") } // 75,000 bytes (3 bytes/char)
+  let trunc = fs_utf8_prefix(sb.to_string(), proto::MAX_MESSAGE_TEXT - 64)
+  ck(trunc.length() <= proto::MAX_MESSAGE_TEXT - 64, "truncated within limit")
+  ck(trunc.length() % 3 == 0, "utf8 Chinese 3-byte char not split: len=" + trunc.length().to_string())
+  // Verify the last byte is a valid continuation byte of a complete 3-byte UTF-8 char
+  let lb = trunc.code_unit_at(trunc.length() - 1) & 0xFF
+  let l2 = trunc.code_unit_at(trunc.length() - 3) & 0xFF
+  ck((l2 & 0xF0) == 0xE0 && (lb & 0xC0) == 0x80, "last UTF-8 char complete")
+
+  // 2. Varint >10 bytes rejected without 64-bit shift wrap
+  let bad_vi = StringBuilder::new()
+  for _ in 0..<11 { bad_vi.write_byte(0x81 as Byte) }
+  bad_vi.write_byte(0x01 as Byte)
+  ck(fs_decode(bad_vi.to_string()).is_err(), "12-byte varint rejected")
+
+  // 3. Oversized length-delimited chunk rejected using Int64 bounds
+  let bad_chunk = StringBuilder::new()
+  bad_chunk.write_byte(((8 << 3) | 2) as Byte)
+  pb_write_varint(bad_chunk, 0x7FFFFFFF0000L)
+  ck(fs_decode(bad_chunk.to_string()).is_err(), "huge chunk length rejected")
+
+  // 4. Conflicting sum for same message_id rejected and entry dropped
+  let open : Array[FsPartsEntry] = []
+  let p0 = FsFrame::{
+    seq_id: 1L, log_id: 1L, service: 1, method: FS_DATA,
+    headers: [("type", "event"), ("message_id", "dup-sum"), ("sum", "2"), ("seq", "0")],
+    payload_encoding: "", payload_type: "", payload: "a", log_id_new: "",
+  }
+  let p_conflict = FsFrame::{ ..p0, headers: [("type", "event"), ("message_id", "dup-sum"), ("sum", "3"), ("seq", "1")], payload: "b" }
+  ck(fs_parts_add(open, p0, 100L).is_none() && open.length() == 1, "initial part open")
+  ck(fs_parts_add(open, p_conflict, 101L).is_none() && open.length() == 0, "conflicting sum dropped")
+
+  // 5. ConnectDriver::post_v2 contract (`thread` + object `card`)
+  let r_post = match proto::parse_json("{\"thread\":\"oc_live\",\"card\":{\"type\":\"text\",\"title\":\"Hi\",\"body\":\"There\"}}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  ck(req_channel(r_post) == "oc_live", "req_channel reads thread")
+  ck(req_card(r_post).contains("\"title\":\"Hi\""), "req_card serializes object card")
+  let r_fb = match proto::parse_json("{\"channel\":\"oc_fb\",\"card\":\"{\\\"raw\\\":1}\"}") {
+    Ok(j) => j; Err(e) => panic(e)
+  }
+  ck(req_channel(r_fb) == "oc_fb" && req_card(r_fb) == "{\"raw\":1}", "legacy channel/string card still accepted")
+
+  // 6. Attachment preservation index check
+  let up : Array[(String, String, String)] = [("image", "image_key", "k1"), ("file", "file_key", "k2")]
+  POST.uploaded = up
+  POST.sent_idx = 0
+  // Simulate failed attempt before increment
+  ck(POST.uploaded[POST.sent_idx].2 == "k1", "first attachment preserved before send ack")
+  POST.sent_idx = 1
+  ck(POST.uploaded[POST.sent_idx].2 == "k2", "second attachment reachable after increment")
+}

@@ -33,18 +33,20 @@ let BUILTIN_FS_PLUGIN_ID : String = "monoid.connect.feishu"
 
 let BUILTIN_FS_REGISTRY : BuiltinConnectRegistry = BuiltinConnectRegistry::new("feishu")
 
-let BUILTIN_FS_MANIFEST : String =
-"{\"schema\":1,\"id\":\"monoid.connect.feishu\",\"version\":\"0.1.0\",\"name\":\"Feishu connect\"," +
-"\"summary\":\"Built-in Feishu / Lark outbound binary WebSocket bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
-"\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_FS_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
-"\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"Feishu\"," +
-"\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\",\"edit\"]}}," +
-"\"capabilities\":{\"http\":{\"outbound\":[\"https://open.feishu.cn/*\",\"https://open.larksuite.com/*\"],\"allowPrivateIp\":true}," +
-"\"ws\":{\"outbound\":[\"wss://open.feishu.cn/*\",\"wss://open.larksuite.com/*\",\"wss://*.feishu.cn/*\",\"wss://*.larksuite.com/*\"],\"allowPrivateIp\":true}," +
-"\"kv\":{\"scope\":\"workspace\",\"maxBytes\":65536},\"identityClaim\":true," +
-"\"secrets\":[{\"key\":\"app_secret\",\"label\":\"Feishu app secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"open.feishu.cn\",\"open.larksuite.com\"],\"location\":\"json_body\"}}]}," +
-"\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+fn builtin_fs_manifest_json(allow_private_ip : Bool) -> String {
+  let ap = if allow_private_ip { "true" } else { "false" }
+  "{\"schema\":1,\"id\":\"monoid.connect.feishu\",\"version\":\"0.1.0\",\"name\":\"Feishu connect\"," +
+  "\"summary\":\"Built-in Feishu / Lark outbound binary WebSocket bridge.\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_FS_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"connect\":{\"kind\":\"feishu\",\"identityMode\":\"claimed\",\"label\":\"Feishu\"," +
+  "\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\",\"edit\"]}}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://open.feishu.cn/*\",\"https://open.larksuite.com/*\"],\"allowPrivateIp\":" + ap + "}," +
+  "\"ws\":{\"outbound\":[\"wss://open.feishu.cn/*\",\"wss://open.larksuite.com/*\",\"wss://*.feishu.cn/*\",\"wss://*.larksuite.com/*\"],\"allowPrivateIp\":" + ap + "}," +
+  "\"kv\":{\"scope\":\"workspace\",\"maxBytes\":65536},\"identityClaim\":true," +
+  "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"Feishu app secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"open.feishu.cn\",\"open.larksuite.com\"],\"location\":\"json_body\"}}]}," +
+  "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
+}
 
 pub fn builtin_fs_run(connect_id : String) -> Option[BuiltinConnectRun] {
   BUILTIN_FS_REGISTRY.get(connect_id)
@@ -60,7 +62,8 @@ pub fn load_builtin_feishu_wasm() -> Result[Bytes, String] {
 }
 
 fn builtin_fs_manifest_for(_cfg : host_connects::LiveConnectConfig) -> Result[proto::Manifest, String] {
-  match proto::parse_manifest(BUILTIN_FS_MANIFEST) {
+  // Production keeps `allowPrivateIp: false`; only validated loopback test overrides enable it.
+  match proto::parse_manifest(builtin_fs_manifest_json(builtin_fs_api_override().is_some())) {
     Ok(m) => Ok(m)
     Err(es) => {
       let msg = if es.length() > 0 { es[0].path + ": " + es[0].message } else { "invalid builtin feishu manifest" }

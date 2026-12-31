@@ -89,17 +89,19 @@ fn PbCur::varint(self : PbCur) -> Result[Int64, String] {
     if self.at >= self.end { return Err("frame: truncated") }
     let b = self.s.code_unit_at(self.at) & 0xFF
     self.at = self.at + 1
+    if shift == 63 && b > 1 { return Err("frame: varint overflow") }
     v = v | (((b & 127).to_int64()) << shift)
     if (b & 128) == 0 { return Ok(v) }
     shift = shift + 7
-    if shift > 70 { return Err("frame: varint too long") }
+    if shift >= 64 { return Err("frame: varint too long") }
   }
   Err("frame: truncated")
 }
 
 fn PbCur::chunk(self : PbCur) -> Result[String, String] {
-  let n = self.varint()?.to_int()
-  if n < 0 || self.at + n > self.end { return Err("frame: truncated") }
+  let raw_n = self.varint()?
+  if raw_n < 0L || raw_n > (self.end - self.at).to_int64() { return Err("frame: truncated") }
+  let n = raw_n.to_int()
   let out = self.s.slice(self.at, self.at + n)
   self.at = self.at + n
   Ok(out)
@@ -284,6 +286,10 @@ pub fn fs_parts_add(open : Array[FsPartsEntry], f : FsFrame, now_ms : Int64) -> 
     idx = open.length() - 1
   }
   let cur = open[idx]
+  if cur.sum != sum {
+    let _ = open.remove(idx)
+    return None
+  }
   if seq >= cur.parts.length() { return None }
   let prev_len = match cur.parts[seq] { Some(old) => old.length(); None => 0 }
   let next_total = cur.total - prev_len + f.payload.length()
