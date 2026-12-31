@@ -823,11 +823,11 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
               box.pick(manager, at_once=true, fn(row, is_mgr) {
                 row.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                 if is_mgr {
-                  sf::link_row_node(row, fn() { sf::t("web-pages.settings.cloud.title") }, fn() { }, note=note, goes=false, chevron=false, control=fn(c) {
+                  sf::control_row_node(row, fn() { sf::t("web-pages.settings.cloud.title") }, fn(c) {
                     sf::switch_node(c, fn() { true }, fn(next) {
                       if !next { serverless_delete_ask(core, signals::untracked(here), m) }
                     }, fn() { sf::t("web-pages.settings.cloud.title") }, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
-                  }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+                  }, note=note, loc="src/sfpages/workspace_l4es.pion@stillfail")
                 } else {
                   sf::link_row_node(row, fn() { sf::t("web-pages.settings.cloud.title") }, fn() { }, note=note, goes=false, chevron=false, loc="src/sfpages/workspace_l4es.pion@stillfail")
                 }
@@ -845,13 +845,13 @@ pub fn cloud_slot_page_node(v : view::View, core : settings::Core, here : () -> 
           box.pick(manager, at_once=true, fn(row, is_mgr) {
             row.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             if is_mgr {
-              sf::link_row_node(row, fn() { sf::t("web-pages.settings.cloud.enableTitle") }, fn() { }, note=note, goes=false, chevron=false, control=fn(c) {
+              sf::control_row_node(row, fn() { sf::t("web-pages.settings.cloud.enableTitle") }, fn(c) {
                 sf::switch_node(c, fn() { false }, fn(next) {
                   if next && !signals::untracked(creating) {
                     cloud_slot_enable_on(core, signals::untracked(here), signals::untracked(q), go_pending)
                   }
                 }, fn() { sf::t("web-pages.settings.cloud.enableTitle") }, busy=creating, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
-              }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+              }, note=note, loc="src/sfpages/workspace_l4es.pion@stillfail")
             } else {
               sf::link_row_node(row, fn() { sf::t("web-pages.settings.cloud.title") }, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.memberOffNote") }, goes=false, chevron=false, loc="src/sfpages/workspace_l4es.pion@stillfail")
             }

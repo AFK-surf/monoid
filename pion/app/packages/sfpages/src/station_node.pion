@@ -2375,14 +2375,14 @@ fn station_cloud_switch_node(b : view::View, core : settings::Core, here : () ->
   let deleting = fn() { station_serverless_deleting(core, here(), id()) }
   let title = fn() { sf::t("web-pages.settings.cloud.title") }
   sf::group_node(b, fn(g) {
-    sf::link_row_node(g, title, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.detailNote") }, goes=false, chevron=false, lead=.LeadLine(fn(ic) {
-      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/station_node.pion@stillfail")
-    }), control=fn(c) {
+    sf::control_row_node(g, title, fn(c) {
       sf::switch_node(c, fn() { true }, fn(next) {
         if !next && !signals::untracked(deleting) {
           station_remove_ask(core, signals::untracked(here), signals::untracked(s))
         }
       }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/station_node.pion@stillfail")
+    }, note=fn() { sf::t("web-pages.settings.cloud.detailNote") }, lead=fn(ic) {
+      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
 }
