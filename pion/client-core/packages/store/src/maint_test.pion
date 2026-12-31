@@ -121,7 +121,7 @@ test "a large log's index is never forced however often interrupted or left, and
       }
     }
   }
-  maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
+  maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(THREAD_EXT_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
   for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user", "file_kept_used", FILE_KEPT_SIZE_INDEX_NAME] {
     maint_must(!maint_is_small_index(name), "a large log's: " + name)
   }

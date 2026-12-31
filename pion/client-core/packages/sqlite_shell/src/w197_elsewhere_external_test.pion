@@ -153,6 +153,8 @@ fn w197_has_thread_cache_entry(db : sql::Sql, st : String, id : Int) -> (Bool, B
 
 test "w197 external_only filters own surfaces, preserves external order, omits marks, and keeps column surface on corrupt JSON" {
   let (s, db) = w197_open("w197-filter")
+  // Verify the non-indexed CASE/CACHE_ELSEWHERE_THREAD fallback contract.
+  db.verified_tables.remove(store::THREAD_EXT_SEEN)
   let st = "ws/a"
   // Own surfaces (column + legacy NULL + JSON)
   w197_thread_row(db, st, 1L, 100L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", Some(9L), Some(4L), Some(5L))
@@ -210,6 +212,8 @@ test "w197 external_only filters own surfaces, preserves external order, omits m
 
 test "w197 cold backfill populates CACHE_ELSEWHERE_THREAD accurately without turning chat into None" {
   let (s, db) = w197_open("w197-backfill")
+  // Verify the non-indexed CACHE_ELSEWHERE_THREAD backfill contract.
+  db.verified_tables.remove(store::THREAD_EXT_SEEN)
   let st = "ws/a"
   w197_thread_row(db, st, 1L, 10L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", None, None, None)
   w197_thread_row(db, st, 2L, 9L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", None, None, None)
@@ -264,6 +268,8 @@ test "w197 cold backfill populates CACHE_ELSEWHERE_THREAD accurately without tur
 
 test "w197 warm pre-screening, water preservation, row flip invalidation, and ROLLBACK" {
   let (s, db) = w197_open("w197-warm")
+  // Verify the non-indexed CACHE_ELSEWHERE_THREAD warm pre-screening contract.
+  db.verified_tables.remove(store::THREAD_EXT_SEEN)
   let st = "ws/a"
   w197_thread_row(db, st, 1L, 30L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", None, None, None)
   w197_thread_row(db, st, 2L, 20L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", None, None, None)
@@ -425,4 +431,151 @@ test "w197 ABBA benchmark (W197_BENCH=1)" {
   w197_run_abba(s2, db2, st, "W_ext_500_slack", false, 500)
   db2.close()
   s2.dispose()
+}
+
+test "w5e thread_ext: EQP covering index, pure-own zero-member read, legacy NULL, non-32bit, explicit+dedup, no cache pollution" {
+  let (s, db) = w197_open("w5e-thread-ext")
+  w197_must(db.verified_tables.contains(store::THREAD_EXT_SEEN), "new empty DB creates thread_ext on open")
+  let st_emb = "ws/emb"
+  w197_thread_row(db, st_emb, 1L, 10L, 1L, Some("ember"), "{\"id\":1,\"surface\":\"ember\"}", None, None, None)
+  w197_thread_row(db, st_emb, 2L, 9L, 1L, Some("chat"), "{\"id\":2,\"surface\":\"chat\"}", None, None, None)
+  w197_session(db, st_emb, "e0", "{\"threadIds\":[1]}")
+  w197_session(db, st_emb, "e1", "{\"threadIds\":[]}")
+  w197_member(db, st_emb, "e0", 1)
+  w197_member(db, st_emb, "e1", 2)
+  let is_own = fn(v : String) -> Bool { v == "chat" || v == "ember" || v == "stillfail" }
+  // Empty-external station: skips thread_member completely.
+  let f_emb = s.ran.length()
+  let p_emb = store::elsewhere_probes_many(db, st_emb, ["e0", "e1"], true, is_own, own_default=true)
+  w197_must(p_emb.get("e0").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).has_detail, "e0 has_detail")
+  w197_must(!p_emb.get("e0").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "e0 not heard")
+  w197_must(!p_emb.get("e1").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: true, thread_ids: [] }).heard, "e1 not heard")
+  let mut saw_tm = false
+  for i in f_emb..<s.ran.length() { if s.ran[i].contains("thread_member") { saw_tm = true } }
+  w197_must(!saw_tm, "pure-own station must not read thread_member")
+  w197_must(!db.row_caches.contains("elsewhere_members"), "thread_ext probes must not pollute CACHE_ELSEWHERE_MEMBERS")
+  w197_must(!db.row_caches.contains("elsewhere_thread"), "thread_ext probes must not pollute CACHE_ELSEWHERE_THREAD")
+
+  // Verify EXPLAIN QUERY PLAN uses COVERING INDEX thread_ext.
+  let eqp_rows = w197_ok(db.all("EXPLAIN QUERY PLAN SELECT 1 FROM thread AS t INDEXED BY thread_ext WHERE t.station = 'ws/emb' AND (t.surface IS NULL OR t.surface NOT IN ('chat', 'ember', 'stillfail')) LIMIT 1"))
+  let eqp_txt = if eqp_rows.length() > 0 { sql::col_text(eqp_rows[0], 3) } else { "" }
+  w197_must(eqp_txt.contains("USING COVERING INDEX thread_ext"), "expected covering index in EQP, got: " + eqp_txt)
+
+  // Mixed + legacy NULL + non-32-bit/REAL/TEXT + explicit thread_ids + duplicate suppression.
+  let st = "ws/mix"
+  w197_thread_row(db, st, 1L, 100L, 1L, Some("chat"), "{\"id\":1,\"surface\":\"chat\"}", Some(9L), Some(4L), Some(5L))
+  w197_thread_row(db, st, 2L, 90L, 1L, Some("ember"), "{\"id\":2,\"surface\":\"ember\"}", None, None, None)
+  w197_thread_row(db, st, 3L, 80L, 1L, None, "{\"id\":3,\"surface\":\"chat\"}", None, None, None)
+  w197_thread_row(db, st, 10L, 50L, 10L, Some("slack"), "{\"id\":10,\"surface\":\"slack\"}", Some(7L), Some(1L), Some(6L))
+  w197_thread_row(db, st, 11L, 50L, 20L, Some("feishu"), "{\"id\":11,\"surface\":\"feishu\"}", None, None, None)
+  w197_thread_row(db, st, 12L, 50L, 20L, Some("comma"), "{\"id\":12,\"surface\":\"comma\"}", None, None, None)
+  w197_thread_row(db, st, 13L, 40L, 5L, None, "{\"id\":13,\"surface\":\"slack:legacy\"}", None, None, None)
+  w197_thread_row(db, st, 14L, 30L, 5L, None, "{\"id\":14}", None, None, None)
+  w197_thread_row(db, st, 9007199254740994L, 60L, 1L, Some("slack"), "{\"id\":9007199254740994,\"surface\":\"slack\"}", None, None, None)
+  w197_session(db, st, "k_own", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_null_s", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_null_c", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_null_none", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_exp", "{\"threadIds\":[11]}")
+  w197_session(db, st, "k_exp_only", "{\"threadIds\":[11]}")
+  w197_session(db, st, "k_64", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_real", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_text", "{\"threadIds\":[]}")
+  w197_session(db, st, "k_bad", "{\"threadIds\":[]}")
+  w197_member(db, st, "k_own", 1)
+  w197_member(db, st, "k_own", 2)
+  w197_member(db, st, "k_null_s", 13)
+  w197_member(db, st, "k_null_c", 3)
+  w197_member(db, st, "k_null_none", 14)
+  w197_member(db, st, "k_exp", 10)
+  w197_member(db, st, "k_exp", 12)
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/mix', 'k_64', 9007199254740994)"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/mix', 'k_real', 10.0)"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/mix', 'k_text', '9007199254740994')"))
+  let _ = w197_ok(db.run("INSERT INTO thread_member (station, session, thread) VALUES ('ws/mix', 'k_bad', '1x')"))
+  let ps = store::elsewhere_probes_many(db, st, ["k_own", "k_null_s", "k_null_c", "k_null_none", "k_exp", "k_exp_only", "k_64", "k_real", "k_text", "k_bad"], true, is_own, own_default=true)
+  let heard_of = fn(k : String) -> Bool { ps.get(k).unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard }
+  w197_must(!heard_of("k_own"), "k_own not heard")
+  w197_must(heard_of("k_null_s"), "legacy NULL JSON slack heard")
+  w197_must(!heard_of("k_null_c"), "legacy NULL JSON chat not heard")
+  w197_must(!heard_of("k_null_none"), "legacy NULL missing surface not heard")
+  w197_must(heard_of("k_exp"), "explicit+member k_exp heard")
+  w197_must(heard_of("k_exp_only"), "explicit-only k_exp_only heard")
+  w197_must(heard_of("k_64"), "64-bit id heard")
+  w197_must(heard_of("k_real"), "REAL 10.0 id heard")
+  w197_must(heard_of("k_text"), "TEXT 64-bit id heard")
+  w197_must(!heard_of("k_bad"), "TEXT 1x not heard")
+  let dt = store::session_detail_threads_many(db, st, [("k_exp", [10, 11]), ("k_null_none", []), ("k_null_c", []), ("k_64", [])], external_only=true)
+  w197_must(w197_ids_sig(dt.get("k_exp").unwrap_or([])) == "12,11,10", "k_exp dedup+order got " + w197_ids_sig(dt.get("k_exp").unwrap_or([])))
+  w197_must(w197_ids_sig(dt.get("k_null_none").unwrap_or([])) == "14", "k_null_none retains row 14")
+  w197_must(dt.get("k_null_c").unwrap_or([]).length() == 0, "k_null_c excludes JSON chat")
+  w197_must(w197_ids_sig(dt.get("k_64").unwrap_or([])) == "9007199254740994", "k_64 returns 64-bit row")
+  for item in dt.get("k_exp").unwrap_or([]) {
+    w197_must(base_codec::json_get(item, "last").is_none(), "thread_ext detail omits last mark")
+  }
+  w197_must(!db.row_caches.contains("elsewhere_members"), "thread_ext detail must not pollute CACHE_ELSEWHERE_MEMBERS")
+  w197_must(!db.row_caches.contains("elsewhere_thread"), "thread_ext detail must not pollute CACHE_ELSEWHERE_THREAD")
+  db.close()
+  s.dispose()
+}
+
+test "w5e thread_ext: non-empty legacy DB defers index creation, falls back cleanly, and auto-switches after maint_log_index" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("w5e-legacy")
+  let db0 = w197_ok(store::open_account_db(s.sh, "w5e-legacy")).db
+  w197_thread_row(db0, "ws/l", 1L, 10L, 1L, Some("slack"), "{\"id\":1,\"surface\":\"slack\"}", None, None, None)
+  w197_session(db0, "ws/l", "a0", "{\"threadIds\":[]}")
+  w197_member(db0, "ws/l", "a0", 1)
+  let _ = w197_ok(db0.exec("DROP INDEX thread_ext"))
+  db0.close()
+
+  let db = w197_ok(store::open_account_db(s.sh, "w5e-legacy")).db
+  w197_must(!db.verified_tables.contains(store::THREAD_EXT_SEEN), "non-empty legacy DB must not create thread_ext on open")
+  w197_must(store::maint_log_indexes_left(db).contains(store::THREAD_EXT_NAME), "maint_log_indexes_left must report thread_ext")
+  let is_own = fn(v : String) -> Bool { v == "chat" || v == "ember" || v == "stillfail" }
+  let fb = store::elsewhere_probes_many(db, "ws/l", ["a0"], true, is_own, own_default=true)
+  w197_must(fb.get("a0").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "fallback heard")
+  let _ = store::maint_log_index(db, None, store::THREAD_EXT_NAME)
+  w197_must(db.verified_tables.contains(store::THREAD_EXT_SEEN), "maint_log_index marks thread_ext seen")
+  w197_must(!store::maint_log_indexes_left(db).contains(store::THREAD_EXT_NAME), "maint_log_indexes_left clears thread_ext")
+  let f1 = s.ran.length()
+  let fast = store::elsewhere_probes_many(db, "ws/l", ["a0"], true, is_own, own_default=true)
+  w197_must(fast.get("a0").unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] }).heard, "fast path heard")
+  let mut saw_idx = false
+  for i in f1..<s.ran.length() { if s.ran[i].contains("INDEXED BY thread_ext") { saw_idx = true } }
+  w197_must(saw_idx, "expected INDEXED BY thread_ext after maint_log_index")
+  db.close()
+  s.dispose()
+}
+
+test "w5e thread_ext: read-only reopen verifies canonical DDL and rejects narrowed or foreign index" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("w5e-ro")
+  let db0 = w197_ok(store::open_account_db(s.sh, "w5e-ro")).db
+  let _ = w197_ok(db0.exec("PRAGMA user_version = 2"))
+  db0.close()
+  let db_ok = w197_ok(store::open_account_db(s.sh, "w5e-ro")).db
+  w197_must(db_ok.verified_tables.contains(store::THREAD_EXT_SEEN), "valid ro DB sees thread_ext")
+  db_ok.close()
+
+  let s2 = SqliteShell::new(effect::Runtime::new())
+  s2.seed_empty_account("w5e-ro-bad")
+  let db1 = w197_ok(store::open_account_db(s2.sh, "w5e-ro-bad")).db
+  let _ = w197_ok(db1.exec("DROP INDEX thread_ext; CREATE INDEX thread_ext ON thread (station, id, surface) WHERE surface IS NULL OR surface NOT IN ('chat', 'ember'); PRAGMA user_version = 2"))
+  db1.close()
+  let db_bad = w197_ok(store::open_account_db(s2.sh, "w5e-ro-bad")).db
+  w197_must(!db_bad.verified_tables.contains(store::THREAD_EXT_SEEN), "narrowed ro thread_ext must not be seen")
+  db_bad.close()
+
+  let s3 = SqliteShell::new(effect::Runtime::new())
+  s3.seed_empty_account("w5e-ro-foreign")
+  let db2 = w197_ok(store::open_account_db(s3.sh, "w5e-ro-foreign")).db
+  let _ = w197_ok(db2.exec("DROP INDEX thread_ext; CREATE TABLE other_t (a INT); CREATE INDEX thread_ext ON other_t (a); PRAGMA user_version = 2"))
+  db2.close()
+  let db_for = w197_ok(store::open_account_db(s3.sh, "w5e-ro-foreign")).db
+  w197_must(!db_for.verified_tables.contains(store::THREAD_EXT_SEEN), "foreign-table ro thread_ext must not be seen")
+  db_for.close()
+  s3.dispose()
+  s2.dispose()
+  s.dispose()
 }

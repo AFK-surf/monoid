@@ -48,7 +48,7 @@ fn ClientCore::outline_elsewhere(
     return []
   }
   let heard_keys : Array[String] = []
-  let probes = store::elsewhere_probes_many(self.db, st, member_keys, true, present::is_own_surface)
+  let probes = store::elsewhere_probes_many(self.db, st, member_keys, true, present::is_own_surface, own_default=true)
   for k in member_keys {
     self.chat_page_reads.deps.read("said:" + tk(self.page_station(st), k))
     match probes.get(k) {
@@ -776,7 +776,7 @@ pub fn ClientCore::sent_elsewhere_of(
   for a in shown {
     match present::hw_str(present::hw_at(a.as_json(), "session"), "key") { Some(k) => keys.push(k); None => () }
   }
-  let probes = store::elsewhere_probes_many(self.db, st, keys, own.is_some(), present::is_own_surface)
+  let probes = store::elsewhere_probes_many(self.db, st, keys, own.is_some(), present::is_own_surface, own_default=true)
   for a in shown {
     let session = present::hw_at(a.as_json(), "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }

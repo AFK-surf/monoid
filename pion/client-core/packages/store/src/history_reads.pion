@@ -38,6 +38,15 @@ pub fn thread_listed_id_seen(db : sql::Sql) -> Unit {
   db.verified_tables.set(THREAD_LISTED_ID_SEEN, true)
 }
 
+/// Covering partial index for external-surface threads (`elsewhere_probes_many`, `session_detail_threads_many`).
+pub let THREAD_EXT_NAME : String = "thread_ext"
+pub let THREAD_EXT : String = "CREATE INDEX IF NOT EXISTS thread_ext ON thread (station, id, surface) WHERE surface IS NULL OR surface NOT IN ('chat', 'ember', 'stillfail')"
+pub let THREAD_EXT_SEEN : String = "index thread_ext"
+
+pub fn thread_ext_seen(db : sql::Sql) -> Unit {
+  db.verified_tables.set(THREAD_EXT_SEEN, true)
+}
+
 /// Covering partial index for key-ordered pagination of listed sessions (`history_listed_session_page`),
 /// avoiding heap lookups of `session.summary`/`detail` and skipping unlisted rows.
 pub let SESSION_LISTED_KEY_NAME : String = "session_listed_key"

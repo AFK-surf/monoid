@@ -517,6 +517,9 @@ pub fn session_detail_threads_many(db : sql::Sql, st : String, key_ids : Array[(
     }
     return out
   }
+  if external_only && db.verified_tables.contains(THREAD_EXT_SEEN) {
+    if detail_threads_ext(db, st, key_ids) is Some(ext) { return ext }
+  }
   detail_threads_batch(db, st, key_ids, external_only~)
 }
 
@@ -629,19 +632,18 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
                     }
                   }
                   xs.push(item)
-                  let mut at = xs.length() - 1
-                  while at > 0 && thread_place_after(xs[at - 1].0, xs[at].0) {
-                    let prev = xs[at - 1]
-                    xs[at - 1] = xs[at]
-                    xs[at] = prev
-                    at -= 1
-                  }
                 }
                 base_codec::JsonParseResult::Err(_) => ()
               }
               true
             },
           )
+          for k in extra_of.keys() {
+            match extra_of.get(k) {
+              Some(xs) => sort_by_place(xs, fn(x : ((Int64, Int64, Int64), base_codec::Json)) -> (Int64, Int64, Int64) { x.0 })
+              None => ()
+            }
+          }
         }
       }
       _ => ()
@@ -682,19 +684,13 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
             }
             let item = if external_only { v } else { thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)]) }
             threads.push((id, (r.col_int64(5), r.col_int64(6), r.col_int64(0)), item))
-            let mut at = threads.length() - 1
-            while at > 0 && thread_place_after(threads[at - 1].1, threads[at].1) {
-              let prev = threads[at - 1]
-              threads[at - 1] = threads[at]
-              threads[at] = prev
-              at -= 1
-            }
           }
           base_codec::JsonParseResult::Err(_) => ()
         }
         true
       },
     )
+    sort_by_place(threads, fn(x : (Int, (Int64, Int64, Int64), base_codec::Json)) -> (Int64, Int64, Int64) { x.1 })
     if th_res is sql::SqlResult::Ok(_) && trusted && cold_ids.length() > 0 {
       for cid in cold_ids.keys() { if !fetched_surfaces.contains(cid) { fetched_surfaces.set(cid, None) } }
       elsewhere_thread_put_batch(db, tg, st, fetched_surfaces)

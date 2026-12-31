@@ -20,6 +20,7 @@ test "ro_index_ddl_compatible accepts all canonical specs and formatting/quoting
     ("thread_member_thread", "CREATE INDEX thread_member_thread ON thread_member (station, thread)"),
     (THREAD_UNREAD_NAME, THREAD_UNREAD),
     (THREAD_LISTED_ID_NAME, THREAD_LISTED_ID),
+    (THREAD_EXT_NAME, THREAD_EXT),
     (SESSION_LISTED_KEY_NAME, SESSION_LISTED_KEY),
     (SESSION_CONNECT_ACTIVE, CONNECT_INDEX),
   ]
@@ -70,6 +71,10 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
     ("entry_things", "CREATE INDEX entry_things ON entry (station, thread, n) WHERE n > 50"),
     ("entry_edit", "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.KIND')) WHERE json_extract(json, '$.kind') = 'edit'"),
     ("thread_unread", "CREATE INDEX thread_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 50"),
+    ("thread_ext", "CREATE INDEX thread_ext ON thread (station, id, surface) WHERE surface IS NULL OR surface NOT IN ('chat', 'ember')"),
+    ("thread_ext", "CREATE UNIQUE INDEX thread_ext ON thread (station, id, surface) WHERE surface IS NULL OR surface NOT IN ('chat', 'ember', 'stillfail')"),
+    ("thread_ext", "CREATE INDEX thread_ext ON thread (station, id, surface) WHERE surface IS NULL OR surface NOT IN ('CHAT', 'ember', 'stillfail')"),
+    ("thread_ext", "CREATE INDEX thread_ext ON thread (station, id, surface) WHERE surface NOT IN ('chat', 'ember', 'stillfail')"),
     ("thread_member_thread", "CREATE INDEX thread_member_thread ON thread_member (station, thread); DROP TABLE chat"),
     ("thread_member_thread", "CREATE INDEX thread_member_thread ON thread_member (station, thread /* unclosed"),
     ("entry_edit", "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit"),

@@ -389,6 +389,7 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
     MaintStepped::More(_) => {
       if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
       if name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+      if name == THREAD_EXT_NAME { thread_ext_seen(db) }
       if name == SESSION_CONNECT_ACTIVE { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
       if name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
     }
@@ -469,6 +470,9 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   if name == THREAD_LISTED_ID_NAME {
     return db.exec_index(THREAD_LISTED_ID)
   }
+  if name == THREAD_EXT_NAME {
+    return db.exec_index(THREAD_EXT)
+  }
   if name == SESSION_CONNECT_ACTIVE { return db.exec_index(CONNECT_INDEX) }
   if name == SESSION_LISTED_KEY_NAME {
     return db.exec_index(SESSION_LISTED_KEY)
@@ -514,7 +518,7 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
 /// Whether an index an open left to after the first views is a small table's, what a list waits for (`index:<name>`,
 /// forced as `index` is), not a large log's (`log.index:<name>`, never forced: account.ts `maintTasks`).
 pub fn maint_is_small_index(name : String) -> Bool {
-  name == THREAD_UNREAD_NAME || name == THREAD_LISTED_ID_NAME || name == SESSION_LISTED_KEY_NAME
+  name == THREAD_UNREAD_NAME || name == THREAD_LISTED_ID_NAME || name == THREAD_EXT_NAME || name == SESSION_LISTED_KEY_NAME
 }
 
 /// The task that makes an index of `chat_indexes`: `index:<name>`, forced as `index` is, but `log.index:<name>`, never
@@ -563,6 +567,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   if tables.contains("thread") {
     if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
     if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
+    if !indexes.contains(THREAD_EXT_NAME) { out.push(THREAD_EXT_NAME) }
   }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
     out.push(SESSION_LISTED_KEY_NAME)

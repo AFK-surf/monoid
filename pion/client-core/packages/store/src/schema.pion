@@ -996,6 +996,7 @@ let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_spe
   ("thread_member_thread", THREAD_MEMBER_THREAD_INDEX),
   (THREAD_UNREAD_NAME, THREAD_UNREAD),
   (THREAD_LISTED_ID_NAME, THREAD_LISTED_ID),
+  (THREAD_EXT_NAME, THREAD_EXT),
   (SESSION_LISTED_KEY_NAME, SESSION_LISTED_KEY),
   (SESSION_CONNECT_ACTIVE, CONNECT_INDEX),
 ])
@@ -1115,17 +1116,18 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       sql::SqlResult::Err(_) => ()
     }
     let connect_names : Map[String, Bool] = Map::new()
-    match db.all(CONNECT_SCHEMA, params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME), base_codec::json_str(SESSION_CONNECT_ACTIVE)]) {
+    match db.all(CONNECT_SCHEMA, params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(THREAD_EXT_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME), base_codec::json_str(SESSION_CONNECT_ACTIVE)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
           let obj_name = sql::col_text(r, 0)
           let obj_lower = ascii_lower_preserve(obj_name)
           let obj_sql = sql::col_text(r, 1)
-          if obj_lower == "chat_marks" || obj_lower == THREAD_LISTED_ID_NAME || obj_lower == SESSION_LISTED_KEY_NAME || obj_lower == SESSION_CONNECT_ACTIVE {
+          if obj_lower == "chat_marks" || obj_lower == THREAD_LISTED_ID_NAME || obj_lower == THREAD_EXT_NAME || obj_lower == SESSION_LISTED_KEY_NAME || obj_lower == SESSION_CONNECT_ACTIVE {
             if ro_index_ddl_compatible(obj_lower, obj_sql) {
               connect_names.set(obj_lower, true)
               if obj_lower == "chat_marks" && !db.indexes_later.contains("chat_marks") { db.verified_tables.set("chat_marks", true) }
               if obj_lower == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+              if obj_lower == THREAD_EXT_NAME { thread_ext_seen(db) }
               if obj_lower == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
             }
           } else {
