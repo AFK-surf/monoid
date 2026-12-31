@@ -311,11 +311,48 @@ test "real SQLite P1-2: transient sql_workspace_one recovers on bound-model All 
   sts[1].answer("POST", "/scheduling/place", 200, CP_OFF)
   let _ = rt.run_ready()
   ncp_must(meter.fails == 1, "p1-2b transient failure fired once, got " + meter.fails.to_string())
-  match got_b {
-    Some(Ok(Some((st, _)))) => ncp_must(st == OPS_WS + "/st1" || st == OPS_WS + "/st2", "p1-2b recovers onto allowed station, got " + st)
+  let st_b = match got_b {
+    Some(Ok(Some((st, _)))) => {
+      ncp_must(st == OPS_WS + "/st1" || st == OPS_WS + "/st2", "p1-2b recovers onto allowed station, got " + st)
+      st
+    }
     Some(Err(e)) => panic("p1-2b unexpected error (must recover, not stations_empty): " + e.message)
     _ => panic("p1-2b did not settle")
   }
+  // Same-key newChat.create (two-step step 2): single transient sql_workspace_one fault inside
+  // refresh_placement_target + choose_assert_create_station read scope recovers cleanly.
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  let fails_before_create = meter.fails
+  meter.fail_once = store::sql_workspace_one()
+  meter.fail_addr = ""
+  let made_b = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + st_b + "\",\"key\":\"new:p1-2b\",\"model\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}")
+  let _ = rt.run_ready()
+  ncp_must(ch_s(made_b, "station") == st_b, "p1-2b two-step create ok on " + st_b)
+  ncp_must(meter.fails == fails_before_create + 1, "p1-2b create transient failure fired once, got " + (meter.fails - fails_before_create).to_string())
+  ncp_assert_scopes_clear(core, "p1-2b create recover")
+  // Same-key newChat.create under persistent unreadable workspace doc (Waiting): refuses with 0 pending & 0 RPC.
+  let mut got_w : Option[Result[Option[(String, Option[String])], protocol::CoreError]] = None
+  core.choose_place_new(OPS_WS, OPS_WS + "/st2", "new:p1-2b-wait", "new", fn(r) { got_w = Some(r) })
+  let _ = rt.run_ready()
+  sts[1].answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  let st_w = match got_w {
+    Some(Ok(Some((st, _)))) => st
+    _ => panic("p1-2b-wait placement did not settle")
+  }
+  let _ = core.db.run(store::sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str("{not-json"), base_codec::json_int64(9000L)])
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  let sessions_before = sts[0].count("POST", "/sessions") + sts[1].count("POST", "/sessions")
+  let (_, err_w) = ch_refused(core, 5, "newChat.create", "{\"station\":\"" + st_w + "\",\"key\":\"new:p1-2b-wait\",\"model\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}")
+  let _ = rt.run_ready()
+  ncp_must(err_w.length() > 0, "p1-2b-wait refuses under persistent Waiting")
+  ncp_must(core.local_outbox.pending_of("new:p1-2b-wait").is_none(), "p1-2b-wait leaves 0 pending")
+  ncp_must(sts[0].count("POST", "/sessions") + sts[1].count("POST", "/sessions") == sessions_before, "p1-2b-wait sends 0 /sessions RPC")
+  ncp_assert_scopes_clear(core, "p1-2b wait refuse")
   base.dispose()
 }
 

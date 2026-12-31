@@ -608,9 +608,14 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
         let roster_opt = if w.id == "" {
           None
         } else {
-          match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
-            Some(xs) => Some(collections::arr_map(xs.to_array(), sp_typed_station_to_json))
-            None => None
+          let ts = src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get()
+          if ts.is_confirmed() {
+            match sfbase::stations_view_of(ts.value) {
+              Some(xs) => Some(collections::arr_map(xs.to_array(), sp_typed_station_to_json))
+              None => None
+            }
+          } else {
+            None
           }
         }
         match sp_collapse_multi_ids(cur, roster_opt) {

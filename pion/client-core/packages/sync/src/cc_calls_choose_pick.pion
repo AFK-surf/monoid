@@ -1244,13 +1244,6 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       }
       // (by the key the page named it by as its first words were sent: the topic's `next`)
       let key = field("key")
-      // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
-      let placed = if of_name == "new" && key.length() > 0 {
-        match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) {
-          Some(p) => Some(self.refresh_placement_target(choose_scope_of(station), p))
-          None => None
-        }
-      } else { None }
       let (project, folder, cwd) = (cj_string(params, "project"), cj_string(params, "folder"), cj_string(params, "cwd"))
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
@@ -1272,6 +1265,13 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
       }
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
+        // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
+        let placed = if of_name == "new" && key.length() > 0 {
+          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) {
+            Some(p) => Some(self.refresh_placement_target(choose_scope_of(station), p))
+            None => None
+          }
+        } else { None }
         if self.choose_assert_create_station(station, of_name, placed, target_override=match placed { Some(p) => p.target; None => None }) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
         if placed is Some(p) {
           deliver(match self.choose_create_plan_for(station, of_name, Some(p)) {

@@ -823,6 +823,25 @@ test "station target: empty-state bound-model All preset omits incompatible stat
   ch_must(present::cj_get(v, "station").is_none() && present::cj_arr(v, "stations").length() == 0, "empty-state bound-model omits incompatible st1: " + base_codec::json_stringify(v))
 }
 
+test "station target: single_unavailable bound-model All preset omits incompatible stations" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  ch_overview(core, "st1", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+  ch_overview(core, "st2", "{\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"CodexAll\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  // Remove st1 from workspace roster leaving only incompatible Claude st2 -> single_unavailable omits st2.
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st2\",\"name\":\"Elm\"}]}"), base_codec::json_int64(2000L)])
+  core.station_searches.workspace_docs.clear()
+  let v = core.choose_new_chat(CH_WS)
+  ch_must(present::cj_text(v, "blocked").unwrap_or("") == "stations_empty", "single_unavailable sets blocked=stations_empty: " + base_codec::json_stringify(v))
+  ch_must(present::cj_arr(v, "stations").length() == 0, "single_unavailable bound-model omits incompatible st2: " + base_codec::json_stringify(v))
+}
+
 test "station target: confirmed workspace with unreadable doc refuses restricted/Labels/Many at target guard" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

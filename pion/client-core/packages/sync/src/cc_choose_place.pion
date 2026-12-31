@@ -583,6 +583,10 @@ fn ClientCore::refresh_placement_target(self : ClientCore, scope_ws : String, p 
   if p.policy && (match p.target { Some(present::StationTarget::All) => true; _ => false }) {
     return p
   }
+  // Retry a single transient workspace read error before refreshing; on persistent `Err`,
+  // keep `p` intact (do NOT fold `p.target` into `Stations([])`) so `choose_assert_create_station`
+  // rejects persistently unreadable lists against the real target constraint.
+  if self.choose_online_retry_once(scope_ws) is Err(_) { return p }
   let picked = p.picked.unwrap_or(base_codec::Json::Null)
   ChoosePlacement::{ ..p, target: Some(self.resolve_frozen_target(scope_ws, p.target, picked)) }
 }

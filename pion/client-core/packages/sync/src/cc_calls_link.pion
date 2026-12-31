@@ -187,28 +187,32 @@ fn ClientCore::link_place(
         return
       }
     }
-    let placed = match self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws)) {
-      Some(p) => Some(self.refresh_placement_target(ws, p))
-      None => None
-    }
-    // (cancelled, or the account gone, while the scheduler was asked)
-    if !stands() {
-      done(Ok(link_answer(0, base_codec::Json::Null, "")))
-      return
-    }
-    match self.write_refused(at) {
-      Some(e) => {
+    let checked : Option[Result[Option[ChoosePlacement], protocol::CoreError]] = self.new_chat_read_once(fn() {
+      let placed = match self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws)) {
+        Some(p) => Some(self.refresh_placement_target(ws, p))
+        None => None
+      }
+      // (cancelled, or the account gone, while the scheduler was asked)
+      if !stands() { return None }
+      match self.write_refused(at) {
+        Some(e) => return Some(Err(e))
+        None => ()
+      }
+      match self.choose_assert_create_station(at, "new", placed, target_override=match placed { Some(p) => p.target; None => None }) {
+        Ok(_) => Some(Ok(placed))
+        Err(e) => Some(Err(e))
+      }
+    })
+    let placed = match checked {
+      None => {
+        done(Ok(link_answer(0, base_codec::Json::Null, "")))
+        return
+      }
+      Some(Err(e)) => {
         fail(e)
         return
       }
-      None => ()
-    }
-    match self.choose_assert_create_station(at, "new", placed, target_override=match placed { Some(p) => p.target; None => None }) {
-      Ok(_) => ()
-      Err(e) => {
-        fail(e)
-        return
-      }
+      Some(Ok(p)) => p
     }
     match self.choose_create_plan_for(at, "new", placed) {
       Ok((ask, auto_mode)) => {

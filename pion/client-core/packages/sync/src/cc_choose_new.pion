@@ -614,6 +614,21 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     }
     None => online
   }
+  let filter_bound = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+    match binds_model {
+      None => rows
+      Some(pm) => {
+        let kept_m : Array[base_codec::Json] = []
+        self.prewarm_auto_model_overviews("", rows, check_ws=false)
+        for row in rows {
+          if cj_string(row, "station").is_some() && self.choose_runs_bound(row_text(row, "station"), pm) {
+            kept_m.push(row)
+          }
+        }
+        kept_m
+      }
+    }
+  }
   let mut station : Option[base_codec::Json] = None
   let mut agg : Option[AutoOptions] = None
   let mut stations_shown : Array[base_codec::Json] = []
@@ -658,7 +673,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       }
     }
     if single_unavailable {
-      set("stations", base_codec::json_arr(stations_shown))
+      set("stations", base_codec::json_arr(filter_bound(stations_shown)))
       let (bk, pk) = target_empty_keys(target)
       set("blocked", base_codec::json_str(bk))
       set("problem", base_codec::json_str(i18n::tr(lang, pk)))
@@ -717,15 +732,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let mut st = match station {
     Some(s) => s
     None => {
-      if binds_model is Some(pm) {
-        let kept_m : Array[base_codec::Json] = []
-        self.prewarm_auto_model_overviews("", stations_shown, check_ws=false)
-        for row in stations_shown {
-          if cj_string(row, "station").is_some() && self.choose_runs_bound(row_text(row, "station"), pm) {
-            kept_m.push(row)
-          }
-        }
-        set("stations", base_codec::json_arr(kept_m))
+      if binds_model.is_some() {
+        set("stations", base_codec::json_arr(filter_bound(stations_shown)))
       }
       if auto_mode {
         let (bk, pk) = target_empty_keys(target)
