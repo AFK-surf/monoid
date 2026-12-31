@@ -152,30 +152,45 @@ pub fn ClientCore::transcript_room_opened(self : ClientCore, st : String, key : 
 }
 
 /// Batch `transcript_room_opened` updates into a single deferred savepoint so opening a chat with several agents
-/// keeps synchronous visibility in `soon_batch` while avoiding one savepoint per agent.
+/// keeps synchronous visibility in `soon_batch` while avoiding one savepoint per agent. On a recoverable batch failure,
+/// fall back to one savepoint per entry so a rejected row does not roll back its siblings or drift memory state.
 pub fn ClientCore::transcript_room_opened_many(self : ClientCore, ops : Array[(String, String, Bool)]) -> Unit {
   if ops.length() == 0 { return }
-  let at = self.choose_now()
+  let rows : Array[(String, String, Int64)] = []
   for op in ops {
-    let (st, key, open) = op
-    let k = tk(st, key)
-    if !open && !self.transcript_watched(st, key) && self.transcripts.room.kept_until.is_some() {
+    if !op.2 && !self.transcript_watched(op.0, op.1) && self.transcripts.room.kept_until.is_some() {
       self.transcripts.room.kept_until = None
       self.transcripts.room.kept_at = None
     }
-    // (kept from now on, as written below: nothing read of the database)
+    rows.push((op.0, op.1, self.choose_now()))
+  }
+  let mark_kept = fn(st : String, key : String) -> Unit {
+    let k = tk(st, key)
     self.transcripts.room.evicted.remove(k)
     self.transcripts.room.evicted_checked.set(k, true)
   }
-  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    for op in ops {
-      match store::transcript_note_opened_in_burst(b, op.0, op.1, at) {
+  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for r in rows {
+      match store::transcript_note_opened_in_burst(b, r.0, r.1, r.2) {
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
     }
     sql::SqlResult::Ok(())
-  })
+  }) {
+    sql::SqlResult::Ok(_) => { for r in rows { mark_kept(r.0, r.1) } }
+    sql::SqlResult::Err(_) if rows.length() > 1 => {
+      for r in rows {
+        match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          store::transcript_note_opened_in_burst(b, r.0, r.1, r.2)
+        }) {
+          sql::SqlResult::Ok(_) => mark_kept(r.0, r.1)
+          sql::SqlResult::Err(_) => ()
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
 }
 
 /// A transcript written: the room looked at (`#committed`): a database owed a reading again told once it has room

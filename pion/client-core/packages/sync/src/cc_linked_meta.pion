@@ -119,6 +119,13 @@ fn LinkedMetaKept::put_key(self : LinkedMetaKept, k : String, v : Option[store::
   self.keys.set(k, v)
 }
 
+fn LinkedMetaKept::drop_station_keys(self : LinkedMetaKept, st : String) -> Unit {
+  let prefix = st + "\u{1}"
+  let stale : Array[String] = []
+  for k in self.keys.keys() { if k.starts_with(prefix) { stale.push(k) } }
+  for k in stale { let _ = self.keys.remove(k) }
+}
+
 /// Carries what is held over targets `written` of station `st` put by this core alone between `gen_before` and
 /// `gen_after` (nothing let go of, no deferred commit lost): a station held whole takes them (held by key from then on
 /// where they take it past `store::LINKED_META_STATION_MOST`), one held by key or not held whole takes those held of
@@ -146,11 +153,13 @@ fn LinkedMetaKept::advance_over_put(
       if of.length() > store::LINKED_META_STATION_MOST {
         self.stations.set(st, None)
         // (none held by key of it from before it was held whole may stand beside what was just written)
-        let prefix = st + "\u{1}"
-        let stale : Array[String] = []
-        for k in self.keys.keys() { if k.starts_with(prefix) { stale.push(k) } }
-        for k in stale { let _ = self.keys.remove(k) }
-        for w in written { self.put_key(prefix + w.0, Some(w.1)) }
+        self.drop_station_keys(st)
+        for w in written { self.put_key(st + "\u{1}" + w.0, Some(w.1)) }
+      } else {
+        for w in written {
+          let k = st + "\u{1}" + w.0
+          if self.keys.contains(k) { self.put_key(k, Some(w.1)) }
+        }
       }
     }
     Some(None) => { for w in written { self.put_key(st + "\u{1}" + w.0, Some(w.1)) } }
@@ -219,7 +228,9 @@ fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, Str
     }
     for st in whole {
       if kept.stations.length() < LINKED_META_STATIONS_HELD {
-        kept.stations.set(st, read.stations.get(st).unwrap_or(None))
+        let whole_st = read.stations.get(st).unwrap_or(None)
+        if whole_st.is_some() { kept.drop_station_keys(st) }
+        kept.stations.set(st, whole_st)
       }
     }
   }
