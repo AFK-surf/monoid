@@ -303,9 +303,11 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER_V1 == "search_sidecar_epoch_entries_delete", "epoch v1 trigger name")
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER == "search_sidecar_epoch_entries_delete_v2", "epoch v2 trigger name")
 
-  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "epoch_error", "backoff", "empty_entries", "format_version_changed", "anchor_regressed"] {
+  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "sqlite_nomem", "epoch_error", "backoff", "empty_entries", "format_version_changed", "anchor_regressed"] {
     expect_bs(sidecar_fallback_reason_code(code) == code, "reason code preserved: " + code)
   }
+  expect_bs(!sidecar_reason_needs_build("sqlite_nomem"), "sqlite_nomem does not wake build")
+  expect_bs(!sidecar_reason_invalidates_reader("sqlite_nomem"), "sqlite_nomem does not invalidate reader")
   expect_bs(sidecar_reason_needs_build("format_version_changed"), "format_version_changed wakes build")
   expect_bs(sidecar_reason_invalidates_reader("format_version_changed"), "format_version_changed invalidates reader")
   expect_bs(sidecar_reason_needs_build("anchor_regressed"), "anchor_regressed wakes build")
