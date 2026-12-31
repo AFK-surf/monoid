@@ -793,6 +793,7 @@ test "BSC-11: allow_remote=false / forbid_remote_reload issue 0 remote leaf GETs
   for k in cat_z0.pages.keys() {
     if k.starts_with("A") { hot_buckets.set(k, true) }
   }
+  for kv in live_ok(cat_z0.entries("p:")) { hot_buckets.set(cat_z0.bucket(kv.0), true) }
   let mut z_key1 = ""
   let mut z_b1 = ""
   let mut z_key2 = ""
