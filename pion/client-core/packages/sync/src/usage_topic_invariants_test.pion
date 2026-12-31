@@ -131,8 +131,11 @@ test "usage topic: catalog words and offline station note in every language" {
 test "usage topic: week shows daily average while single day omits it; every day carries partsText aligned with shares" {
   let doc = "{\"rows\":[{\"day\":\"" + UTI_DAY + "\",\"person\":\"alice\",\"session\":\"s1\",\"chat\":\"c1\",\"model\":\"claude-sonnet-4\",\"cost\":12.5,\"calls\":14,\"input\":100,\"output\":50}]}"
   let (_rt, sh, core) = uti_core("days", true, Some(doc), lang="en")
-  let (week, week_txt) = uti_eval(core, days=7)
-  uti_must(!week.empty && week_txt.contains("$12.50"), "non-empty $12.50 usage (migrated from batch3_views_test): " + week_txt)
+  let (week, _week_txt) = uti_eval(core, days=7)
+  uti_must(
+    !week.empty && week.tiles.items[0].value == "$12.50",
+    "non-empty $12.50 usage tile (migrated from batch3_views_test): " + week.tiles.items[0].value,
+  )
   match week.tiles.items[1].sub {
     Some(s) => uti_must(s.contains("/day avg"), "week calls tile must show daily average: " + s)
     None => panic("week calls tile missing daily average")

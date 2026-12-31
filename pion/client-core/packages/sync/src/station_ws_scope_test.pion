@@ -136,17 +136,29 @@ fn stws_has_usage_station_read(sh : sqlite_shell::SqliteShell, from : Int) -> Op
   for k in from..<sh.ran.length() {
     let stmt = sh.ran[k]
     let low = stws_ascii_lower(stmt)
-    if !low.contains("station") {
-      continue
+    if low.contains("station") {
+      if low.contains("'usage'") || low.contains("\"usage\"") {
+        return Some(stmt)
+      }
+      if k < sh.ran_params.length() {
+        for p in sh.ran_params[k] {
+          match p {
+            base_codec::Json::Str(s) if s == "usage" || s.contains("\"usage\"") => return Some(stmt)
+            _ => ()
+          }
+        }
+      }
     }
-    if low.contains("'usage'") {
-      return Some(stmt)
-    }
-    if k < sh.ran_params.length() {
-      for p in sh.ran_params[k] {
-        match p {
-          base_codec::Json::Str(s) if s == "usage" => return Some(stmt)
-          _ => ()
+    if low.contains("account_doc") {
+      if low.contains("usage:") {
+        return Some(stmt)
+      }
+      if k < sh.ran_params.length() {
+        for p in sh.ran_params[k] {
+          match p {
+            base_codec::Json::Str(s) if s.contains("usage:") => return Some(stmt)
+            _ => ()
+          }
         }
       }
     }
@@ -450,15 +462,20 @@ test "list_workspace_station_docs + ClientCore::usage_topic_value: scoped EQP, t
     "station auth filter must exclude bob while keeping alice + doc-user: " + filt_s,
   )
 
-  // Unconfirmed workspace gate executes zero station usage reads and excludes workspace doc + stations.
-  let core_unconf = stws_live_usage_core(rt200_l, sh200, db200, "ws-00", ["st-a", "st-b"], confirm_ws=false)
+  // Unconfirmed workspace gate on a fresh DB handle executes zero station usage or account_doc usage: reads.
+  let db_unconf = stws_ok(store::open_account_db(sh200.sh, "stws-u200")).db
+  let core_unconf = stws_live_usage_core(rt200_l, sh200, db_unconf, "ws-00", ["st-a", "st-b"], confirm_ws=false)
   let from_unconf = sh200.ran.length()
   let unconf_v = core_unconf.usage_topic_value(topic, false)
   let unconf_s = core_bus::view_text(core_bus::TypedView::Usage(unconf_v)).1
   match stws_has_usage_station_read(sh200, from_unconf) {
-    Some(stmt) => panic("station_ws_scope_test: unconfirmed workspace read station usage: " + stmt)
+    Some(stmt) => {
+      db_unconf.close()
+      panic("station_ws_scope_test: unconfirmed workspace read usage data: " + stmt)
+    }
     None => ()
   }
+  db_unconf.close()
   stws_must(
     unconf_v.empty && !unconf_s.contains("\"alice\"") && !unconf_s.contains("\"doc-user\""),
     "unconfirmed workspace gate must return empty usage without leaking rows: " + unconf_s,
