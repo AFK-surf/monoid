@@ -1,0 +1,696 @@
+// Crash recovery matrix for handover (9 outgoing/incoming write boundaries, gone take-back demotion, and
+// drop-interrupted re-move). Runs real `hand_over`, `settle_outs`, and `HandIns` against separate SQLite stores.
+// Pre-show states are captured right before forwarding the next RPC; boundary 5 aborts `INSERT INTO handed_over`
+// to snapshot real `deciding` bytes before `undo`, and boundary 6 rewrites `gone` back to `deciding` on disk.
+// Zero sleeps and zero timers; timestamps are verified immutable against the captured `at`.
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn hcx_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn hcx_tmpdir(tag : String) -> String {
+  let root = station_sys::tmpdir() + "/sf-hcx-" + tag + "-" + random_hex(6)
+  hcx_check(station_sys::mkdir_p(root), "mkdir " + root)
+  root
+}
+
+fn hcx_rm(path : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), path)
+}
+
+fn hcx_copy_file(sp : String, dp : String) -> Unit {
+  match station_sys::read_file_strict(sp) {
+    Ok(bytes) => hcx_check(station_sys::write_file_mode(dp, bytes, 420), "copy file " + dp)
+    Err(_) => panic("read copy src " + sp)
+  }
+}
+
+fn hcx_copy_tree(src : String, dst : String) -> Unit {
+  hcx_check(station_sys::mkdir_p(dst), "mkdir copy dst " + dst)
+  let entries = match station_sys::read_dir_kinds(src) {
+    Some(xs) => xs
+    None => panic("read_dir_kinds failed " + src)
+  }
+  for kv in entries {
+    let (name, kind) = kv
+    let sp = src + "/" + name
+    let dp = dst + "/" + name
+    if kind == 1 {
+      hcx_copy_tree(sp, dp)
+    } else if kind == 2 {
+      hcx_copy_file(sp, dp)
+    } else if kind == 0 {
+      // Windows `read_dir_kinds` reports 0 for every entry; fall back to `lstat_raw`.
+      match station_sys::lstat_raw(sp) {
+        Some(s) if s.starts_with("dir|") => hcx_copy_tree(sp, dp)
+        Some(s) if s.starts_with("file|") => hcx_copy_file(sp, dp)
+        Some(s) => panic("unexpected entry kind at " + sp + ": " + s)
+        None => panic("lstat_raw failed " + sp)
+      }
+    } else {
+      panic("unexpected entry kind " + kind.to_string() + " at " + sp)
+    }
+  }
+}
+
+fn hcx_restore_tree(w : World, snap : String, live : String) -> Unit {
+  hcx_rm(live)
+  hcx_check(!fs_exists(w, live), "failed to remove stale tree " + live)
+  hcx_copy_tree(snap, live)
+}
+
+fn hcx_hooks(changed : (Array[String]) -> Unit = fn(_ : Array[String]) -> Unit { () }) -> HandoverHooks {
+  HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed,
+  }
+}
+
+fn hcx_ins(data : String, here : String) -> HandIns {
+  HandIns::{
+    data,
+    here,
+    home: "ws-1",
+    lang: hpt_words(),
+    shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+}
+
+fn hcx_init_station(dir : String) -> sql_db::Db {
+  hcx_check(station_sys::mkdir_p(dir), "mkdir station " + dir)
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-HCX\"}}]}"
+  hcx_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s.db
+    Err(e) => panic("open db " + dir + ": " + e.message)
+  }
+}
+
+fn hcx_sql(dir : String, sql : String) -> Unit {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let r = db.exec(sql)
+  db.close()
+  match r { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) }
+}
+
+fn hcx_one(dir : String, sql : String) -> String {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let r = db.first(sql, [])
+  db.close()
+  match r {
+    Ok(Some(row)) => match sql_db::row_val(row, "v") {
+      Str(s) => s
+      Num(d, _) => d.to_int64().to_string()
+      Null => "<null>"
+      other => base_codec::json_stringify(other)
+    }
+    Ok(None) => "<none>"
+    Err(e) => panic(e.message + ": " + sql)
+  }
+}
+
+fn hcx_read_json(w : World, path : String) -> base_codec::Json {
+  let raw = match fs_read(w, path) { Ok(t) => t; Err(e) => panic("missing json " + path + ": " + e) }
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("bad json " + path + ": " + e) }
+}
+
+fn hcx_int64_field(j : base_codec::Json, key : String) -> Int64 {
+  match station_common::json_strict_int64_field(j, key) {
+    Some(v) => v
+    None => panic("missing/non-int64 " + key + " in " + base_codec::json_stringify(j))
+  }
+}
+
+fn hcx_seed_sender(src : String, key : String, extra_turns : Int = 0) -> Unit {
+  let db = hcx_init_station(src)
+  let room = src + "/sessions/chat/c1/workspace"
+  hcx_check(station_sys::mkdir_p(room), "mkdir room")
+  hcx_check(station_sys::write_file_atomic(room + "/note.txt", "hello-file".to_bytes()), "seed note.txt")
+  let run = fn(sql : String, params : Array[base_codec::Json]) -> Unit {
+    match db.run(sql, params) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) }
+  }
+  run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc',?2,'tok-1',1000,1000,'ws-1')", [base_codec::json_str(key), base_codec::json_str(room)])
+  run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','c1',1000,?1)", [base_codec::json_str(key)])
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',1000)", [base_codec::json_str(key)])
+  run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'1.1','message','person','lin@example.com','msg-1','[]',1001)", [])
+  run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,?1,NULL)", [base_codec::json_str(key)])
+  if extra_turns > 0 {
+    match db.exec("WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<" + extra_turns.to_string() + ") INSERT INTO turns(id,session_key,thread,kind,started_at) SELECT 't'||n,'" + key + "',1,'message',n FROM i") {
+      Ok(_) => ()
+      Err(e) => panic("seed turns: " + e.message)
+    }
+  }
+  db.close()
+}
+
+fn hcx_out(src : String, id : String, key : String) -> HandOut {
+  HandOut::{
+    data: src, here: "st-a", home: "ws-1", id, to: "st-b", to_name: "Beta",
+    ws: "ws-1", keys: [key], lang: hpt_words(), stopped_for: "", no_history: true,
+  }
+}
+
+fn hcx_ask_fn(w : World, ins : HandIns) -> ((String, String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String])) {
+  fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+    }
+  }
+}
+
+fn hcx_ask_file(w : World, ins : HandIns, dst : String) -> (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, SendFail] {
+  sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
+  })
+}
+
+fn hcx_block_out(src : String, id : String) -> Unit {
+  let path = out_meta(src, id)
+  hcx_check(station_sys::rename(path, path + "-saved") && station_sys::mkdir_p(path), "block out meta " + path)
+}
+
+fn hcx_unblock_out(src : String, id : String) -> Unit {
+  let path = out_meta(src, id)
+  hcx_check(station_sys::rename(path, path + "-block") && station_sys::rename(path + "-saved", path), "restore out meta " + path)
+}
+
+fn hcx_new_pair(tag : String, extra_turns : Int = 0) -> (String, String, String, String, String) {
+  let root = hcx_tmpdir(tag)
+  let src = root + "/src"
+  let dst = root + "/dst"
+  hcx_seed_sender(src, "chat:c1", extra_turns=extra_turns)
+  let db_b = hcx_init_station(dst)
+  db_b.close()
+  (root, src, dst, root + "/snap-src", root + "/snap-dst")
+}
+
+// Verify single-master, zero loss/dup, file content, and terminal metadata invariants after crash recovery.
+fn hcx_assert_invariants(
+  w : World,
+  label : String,
+  src : String,
+  dst : String,
+  id : String,
+  key : String,
+  expect_dst_live : Bool,
+  want_at : Int64,
+  want_entries : Array[String],
+  want_pending_n : Array[Int],
+  want_failed_held : Option[Bool] = None,
+  expect_in_meta : Bool = true,
+  want_turns : Int = 0,
+) -> Unit {
+  let src_ws = hcx_one(src, "SELECT ws AS v FROM sessions WHERE key='" + key + "'")
+  let dst_ws = hcx_one(dst, "SELECT ws AS v FROM sessions WHERE key='" + key + "'")
+  let src_live = src_ws == "ws-1"
+  let dst_live = dst_ws == "ws-1" || dst_ws == "<null>"
+  hcx_check(src_live != dst_live, label + ": single-master violated src_ws=" + src_ws + " dst_ws=" + dst_ws)
+  hcx_check(src_live == !expect_dst_live, label + ": wrong winner src_ws=" + src_ws + " dst_ws=" + dst_ws)
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM sessions WHERE ws LIKE 'coming:%'") == "0", label + ": sender stuck coming")
+  hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM sessions WHERE ws LIKE 'coming:%'") == "0", label + ": receiver stuck coming")
+  hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM handover_in") == "0", label + ": receiver handover_in not drained")
+  let src_handed = hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='" + key + "'")
+  let dst_handed = hcx_one(dst, "SELECT COUNT(*) AS v FROM handed_over WHERE session='" + key + "'")
+  if expect_dst_live {
+    hcx_check(src_ws == "handed:ws-1", label + ": sender must be handed:ws-1, got " + src_ws)
+    hcx_check(src_handed == "1" && dst_handed == "0", label + ": handed_over mismatch src=" + src_handed + " dst=" + dst_handed)
+    hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL") == "0", label + ": sender pending deliveries must be marked delivered")
+  } else {
+    hcx_check(src_ws == "ws-1", label + ": sender must stay ws-1, got " + src_ws)
+    hcx_check(src_handed == "0" && dst_handed == "0", label + ": rollback handed_over must be 0")
+    for tbl in ["entries", "threads", "thread_sessions", "deliveries", "turns"] {
+      hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM " + tbl) == "0", label + ": receiver leaked rows in " + tbl)
+    }
+  }
+  let win = if expect_dst_live { dst } else { src }
+  hcx_check(hcx_one(win, "SELECT COUNT(*) AS v FROM entries") == want_entries.length().to_string(), label + ": entry count mismatch on winner")
+  for text in want_entries {
+    hcx_check(hcx_one(win, "SELECT COUNT(*) AS v FROM entries WHERE text='" + text + "'") == "1", label + ": entry '" + text + "' missing or duplicated")
+  }
+  if want_turns > 0 {
+    hcx_check(hcx_one(win, "SELECT COUNT(*) AS v FROM turns") == want_turns.to_string(), label + ": winner turns count mismatch")
+  }
+  let win_pending = hcx_one(win, "SELECT COUNT(*) AS v FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL")
+  hcx_check(win_pending == want_pending_n.length().to_string(), label + ": winner pending deliveries=" + win_pending)
+  for n in want_pending_n {
+    hcx_check(hcx_one(win, "SELECT COUNT(*) AS v FROM deliveries WHERE session='" + key + "' AND n=" + n.to_string() + " AND delivered_at IS NULL") == "1", label + ": pending delivery n=" + n.to_string() + " missing/dup")
+  }
+  let win_file = win + "/sessions/chat/c1/workspace/note.txt"
+  hcx_check(fs_read(w, win_file) == Ok("hello-file"), label + ": winning note.txt missing or wrong content")
+  if !expect_dst_live {
+    hcx_check(!fs_exists(w, dst + "/sessions/chat/c1/workspace/note.txt"), label + ": receiver leaked placed file after rollback")
+  }
+  let om = hcx_read_json(w, out_meta(src, id))
+  let want_step = if expect_dst_live { "done" } else { "failed" }
+  hcx_check(jstr(om, "step") == want_step, label + ": out step=" + jstr(om, "step") + " want=" + want_step)
+  hcx_check(hcx_int64_field(om, "at") == want_at, label + ": out at drifted")
+  hcx_check(base_codec::json_get(om, "dropOwed").is_none(), label + ": terminal out must clear dropOwed")
+  if !expect_dst_live {
+    match station_common::json_bool_field(om, "held") {
+      Some(b) => match want_failed_held {
+        Some(wb) => hcx_check(b == wb, label + ": out failed held=" + b.to_string() + " want=" + wb.to_string())
+        None => ()
+      }
+      None => panic(label + ": out failed missing explicit boolean 'held' field: " + base_codec::json_stringify(om))
+    }
+  }
+  let ip = in_meta(dst, id)
+  if expect_in_meta {
+    hcx_check(fs_exists(w, ip), label + ": expected in meta missing at " + ip)
+    let im = hcx_read_json(w, ip)
+    let ok_in = if expect_dst_live { jstr(im, "step") == "done" } else { jstr(im, "step") == "dropped" }
+    hcx_check(ok_in, label + ": in step=" + jstr(im, "step"))
+  } else {
+    hcx_check(!fs_exists(w, ip), label + ": unexpected in meta at " + ip)
+  }
+}
+
+fn hcx_run_rollback_boundary(w : World, label : String, id : String, cut_at : String, want_held : Bool, rx_settle_first : Bool, extra_turns : Int = 0) -> Unit {
+  let (root, src, dst, snap_src, snap_dst) = hcx_new_pair(label, extra_turns=extra_turns)
+  let key = "chat:c1"
+  let ins = hcx_ins(dst, "st-b")
+  let mut captured = false
+  let mut captured_at = 0L
+  let mut rows_seen = 0
+  let capture = fn() -> Unit {
+    if captured { return }
+    captured = true
+    captured_at = hcx_int64_field(hcx_read_json(w, out_meta(src, id)), "at")
+    hcx_copy_tree(src, snap_src)
+    hcx_copy_tree(dst, snap_dst)
+  }
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let m = jstr(req, "method")
+    if (cut_at == "b1" && m == "handover.begin") || (cut_at == "b3_place2" && m == "handover.rows") || (cut_at == "b5" && m == "handover.drop") {
+      capture()
+      return Err("simulated crash")
+    }
+    let reply = ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+    if cut_at == "b2" && m == "handover.place" && base_codec::json_get(req, "held") is Some(Bool(false)) {
+      capture()
+      return Err("simulated crash")
+    }
+    if cut_at == "b4" && m == "handover.rows" {
+      rows_seen += 1
+      if rows_seen == 1 { capture(); return Err("simulated crash") }
+    }
+    reply
+  }
+  let told = HandoverTold::{
+    stage: fn(_s : String, _d : Int64, _t : Int64) -> Unit { () },
+    held: fn() -> Unit { if cut_at == "b3_held" { capture() } },
+    left: fn(_s : String) -> Unit { () },
+  }
+  if cut_at == "b5" {
+    hcx_sql(src, "CREATE TRIGGER hcx_abort_gone BEFORE INSERT ON handed_over BEGIN SELECT RAISE(ABORT,'crash-b5'); END")
+  }
+  let _ = hand_over(w, hcx_out(src, id, key), hcx_hooks(), ask, hcx_ask_file(w, ins, dst), told=Some(told))
+  hcx_check(captured && captured_at > 0L, label + ": did not hit crash boundary " + cut_at)
+  hcx_restore_tree(w, snap_src, src)
+  hcx_restore_tree(w, snap_dst, dst)
+  if cut_at == "b5" {
+    hcx_sql(src, "DROP TRIGGER hcx_abort_gone")
+    hcx_check(jstr(hcx_read_json(w, out_meta(src, id)), "step") == "deciding" && hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over") == "0", label + ": bad b5 snapshot")
+  } else if cut_at == "b4" {
+    hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM sessions WHERE ws='coming:ws-1'") == "1" && hcx_one(dst, "SELECT COUNT(*) AS v FROM handover_in") == "1" && hcx_one(dst, "SELECT COUNT(*) AS v FROM turns") != extra_turns.to_string(), label + ": bad b4 snapshot")
+  } else if cut_at == "b2" {
+    let im = hcx_read_json(w, in_meta(dst, id))
+    hcx_check(jstr(im, "step") == "coming" && jstr(im, "carry") != "" && fs_exists(w, dst + "/sessions/chat/c1/workspace/note.txt"), label + ": bad b2 snapshot")
+  } else if cut_at == "b3_held" {
+    hcx_check(jstr(hcx_read_json(w, out_meta(src, id)), "step") == "held", label + ": bad b3_held snapshot")
+  } else if cut_at == "b3_place2" {
+    hcx_check(jstr(hcx_read_json(w, out_meta(src, id)), "step") == "files", label + ": bad b3_place2 snapshot")
+  }
+  let fresh = hcx_ins(dst, "st-b")
+  if rx_settle_first { fresh.settle(w) }
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+  if !rx_settle_first { fresh.settle(w) }
+  hcx_check(fresh.taking_snapshot().length() == 0, label + ": receiver taking_snapshot not empty")
+  hcx_assert_invariants(w, label, src, dst, id, key, false, captured_at, ["msg-1"], [1], want_failed_held=Some(want_held), expect_in_meta=cut_at != "b1", want_turns=extra_turns)
+  ins.release_all_update_holds()
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
+
+// Capture exact post-commit `handed_over` state before `handover.show` forwards; `as_deciding` rewrites step to `deciding`.
+fn hcx_capture_after_commit(w : World, label : String, id : String, as_deciding : Bool) -> (String, String, String, Int64) {
+  let (root, src, dst, snap_src, snap_dst) = hcx_new_pair(label)
+  let key = "chat:c1"
+  let ins = hcx_ins(dst, "st-b")
+  let mut deciding_raw = ""
+  let mut captured_at = 0L
+  let mut captured = false
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    if jstr(req, "method") == "handover.show" {
+      captured = true
+      let gone_m = hcx_read_json(w, out_meta(src, id))
+      captured_at = hcx_int64_field(gone_m, "at")
+      if as_deciding {
+        deciding_raw = base_codec::json_stringify(with_step(gone_m, "deciding"))
+      }
+      hcx_copy_tree(src, snap_src)
+      hcx_copy_tree(dst, snap_dst)
+      return Err("simulated crash after handed_over commit")
+    }
+    ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+  }
+  let _ = hand_over(w, hcx_out(src, id, key), hcx_hooks(), ask, hcx_ask_file(w, ins, dst))
+  hcx_check(captured && captured_at > 0L, label + ": failed to capture after commit")
+  hcx_restore_tree(w, snap_src, src)
+  hcx_restore_tree(w, snap_dst, dst)
+  if as_deciding {
+    hcx_check(write_private(out_meta(src, id), deciding_raw).is_ok(), label + ": restore deciding meta")
+  }
+  let want_step = if as_deciding { "deciding" } else { "gone" }
+  hcx_check(jstr(hcx_read_json(w, out_meta(src, id)), "step") == want_step, label + ": expected " + want_step)
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='" + key + "'") == "1", label + ": handed_over must be committed")
+  ins.release_all_update_holds()
+  (root, src, dst, captured_at)
+}
+
+fn hcx_run_b8(w : World, label : String, id : String, stale_sent_cursor : Bool) -> Unit {
+  let key = "chat:c1"
+  let (root, src, dst, snap_src, snap_dst) = hcx_new_pair(label)
+  let ins = hcx_ins(dst, "st-b")
+  let mut late_inserted = false
+  let mut pre_late_out = ""
+  let mut captured_at = 0L
+  let mut captured = false
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let m = jstr(req, "method")
+    if m == "handover.show" && !(base_codec::json_get(req, "done") is Some(Bool(true))) {
+      let r = ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+      if !late_inserted {
+        late_inserted = true
+        pre_late_out = match fs_read(w, out_meta(src, id)) { Ok(t) => t; Err(e) => panic(e) }
+        hcx_sql(src, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,2,'1.2','message','person','lin@example.com','late-msg-2','[]',1002); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'" + key + "',NULL)")
+      }
+      return r
+    }
+    if m == "handover.show" && base_codec::json_get(req, "done") is Some(Bool(true)) {
+      captured = true
+      captured_at = hcx_int64_field(hcx_read_json(w, out_meta(src, id)), "at")
+      hcx_copy_tree(src, snap_src)
+      hcx_copy_tree(dst, snap_dst)
+      return Err("simulated crash before show(done=true)")
+    }
+    ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+  }
+  let _ = hand_over(w, hcx_out(src, id, key), hcx_hooks(), ask, hcx_ask_file(w, ins, dst))
+  hcx_check(captured && late_inserted && pre_late_out != "" && captured_at > 0L, label + ": did not capture")
+  hcx_restore_tree(w, snap_src, src)
+  hcx_restore_tree(w, snap_dst, dst)
+  if stale_sent_cursor {
+    // Crash between late send_rows commit on receiver and note_out("gone") cursor update at handover_out.pion:632.
+    hcx_check(write_private(out_meta(src, id), pre_late_out).is_ok(), label + ": restore stale cursor")
+    let cur = jget(jget(jget(hcx_read_json(w, out_meta(src, id)), "sent"), "entries"), "1")
+    hcx_check(base_codec::json_stringify(cur) == "1", label + ": expected stale cursor 1, got " + base_codec::json_stringify(cur))
+  }
+  hcx_check(hcx_one(src, "SELECT ws AS v FROM sessions WHERE key='" + key + "'") == "handed:ws-1", label + ": sender already handed")
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL") == "2", label + ": sender deliveries pending before done")
+  hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM entries WHERE text='late-msg-2'") == "1", label + ": late entry already on receiver")
+  let fresh = hcx_ins(dst, "st-b")
+  fresh.settle(w)
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+  hcx_assert_invariants(w, label, src, dst, id, key, true, captured_at, ["msg-1", "late-msg-2"], [1, 2])
+  ins.release_all_update_holds()
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
+
+test "handover_crash_matrix b1: crash after out files(held=false) before begin" (w : World) {
+  station_sys::set_world(w)
+  hcx_run_rollback_boundary(w, "b1", "hcx-b1", "b1", false, true)
+}
+
+test "handover_crash_matrix b2: crash after receiver begin and pass-1 place before held" (w : World) {
+  station_sys::set_world(w)
+  hcx_run_rollback_boundary(w, "b2-rx-first", "hcx-b2a", "b2", false, true)
+  hcx_run_rollback_boundary(w, "b2-tx-first", "hcx-b2b", "b2", false, false)
+}
+
+test "handover_crash_matrix b3: crash after out held and pass-2 files(held=true) before rows" (w : World) {
+  station_sys::set_world(w)
+  hcx_run_rollback_boundary(w, "b3-held", "hcx-b3a", "b3_held", true, true)
+  hcx_run_rollback_boundary(w, "b3-place2", "hcx-b3b", "b3_place2", true, false)
+}
+
+test "handover_crash_matrix b4: crash after partial receiver rows before deciding" (w : World) {
+  station_sys::set_world(w)
+  // 510 turns > HANDOVER_ROWS_MOST (500), guaranteeing multiple handover.rows RPC batches.
+  hcx_run_rollback_boundary(w, "b4-rx-first", "hcx-b4a", "b4", true, true, extra_turns=510)
+  hcx_run_rollback_boundary(w, "b4-tx-first", "hcx-b4b", "b4", true, false, extra_turns=510)
+}
+
+test "handover_crash_matrix b5: crash after out deciding before handed_over commit" (w : World) {
+  station_sys::set_world(w)
+  hcx_run_rollback_boundary(w, "b5", "hcx-b5", "b5", true, false)
+}
+
+test "handover_crash_matrix b6a: deciding or gone + handed_over + receiver held=true rolls forward" (w : World) {
+  station_sys::set_world(w)
+  for as_deciding in [true, false] {
+    let label = if as_deciding { "b6a-deciding" } else { "b6a-gone" }
+    let id = if as_deciding { "hcx-b6a-d" } else { "hcx-b6a-g" }
+    let (root, src, dst, captured_at) = hcx_capture_after_commit(w, label, id, as_deciding)
+    let fresh = hcx_ins(dst, "st-b")
+    settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+    hcx_assert_invariants(w, label, src, dst, id, "chat:c1", true, captured_at, ["msg-1"], [1])
+    fresh.release_all_update_holds()
+    hcx_rm(root)
+  }
+}
+
+test "handover_crash_matrix b6b: deciding or gone + handed_over + receiver held=false rolls back" (w : World) {
+  station_sys::set_world(w)
+  for as_deciding in [true, false] {
+    let label = if as_deciding { "b6b-deciding" } else { "b6b-gone" }
+    let id = if as_deciding { "hcx-b6b-d" } else { "hcx-b6b-g" }
+    let (root, src, dst, captured_at) = hcx_capture_after_commit(w, label, id, as_deciding)
+    let fresh = hcx_ins(dst, "st-b")
+    fresh.settle(w)
+    hcx_check(jstr(hcx_read_json(w, in_meta(dst, id)), "step") == "dropped", label + ": receiver must be dropped")
+    settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+    let mid = hcx_read_json(w, out_meta(src, id))
+    hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='chat:c1'") == "0", label + ": handed_over must be deleted")
+    hcx_check(jstr(mid, "step") == "failed" && jtrue(mid, "dropOwed") && station_common::json_bool_field(mid, "held") == Some(true), label + ": mid must be failed+dropOwed+held=true")
+    settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+    hcx_assert_invariants(w, label, src, dst, id, "chat:c1", false, captured_at, ["msg-1"], [1], want_failed_held=Some(true))
+    fresh.release_all_update_holds()
+    hcx_rm(root)
+  }
+}
+
+test "handover_crash_matrix b6b legacy: deciding without held does not fabricate held on rollback" (w : World) {
+  station_sys::set_world(w)
+  let id = "hcx-b6b-legacy"
+  let (root, src, dst, captured_at) = hcx_capture_after_commit(w, "b6b-legacy", id, true)
+  let stripped : Array[(String, base_codec::Json)] = match hcx_read_json(w, out_meta(src, id)) {
+    Obj(fs) => { let out : Array[(String, base_codec::Json)] = []; for kv in fs { if kv.0 != "held" { out.push(kv) } }; out }
+    _ => panic("out meta not obj")
+  }
+  hcx_check(write_private(out_meta(src, id), base_codec::json_stringify(base_codec::json_obj(stripped))).is_ok(), "strip held")
+  let fresh = hcx_ins(dst, "st-b")
+  fresh.settle(w)
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+  let mid = hcx_read_json(w, out_meta(src, id))
+  hcx_check(jstr(mid, "step") == "failed" && jtrue(mid, "dropOwed") && base_codec::json_get(mid, "held").is_none() && hcx_int64_field(mid, "at") == captured_at, "b6b-legacy: mid")
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+  let fin = hcx_read_json(w, out_meta(src, id))
+  hcx_check(jstr(fin, "step") == "failed" && base_codec::json_get(fin, "dropOwed").is_none() && base_codec::json_get(fin, "held").is_none() && hcx_int64_field(fin, "at") == captured_at, "b6b-legacy: fin")
+  hcx_check(hcx_one(src, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "ws-1" && hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='chat:c1'") == "0", "b6b-legacy: sender live")
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
+
+test "handover_crash_matrix b6b demote: gone demotes to deciding before take-back and survives failed write" (w : World) {
+  station_sys::set_world(w)
+  let id = "hcx-b6b-demote"
+  let (root, src, dst, captured_at) = hcx_capture_after_commit(w, "b6b-demote", id, false)
+  let fresh = hcx_ins(dst, "st-b")
+  fresh.settle(w)
+  let mut settled_calls = 0
+  let told = OutsTold::{ unshown: fn(_id, _ws, _to, _name, _ks) { () }, settled: fn(_id) { settled_calls += 1 } }
+  // 1. Block out/<id>.json during handover.held so demotion fails before DELETE FROM handed_over.
+  let ask_block_demote = fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let r = fresh.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+      if jstr(req, "method") == "handover.held" { hcx_block_out(src, id) }
+      r
+    }
+  }
+  settle_outs(w, src, "st-a", "", hcx_hooks(), ask_block_demote, told=Some(told))
+  hcx_unblock_out(src, id)
+  hcx_check(settled_calls == 0 && jstr(hcx_read_json(w, out_meta(src, id)), "step") == "gone", "demote fail must keep gone and skip settled")
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='chat:c1'") == "1", "demote fail must keep handed_over")
+  // 2. Allow demotion to succeed, then block out/<id>.json inside hooks.changed so note_out("failed") fails after DELETE.
+  let mut blocked = false
+  let hooks_block_failed = hcx_hooks(changed=fn(_ks : Array[String]) -> Unit {
+    if !blocked { blocked = true; hcx_block_out(src, id) }
+  })
+  settle_outs(w, src, "st-a", "", hooks_block_failed, hcx_ask_fn(w, fresh), told=Some(told))
+  hcx_unblock_out(src, id)
+  hcx_check(blocked && settled_calls == 0, "failed write must not call settled")
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM handed_over WHERE session='chat:c1'") == "0", "take-back deleted handed_over")
+  let mid = hcx_read_json(w, out_meta(src, id))
+  hcx_check(jstr(mid, "step") == "deciding" && hcx_int64_field(mid, "at") == captured_at && station_common::json_bool_field(mid, "held") == Some(true), "failed write must leave deciding with original at and held")
+  // 3. Recovery pass finishes failed without ever writing done{ended:true}.
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh), told=Some(told))
+  hcx_check(settled_calls == 1, "recovery must settle once")
+  let fin = hcx_read_json(w, out_meta(src, id))
+  hcx_check(base_codec::json_get(fin, "ended").is_none() && jstr(fin, "error") != "", "must finish failed with reason, not done{ended:true}")
+  hcx_assert_invariants(w, "b6b-demote", src, dst, id, "chat:c1", false, captured_at, ["msg-1"], [1], want_failed_held=Some(true))
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
+
+test "handover_crash_matrix b7: crash after gone and receiver show commit before mark_sessions_handed" (w : World) {
+  station_sys::set_world(w)
+  for lose_in_step in [false, true] {
+    let label = if lose_in_step { "b7-in-coming" } else { "b7-in-shown" }
+    let id = if lose_in_step { "hcx-b7b" } else { "hcx-b7a" }
+    let key = "chat:c1"
+    let (root, src, dst, snap_src, snap_dst) = hcx_new_pair(label)
+    let ins = hcx_ins(dst, "st-b")
+    let mut pre_show_in_meta = ""
+    let mut captured_at = 0L
+    let mut captured = false
+    let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      if jstr(req, "method") == "handover.show" && !(base_codec::json_get(req, "done") is Some(Bool(true))) {
+        if lose_in_step { pre_show_in_meta = match fs_read(w, in_meta(dst, id)) { Ok(t) => t; Err(e) => panic(e) } }
+        let r = ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+        hcx_check(r.is_ok(), label + ": receiver show failed")
+        captured = true
+        captured_at = hcx_int64_field(hcx_read_json(w, out_meta(src, id)), "at")
+        hcx_copy_tree(src, snap_src)
+        hcx_copy_tree(dst, snap_dst)
+        return Err("simulated crash before show reply")
+      }
+      ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+    }
+    let _ = hand_over(w, hcx_out(src, id, key), hcx_hooks(), ask, hcx_ask_file(w, ins, dst))
+    hcx_check(captured && captured_at > 0L, label + ": did not capture b7")
+    hcx_restore_tree(w, snap_src, src)
+    hcx_restore_tree(w, snap_dst, dst)
+    if lose_in_step { hcx_check(write_private(in_meta(dst, id), pre_show_in_meta).is_ok(), label + ": restore coming meta") }
+    hcx_check(hcx_one(src, "SELECT ws AS v FROM sessions WHERE key='" + key + "'") == "ws-1", label + ": sender not yet marked handed")
+    let dst_live_ws = hcx_one(dst, "SELECT ws AS v FROM sessions WHERE key='" + key + "'")
+    hcx_check(dst_live_ws == "ws-1" || dst_live_ws == "<null>", label + ": receiver already shown, got " + dst_live_ws)
+    let fresh = hcx_ins(dst, "st-b")
+    fresh.settle(w)
+    settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+    hcx_assert_invariants(w, label, src, dst, id, key, true, captured_at, ["msg-1"], [1])
+    ins.release_all_update_holds()
+    fresh.release_all_update_holds()
+    hcx_rm(root)
+  }
+}
+
+test "handover_crash_matrix b8: crash after late send_rows before show(done=true), including stale cursor" (w : World) {
+  station_sys::set_world(w)
+  hcx_run_b8(w, "b8-cursor-saved", "hcx-b8a", false)
+  hcx_run_b8(w, "b8-cursor-stale", "hcx-b8b", true)
+}
+
+test "handover_crash_matrix b9: crash after receiver done before given_there/routes/out done with retry" (w : World) {
+  station_sys::set_world(w)
+  let id = "hcx-b9"
+  let key = "chat:c1"
+  let (root, src, dst, snap_src, snap_dst) = hcx_new_pair("b9")
+  let ins = hcx_ins(dst, "st-b")
+  let mut late_inserted = false
+  let mut captured_at = 0L
+  let mut captured = false
+  let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let m = jstr(req, "method")
+    if m == "handover.show" && !(base_codec::json_get(req, "done") is Some(Bool(true))) {
+      let r = ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+      if !late_inserted {
+        late_inserted = true
+        hcx_sql(src, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,2,'1.2','message','person','lin@example.com','late-msg-2','[]',1002); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'" + key + "',NULL)")
+      }
+      return r
+    }
+    if m == "handover.show" && base_codec::json_get(req, "done") is Some(Bool(true)) {
+      let r = ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+      hcx_check(r.is_ok(), "b9: receiver show(done=true) failed")
+      captured = true
+      captured_at = hcx_int64_field(hcx_read_json(w, out_meta(src, id)), "at")
+      hcx_copy_tree(src, snap_src)
+      hcx_copy_tree(dst, snap_dst)
+      return Err("simulated crash after receiver done")
+    }
+    ins.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+  }
+  let _ = hand_over(w, hcx_out(src, id, key), hcx_hooks(), ask, hcx_ask_file(w, ins, dst))
+  hcx_check(captured && captured_at > 0L, "b9: did not capture")
+  hcx_restore_tree(w, snap_src, src)
+  hcx_restore_tree(w, snap_dst, dst)
+  hcx_check(jstr(hcx_read_json(w, in_meta(dst, id)), "step") == "done" && jstr(hcx_read_json(w, out_meta(src, id)), "step") == "gone", "b9: bad snapshot steps")
+  hcx_check(hcx_one(src, "SELECT COUNT(*) AS v FROM deliveries WHERE session='" + key + "' AND delivered_at IS NULL") == "2", "b9: sender deliveries pending before given_there")
+  let fresh = hcx_ins(dst, "st-b")
+  let mut route_calls = 0
+  let mut settled_calls = 0
+  let told = OutsTold::{ unshown: fn(_id, _ws, _to, _name, _ks) { () }, settled: fn(_id) { settled_calls += 1 } }
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh), routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) { route_calls += 1; Err("hub down") } }), told=Some(told))
+  hcx_check(route_calls == 1 && settled_calls == 0 && jstr(hcx_read_json(w, out_meta(src, id)), "step") == "gone", "b9: failed routes must leave out gone")
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh), routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) { route_calls += 1; Ok(()) } }), told=Some(told))
+  hcx_check(route_calls == 2 && settled_calls == 1, "b9: retry must finish routes and settle once")
+  hcx_assert_invariants(w, "b9", src, dst, id, key, true, captured_at, ["msg-1", "late-msg-2"], [1, 2])
+  ins.release_all_update_holds()
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
+
+test "handover_crash_matrix b10: interrupted drop recovery followed by second move of same key" (w : World) {
+  station_sys::set_world(w)
+  let id1 = "hcx-b10-1"
+  let id2 = "hcx-b10-2"
+  let key = "chat:c1"
+  let (root, src, dst, _snap_src, _snap_dst) = hcx_new_pair("b10")
+  let ins1 = hcx_ins(dst, "st-b")
+  let made_path = handover_dir(dst) + "/in/" + id1 + "/made.txt"
+  let mut saved_made = ""
+  let ask1 = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    if jstr(req, "method") == "handover.counts" {
+      saved_made = match fs_read(w, made_path) { Ok(t) => t; Err(e) => panic("missing made.txt: " + e) }
+      hcx_check(write_private(made_path, "{").is_ok(), "corrupt made.txt")
+      return Err("counts failed")
+    }
+    ins1.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+  }
+  let r1 = hand_over(w, hcx_out(src, id1, key), hcx_hooks(), ask1, hcx_ask_file(w, ins1, dst))
+  hcx_check(r1.is_err() && saved_made != "", "b10: first handover must fail and drop")
+  let id1_at = hcx_int64_field(hcx_read_json(w, out_meta(src, id1)), "at")
+  hcx_check(hcx_one(dst, "SELECT COUNT(*) AS v FROM sessions") == "0" && hcx_one(dst, "SELECT json_type(ctx,'$.dropped') AS v FROM handover_in WHERE id='" + id1 + "'") == "true" && jstr(hcx_read_json(w, in_meta(dst, id1)), "step") == "coming" && fs_exists(w, dst + "/sessions/chat/c1/workspace/note.txt"), "b10: bad interrupted drop state")
+  hcx_check(write_private(made_path, saved_made).is_ok(), "restore made.txt")
+  let fresh = hcx_ins(dst, "st-b")
+  fresh.settle(w)
+  hcx_check(jstr(hcx_read_json(w, in_meta(dst, id1)), "step") == "dropped" && hcx_one(dst, "SELECT COUNT(*) AS v FROM handover_in") == "0" && !fs_exists(w, dst + "/sessions/chat/c1/workspace/note.txt") && fresh.taking_snapshot().length() == 0, "b10: receiver drop recovery incomplete")
+  settle_outs(w, src, "st-a", "", hcx_hooks(), hcx_ask_fn(w, fresh))
+  hcx_assert_invariants(w, "b10-after-drop", src, dst, id1, key, false, id1_at, ["msg-1"], [1], want_failed_held=Some(true))
+  let ask2 = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    fresh.answer_from(w, "st-a", "ws-1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush))
+  }
+  match hand_over(w, hcx_out(src, id2, key), hcx_hooks(), ask2, hcx_ask_file(w, fresh, dst)) {
+    Ok(_) => ()
+    Err(e) => panic("b10: second handover blocked: " + e)
+  }
+  hcx_assert_invariants(w, "b10-after-second", src, dst, id2, key, true, hcx_int64_field(hcx_read_json(w, out_meta(src, id2)), "at"), ["msg-1"], [1])
+  ins1.release_all_update_holds()
+  fresh.release_all_update_holds()
+  hcx_rm(root)
+}
