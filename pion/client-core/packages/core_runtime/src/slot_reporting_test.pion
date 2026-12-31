@@ -29,6 +29,12 @@ test "slot reporting exports the secondary events trace and its shared mesh dial
   ct_pass(h, dev, 3000)
   let primary = slot_batch(h, a)
   let secondary = slot_batch(h, b)
+  let run = dev.core.client_app_run()
+  ct_must(run.length() == 16 && run == slot.core.client_app_run(), "primary and secondary slots share app_run")
+  for batch in [primary, secondary] {
+    let resource = ct_get(ct_array(ct_get(batch, "resourceSpans"))[0], "resource")
+    ct_must(opt_str_param(ct_attribute(resource, "stillfail.app_run"), "stringValue") == Some(run), "resource app_run matches process")
+  }
   let mut dials = 0
   for dial in ct_array(ct_get(ct_scope(primary), "spans")) {
     if opt_str_param(dial, "name") != Some("mesh.connect") ||
@@ -97,6 +103,41 @@ test "slot reporting stays disabled when the device has no reporter" {
   slot_mark(slot)
   ct_pass(h, dev, 6000)
   ct_must(!slot.core.client_tracing() && slot.core.client_span_count() == 0 && h.fetches_of(CT_EXPORT) == 0, "no reporter")
+  ct_must(slot.core.client_app_run() == dev.core.client_app_run(), "app_run still shared when reporter is disabled")
+}
+
+test "slot reporting shares app_run between secondary chat.open and primary ui.chat_open" {
+  let h = Harness::new()
+  let a = sl_account("first")
+  let b = sl_account("second")
+  let dev = sl_session(h, a, [a, b])
+  dev.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, dev, true)
+  let slot = sl_open(h, dev, b.sub)
+  sl_me_came(h, slot, b, [SL_WC], [SL_STC])
+  let st = SL_WC + "/" + SL_STC
+  send(h, slot, "{\"id\":90,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":1,\"openedSummary\":true}}")
+  send(h, dev, "{\"id\":91,\"call\":\"client.metric\",\"params\":{\"kind\":\"chat_open\",\"duration_ms\":12,\"attrs\":{\"open_id\":90}}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(slot)
+  let _ = drain_and_emit(dev)
+  send(h, slot, "{\"id\":90,\"unsubscribe\":true}")
+  let _ = h.rt.run_ready()
+  ct_must(slot.core.client_span_count() > 0 || slot.telemetry.unsent.length() > 0, "slot recorded chat.open span (spans=" + slot.core.client_span_count().to_string() + ", unsent=" + slot.telemetry.unsent.length().to_string() + ")")
+  let _ = telemetry_turn_noted(dev, dev.telemetry.steps, None, false)
+  ct_pass(h, dev, 3000)
+  let primary = slot_batch(h, a)
+  let secondary = slot_batch(h, b)
+  let run = dev.core.client_app_run()
+  ct_must(run.length() == 16 && run == slot.core.client_app_run(), "slots share app_run")
+  for batch in [primary, secondary] {
+    let resource = ct_get(ct_array(ct_get(batch, "resourceSpans"))[0], "resource")
+    ct_must(opt_str_param(ct_attribute(resource, "stillfail.app_run"), "stringValue") == Some(run), "batch resource app_run")
+  }
+  let ui_open = ct_named(primary, "ui.chat_open")
+  let core_open = ct_named(secondary, "chat.open")
+  ct_must(opt_str_param(ct_attribute(ui_open, "stillfail.app_run"), "stringValue") == Some(run), "primary ui.chat_open app_run")
+  ct_must(opt_str_param(ct_attribute(core_open, "stillfail.app_run"), "stringValue") == Some(run), "secondary chat.open app_run")
 }
 
 test "slot reporting interrupts only the retiring account's pending export" {
