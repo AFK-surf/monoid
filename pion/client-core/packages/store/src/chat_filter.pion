@@ -179,9 +179,9 @@ pub fn sql_chat_window_groups_tag_active() -> String {
 pub fn sql_chat_overlaid() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c\n" +
   "      WHERE c.rowid IN (\n" +
-  "          SELECT k.rowid FROM json_each(?1) AS t JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
+  "          SELECT k.rowid FROM json_each(?1) AS t CROSS JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
   "            AND k.thread = CAST(substr(t.value, instr(t.value, char(1)) + 1) AS INTEGER) AND +k.archived = 0\n" +
-  "          UNION ALL SELECT k.rowid FROM json_each(?2) AS t JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
+  "          UNION ALL SELECT k.rowid FROM json_each(?2) AS t CROSS JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
   "            AND k.session = substr(t.value, instr(t.value, char(1)) + 1) AND +k.archived = 0)\n" +
   "        AND c.station IN (SELECT value FROM json_each(?3))\n" +
   "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)"

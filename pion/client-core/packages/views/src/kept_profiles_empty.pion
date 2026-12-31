@@ -301,7 +301,7 @@ fn prepare_empty_rows(
     let slim_addrs : Array[String] = []
     match db.query_each(
       "SELECT s.address, s.json, " + store::overview_fields_json_sql(db) + ", p.profiled, p.profiled_rev, " + sp_expr + ", pr.meta, " + brief_col +
-      " FROM json_each(?1) j JOIN station s ON s.address = j.value AND s.kind = 'overview'" +
+      " FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value AND s.kind = 'overview'" +
       " LEFT JOIN station_part_profiles p ON p.address = j.value" +
       " LEFT JOIN profile_row pr ON pr.address = j.value AND pr.key = ?2" + brief_join,
       [addresses_json_param(unverified_existing), sql::SqlParam::Text(key)],

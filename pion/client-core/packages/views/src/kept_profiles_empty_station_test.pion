@@ -144,7 +144,7 @@ fn kpe_ro_kept_control(
 }
 
 fn kpe_count_reverify(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
-  pic_ran(sh, from, "FROM json_each(?1) j JOIN station s ON s.address = j.value")
+  pic_ran(sh, from, "FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value")
 }
 
 fn kpe_count_dv(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
@@ -567,7 +567,7 @@ test "kept_profiles empty station: allow_station=false, missing brief, and unrel
   let mut rev_n = 0
   let mut rev_param = ""
   for i in from_b..<sh.ran.length() {
-    if sh.ran[i].contains("FROM json_each(?1) j JOIN station s ON s.address = j.value") {
+    if sh.ran[i].contains("FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value") {
       rev_n += 1
       rev_param = match sh.ran_params[i][0] { base_codec::Json::Str(s) => s; _ => base_codec::json_stringify(sh.ran_params[i][0]) }
     }

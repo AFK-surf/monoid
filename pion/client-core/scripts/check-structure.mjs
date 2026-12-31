@@ -215,6 +215,13 @@
 //    avoid full-string serialization, use `base_codec::json_stringify_equal` or
 //    `base_codec::json_matches_canonical` instead.
 //
+// 29. (R28 is reserved for an in-flight PR.) No production SQL under `packages/` (`*_test.pion` and `GATE_DRIVERS`
+//    aside) joins `json_each(...)` (directly, inside a `FROM (...)` derived table, or via a `WITH` CTE wrapping
+//    `json_each`) with a bare `JOIN` / `INNER JOIN` / `RIGHT` / `FULL` / `NATURAL JOIN`, nor with an uncorrelated
+//    comma join (`FROM t, json_each(?)` or `FROM json_each(?), t`): use `CROSS JOIN` (or `LEFT [OUTER] JOIN`).
+//    Correlated table-valued comma joins (`FROM c, json_each(c.json, ...)`) and `WHERE x IN (SELECT ... FROM
+//    json_each(...))` are allowed. Held to `R29_JSON_EACH_JOIN_MOST` exactly (empty on `main`).
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -438,6 +445,8 @@ const R24_UNGUARDED_UPSERT_MOST = {
 // Rule 27: the most `json_stringify(...)` equality/inequality comparisons (`==` / `!=`) each file may hold, which only
 // fall (zero allowed on `main`).
 const R27_JSON_STRINGIFY_EQ_MOST = {};
+// Rule 29: the most bare/uncorrelated `json_each(...)` JOINs each file may hold, which only fall (empty on `main`).
+const R29_JSON_EACH_JOIN_MOST = {};
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = [
@@ -3504,6 +3513,296 @@ function checkJsonStringifyEq(files, read, most = R27_JSON_STRINGIFY_EQ_MOST) {
   return errors;
 }
 
+/// Rule 29: helpers detecting bare/INNER/uncorrelated-comma JOINs sharing a FROM clause with `json_each(...)`
+/// (or a `WITH` CTE whose body reads `json_each(...)`).
+const R29_FROM_STOP = new Set(["WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "WINDOW", "UNION", "INTERSECT", "EXCEPT", "RETURNING", "VALUES", "SET", "INTO", "QUALIFY"]);
+
+function r29MatchParen(sql, open) {
+  let depth = 0;
+  for (let i = open; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return sql.length - 1;
+}
+
+function r29PrevWords(sql, idx, count = 2) {
+  const words = [];
+  let j = idx;
+  while (words.length < count) {
+    while (j > 0 && /\s/.test(sql[j - 1])) j--;
+    let end = j;
+    while (j > 0 && /[A-Za-z0-9_]/.test(sql[j - 1])) j--;
+    if (j === end) break;
+    words.unshift(sql.slice(j, end).toUpperCase());
+  }
+  return words;
+}
+
+function r29IsUncorrelatedJsonEach(factor) {
+  const m = /^\s*json_each\s*\(/i.exec(factor);
+  if (!m) return false;
+  const open = m.index + m[0].length - 1;
+  const close = r29MatchParen(factor, open);
+  const inside = factor.slice(open + 1, close);
+  // Extract first argument (up to depth-0 comma).
+  let d = 0, comma = inside.length;
+  for (let i = 0; i < inside.length; i++) {
+    if (inside[i] === "(") d++;
+    else if (inside[i] === ")") d--;
+    else if (d === 0 && inside[i] === ",") { comma = i; break; }
+  }
+  const arg0 = inside.slice(0, comma).trim();
+  return /^(?:\?\d*|\u0001|''|""|:[A-Za-z_]\w*|\$[A-Za-z_]\w*)$/.test(arg0);
+}
+
+function r29ScanSql(sql, at, outerCtes, out) {
+  // Split into top-level `;`-separated statements.
+  let start = 0, depth = 0;
+  for (let i = 0; i <= sql.length; i++) {
+    if (i < sql.length) {
+      if (sql[i] === "(") depth++;
+      else if (sql[i] === ")") depth = Math.max(0, depth - 1);
+    }
+    if (i === sql.length || (depth === 0 && sql[i] === ";")) {
+      const stmt = sql.slice(start, i);
+      if (stmt.trim()) r29ScanStmt(stmt, start, at, outerCtes, out);
+      start = i + 1;
+    }
+  }
+}
+
+function r29ScanStmt(stmt, offset, at, outerCtes, out) {
+  const jeCtes = new Set(outerCtes);
+  // Parse leading WITH [RECURSIVE] CTE definitions.
+  let pos = 0;
+  while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+  if (sqlWordAt(stmt, pos, "WITH")) {
+    pos += 4;
+    while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+    if (sqlWordAt(stmt, pos, "RECURSIVE")) pos += 9;
+    while (pos < stmt.length) {
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      const nm = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(stmt.slice(pos));
+      if (!nm) break;
+      const cteName = nm[1].toLowerCase();
+      pos += nm[1].length;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      if (stmt[pos] === "(") { pos = r29MatchParen(stmt, pos) + 1; }
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      if (!sqlWordAt(stmt, pos, "AS")) break;
+      pos += 2;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      if (sqlWordAt(stmt, pos, "NOT")) {
+        pos += 3;
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      }
+      if (sqlWordAt(stmt, pos, "MATERIALIZED")) {
+        pos += 12;
+        while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      }
+      if (stmt[pos] !== "(") break;
+      const close = r29MatchParen(stmt, pos);
+      const body = stmt.slice(pos + 1, close);
+      r29ScanSql(body, (idx) => at(offset + pos + 1 + idx), jeCtes, out);
+      if (/\bjson_each\s*\(/i.test(body)) jeCtes.add(cteName);
+      pos = close + 1;
+      while (pos < stmt.length && /\s/.test(stmt[pos])) pos++;
+      if (stmt[pos] === ",") { pos++; continue; }
+      break;
+    }
+  }
+  // Split remaining query into top-level UNION/INTERSECT/EXCEPT arms.
+  const arms = [];
+  let aStart = pos, d = 0;
+  for (let i = pos; i <= stmt.length; i++) {
+    if (i < stmt.length) {
+      if (stmt[i] === "(") d++;
+      else if (stmt[i] === ")") d = Math.max(0, d - 1);
+      else if (d === 0) {
+        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(stmt.slice(i));
+        if (w && (i === 0 || !/[A-Za-z0-9_]/.test(stmt[i - 1]))) {
+          const uw = w[1].toUpperCase();
+          if (uw === "UNION" || uw === "INTERSECT" || uw === "EXCEPT") {
+            arms.push({ s: aStart, e: i });
+            let adv = i + w[1].length;
+            if (uw === "UNION") {
+              let k = adv;
+              while (k < stmt.length && /\s/.test(stmt[k])) k++;
+              if (sqlWordAt(stmt, k, "ALL")) adv = k + 3;
+            }
+            aStart = adv;
+            i = adv - 1;
+            continue;
+          }
+        }
+      }
+    }
+    if (i === stmt.length) arms.push({ s: aStart, e: i });
+  }
+  for (const arm of arms) {
+    const body = stmt.slice(arm.s, arm.e);
+    const bodyOff = offset + arm.s;
+    // Find top-level FROM clause (skipping any parens in SELECT list, which are scanned recursively).
+    let fd = 0, fromStart = -1, fromEnd = body.length;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (ch === "(") {
+        const close = r29MatchParen(body, i);
+        const inner = body.slice(i + 1, close);
+        if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(bodyOff + i + 1 + idx), jeCtes, out);
+        i = close;
+        continue;
+      }
+      if (ch === ")") continue;
+      if (fd === 0 && (i === 0 || !/[A-Za-z0-9_]/.test(body[i - 1]))) {
+        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(body.slice(i));
+        if (w) {
+          const uw = w[1].toUpperCase();
+          if (fromStart < 0 && uw === "FROM") {
+            // Ignore `DELETE ...`? No, DELETE FROM has a table; ignore `TRIM(x FROM y)` already inside parens.
+            fromStart = i + w[1].length;
+            i = fromStart - 1;
+            continue;
+          }
+          if (fromStart >= 0 && R29_FROM_STOP.has(uw)) {
+            // Scan the remainder after FROM_STOP recursively for subqueries (e.g. WHERE IN (SELECT ...)).
+            fromEnd = i;
+            const tail = body.slice(i);
+            let td = 0;
+            for (let t = 0; t < tail.length; t++) {
+              if (tail[t] === "(") {
+                const close = r29MatchParen(tail, t);
+                const inner = tail.slice(t + 1, close);
+                if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(bodyOff + i + t + 1 + idx), jeCtes, out);
+                t = close;
+              }
+            }
+            break;
+          }
+          i += w[1].length - 1;
+        }
+      }
+    }
+    if (fromStart < 0) continue;
+    const fromText = body.slice(fromStart, fromEnd);
+    const fromOff = bodyOff + fromStart;
+    // Check top-level JOINs and commas in `fromText`, and check if any table factor uses `json_each(` or a jeCte.
+    let usesJe = /\bjson_each\s*\(/i.test(fromText);
+    const joins = [];
+    const commas = [];
+    const factorStarts = [0];
+    let jd = 0;
+    for (let i = 0; i < fromText.length; i++) {
+      const ch = fromText[i];
+      if (ch === "(") {
+        const close = r29MatchParen(fromText, i);
+        const inner = fromText.slice(i + 1, close);
+        if (/\bFROM\b/i.test(inner)) r29ScanSql(inner, (idx) => at(fromOff + i + 1 + idx), jeCtes, out);
+        i = close;
+        continue;
+      }
+      if (ch === ",") {
+        commas.push(i);
+        factorStarts.push(i + 1);
+        continue;
+      }
+      if (i === 0 || !/[A-Za-z0-9_]/.test(fromText[i - 1])) {
+        const w = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(fromText.slice(i));
+        if (w) {
+          const uw = w[1].toUpperCase();
+          if (uw === "JOIN") {
+            joins.push(i);
+            factorStarts.push(i + w[1].length);
+          } else if (jeCtes.has(w[1].toLowerCase())) {
+            const prev = r29PrevWords(fromText, i, 1)[0];
+            if (!prev || prev === "JOIN" || prev === "," || prev === "ON") usesJe = true;
+            if (prev === "JOIN") usesJe = true;
+          }
+          i += w[1].length - 1;
+        }
+      }
+    }
+    if (!usesJe && jeCtes.size > 0) {
+      // Check first table factor right after FROM.
+      const first = fromText.trim().split(/[\s,]/)[0]?.toLowerCase();
+      if (first && jeCtes.has(first)) usesJe = true;
+    }
+    if (!usesJe) continue;
+    for (const jIdx of joins) {
+      const prev = r29PrevWords(fromText, jIdx, 2);
+      const p1 = prev[prev.length - 1] ?? "";
+      const p2 = prev[prev.length - 2] ?? "";
+      const ok = p1 === "CROSS" || p1 === "LEFT" || (p1 === "OUTER" && p2 === "LEFT");
+      if (!ok) {
+        const kind = p1 === "INNER" || p1 === "NATURAL" || p1 === "RIGHT" || p1 === "FULL"
+          ? `${p1} JOIN`
+          : (p1 === "OUTER" && (p2 === "RIGHT" || p2 === "FULL"))
+            ? `${p2} OUTER JOIN`
+            : "JOIN";
+        out.push({ line: at(fromOff + jIdx), kind });
+      }
+    }
+    for (const cIdx of commas) {
+      // Find table factor immediately before and after this comma.
+      const leftStart = factorStarts.filter((s) => s < cIdx).pop() ?? 0;
+      const rightStart = cIdx + 1;
+      let rightEnd = fromText.length;
+      for (const s of factorStarts) {
+        if (s > rightStart) { rightEnd = Math.min(rightEnd, s - 1); break; }
+      }
+      const left = fromText.slice(leftStart, cIdx);
+      const right = fromText.slice(rightStart, rightEnd);
+      if (r29IsUncorrelatedJsonEach(left) || r29IsUncorrelatedJsonEach(right)) {
+        out.push({ line: at(fromOff + cIdx), kind: "comma JOIN" });
+      }
+    }
+  }
+}
+
+function jsonEachBareJoinsOf(text) {
+  const out = [];
+  for (const c of sqlChains(text)) {
+    const sql = sqlCode(c.sql);
+    if (!/\bjson_each\s*\(/i.test(sql)) continue;
+    r29ScanSql(sql, c.at, new Set(), out);
+  }
+  return out;
+}
+
+/// Rule 29: each file of `files` (read by `read`) joining `json_each(...)` with a bare/INNER/uncorrelated-comma JOIN
+/// other than `most` says (more, or fewer: held exactly, so it only falls), and a `most` that is no count above 0.
+function checkJsonEachJoins(files, read, most = R29_JSON_EACH_JOIN_MOST) {
+  const errors = [];
+  for (const [k, v] of Object.entries(most)) {
+    if (!Number.isInteger(v) || v <= 0) errors.push(`rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` is ${v}, not a count above 0 (delete an entry at 0)`);
+  }
+  const held = new Map();
+  for (const rel of sqlSources(files)) {
+    const hits = jsonEachBareJoinsOf(read(rel));
+    if (hits.length === 0) continue;
+    held.set(rel, hits.length);
+    const cap = Object.hasOwn(most, rel) ? most[rel] : 0;
+    if (hits.length > cap) {
+      const desc = hits.map((h) => `${h.line}(${h.kind})`).join(",");
+      errors.push(`rule 29: ${rel}:${desc}: ${hits.length} bare json_each JOIN(s), ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R29_JSON_EACH_JOIN_MOST, which only falls): use CROSS JOIN (or LEFT [OUTER] JOIN) so SQLite cannot flip the join order`);
+    }
+  }
+  for (const [k, cap] of Object.entries(most)) {
+    if (!Number.isInteger(cap) || cap <= 0) continue;
+    const actual = held.get(k) ?? 0;
+    if (actual >= cap) continue;
+    errors.push(actual === 0
+      ? `rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` allows ${cap} and it has no bare json_each JOIN (or is gone): delete its entry, so none comes back`
+      : `rule 29: R29_JSON_EACH_JOIN_MOST's \`${k}\` allows ${cap} and it has ${actual}: lower it to ${actual}, so none comes back`);
+  }
+  return errors;
+}
+
 const R25_DRIVER = "packages/sql_native/src/sql_native.pion";
 const R25_MANIFEST = "packages/sql_native/pion.toml";
 const R25_ENGINE = {
@@ -4780,6 +5079,44 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
     assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
   }
+  // Rule 29: bare / INNER / uncorrelated-comma json_each JOINs held to R29_JSON_EACH_JOIN_MOST (empty on main).
+  {
+    const rel = "packages/store/src/x.pion";
+    const one = (text, most = {}, files = [rel]) => checkJsonEachJoins(files, () => text, most);
+    const badBare = 'let q = "SELECT c.id FROM json_each(?1) AS k JOIN chat AS c ON c.id = k.value"\n';
+    const badJoinJe = 'let q = "SELECT c.id FROM chat AS c JOIN json_each(?1) AS k ON c.id = k.value"\n';
+    const badInner = 'let q = "SELECT c.id FROM json_each(?1) AS k INNER JOIN chat AS c ON c.id = k.value"\n';
+    const badSub = 'let q = "SELECT a.id FROM tbl a JOIN (SELECT value AS id FROM json_each(?1)) k ON a.id = k.id"\n';
+    const badCommaL = 'let q = "SELECT c.id FROM json_each(?1) AS k, chat AS c WHERE c.id = k.value"\n';
+    const badCommaR = 'let q = "SELECT c.id FROM chat AS c, json_each(?1) AS k WHERE c.id = k.value"\n';
+    const badCte = 'let q = "WITH k AS (SELECT value AS id FROM json_each(?1)) SELECT c.id FROM chat c JOIN k ON c.id = k.id"\n';
+    const okCross = 'let q = "SELECT c.id FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.id = k.value"\n';
+    const okLeft = 'let q = "SELECT c.id FROM json_each(?1) AS k LEFT JOIN chat AS c ON c.id = k.value"\n';
+    const okLeftOuter = 'let q = "SELECT c.id FROM json_each(?1) AS k LEFT OUTER JOIN chat AS c ON c.id = k.value"\n';
+    const okWhereIn = 'let q = "SELECT c.id FROM a JOIN b ON a.id = b.id WHERE a.x IN (SELECT value FROM json_each(?1))"\n';
+    const okCorrComma = 'let q = "SELECT c.id FROM chat AS c, json_each(c.json, \'$.tags\') AS t"\n';
+    const okRec = 'let q = "WITH RECURSIVE p(x) AS (SELECT m.a FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.a = k.value UNION SELECT m.b FROM p JOIN moved m ON m.a = p.x) SELECT x FROM p"\n';
+    assert(one(badBare)[0]?.includes("JOIN"), "rule 29: FROM json_each ... JOIN blocked");
+    assert(one(badJoinJe)[0]?.includes("JOIN"), "rule 29: JOIN json_each blocked");
+    assert(one(badInner)[0]?.includes("INNER JOIN"), "rule 29: INNER JOIN blocked");
+    assert(one(badSub)[0]?.includes("JOIN"), "rule 29: JOIN derived json_each subquery blocked");
+    assert(one(badCommaL)[0]?.includes("comma JOIN"), "rule 29: leading uncorrelated comma json_each blocked");
+    assert(one(badCommaR)[0]?.includes("comma JOIN"), "rule 29: trailing uncorrelated comma json_each blocked");
+    assert(one(badCte)[0]?.includes("JOIN"), "rule 29: bare JOIN against json_each CTE blocked");
+    assert(one(okCross).length === 0, "rule 29: CROSS JOIN allowed");
+    assert(one(okLeft).length === 0, "rule 29: LEFT JOIN allowed");
+    assert(one(okLeftOuter).length === 0, "rule 29: LEFT OUTER JOIN allowed");
+    assert(one(okWhereIn).length === 0, "rule 29: WHERE IN json_each with unrelated JOIN allowed");
+    assert(one(okCorrComma).length === 0, "rule 29: correlated comma json_each allowed");
+    assert(one(okRec).length === 0, "rule 29: recursive UNION arm without json_each allowed");
+    assert(one(badBare, { [rel]: 1 }).length === 0, "rule 29: exact cap passes");
+    assert(one(badBare, { [rel]: 2 })[0]?.includes("lower it to 1"), "rule 29: cap above actual fails");
+    assert(one(okCross, { [rel]: 1 })[0]?.includes("delete its entry"), "rule 29: redundant allowlist entry fails");
+    assert(one(okCross, { a: 0 })[0]?.includes("not a count above 0"), "rule 29: zero allowlist entry fails");
+    const read = cachedReader(root);
+    const files = productionSources();
+    assert(checkJsonEachJoins(files, read).length === 0, "rule 29: the sources as they stand pass");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -4849,6 +5186,7 @@ if (process.argv.includes("--self-test")) {
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
     ...checkJsonStringifyEq(files, read),
+    ...checkJsonEachJoins(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -4858,5 +5196,5 @@ if (process.argv.includes("--self-test")) {
   const bus = busTopicCounts(read(PROTOCOL_SRC));
   const honest = honestCoreCounts(files, read);
   const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls), no bare json_each JOIN past R29_JSON_EACH_JOIN_MOST (${Object.keys(R29_JSON_EACH_JOIN_MOST).length} files, ${Object.values(R29_JSON_EACH_JOIN_MOST).reduce((a, b) => a + b, 0)} hits)`);
 }
