@@ -1,0 +1,107 @@
+// Unit tests for `session.stations` op, `session.handoff` `includeTarget`, volatile diffing,
+// and `PickView.stationScope` / `stationScopeWritable` projection.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "store"
+
+test "session_stations: ops construct POST /sessions/:key/stations and handoff passes includeTarget" {
+  let req_all = match ops_request("session.stations", base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("key", base_codec::json_str("chat:abc")),
+    ("allStations", base_codec::json_bool(true)),
+    ("ignored", base_codec::json_str("drop-me")),
+  ])) {
+    OpResult::Ok(r) => r
+    _ => panic("expected Ok for session.stations")
+  }
+  ch_must(req_all.method == "POST" && req_all.path == "/sessions/chat%3Aabc/stations", "session.stations route")
+  let body_all = req_all.body.unwrap_or(base_codec::json_null())
+  ch_must(j_bool(body_all, "allStations"), "allStations picked")
+  ch_must(base_codec::json_get(body_all, "ignored").is_none(), "unknown field stripped")
+  ch_must(match req_all.effect { OpEffect::Session(Some("chat:abc")) => true; _ => false }, "Session effect")
+
+  let req_lbl = match ops_request("session.stations", base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("key", base_codec::json_str("chat:abc")),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+  ])) {
+    OpResult::Ok(r) => r
+    _ => panic("expected Ok for session.stations labels")
+  }
+  let body_lbl = req_lbl.body.unwrap_or(base_codec::json_null())
+  ch_must(cj_string(present::cj_at(body_lbl, "stationLabels"), "gpu") == Some("true"), "stationLabels picked")
+
+  let req_ho = match ops_request("session.handoff", base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("key", base_codec::json_str("chat:abc")),
+    ("to", base_codec::json_str("st2")),
+    ("unlockAuto", base_codec::json_bool(false)),
+    ("includeTarget", base_codec::json_bool(true)),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+  ])) {
+    OpResult::Ok(r) => r
+    _ => panic("expected Ok for session.handoff")
+  }
+  let body_ho = req_ho.body.unwrap_or(base_codec::json_null())
+  ch_must(j_bool(body_ho, "includeTarget") && !j_bool(body_ho, "unlockAuto"), "handoff picks includeTarget")
+  ch_must(summary_diff_key("stationScope") == "stationScope", "stationScope tracked in volatile diff keys")
+}
+
+test "session_stations: pick projects stationScope, legacy fallback, and pick_stable_part invalidates on change" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  pick_chat(core)
+  // Advertise Pion `scheduling` capability so choose_session_station_scope exposes the control.
+  ch_overview(core, "st1", "{\"features\":[\"scheduling\"],\"accountSubsets\":true,\"modelSpeeds\":true,\"profiles\":[{\"id\":\"p3\",\"name\":\"dev3@example.com\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let set_detail = fn(extra : String) -> Unit {
+    let raw = pick_detail("p3", settings=extra)
+    let _ = store::session_detail_put(core.db, st, "s-1", pk_json(raw))
+    core.transcript_session_changed(st, "s-1")
+  }
+  let topic = pks_topic(st, "session:s-1", false)
+  // 1) New station with stationScope (labels) -> writable: true
+  set_detail(",\"stationAuto\":true,\"stationScope\":{\"auto\":false,\"stations\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let p1 = pks_eval(core, topic)
+  ch_must(present::conforms_shape("PickView", p1), "PickView conforms with stationScope")
+  ch_must(j_bool(p1, "stationScopeWritable"), "new station writable=true")
+  let sc1 = present::cj_at(p1, "stationScope")
+  ch_must(!j_bool(sc1, "auto") && cj_string(present::cj_at(sc1, "stationLabels"), "gpu") == Some("true"), "labels scope projected")
+  let st1 = pick_stable_part(p1, top=true)
+
+  // 2) Change to multi-station -> pick_stable_part differs (cache invalidates)
+  set_detail(",\"stationAuto\":true,\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]}")
+  let p2 = pks_eval(core, topic)
+  let st2 = pick_stable_part(p2, top=true)
+  ch_must(!json_text_same(st1, st2), "pick_stable_part changes when stationScope changes")
+  ch_must(present::cj_arr(present::cj_at(p2, "stationScope"), "stations").length() == 2, "multi scope projected")
+
+  // 3) Legacy Pion station (has `scheduling`) with only stationAuto -> synthesized read-only fallback
+  set_detail(",\"stationAuto\":false")
+  let p3 = pks_eval(core, topic)
+  ch_must(present::conforms_shape("PickView", p3), "PickView conforms with legacy fallback")
+  ch_must(ch_s(p3, "stationScopeWritable") == "false", "legacy station writable=false")
+  ch_must(!j_bool(present::cj_at(p3, "stationScope"), "auto"), "legacy locked fallback")
+
+  // 4) Legacy Node station (NO `scheduling`) -> stationScope omitted even if stationAuto is present
+  ch_overview(core, "st1", "{\"features\":[],\"accountSubsets\":true,\"modelSpeeds\":true,\"profiles\":[{\"id\":\"p3\",\"name\":\"dev3@example.com\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  core.overview_cache.drop_borrow_delta(st, None)
+  let p4 = pks_eval(core, topic)
+  ch_must(base_codec::json_get(p4, "stationScope").is_none(), "node station without scheduling hides stationScope")
+
+  // 5) Volatile diff recognizes stationScope as durable summary change
+  let old_s = "{\"key\":\"k\",\"stationAuto\":false,\"stationScope\":{\"auto\":false,\"stations\":[]}}"
+  let new_s = base_codec::json_obj([
+    ("key", base_codec::json_str("k")),
+    ("stationAuto", base_codec::json_bool(true)),
+    ("stationScope", base_codec::json_obj([("auto", base_codec::json_bool(true)), ("stations", base_codec::json_arr([]))])),
+  ])
+  match summary_volatile_diff(old_s, new_s) {
+    VolatileDiff::Durable(why) => ch_must(why.contains("stationScope"), "durable diff names stationScope: " + why)
+    VolatileDiff::VolatileOnly(_, _) => panic("stationScope must be durable")
+  }
+}

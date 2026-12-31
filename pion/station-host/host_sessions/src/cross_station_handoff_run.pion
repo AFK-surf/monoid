@@ -815,6 +815,7 @@ fn try_submit_cross_station_handoff(
   // (only to a station with a subscription free: the automatic handoffs off spent subscriptions, never a manual one)
   subscription_only~ : Bool = false,
   unlock_auto~ : Bool = false,
+  include_target~ : Bool = false,
   resume_unanswered~ : Bool = false,
   allow_pinned_manual~ : Bool = false,
   // (asked by the mover's own turn, which says the chat moving already)
@@ -858,7 +859,7 @@ fn try_submit_cross_station_handoff(
     return try_submit_native_chat_handoff(
       db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
       now_ms, turn, error_msg, fail_kind, pending_reply, change, active_turn~, defer_transfer~, infer_runtime~, subscription_only~,
-      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~, w_opt~, jobs_block~, jobs~, allow_active_jobs_leave~,
+      unlock_auto~, include_target~, resume_unanswered~, allow_pinned_manual~, move_turn~, w_opt~, jobs_block~, jobs~, allow_active_jobs_leave~,
     )
   }
   match handoff_record(handoff_in_path(owner.data, key))? {

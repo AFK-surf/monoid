@@ -52,6 +52,31 @@ fn ClientCore::pick_session_changed(self : ClientCore, st : String, key : Option
   })
 }
 
+/// The session's automatic station-switching scope for an existing native chat (`PickView.stationScope`).
+fn ClientCore::choose_session_station_scope(self : ClientCore, station : String, o : present::ChooseOf) -> (Option[base_codec::Json], Option[Bool]) {
+  if choose_hub_workspace(station) != "" { return (None, None) }
+  match o {
+    present::ChooseOf::Session(key) => {
+      if !self.station_read_open(station) { return (None, None) }
+      if !self.station_switches_chats_cached(station) { return (None, None) }
+      match self.agent_session(station, key) {
+        Some(s) => match base_codec::json_get(s, "stationScope") {
+          Some(base_codec::Json::Obj(_)) => (base_codec::json_get(s, "stationScope"), Some(true))
+          _ => match base_codec::json_get(s, "stationAuto") {
+            Some(base_codec::Json::Bool(auto_on)) => (
+              Some(base_codec::json_obj([("auto", base_codec::json_bool(auto_on)), ("stations", base_codec::json_arr([]))])),
+              Some(false),
+            )
+            _ => (None, None)
+          }
+        }
+        None => (None, None)
+      }
+    }
+    _ => (None, None)
+  }
+}
+
 /// The account a session names as a model control shows it where none of the profiles that could run it is that one.
 fn choose_agent_fallback_account(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> base_codec::Json {
   let profile = match cj_string(session, "profile") {

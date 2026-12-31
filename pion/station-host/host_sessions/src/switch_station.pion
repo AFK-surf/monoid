@@ -1,6 +1,6 @@
-// Member-facing native chat cross-station switch, unlock auto-handoff, batch switch,
-// and read-lane switchable chat listing (`POST /sessions/:key/handoff`, `POST /sessions/unlock-auto`,
-// `POST /sessions/handoff-batch`, `GET /switchable-chats`).
+// Member-facing native chat cross-station switch, scope editing, unlock auto-handoff, batch switch,
+// and read-lane switchable chat listing (`POST /sessions/:key/stations`, `POST /sessions/:key/handoff`,
+// `POST /sessions/unlock-auto`, `POST /sessions/handoff-batch`, `GET /switchable-chats`).
 import "account_rules"
 import "base_codec"
 import "host_http"
@@ -239,6 +239,7 @@ fn handle_member_handoff(
   } else {
     switch_json_bool(body, "unlockAuto", true)
   }
+  let include_target = switch_json_bool(body, "includeTarget", false)
   let resume_unanswered = switch_json_bool(body, "resumeUnanswered", true)
   let here = field(read_cloud_doc(w, owner.data), "station")
   if to != "" && here != "" && to == here {
@@ -296,7 +297,7 @@ fn handle_member_handoff(
     if active_jobs_drifted(sum, expected_active_jobs) {
       return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)
     }
-    return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs, subscription_only~, expected_active_jobs~)
+    return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs, subscription_only~, expected_active_jobs~, include_target~)
   }
   let allow_active_jobs_leave = active_jobs == "leave"
   // (a job stays with the files it runs in: unless explicitly left behind with activeJobs="leave")
@@ -325,6 +326,7 @@ fn handle_member_handoff(
     change~,
     subscription_only~,
     unlock_auto=unlock_auto,
+    include_target=include_target,
     resume_unanswered=resume_unanswered,
     allow_pinned_manual=true,
     jobs~,
@@ -333,6 +335,50 @@ fn handle_member_handoff(
     Ok(_) => later_reply(owner.data)
     Err(err) => unmoved_refused(err)
   }
+}
+
+fn session_stations_scope_json(s : SessionStations) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("auto", base_codec::json_bool(s.auto)), ("stations", station_common::json_str_arr(s.stations))]
+  if s.labels.length() > 0 { fs.push(("stationLabels", preset_labels_json(s.labels))) }
+  base_codec::json_obj(fs)
+}
+
+/// `POST /sessions/:key/stations` — update automatic switching scope for a native chat (no `profile_pinned` gate).
+fn handle_member_set_stations(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, key : String) -> host_http::Reply {
+  let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(j) => j; Err(_) => return said(400, "invalid JSON body") }
+  let row = match db.first("SELECT key, ws, archived_at, connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return coded(404, "unknown session " + key, "station.refused.chat.gone") }
+  if !switch_session_in_viewer_ws(row, ask.viewer) { return coded(404, "unknown session " + key, "station.refused.chat.gone") }
+  if !(sql_db::row_val(row, "archived_at") is Null) { return unmoved_refused("archived sessions cannot change station scope") }
+  if !session_is_native_connect(row) { return unmoved_refused("only native client chats support station scope") }
+  if (match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(_)) => true; _ => false }) || station_moving_here(owner, key) || moving_here(owner, key) { return chat_moving() }
+  let sc = if (base_codec::json_get(body, "allStations") is Some(Bool(true))) || (base_codec::json_get(body, "autoStation") is Some(Bool(true))) {
+    SessionStations::{ auto: true, stations: [], labels: [] }
+  } else if base_codec::json_get(body, "stationLabels") is Some(lv) {
+    match preset_station_labels_of(lv) {
+      Ok(Some(labels)) => SessionStations::{ auto: false, stations: [], labels }
+      Ok(None) => return said(400, "stationLabels must be a non-empty object")
+      Err(msg) => return said(400, msg)
+    }
+  } else if base_codec::json_get(body, "stations") is Some(sv) {
+    match sv {
+      Arr(items) => {
+        let listed = session_stations_list(sv)
+        if items.length() > 0 && listed.length() == 0 { return said(400, "stations must contain valid station ids") }
+        if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed, labels: [] } } else { session_stations_none() }
+      }
+      _ => return said(400, "stations must be an array of station ids")
+    }
+  } else {
+    return said(400, "missing allStations, autoStation, stationLabels, or stations")
+  }
+  match db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match session_stations_write_in_tx(t, key, sc) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }, fn(e : sql_db::SqlError) -> String { e.message }) {
+    Err(e) => return said(500, e)
+    Ok(_) => ()
+  }
+  told_rows(owner, [comma_session_row(key)])
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stationAuto", base_codec::json_bool(session_stations_allow_auto(sc))), ("stationScope", session_stations_scope_json(sc))])))
 }
 
 /// `POST /sessions/unlock-auto` — atomically unlocks automatic cross-station handoff

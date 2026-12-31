@@ -355,6 +355,7 @@ fn try_submit_native_chat_handoff(
   infer_runtime~ : Bool = false,
   subscription_only~ : Bool = false,
   unlock_auto~ : Bool = false,
+  include_target~ : Bool = false,
   resume_unanswered~ : Bool = false,
   allow_pinned_manual~ : Bool = false,
   move_turn~ : Bool = false,
@@ -377,6 +378,20 @@ fn try_submit_native_chat_handoff(
     } else if kept_to.labels.length() > 0 {
       SessionStations::{ auto: true, stations: [], labels: [] }
     } else if !kept_to.auto && explicit_to != "" {
+      let bare_to = session_station_bare(explicit_to)
+      if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
+        let next : Array[String] = []
+        for s in kept_to.stations { next.push(s) }
+        next.push(bare_to)
+        SessionStations::{ auto: false, stations: next, labels: [] }
+      } else {
+        kept_to
+      }
+    } else {
+      kept_to
+    }
+  } else if reason == "manual" && !unlock_auto && include_target && explicit_to != "" {
+    if !kept_to.auto && kept_to.labels.length() == 0 && kept_to.stations.length() >= 2 {
       let bare_to = session_station_bare(explicit_to)
       if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
         let next : Array[String] = []

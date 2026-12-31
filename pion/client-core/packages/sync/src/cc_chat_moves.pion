@@ -240,7 +240,7 @@ fn ClientCore::made_chat_named(self : ClientCore, name : String, params : base_c
     "move.start" | "move.stop" => ["item"]
     "chat.dismissMoveFailed" | "chat.dismissSwitchStation" => ["session"]
     "session.stop" | "session.retry" | "session.cancelRetry" | "session.clear" | "session.compact" | "session.delete" | "session.deletePreview" |
-    "session.evict" | "session.handoff" | "session.reassign" | "session.settings" | "session.transcript" | "session.unlockAuto" | "session.warm" => ["session", "key"]
+    "session.evict" | "session.handoff" | "session.reassign" | "session.settings" | "session.stations" | "session.transcript" | "session.unlockAuto" | "session.warm" => ["session", "key"]
     _ => return params
   }
   let st = cj_string(params, "station").unwrap_or("")

@@ -1596,6 +1596,15 @@ let words_keys : String =
 "web-main.model.speed\u{1e}" +
 "web-main.model.standard\u{1e}" +
 "web-main.model.star\u{1e}" +
+"web-main.model.station\u{1e}" +
+"web-main.model.stationCurrentPinned\u{1e}" +
+"web-main.model.stationLockedHint\u{1e}" +
+"web-main.model.stationOffline\u{1e}" +
+"web-main.model.stationPoolCount\u{1e}" +
+"web-main.model.stationReadOnlyHint\u{1e}" +
+"web-main.model.stationSwitch\u{1e}" +
+"web-main.model.stationSwitching\u{1e}" +
+"web-main.model.stationUnavailable\u{1e}" +
 "web-main.model.ultrafastNote\u{1e}" +
 "web-main.model.unstar\u{1e}" +
 "web-main.model.unstarModel\u{1e}" +
@@ -7493,6 +7502,15 @@ let zh_packed : String =
 "速度\u{1e}" +
 "标准\u{1e}" +
 "收藏\u{1e}" +
+"Station\u{1e}" +
+"当前 station 始终在范围内，取消其他 station 即可锁定\u{1e}" +
+"仅保留当前 station，不会自动切换\u{1e}" +
+"离线\u{1e}" +
+"{n} 台\u{1e}" +
+"当前 station 版本较旧，暂不支持修改自动切换集；仍可手动切换。\u{1e}" +
+"切换\u{1e}" +
+"正在切换 station…\u{1e}" +
+"不可用\u{1e}" +
 "可用性取决于模型和订阅套餐，消耗更多额度。\u{1e}" +
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
@@ -13390,6 +13408,15 @@ let zh_tw_packed : String =
 "速度\u{1e}" +
 "標準\u{1e}" +
 "收藏\u{1e}" +
+"Station\u{1e}" +
+"目前 station 始終在範圍內，取消其他 station 即可鎖定\u{1e}" +
+"僅保留目前 station，不會自動切換\u{1e}" +
+"離線\u{1e}" +
+"{n} 台\u{1e}" +
+"目前 station 版本較舊，暫不支援修改自動切換集；仍可手動切換。\u{1e}" +
+"切換\u{1e}" +
+"正在切換 station…\u{1e}" +
+"不可用\u{1e}" +
 "可用性取決於模型和訂閱方案，消耗更多額度。\u{1e}" +
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
@@ -19287,6 +19314,15 @@ let en_packed : String =
 "Speed\u{1e}" +
 "Standard\u{1e}" +
 "Star\u{1e}" +
+"Station\u{1e}" +
+"Current station stays in scope; uncheck others to lock to it\u{1e}" +
+"Locked to the current station; won't switch automatically\u{1e}" +
+"Offline\u{1e}" +
+"{n} stations\u{1e}" +
+"This station is on an older version and can't edit the auto-switch pool; manual switching is still available.\u{1e}" +
+"Switch\u{1e}" +
+"Switching station…\u{1e}" +
+"Unavailable\u{1e}" +
 "Availability depends on your model and plan. Uses more of your allowance.\u{1e}" +
 "Unstar\u{1e}" +
 "Unstar {model}\u{1e}" +
@@ -25184,6 +25220,15 @@ let ja_packed : String =
 "速度\u{1e}" +
 "標準\u{1e}" +
 "スターを付ける\u{1e}" +
+"Station\u{1e}" +
+"現在の station は常に範囲に含まれます。他の station を外すと固定されます\u{1e}" +
+"現在の station に固定され、自動で切り替わりません\u{1e}" +
+"オフライン\u{1e}" +
+"{n} 台\u{1e}" +
+"この station は旧バージョンのため自動切替セットを変更できません。手動切替は引き続き利用できます。\u{1e}" +
+"切替\u{1e}" +
+"station を切り替え中…\u{1e}" +
+"利用不可\u{1e}" +
 "利用可否はモデルとサブスクリプションプランによって異なり、より多くの利用枠を消費します。\u{1e}" +
 "スターを外す\u{1e}" +
 "{model} のスターを外す\u{1e}" +
@@ -31081,6 +31126,15 @@ let ko_packed : String =
 "속도\u{1e}" +
 "표준\u{1e}" +
 "별표 추가\u{1e}" +
+"Station\u{1e}" +
+"현재 station은 항상 범위에 포함됩니다. 다른 station을 해제하면 고정됩니다\u{1e}" +
+"현재 station에 고정되며 자동으로 전환되지 않습니다\u{1e}" +
+"오프라인\u{1e}" +
+"{n}대\u{1e}" +
+"이 station은 구버전이라 자동 전환 목록을 수정할 수 없습니다. 수동 전환은 계속 사용할 수 있습니다.\u{1e}" +
+"전환\u{1e}" +
+"station 전환 중…\u{1e}" +
+"사용 불가\u{1e}" +
 "사용 가능 여부는 모델과 요금제에 따라 다르며, 더 많은 한도를 소모합니다.\u{1e}" +
 "별표 해제\u{1e}" +
 "{model} 별표 해제\u{1e}" +
