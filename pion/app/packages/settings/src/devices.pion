@@ -58,6 +58,37 @@ pub fn device_icon(d : core_bus::TypedDeviceRow) -> String {
   }
 }
 
+pub fn device_color_icon(d : core_bus::TypedDeviceRow) -> String {
+  match d.kind {
+    "airplay" | "android_tv" => return "color:monitor"
+    "serial" => return "plug"
+    _ => ()
+  }
+  let name_low = sf::lower(d.name)
+  let target_low = sf::lower(d.target)
+  let model_low = sf::lower(d.model.unwrap_or(""))
+  if name_low.contains("duo") || target_low.starts_with("duo:") || model_low.contains("duo") || model_low.contains("fold") {
+    // non-ui: input matcher
+    if name_low.contains("open") || name_low.contains("展开") || target_low.contains("open") {
+      return "color:foldable-phone-open"
+    }
+    return "color:foldable-phone"
+  }
+  if name_low.contains("chrome") || target_low.starts_with("browser:") || model_low.contains("chrome") {
+    return "color:chrome"
+  }
+  if name_low.contains("iphone") || model_low.contains("iphone") || target_low.starts_with("simulator:") {
+    return "color:smartphone-island"
+  }
+  if name_low.contains("android") || name_low.contains("pixel") || d.kind == "adb" || target_low.starts_with("android:") {
+    return "color:smartphone-android"
+  }
+  if d.via == "phone" {
+    return "color:smartphone-island"
+  }
+  "web"
+}
+
 pub fn device_whose(d : core_bus::TypedDeviceRow) -> String {
   if d.mine {
     sf::t("web-pages.devices.mine")
@@ -113,7 +144,7 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
             note=fn() { join([device_kind_words(dv()), dv().target, device_whose(dv())], " · ") },
             busy=fn() { is_doing(core, ["device.remove"], [("station", station), ("device", dv().id)]) },
             lead=.LeadLine(fn(l) {
-              sf::icon_node(l, signals::untracked(fn() { device_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+              sf::icon_node(l, signals::untracked(fn() { device_color_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
             }),
             loc="src/sfapp/settings/devices.pion@stillfail",
           )

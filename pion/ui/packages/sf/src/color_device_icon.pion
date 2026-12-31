@@ -1,0 +1,176 @@
+import "invar_icons_color"
+import "paint"
+import "view"
+
+// Colour device and brand icons from AFK-surf/invar-ui (`invar_icons_color`, plus pure `paint::Shape` conversions
+// of `invar_logos::linux_logo()` and `invar_logos::chrome_logo()` in `color_logo_shapes.pion`).
+// Every colour icon renders on a single `view::View` node with zero monochrome tint, zero extra wrapper nodes,
+// and zero `host_image_bytes_known` cache overhead.
+
+///|
+/// The `invar_icons_color` drawing for explicit colour icon key `name` (`"color:<name>"`), if any.
+pub fn color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+  match name {
+    "color:mail" => Some(invar_icons_color::mail())
+    "color:chat" => Some(invar_icons_color::chat())
+    "color:bell" => Some(invar_icons_color::bell())
+    "color:inbox" => Some(invar_icons_color::inbox())
+    "color:phone" => Some(invar_icons_color::phone())
+    "color:mic" => Some(invar_icons_color::mic())
+    "color:headphones" => Some(invar_icons_color::headphones())
+    "color:megaphone" => Some(invar_icons_color::megaphone())
+    "color:folder" => Some(invar_icons_color::folder())
+    "color:package" => Some(invar_icons_color::package())
+    "color:file" => Some(invar_icons_color::file())
+    "color:book" => Some(invar_icons_color::book())
+    "color:bookmark" => Some(invar_icons_color::bookmark())
+    "color:clipboard" => Some(invar_icons_color::clipboard())
+    "color:archive" => Some(invar_icons_color::archive())
+    "color:printer" => Some(invar_icons_color::printer())
+    "color:calendar" => Some(invar_icons_color::calendar())
+    "color:clock" => Some(invar_icons_color::clock())
+    "color:alarm-clock" => Some(invar_icons_color::alarm_clock())
+    "color:hourglass" => Some(invar_icons_color::hourglass())
+    "color:image" => Some(invar_icons_color::image())
+    "color:camera" => Some(invar_icons_color::camera())
+    "color:music" => Some(invar_icons_color::music())
+    "color:music-album" => Some(invar_icons_color::music_album())
+    "color:palette" => Some(invar_icons_color::palette())
+    "color:brush" => Some(invar_icons_color::brush())
+    "color:lock" => Some(invar_icons_color::lock())
+    "color:shield-check" => Some(invar_icons_color::shield_check())
+    "color:credit-card" => Some(invar_icons_color::credit_card())
+    "color:key" => Some(invar_icons_color::key())
+    "color:wallet" => Some(invar_icons_color::wallet())
+    "color:shopping-bag" => Some(invar_icons_color::shopping_bag())
+    "color:gift" => Some(invar_icons_color::gift())
+    "color:tag" => Some(invar_icons_color::tag())
+    "color:receipt" => Some(invar_icons_color::receipt())
+    "color:coin" => Some(invar_icons_color::coin())
+    "color:terminal" => Some(invar_icons_color::terminal())
+    "color:cpu" => Some(invar_icons_color::cpu())
+    "color:database" => Some(invar_icons_color::database())
+    "color:server" => Some(invar_icons_color::server())
+    "color:hard-drive" => Some(invar_icons_color::hard_drive())
+    "color:battery" => Some(invar_icons_color::battery())
+    "color:laptop" => Some(invar_icons_color::laptop())
+    "color:monitor" => Some(invar_icons_color::monitor())
+    "color:smartphone" => Some(invar_icons_color::smartphone())
+    "color:mini-pc" => Some(invar_icons_color::mini_pc())
+    "color:mini-pc-studio" => Some(invar_icons_color::mini_pc_studio())
+    "color:monitor-windows" => Some(invar_icons_color::monitor_windows())
+    "color:laptop-pro" => Some(invar_icons_color::laptop_pro())
+    "color:smartphone-island" => Some(invar_icons_color::smartphone_island())
+    "color:smartphone-android" => Some(invar_icons_color::smartphone_android())
+    "color:calculator" => Some(invar_icons_color::calculator())
+    "color:foldable-phone" => Some(invar_icons_color::foldable_phone())
+    "color:foldable-phone-back" => Some(invar_icons_color::foldable_phone_back())
+    "color:foldable-phone-half" => Some(invar_icons_color::foldable_phone_half())
+    "color:foldable-phone-open" => Some(invar_icons_color::foldable_phone_open())
+    "color:foldable-phone-open-back" => Some(invar_icons_color::foldable_phone_open_back())
+    "color:foldable-phone-laptop" => Some(invar_icons_color::foldable_phone_laptop())
+    "color:foldable-phone-tent" => Some(invar_icons_color::foldable_phone_tent())
+    "color:search" => Some(invar_icons_color::search())
+    "color:settings" => Some(invar_icons_color::settings())
+    "color:wrench" => Some(invar_icons_color::wrench())
+    "color:hammer" => Some(invar_icons_color::hammer())
+    "color:flask" => Some(invar_icons_color::flask())
+    "color:magnet" => Some(invar_icons_color::magnet())
+    "color:map-pin" => Some(invar_icons_color::map_pin())
+    "color:home" => Some(invar_icons_color::home())
+    "color:building" => Some(invar_icons_color::building())
+    "color:globe" => Some(invar_icons_color::globe())
+    "color:compass" => Some(invar_icons_color::compass())
+    "color:car" => Some(invar_icons_color::car())
+    "color:rocket" => Some(invar_icons_color::rocket())
+    "color:sun" => Some(invar_icons_color::sun())
+    "color:moon" => Some(invar_icons_color::moon())
+    "color:cloud" => Some(invar_icons_color::cloud())
+    "color:cloud-sun" => Some(invar_icons_color::cloud_sun())
+    "color:flame" => Some(invar_icons_color::flame())
+    "color:leaf" => Some(invar_icons_color::leaf())
+    "color:heart" => Some(invar_icons_color::heart())
+    "color:star" => Some(invar_icons_color::star())
+    "color:trophy" => Some(invar_icons_color::trophy())
+    "color:medal" => Some(invar_icons_color::medal())
+    "color:crown" => Some(invar_icons_color::crown())
+    "color:light-bulb" => Some(invar_icons_color::light_bulb())
+    "color:puzzle" => Some(invar_icons_color::puzzle())
+    "color:trash" => Some(invar_icons_color::trash())
+    "color:user" => Some(invar_icons_color::user())
+    "color:comma-logo" => Some(invar_icons_color::comma_logo())
+    "color:comma-logo-tile" => Some(invar_icons_color::comma_logo_tile())
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether `name` names a colour logo converted to pure `paint::Shape` in `color_logo_shapes.pion`.
+fn is_color_logo(name : String) -> Bool {
+  name == "color:linux" || name == "color:chrome"
+}
+
+///|
+/// Whether `name` names a colour device/brand icon (`"color:<name>"`, rendered without monochrome tint).
+pub fn is_color_icon(name : String) -> Bool {
+  color_icon_of(name) is Some(_) || is_color_logo(name)
+}
+
+///|
+/// Shapes for colour device or brand icon `name` at `size` points square (`dark`: on a dark ground).
+pub fn color_icon_shapes(name : String, size : Double, dark~ : Bool = false) -> Array[paint::Shape] {
+  match color_icon_of(name) {
+    Some(c) => invar_icons_color::color_shapes(c, size, dark=dark)
+    Option::None =>
+    match name {
+      "color:linux" => color_linux_shapes(size)
+      "color:chrome" => color_chrome_shapes(size)
+      _ => []
+    }
+  }
+}
+
+///|
+/// Maps an explicit user-picked colour glyph name (`"color-<name>"`) to its `"color:<name>"` rendering key.
+pub fn explicit_color_glyph(glyph_name : String) -> Option[String] {
+  guard glyph_name.starts_with("color-") else { return Option::None }
+  let key = "color:" + glyph_name.slice(6, glyph_name.length())
+  if is_color_icon(key) { Some(key) } else { Option::None }
+}
+
+///|
+/// Maps an uncoloured station/device glyph name to its automatic colour device icon key.
+pub fn color_glyph_of(glyph_name : String) -> Option[String] {
+  if explicit_color_glyph(glyph_name) is Some(ck) {
+    return Some(ck)
+  }
+  match glyph_name {
+    "mini" => Some("color:mini-pc")
+    "studio" | "mac-studio" => Some("color:mini-pc-studio")
+    "laptop" | "macbook" => Some("color:laptop-pro")
+    "windows" => Some("color:monitor-windows")
+    "linux" => Some("color:linux")
+    "chrome" => Some("color:chrome")
+    "phone" | "iphone" => Some("color:smartphone-island")
+    "android" => Some("color:smartphone-android")
+    "duo" | "foldable" => Some("color:foldable-phone")
+    "duo-open" | "foldable-open" => Some("color:foldable-phone-open")
+    "desktop" => Some("color:monitor")
+    "server" => Some("color:server")
+    _ => Option::None
+  }
+}
+
+///|
+/// Renders colour icon `name` in `parent` at `size` points square on a single node with zero monochrome tint.
+pub fn color_icon_node(parent : view::View, name : () -> String, size : Double, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(i) {
+    i
+    .width(.Is(Some(size)), loc="src/controls/color_device_icon.pion@ui")
+    .height(.Is(Some(size)), loc="src/controls/color_device_icon.pion@ui")
+    .shapes(.By(fn() { color_icon_shapes(name(), size, dark=theme().dark) }), loc="src/controls/color_device_icon.pion@ui")
+    .drawn_as(.By(fn() { "/icon/" + name() + "/" }), loc="src/controls/color_device_icon.pion@ui")
+    .tint(.Is(0L), loc="src/controls/color_device_icon.pion@ui")
+    |> ignore
+  }, loc="src/controls/color_device_icon.pion@ui")
+}

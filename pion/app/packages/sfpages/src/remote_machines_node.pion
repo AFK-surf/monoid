@@ -15,8 +15,8 @@ import "view"
 ///|
 /// Station `address`'s own mark in `k`, a line's mark's column (compact_mark_w_of), in `ink`.
 fn remote_machine_mark_node(k : view::View, src : sfbase::Source, m : RemoteMachines, address : String, finger : Bool, ink : () -> Int64) -> Unit {
-  let marks = fn() { remote_station_marks(src, (m.ws)(), address) }
-  sfbase::station_mark_at_node(k, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, if finger { sfbase::StationMarkAt::Row } else { sfbase::StationMarkAt::Chip }, words=ink, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  let marks = fn() { remote_station_meta(src, (m.ws)(), address) }
+  sfbase::station_mark_at_node(k, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, if finger { sfbase::StationMarkAt::Row } else { sfbase::StationMarkAt::Chip }, words=ink, os=fn() { marks().2 }, name=fn() { marks().3 }, os_icon=fn() { marks().4 }, loc="src/sfpages/remote_machines_node.pion@stillfail")
 }
 
 ///|

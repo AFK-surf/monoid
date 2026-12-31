@@ -1,0 +1,179 @@
+import "collections"
+import "sf"
+import "ui"
+
+// Colour device icon mapping tests in sfbase: all 9 required categories (plus Duo open state),
+// explicit `glyph:color-*` priority, monochrome user override when `osIcon == false`,
+// and fallback to automatic hardware colour icons when cleared.
+
+///|
+test "station_color_icon maps all hardware/OS presets and explicit color glyphs" {
+  let cases : Array[(String, String, String, String, Bool, Option[String])] = [
+    ("Mac mini by glyph", "glyph:mini", "", "Willow", false, Some("color:mini-pc")),
+    ("Mac mini by name", "glyph:desktop", "darwin", "Willow · Mac mini", false, Some("color:mini-pc")),
+    ("Mac Studio by name", "glyph:desktop", "darwin", "Maple · Mac Studio", false, Some("color:mini-pc-studio")),
+    ("MacBook by glyph", "glyph:laptop", "darwin", "Cedar", false, Some("color:laptop-pro")),
+    ("MacBook by name", "", "darwin", "Cedar · MacBook", false, Some("color:laptop-pro")),
+    ("Windows by glyph", "glyph:windows", "win32", "Birch", false, Some("color:monitor-windows")),
+    ("Windows by os", "", "Windows 11 Pro", "Work PC", false, Some("color:monitor-windows")),
+    ("Linux by glyph", "glyph:linux", "linux", "Pine", false, Some("color:linux")),
+    ("Linux by os", "", "Linux 6.8", "Build box", false, Some("color:linux")),
+    ("explicit OS beats studio name on Linux", "", "Linux 6.8", "studio-linux", false, Some("color:linux")),
+    ("explicit OS beats mini name on Windows", "", "Windows 11", "mini-pc", false, Some("color:monitor-windows")),
+    ("explicit color glyph wins", "glyph:color-rocket", "linux", "Pine", false, Some("color:rocket")),
+    ("explicit color glyph ignores suffix", "glyph:color-mini-pc-studio:blue", "linux", "Pine", false, Some("color:mini-pc-studio")),
+    ("coloured mono glyph stays mono", "glyph:rocket:blue", "darwin", "Willow", false, Option::None),
+    ("emoji/picture stays non-auto", "https://example.com/icon.png", "darwin", "Willow", false, Option::None),
+    ("cleared local station fallback", "", "", "My Box", true, Some("color:laptop-pro")),
+    ("cleared remote station fallback", "", "", "Rack 01", false, Some("color:server")),
+  ]
+  for c in cases {
+    let got = station_color_icon(c.1, c.2, c.3, c.4)
+    if got != c.5 {
+      panic("station_color_icon(\{c.0}): got \{got.unwrap_or("<none>")}, want \{c.5.unwrap_or("<none>")}")
+    }
+  }
+}
+
+///|
+test "remote_color_icon and remote_page_color_icon cover Duo, Duo open, iPhone, Android, Chrome, and desktop" {
+  if !screen_is_duo_id("duo:fold-1") || !screen_is_mobile_id("duo:fold-1") {
+    panic("duo: screen id must be recognized as Duo mobile")
+  }
+  let cases : Array[(String, String, String, String)] = [
+    ("Duo folded", "duo:fold-1", "Duo 折叠屏", "color:foldable-phone"),
+    ("Duo open by id", "duo:fold-open", "Duo", "color:foldable-phone-open"),
+    ("Duo open by title", "duo:fold-1", "Duo 展开态", "color:foldable-phone-open"),
+    ("iPhone simulator", "simulator:iphone-17", "iPhone 17 Pro", "color:smartphone-island"),
+    ("iPhone sim fixture", "sim:iphone", "iPhone 17 Pro", "color:smartphone-island"),
+    ("Android serial", "android:pixel-9", "Pixel 9", "color:smartphone-android"),
+    ("Chrome browser", "browser:u_chrome", "发布清单", "color:chrome"),
+    ("Desktop display", "desktop", "Willow 的屏幕", "color:monitor"),
+  ]
+  for c in cases {
+    let got = remote_color_icon(c.1, title=c.2)
+    if got != c.3 {
+      panic("remote_color_icon(\{c.0}): got \{got}, want \{c.3}")
+    }
+    let p = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: c.1, title: c.2, until_gone: false })
+    if remote_page_color_icon(p) != c.3 {
+      panic("remote_page_color_icon(\{c.0}) mismatch")
+    }
+  }
+  let signin = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "Sign in", until_gone: true })
+  if remote_page_color_icon(signin) != "key" {
+    panic("until_gone screen must keep key icon")
+  }
+}
+
+///|
+test "station_mark_at_node respects user marks when osIcon is not true and restores auto colour when cleared" {
+  let render = fn(emoji : String, icon : String, os : String, name : String, os_icon : Option[Bool]) -> Array[String] {
+    let t = ui::Tester::new(fn(_c) { }, w=120.0, h=120.0, loc="src/sfbase/color_device_mapping_wbtest_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        station_mark_at_node(b, fn() { "ws1/st9" }, fn() { emoji }, fn() { icon }, .Row, os=fn() { os }, name=fn() { name }, os_icon=fn() { os_icon }, loc="src/sfbase/color_device_mapping_wbtest_test.pion@stillfail")
+      }, loc="src/sfbase/color_device_mapping_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    t.draw()
+    match ui::view_tree() {
+      Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+      Option::None => []
+    }
+  }
+  let user_mono_false = render("", "glyph:laptop", "darwin", "Maple · Mac Studio", Some(false))
+  if !collections::arr_iter(user_mono_false).any(fn(s) { s == "sf/pic/glyph/laptop" }) {
+    panic("user-chosen monochrome glyph with osIcon=Some(false) must stay monochrome")
+  }
+  // Real client-core contract: user-chosen icon carries os_icon=None with a fallback emoji.
+  let user_linux_rocket = render("🚀", "glyph:rocket", "Linux 6.8", "Pine", Option::None)
+  if !collections::arr_iter(user_linux_rocket).any(fn(s) { s == "sf/pic/glyph/rocket" }) {
+    panic("user-chosen glyph:rocket with fallback emoji and osIcon=None on Linux must stay monochrome")
+  }
+  if collections::arr_iter(user_linux_rocket).any(fn(s) { s.starts_with("/icon/color:") }) {
+    panic("user-chosen glyph:rocket with osIcon=None must never be overwritten by auto colour icon")
+  }
+  let user_mac_laptop = render("💻", "glyph:laptop", "darwin", "Maple · Mac Studio", Option::None)
+  if !collections::arr_iter(user_mac_laptop).any(fn(s) { s == "sf/pic/glyph/laptop" }) {
+    panic("user-chosen glyph:laptop with fallback emoji and osIcon=None on macOS must stay monochrome")
+  }
+  let user_emoji = render("🐶", "", "Linux 6.8", "Pine", Option::None)
+  if collections::arr_iter(user_emoji).any(fn(s) { s.starts_with("/icon/color:") }) {
+    panic("user-chosen emoji with osIcon=None must never be overwritten by auto colour icon")
+  }
+  let user_color = render("🚀", "glyph:color-rocket", "darwin", "Maple · Mac Studio", Option::None)
+  if !collections::arr_iter(user_color).any(fn(s) { s == "/icon/color:rocket/" }) {
+    panic("explicit colour glyph must draw in colour even when osIcon=None")
+  }
+  let user_color_false = render("", "glyph:color-rocket", "darwin", "Maple · Mac Studio", Some(false))
+  if !collections::arr_iter(user_color_false).any(fn(s) { s == "/icon/color:rocket/" }) {
+    panic("explicit colour glyph must draw in colour even when osIcon=Some(false)")
+  }
+  // Auto OS marks carry os_icon=Some(true).
+  let auto_studio = render("", "glyph:macos", "darwin", "Maple · Mac Studio", Some(true))
+  if !collections::arr_iter(auto_studio).any(fn(s) { s == "/icon/color:mini-pc-studio/" }) {
+    panic("osIcon=Some(true) Mac Studio must map to color:mini-pc-studio")
+  }
+  let auto_mini = render("", "glyph:macos", "darwin", "Willow · Mac mini", Some(true))
+  if !collections::arr_iter(auto_mini).any(fn(s) { s == "/icon/color:mini-pc/" }) {
+    panic("osIcon=Some(true) Mac mini must map to color:mini-pc")
+  }
+  let auto_book = render("", "glyph:macos", "darwin", "Cedar · MacBook", Some(true))
+  if !collections::arr_iter(auto_book).any(fn(s) { s == "/icon/color:laptop-pro/" }) {
+    panic("osIcon=Some(true) MacBook must map to color:laptop-pro")
+  }
+  // Empty mark with os_icon=None restores automatic colour device icons.
+  let cleared_linux = render("", "", "Linux 6.8", "Pine", Option::None)
+  if !collections::arr_iter(cleared_linux).any(fn(s) { s == "/icon/color:linux/" }) {
+    panic("empty mark with osIcon=None on Linux must map to color:linux")
+  }
+  let cleared = render("", "", "darwin", "Maple · Mac Studio", Some(true))
+  if !collections::arr_iter(cleared).any(fn(s) { s == "/icon/color:mini-pc-studio/" }) {
+    panic("cleared station mark must restore automatic Mac Studio colour icon")
+  }
+}
+
+///|
+test "station_display_icon preserves empty marks and converts auto/explicit marks to glyph:color-*" {
+  let cases : Array[(String, String, String, String, String, String, Option[Bool], String)] = [
+    ("empty stays empty on local auto", "ws1/st1", "", "", "darwin", "Studio-Mac", Some(true), ""),
+    ("empty stays empty on linux none", "ws1/st2", "", "", "Linux 6.8", "Build-Linux", Option::None, ""),
+    ("auto macos studio", "ws1/st3", "", "glyph:macos", "darwin", "Studio-Mac", Some(true), "glyph:color-mini-pc-studio"),
+    ("auto macos mini", "ws1/st4", "", "glyph:macos", "darwin", "Office-Mini", Some(true), "glyph:color-mini-pc"),
+    ("auto macos laptop", "ws1/st5", "", "glyph:macos", "darwin", "Dev-MacBook", Some(true), "glyph:color-laptop-pro"),
+    ("auto linux", "ws1/st6", "", "glyph:linux", "Linux 6.8", "Build-Linux", Some(true), "glyph:color-linux"),
+    ("auto windows", "ws1/st7", "", "glyph:windows", "Windows 11", "Win-Box", Some(true), "glyph:color-monitor-windows"),
+    ("user mono with fallback emoji kept", "ws1/st8", "🐧", "glyph:linux", "Linux 6.8", "Build-Linux", Option::None, "glyph:linux"),
+    ("user rocket with os_icon=None kept", "ws1/st9", "🚀", "glyph:rocket", "Linux 6.8", "Build-Linux", Option::None, "glyph:rocket"),
+    ("explicit color glyph wins", "ws1/st10", "🚀", "glyph:color-rocket", "Linux 6.8", "Build-Linux", Option::None, "glyph:color-rocket"),
+  ]
+  for c in cases {
+    let got = station_display_icon(c.1, c.2, c.3, c.4, c.5, c.6)
+    if got != c.7 {
+      panic("station_display_icon(\{c.0}): got \{got}, want \{c.7}")
+    }
+  }
+}
+
+///|
+test "station_auto_os_display_icon only promotes bare auto OS marks with empty emoji" {
+  let cases : Array[(String, String, String, String, String, String)] = [
+    ("bare macos studio", "ws1/st1", "", "glyph:macos", "Studio-Mac", "glyph:color-mini-pc-studio"),
+    ("bare macos mini", "ws1/st2", "", "glyph:macos", "Office-Mini", "glyph:color-mini-pc"),
+    ("bare macos laptop", "ws1/st3", "", "glyph:macos", "Dev-MacBook", "glyph:color-laptop-pro"),
+    ("bare linux", "ws1/st4", "", "glyph:linux", "Build-Linux", "glyph:color-linux"),
+    ("bare windows", "ws1/st5", "", "glyph:windows", "Win-Box", "glyph:color-monitor-windows"),
+    ("fallback emoji keeps linux mono", "ws1/st6", "🐧", "glyph:linux", "Build-Linux", "glyph:linux"),
+    ("fallback emoji keeps macos mono", "ws1/st7", "🍎", "glyph:macos", "Studio-Mac", "glyph:macos"),
+    ("colored mono suffix stays mono", "ws1/st8", "", "glyph:linux:teal", "Build-Linux", "glyph:linux:teal"),
+    ("non-os glyph untouched", "ws1/st9", "", "glyph:rocket", "Build-Linux", "glyph:rocket"),
+    ("explicit color glyph untouched", "ws1/st10", "🚀", "glyph:color-rocket", "Build-Linux", "glyph:color-rocket"),
+  ]
+  for c in cases {
+    let got = station_auto_os_display_icon(c.1, c.2, c.3, c.4)
+    if got != c.5 {
+      panic("station_auto_os_display_icon(\{c.0}): got \{got}, want \{c.5}")
+    }
+  }
+}
