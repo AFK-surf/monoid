@@ -9,6 +9,11 @@
 // - Hold-offset album (`media_group_id`) aggregation (removed unsafe ack-before-flush buffer here)
 // - Multi-select card feedback & ended text-card edit parity (`blackbox-http-telegram.test.ts`)
 // - 120s outbound media timeout, HTTP 429 retry-after, and supergroup `migrate_to_chat_id` handling
+// - English-only forward prefix
+// - 16-step outbound call limit
+// - Multi-photo sequential send (instead of `sendMediaGroup`)
+// - Outbound post may still deliver after 35s queue timeout reports failure
+// - Raw English upstream error text on 401/409
 //
 // State transition table (verified by `builtin_telegram_diff_test.pion`, `builtin_telegram_r4_test.pion`,
 // and `builtin_telegram_parity_test.pion`):
@@ -253,12 +258,13 @@ fn builtin_tg_files_json(payload : proto::Json) -> String {
   if atts.length() == 0 { return "" }
   let out : Array[base_codec::Json] = []
   for a in atts {
+    let size = proto::jint_or(a, "size", 0L)
     let ref_url = proto::jstr_or(a, "ref", "")
-    let url_j = if ref_url != "" { base_codec::json_str(ref_url) } else { base_codec::json_null() }
+    let url_j = if ref_url != "" && size <= station_connects::TG_MAX_DOWNLOAD_BYTES { base_codec::json_str(ref_url) } else { base_codec::json_null() }
     out.push(base_codec::json_obj([
       ("id", base_codec::json_str(proto::jstr_or(a, "id", ""))),
       ("name", base_codec::json_str(proto::jstr_or(a, "name", "file"))),
-      ("size", base_codec::json_int64(proto::jint_or(a, "size", 0L))),
+      ("size", base_codec::json_int64(size)),
       ("url", url_j),
     ]))
   }
@@ -500,8 +506,14 @@ pub fn builtin_tg_handle_event(w : World, data : String, cfg : host_connects::Li
       }
       Ok(())
     }
-    Some(host_connects::InboundAck::Dropped) => Err(("delivery_dropped", "target station unavailable"))
-    Some(host_connects::InboundAck::Refused) | None => Err(("delivery_failed", "session persistence refused event"))
+    Some(host_connects::InboundAck::Dropped) => {
+      if ev.event_type == "card.answered" { let _ = host_connects::telegram_take_passed(cfg.id, "cb-" + mid) }
+      Err(("delivery_dropped", "target station unavailable"))
+    }
+    Some(host_connects::InboundAck::Refused) | None => {
+      if ev.event_type == "card.answered" { let _ = host_connects::telegram_take_passed(cfg.id, "cb-" + mid) }
+      Err(("delivery_failed", "session persistence refused event"))
+    }
   }
 }
 
@@ -812,7 +824,7 @@ fn stop_and_drain_builtin_telegram(connect_id : String, budget_ms~ : Int64 = hos
 pub fn finish_builtin_telegram_delete_cleanup(s : Scope, data : String, ws : String, connect_id : String) -> Unit {
   if data == "" || ws == "" || connect_id == "" { return }
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "builtin_tg_media_cleanup", fn(_s : Scope) -> Unit {
-    if stop_and_drain_builtin_telegram(connect_id) {
+    if stop_and_drain_builtin_telegram(connect_id, budget_ms=host_plugins::CONNECT_OP_MS + host_plugins::STOP_BUDGET_MS) {
       cleanup_builtin_telegram_media(data, ws, connect_id)
     }
   }) })

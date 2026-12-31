@@ -168,7 +168,7 @@ test "builtin telegram parity: real driver restart allocates fresh inbox for inb
           let req_off = tgdiff_offset_of(body)
           if req_off <= 101L {
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u1 + "]}")
-          } else if req_off <= 102L {
+          } else if req_off <= 102L && attempt.load() >= 2 {
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u2 + "]}")
           } else {
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
@@ -556,4 +556,82 @@ test "builtin telegram parity: delete drains driver before media delete; move-pa
   })
   tgp_ck(saw_cancel.recv_timeout(1000L) == Ok(Some(true)), "delete cleanup cancelled driver first")
   tgp_ck(station_sys::lstat_raw(mdir).is_none(), "permanent delete removes media dir after drain")
+}
+
+test "builtin telegram parity: oversized file (>20MB) passes effect_policy with url=null and holds offset until ack" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+  let d = tgdiff_mkdata("oversize-file", ["9001"], cid="tg-big")
+  let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, "tg-big")
+  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+  let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  tgp_ck(lfd >= 0, "oversize mock listen")
+  let port = tcp_local_port(w, lfd)
+  let _ = unsafe {
+    setenv(
+      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+      1,
+    )
+  }
+  let srv_stop = host_runtime::CancelToken::new()
+  let drv_stop = host_runtime::CancelToken::new()
+  let inb = host_plugins::ConnectInbox::new()
+  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let drv_done : Channel[Bool] = Channel::new(1)
+  let off_after_202 : Channel[Bool] = Channel::new(1)
+  let big_upd = "{\"update_id\":201,\"message\":{\"message_id\":51,\"date\":1700000000,\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":9001,\"type\":\"private\"},\"caption\":\"big doc caption\",\"document\":{\"file_id\":\"FBIG20\",\"file_unique_id\":\"ubig20\",\"file_name\":\"archive.bin\",\"file_size\":20971521}}}"
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(srv_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+        let (_, path, body) = tgdiff_read_http(w, cfd)
+        if path.ends_with("/getMe") {
+          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+        } else if path.ends_with("/getUpdates") {
+          let req_off = tgdiff_offset_of(body)
+          if req_off <= 201L {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + big_upd + "]}")
+          } else {
+            let _ = off_after_202.send(true)
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+          }
+        } else {
+          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":true}")
+        }
+        tcp_close(w, cfd)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let cfg_big = tgdiff_load_cfg(d, cid="tg-big")
+      let _ = run_builtin_telegram_driver_once(
+        w, d, cfg_big, tools, wasm.to_bytes(), None, None, inbound, inb, drv_stop, d + "/m",
+      )
+      let _ = drv_done.send(true)
+    })
+    let ev = match inbound.recv_timeout(8000L) {
+      Ok(Some(e)) => e
+      _ => panic("oversized file event was dropped instead of delivered")
+    }
+    tgp_ck(ev.text == "big doc caption", "caption text preserved on oversized file")
+    tgp_ck(ev.files_json.contains("\"size\":20971521") && ev.files_json.contains("\"url\":null"), "oversized file url nulled by host: " + ev.files_json)
+    // Offset MUST still be unset/<=201 before ack is sent.
+    let off_before = host_connects::telegram_state_offset(d, bot_key)
+    tgp_ck(match off_before { None => true; Some(n) => n <= 201L }, "offset held before ack")
+    match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => panic("missing ack channel") }
+    tgp_ck(off_after_202.recv_timeout(5000L) == Ok(Some(true)), "offset advanced to 202 after ack")
+    tgp_ck(host_connects::telegram_state_offset(d, bot_key) == Some(202L), "persisted offset is 202 after ack")
+    host_runtime::cancel(drv_stop)
+    inb.nudge()
+    let _ = drv_done.recv_timeout(3000L)
+    host_runtime::cancel(srv_stop)
+    let wfd = tcp_connect(w, "127.0.0.1", port)
+    if wfd >= 0 { tcp_close(w, wfd) }
+  })
+  tcp_close(w, lfd)
+  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }

@@ -16,12 +16,13 @@ fn builtin_tg_reply_files_json(payload : proto::Json) -> String {
   if atts.length() == 0 { return "" }
   let out : Array[base_codec::Json] = []
   for a in atts {
+    let size = proto::jint_or(a, "size", 0L)
     let ref_url = proto::jstr_or(a, "ref", "")
-    let url_j = if ref_url != "" { base_codec::json_str(ref_url) } else { base_codec::json_null() }
+    let url_j = if ref_url != "" && size <= station_connects::TG_MAX_DOWNLOAD_BYTES { base_codec::json_str(ref_url) } else { base_codec::json_null() }
     out.push(base_codec::json_obj([
       ("id", base_codec::json_str(proto::jstr_or(a, "id", ""))),
       ("name", base_codec::json_str(proto::jstr_or(a, "name", "file"))),
-      ("size", base_codec::json_int64(proto::jint_or(a, "size", 0L))),
+      ("size", base_codec::json_int64(size)),
       ("url", url_j),
     ]))
   }

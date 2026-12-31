@@ -840,7 +840,7 @@ fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit
       let s = tg_trim(proto::jstr_or(r, "text", proto::jstr_or(r, "caption", "")))
       if s.length() > 0 { s } else { tg_sticker_emoji(r) }
     }
-    if body.length() > 0 { fs.push(("replyText", proto::js(clean_utf8(body, 4096, false, keep_nl=true)))) }
+    if body.length() > 0 { fs.push(("replyText", proto::js(clean_utf8(body, 12288, false, keep_nl=true)))) }
     let from_bot = match proto::jget(r, "from") {
       Some(f) => proto::jbool(f, "is_bot") == Some(true) || proto::jint_or(f, "id", -1L).to_string() == ST.bot_id
       None => false
@@ -857,17 +857,14 @@ fn push_reply_meta(fs : Array[(String, proto::Json)], msg : proto::Json) -> Unit
 }
 
 fn tg_att_json(f : TgFile) -> proto::Json {
-  let fs : Array[(String, proto::Json)] = [
+  // Always keep `ref` non-empty because `effect_policy::check_connect_event` requires it;
+  // the host nulls `url` when `size > TG_MAX_DOWNLOAD_BYTES` so oversized files keep text and report localized size errors.
+  proto::obj([
     ("id", proto::js(f.id)),
     ("name", proto::js(clean_utf8(f.name, 256, true))),
+    ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
     ("size", proto::ji(f.size)),
-  ]
-  // Omit `ref` for files above `TG_MAX_DOWNLOAD_BYTES` (`f.url == None`) so the host emits native size errors.
-  match f.url {
-    Some(u) => fs.push(("ref", proto::js(u)))
-    None => ()
-  }
-  proto::obj(fs)
+  ])
 }
 
 fn ev_base(ty : String, ch : String, tts : String, uid : String, mid : String) -> Array[(String, proto::Json)] {
