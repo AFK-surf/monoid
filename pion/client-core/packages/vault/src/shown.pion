@@ -77,7 +77,7 @@ pub fn vault_use_row(lang : String, u : base_codec::Json, station : String, full
   }
   let (workspace, workspace_name) = workspace.unwrap_or(("", ""))
   core_bus::TypedVaultUse::{
-    at: core_bus::TypedVaultUseAt::{ full }, session: sj(u, "session").unwrap_or(""), station, chat_title: sj(u, "chatTitle").unwrap_or(""),
+    at: core_bus::TypedVaultUseAt::{ full }, session: sj_s(u, "session"), station, chat_title: sj(u, "chatTitle").unwrap_or(""),
     mode, command, denied: base_codec::json_get(u, "denied") is Some(base_codec::Json::Bool(true)), workspace, workspace_name, how_text,
   }
 }
@@ -103,12 +103,14 @@ pub fn vault_item_row(lang : String, i : base_codec::Json, plain : Option[base_c
   let shut : Array[core_bus::TypedVaultField] = []
   for f in w.shut { shut.push(core_bus::TypedVaultField::{ key: f.key, label: f.label, value: f.value }) }
   core_bus::TypedVaultItem::{
-    id: sj(i, "id").unwrap_or(""), name: opened_else("name"), kind: kind.unwrap_or(""), about, listed,
-    mine: listing is Some(l) && base_codec::json_get(l, "mine") is Some(base_codec::Json::Bool(true)),
+    id: sj_s(i, "id"), name: opened_else("name"), kind: kind.unwrap_or(""), about, listed,
+    mine: listing is Some(l) && sj_true(l, "mine").is_some(),
     env: env.unwrap_or(""), lasts: lasts.unwrap_or(""), modes: core_bus::Rows::of(modes), hosts: core_bus::Rows::of(hosts),
     kind_text: w.kind_text, agent_text: w.agent_text, line_text: w.line_text, how_text: w.how_text, lasts_text: w.lasts_text, shut: core_bus::Rows::of(shut),
   }
 }
+
+fn sj_s(j : base_codec::Json, k : String) -> String { sj(j, k).unwrap_or("") }
 
 fn sj_ne(j : base_codec::Json, k : String) -> Option[String] {
   if sj(j, k) is Some(x) && x != "" { Some(x) } else { None }
@@ -116,7 +118,7 @@ fn sj_ne(j : base_codec::Json, k : String) -> Option[String] {
 
 fn sj_opt_str(j : base_codec::Json, k : String) -> Option[Option[String]] {
   match base_codec::json_get(j, k) {
-    None => Some(None)
+    None | Some(base_codec::Json::Null) => Some(None)
     Some(base_codec::Json::Str(s)) => Some(Some(s))
     _ => None
   }
@@ -125,6 +127,7 @@ fn sj_opt_str(j : base_codec::Json, k : String) -> Option[Option[String]] {
 fn sj_opt_i64(j : base_codec::Json, k : String, u32 : Bool) -> Option[Option[Int64]] {
   match base_codec::json_get(j, k) {
     None => Some(None)
+    Some(base_codec::Json::Null) => if u32 { Some(None) } else { None }
     Some(base_codec::Json::Num(n, _)) => if is_safe_integer(n) && (!u32 || (n >= 0.0 && n <= 4294967295.0)) {
       Some(Some(n.to_int64()))
     } else {
@@ -192,8 +195,9 @@ pub fn vault_request_row(
   }
   let browse_j = base_codec::json_get(r, "browse")
   let browse : Option[core_bus::TypedVaultBrowse] = match browse_j {
+    Some(base_codec::Json::Null) => None
     Some(b) => {
-      guard sj_opt_str(b, "workspace") is Some(workspace) &&
+      guard b is base_codec::Json::Obj(_) && sj_opt_str(b, "workspace") is Some(workspace) &&
       sj_opt_i64(b, "workspaces", true) is Some(workspaces) &&
       sj_opt_i64(b, "items", true) is Some(items) else { return None }
       Some(core_bus::TypedVaultBrowse::{ workspace, workspaces, items })
@@ -201,6 +205,7 @@ pub fn vault_request_row(
     None => None
   }
   let cross : Option[core_bus::TypedVaultCross] = match base_codec::json_get(r, "cross") {
+    Some(base_codec::Json::Null) => None
     Some(c) => {
       guard sj(c, "workspace") is Some(workspace) &&
       sj(c, "workspaceName") is Some(workspace_name) &&
@@ -209,37 +214,35 @@ pub fn vault_request_row(
     }
     None => None
   }
-  let mode = sj(r, "mode").unwrap_or("")
+  let mode = sj_s(r, "mode")
   let hosts = sj_strings(base_codec::json_get(r, "hosts"))
-  let describe_j = base_codec::json_get(r, "describe")
+  let mut desc_was_name = ""
+  let describe = match base_codec::json_get(r, "describe") {
+    Some(d) => {
+      let was = base_codec::json_get(d, "was").unwrap_or(base_codec::json_obj([]))
+      desc_was_name = item_name.unwrap_or(sj_s(was, "name"))
+      Some(core_bus::TypedVaultDescribe::{ name: sj_s(d, "name"), about: sj_s(d, "about"), was_about: sj_s(was, "about") })
+    }
+    None => None
+  }
   let how_text = if browse_j.is_some() {
     ""
-  } else if describe_j is Some(d) {
-    let was = base_codec::json_get(d, "was").unwrap_or(base_codec::json_obj([]))
-    let was_name = if item_name is Some(n) { n } else { sj(was, "name").unwrap_or("") }
-    vault_describe_text(lang, was_name, sj(d, "name").unwrap_or(""), sj(d, "about").unwrap_or(""), sj(was, "about").unwrap_or(""))
+  } else if describe is Some(d) {
+    vault_describe_text(lang, desc_was_name, d.name, d.about, d.was_about)
   } else if save_j is Some(s) && sj(s, "about") is Some(a) && a != "" {
     vault_about_text(lang, a)
   } else {
     vault_how_text(lang, mode, hosts)
   }
   let mine_on = mine_offered(r)
-  let mine_is_true = sj_true(r, "mine").is_some()
   Some(core_bus::TypedVaultRequest::{
     id, vault, vault_name, item, item_name, lasts: Some(lasts), session, chat, station, mode, reason,
     timeout_kind, timeout_seconds, command: sj(r, "command"), hosts: core_bus::Rows::of(hosts),
-    at: at_opt.unwrap_or(0L), save,
-    describe: match describe_j {
-      Some(d) => {
-        let was = base_codec::json_get(d, "was").unwrap_or(base_codec::json_obj([]))
-        Some(core_bus::TypedVaultDescribe::{ name: sj(d, "name").unwrap_or(""), about: sj(d, "about").unwrap_or(""), was_about: sj(was, "about").unwrap_or("") })
-      }
-      None => None
-    },
+    at: at_opt.unwrap_or(0L), save, describe,
     remove: if base_codec::json_get(r, "remove").is_some() { Some(true) } else { None },
     browse, browse_workspaces: None, browse_items: None, cross, not_here: None, no_key: None,
     mine: if mine_on { Some(true) } else { None },
-    mine_ask: if mine_on && !mine_is_true { Some(true) } else { None },
+    mine_ask: if mine_on && sj_true(r, "mine").is_none() { Some(true) } else { None },
     how_text,
   })
 }

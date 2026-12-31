@@ -145,16 +145,6 @@ pub struct Typed {
 }
 
 ///|
-/// The secret to type in of request `save` (its `save`), or None where it is not the person's to type.
-pub fn typed_of(save : Option[codec::Json]) -> Option[Typed] {
-  if flag(save, "typed") {
-    Some(Typed::{ kind: text(save, "kind"), username: text(save, "username"), oauth: text(save, "oauth") })
-  } else {
-    Option::None
-  }
-}
-
-///|
 /// The secret to type in of what is asked, or None.
 fn Asked::typed_in(self : Asked) -> Option[Typed] {
   if self.typed {

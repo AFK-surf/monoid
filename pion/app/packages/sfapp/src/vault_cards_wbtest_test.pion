@@ -1384,7 +1384,7 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
 
   // 3. canSign=false on cross -> NoKey
   new_run()
-  let t_cross = vault_ask(make_src(false, false, ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("vault", codec::Json::String("v1")), ("cross", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws2"))]; collections::ordered_map_from_array(entries) }))), ("lasts", codec::Json::String("chat"))]; collections::ordered_map_from_array(pairs) })))
+  let t_cross = vault_ask(make_src(false, false, ({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("r1")), ("vault", codec::Json::String("v1")), ("cross", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws2")), ("workspaceName", codec::Json::String("")), ("vaultName", codec::Json::String(""))]; collections::ordered_map_from_array(entries) }))), ("lasts", codec::Json::String("chat"))]; collections::ordered_map_from_array(pairs) })))
   if !(t_cross.find("未获") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1123: expected true") }
   if !(t_cross.find("允许") is Option::None) { panic("assertion failed at vault_cards_wbtest.mbt:1124: expected true") }
 
@@ -1419,14 +1419,14 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
         ("keyed", codec::Json::False),
       ])
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([
+        value: Some(vcw_fill_vaults(codec::Json::Object(collections::ordered_map_from_array([
           ("available", codec::Json::True),
           ("locked", codec::Json::False),
           ("canSign", codec::Json::True),
           ("setUp", codec::Json::False),
           ("vaults", codec::Json::Array([codec::Json::Object(personal_v)])),
           ("requests", codec::Json::Array([codec::Json::Object(req_u)])),
-        ]))),
+        ])))),
         error: Option::None,
         version: 1,
       }
