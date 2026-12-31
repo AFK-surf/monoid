@@ -152,3 +152,21 @@ Hourly at `:17 UTC` (when `GCP_TELEMETRY` is configured and the cloud is not for
   - `stillfail.origin`
   - `stillfail.classic.users_total`, `stillfail.classic.users_enabled`, `stillfail.classic.users_active_7d`, `stillfail.classic.users_enabled_active_7d`
   - `stillfail.classic.switch.{agentClickModel,autoScroll,composerOpen,escStop,instantReply,modelInstant,stopOnEmpty,workingStop}`
+
+## Station plane slow-round telemetry
+
+When a station's `Plane` main loop round takes at least `PRESENCE_SLOW_ROUND_MS` (500 ms), it emits a zero-PII OTLP internal span `station.plane.slow_round` through the sessions actor's existing `Traces` pipeline (non-blocking `try_send`, fail-open when full, never creating a second OTLP client or thread). A 5-second monotonic cooldown rate-limits consecutive slow rounds while counting suppressed rounds in `stillfail.suppressed` (the first slow round is emitted immediately, and subsequent suppressed rounds roll into the next emitted span).
+
+`traces.pion` (`plane_slow_round_attrs`) enforces strict closed allowlists and drops unknown, duplicate, out-of-range, negative, or fractional fields; `record_trace_payload` also enforces the 500 ms duration floor regardless of `alwaysKeep`:
+
+- Phase totals (ms): `stillfail.total_ms`, `stillfail.dispatch_ms`, `stillfail.disk_poll_ms`, `stillfail.sync_ticks_ms`, `stillfail.mesh_tick_ms`, `stillfail.tick_ms`, `stillfail.front_drain_ms`, `stillfail.hub_tick_ms`, `stillfail.publish_ms`, `stillfail.maintenance_ms`, `stillfail.burst_ms`, and `stillfail.top_phase` (`dispatch|disk_poll|sync_ticks|mesh_tick|tick|front_drain|hub_tick|publish|maintenance|burst`).
+- `front_drain` breakdown: `stillfail.front_drain_count`, `stillfail.front_drain_max_ms`, and `stillfail.front_drain_top` (closed handler enum: `none|tools_alpn|mesh_op|leaf_attach|enroll|rescue|peer|relay_sample|relay|peer_relays|storms|peer_rtt|meter_path|gate|forward|member|presence`).
+- `hub_tick` breakdown: `stillfail.hub_tick_max_ms` and `stillfail.hub_tick_top` (closed sub-phase enum: `none|sync_marks|sync_records|peer_tick|sched_tick|connector_asks|connector_streams|answers_tick|expire_members|sync_carried|on_change|machine_tick|describe|key_load|ws_open|rescue_tick`).
+- `burst` breakdown: `stillfail.burst_count`, `stillfail.burst_max_ms`, and `stillfail.burst_top` (closed `PlaneMessage` variant enum or `none`).
+- Lifecycle and throttling: `stillfail.uptime_ms` (measured from `Plane` main loop start), `stillfail.handover` (boolean: `true` while the outgoing process is handing over or during the first 60 s after a takeover, `false` in steady state), and `stillfail.suppressed` (also counts slow rounds dropped when the bounded trace channel is full).
+- Scope: only full stations emit this span; task-only (`rig`) stations do not wire `on_trace` into `run_presence`.
+- Contains no paths, emails, session keys, message text, device names, peer IDs, workspace IDs, or IP addresses.
+
+Post-release Cloud Trace queries:
+- Identify dominant slow-loop stages after station updates: filter `span.name = "station.plane.slow_round"`, group by `service.version`, `stillfail.handover`, `stillfail.top_phase`, `stillfail.front_drain_top`, `stillfail.hub_tick_top`, and `stillfail.burst_top`.
+- Track total impacted rounds: sum `1 + stillfail.suppressed` (note: excludes trailing suppressed rounds that have not yet been flushed by a subsequent emitted span) and chart p50/p95 of `stillfail.total_ms`, `stillfail.front_drain_count`, and `stillfail.uptime_ms`.
