@@ -754,9 +754,14 @@ fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[M
   )
 }
 
+let NOTICE_GONE_AT : String = "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND " + builders_core::NOTICE_GONE_SQL
+
 fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
   for i in 0..<matched.length() {
     let m = matched[i]
+    // (a notice no chat shows any more is not found: only the station's own words are looked at again for that)
+    let own = !json_val_eq(m.author_kind, base_codec::json_str("person")) && !json_val_eq(m.author_kind, base_codec::json_str("agent"))
+    if own && db.first(NOTICE_GONE_AT, [st.id, m.n]) is Ok(Some(_)) { continue }
     let at = json_num_of(m.created)
     // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
     let tie = match (self.bounded, st.id, m.n) {
