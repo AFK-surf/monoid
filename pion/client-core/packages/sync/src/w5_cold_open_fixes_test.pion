@@ -1,7 +1,7 @@
 // Regression checks for cold chat.open fixes:
 // - `linked_meta_draw` reads only requested `chat_linked_meta` keys instead of preloading up to 64 rows per station.
-// - `summary_record_sql` skips re-evaluating `SUMMARY_PLAIN` on `led = 1` rows when `chat_summary_plain` is ready,
-//   while preserving `led = 0` and `led IS NULL` semantics.
+// - `summary_record_sql` uses only `chat_summary_plain` when ready (no post-`json` `c.led` / `c.made` reads),
+//   returning `None` only for `led = 1` plain rows and raw JSON for misses, while falling back to `c.made` when unready.
 // - `chat_reads_now` batches `transcript_room_opened` writes into one deferred savepoint.
 
 import "base_codec"
@@ -51,7 +51,7 @@ test "chat_reads_now batches transcript_room_opened into one deferred savepoint"
   s.dispose()
 }
 
-test "chat_opened_summary_active keeps led=0 and led=NULL semantics with c.led IS NOT 1 guard" {
+test "chat_opened_summary_active uses pure chat_summary_plain when ready and falls back to c.made when unready" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   seed_empty_account(s, "acct-summary-led0")
@@ -66,23 +66,57 @@ test "chat_opened_summary_active keeps led=0 and led=NULL semantics with c.led I
       sql::SqlResult::Err(e) => panic("insert: " + e.message)
     }
   }
-  insert("led1-plain", "1", "{\"id\":\"led1-plain\"}")
-  insert("led1-card", "1", "{\"id\":\"led1-card\",\"card\":{\"kind\":\"ask\"}}")
-  insert("led0-plain", "0", "{\"id\":\"led0-plain\"}")
-  insert("led0-card", "0", "{\"id\":\"led0-card\",\"card\":{\"kind\":\"ask\"}}")
-  insert("lednull-plain", "NULL", "{\"id\":\"lednull-plain\"}")
-  insert("lednull-card", "NULL", "{\"id\":\"lednull-card\",\"card\":{\"kind\":\"ask\"}}")
+  let samples = [
+    ("led1-plain", "1", "{\"id\":\"led1-plain\"}", true),
+    ("led1-card", "1", "{\"id\":\"led1-card\",\"card\":{\"kind\":\"ask\"}}", false),
+    ("led0-plain", "0", "{\"id\":\"led0-plain\"}", true),
+    ("led0-card", "0", "{\"id\":\"led0-card\",\"card\":{\"kind\":\"ask\"}}", false),
+    ("lednull-plain", "NULL", "{\"id\":\"lednull-plain\"}", true),
+    ("lednull-card", "NULL", "{\"id\":\"lednull-card\",\"card\":{\"kind\":\"ask\"}}", false),
+  ]
+  for sample in samples { insert(sample.0, sample.1, sample.2) }
   let targets = [("ws/a", "led1-plain"), ("ws/a", "led1-card"), ("ws/a", "led0-plain"), ("ws/a", "led0-card"), ("ws/a", "lednull-plain"), ("ws/a", "lednull-card")]
+
   let from = s.ran.length()
   let got = match store::chat_opened_summary_active(db, targets) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(e) => panic("summary: " + e.message)
   }
-  dob_must(co_ran(s, from, "WHEN c.led IS NOT 1 AND ") == 1, "expected c.led IS NOT 1 guard in query")
-  for pair in [("led1-plain", true), ("led1-card", false), ("led0-plain", true), ("led0-card", false), ("lednull-plain", true), ("lednull-card", false)] {
-    match got.get(store::listed_target_key("ws/a", pair.0)) {
-      Some(row) => dob_must(row.record.is_none() == pair.1, pair.0 + " plain mismatch")
-      None => panic("missing " + pair.0)
+  dob_must(co_ran(s, from, "INDEXED BY chat_summary_plain") == 1, "expected chat_summary_plain index lookup")
+  dob_must(co_ran(s, from, "c.made") == 0, "ready path must not read c.made")
+  dob_must(co_ran(s, from, "c.led") == 0, "ready path must not read c.led")
+  dob_must(co_ran(s, from, "WHEN c.led IS NOT 1 AND ") == 0, "ready path must not emit WHEN c.led IS NOT 1")
+  for sample in samples {
+    match got.get(store::listed_target_key("ws/a", sample.0)) {
+      Some(row) => {
+        if sample.0 == "led1-plain" {
+          dob_must(row.record.is_none(), "ready led1-plain should be None")
+        } else {
+          dob_must(row.record == Some(sample.2), "ready " + sample.0 + " raw json mismatch")
+        }
+      }
+      None => panic("missing " + sample.0)
+    }
+  }
+
+  db.verified_tables.remove("chat_summary_plain")
+  let from_fb = s.ran.length()
+  let got_fb = match store::chat_opened_summary_active(db, targets) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("summary fallback: " + e.message)
+  }
+  dob_must(co_ran(s, from_fb, "c.made") == 1, "unready fallback must read c.made")
+  dob_must(co_ran(s, from_fb, "INDEXED BY chat_summary_plain") == 0, "unready fallback must not use chat_summary_plain")
+  for sample in samples {
+    match got_fb.get(store::listed_target_key("ws/a", sample.0)) {
+      Some(row) => {
+        if sample.3 {
+          dob_must(row.record.is_none(), "fallback " + sample.0 + " should be None")
+        } else {
+          dob_must(row.record == Some(sample.2), "fallback " + sample.0 + " raw json mismatch")
+        }
+      }
+      None => panic("missing fallback " + sample.0)
     }
   }
   db.close()
