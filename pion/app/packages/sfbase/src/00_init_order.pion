@@ -2644,7 +2644,7 @@ pub let clear_vault_secrets : signals::Ref[(String, String) -> Unit] = signals::
 pub let clear_account_ui_secrets : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: source.mbt:728:1:34:68
-let last_accounts : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+let last_accounts : signals::Ref[Option[core_bus::Rows[core_bus::TypedWorkspaceAccountInfo]]] = signals::ref_new(Option::None)
 
 // origin: source.mbt:733:1:46:65
 let workspace_owners : collections::OrderedMap[String, String] = collections::ordered_map_new()

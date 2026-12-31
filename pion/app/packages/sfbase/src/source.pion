@@ -309,9 +309,10 @@ fn read_topic_state(src : Source, name : String, params : collections::OrderedMa
   let topic = (src.topic_read)(name, params)
   let waiting = (src.waits)(name, params)
   // (the accounts said anew, one signed in or out: nothing kept of what another's showed)
-  if name == "accounts" && src.topic_scope is Option::None && topic.value is Some(now) {
-    if last_accounts.v != Some(now) {
-      last_accounts.v = Some(now)
+  if name == "accounts" && src.topic_scope is Option::None && topic.value is Some(_) {
+    let now = accounts_view_of(topic.value)
+    if last_accounts.v != now {
+      last_accounts.v = now
       last_said_set(collections::arr_filter(last_said.v, fn(l) { !physical_equal(l.source, src) }))
     }
   }

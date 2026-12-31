@@ -474,25 +474,27 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
       match sfbase::workspace_in_view(src).0 {
         Some(w) => return Some(w.id)
         None => {
-          match src.topic("accounts", collections::ordered_map_new()).get().value {
-            Some(codec::Json::Array(list)) if list.length() == 0 => return Some("")
-            Some(codec::Json::Array(_)) => {
+          match sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) {
+            Some(list) => {
+              if list.length() == 0 { return Some("") }
               let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
               if answered && all.length() == 0 {
                 return Some("\u{0}")
               }
               return Option::None
             }
-            _ => return Option::None
+            None => return Option::None
           }
         }
       }
     }
-    match src.topic("accounts", collections::ordered_map_new()).get().value {
-      Some(codec::Json::Array(list)) if list.length() == 0 => Some("")
-      // (a browser's tab, the extension's window among them: the workspace it shows, its own, never the prefs another tab
-      // writes; sfbase's tab_workspace_shown)
-      Some(codec::Json::Array(_)) if sfbase::tab_keeps_workspace() => {
+    match sfbase::accounts_view_of(src.topic("accounts", collections::ordered_map_new()).get().value) {
+      Some(list) =>
+      if list.length() == 0 {
+        Some("")
+      } else if sfbase::tab_keeps_workspace() {
+        // (a browser's tab, the extension's window among them: the workspace it shows, its own, never the prefs another tab
+        // writes; sfbase's tab_workspace_shown)
         match sfbase::workspace_in_view(src).0 {
           Some(w) => Some(w.id)
           None => {
@@ -500,8 +502,7 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
             if answered && all.length() == 0 { Some("\u{0}") } else { Option::None }
           }
         }
-      }
-      Some(codec::Json::Array(_)) => {
+      } else {
         let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
         let kept = settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "workspace")
         let mut found = None
