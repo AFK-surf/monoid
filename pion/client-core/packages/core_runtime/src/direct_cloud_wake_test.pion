@@ -845,7 +845,6 @@ test "direct cloud wake: failed wake settles sleeping-blocked first send into re
   let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
   ev.start(h.rt)
   let _ = h.rt.run_ready()
-  sess.core.set_online(true)
   ev.note_station_sleeping(11)
 
   let saved_first = [""]

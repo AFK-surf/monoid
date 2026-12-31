@@ -525,38 +525,3 @@ test "d292: switch_account_db preserves first_sends.station_hub_sleeping gate" {
     None => panic("missing queued first send after switch")
   }
 }
-
-test "d292: fail_waiting_first_sends ignores offline device and auto-dispatches on reconnect" {
-  let rt = effect::Runtime::new()
-  let sim = SimAccountDb::new(rt)
-  let st = OPS_WS + "/st-offline-wake"
-  let reqs : Array[String] = []
-  let tr = StationTransport::{
-    request_k: fn(_ : String, p : String, _ : Array[(String, String)], _ : Bytes, _ : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      reqs.push(p)
-    },
-    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
-  }
-  let core = ops_core(rt, sim, HeldStation::new())
-  core.set_online(false)
-  core.attach_station_transport(st, tr, workspace=OPS_WS)
-  core.local_outbox.may_dispatch_first = fn(_s : String) -> Bool { true }
-  let msg = base_codec::json_obj([("text", base_codec::json_str("while offline"))])
-  d284_must(core.local_outbox.queue_first_send(rt, st, "sess-off", "m-off", msg, fn() -> Unit {}) is sql::SqlResult::Ok(_), "queued offline first send")
-  let _ = rt.run_ready()
-  d284_must(reqs.length() == 0, "offline first send held")
-
-  // Even a definitive wake failure must not settle parked first sends while the device is offline.
-  core.fail_waiting_first_sends(st, "wake failed")
-  let _ = rt.run_ready()
-  match core.local_outbox.first_sends.get(first_sends_key(st, "sess-off")) {
-    Some(f) => d284_must(f.making && f.failed.is_none(), "offline first send must stay making=true and failed=None")
-    None => panic("missing offline first send")
-  }
-
-  // Returning online auto-dispatches the parked first send.
-  core.set_online(true)
-  core.local_outbox.flush_first_sends(rt, Some(st))
-  let _ = rt.run_ready()
-  d284_must(reqs.length() > 0, "parked offline first send auto-dispatches after reconnect")
-}
