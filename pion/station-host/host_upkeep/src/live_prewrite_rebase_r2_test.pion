@@ -435,7 +435,7 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
     let old_prefix = "S" + i.to_string()
     let rows : Map[String, String] = Map::new()
     rows.set("x:k" + i.to_string(), "v" + i.to_string())
-    accum.set(old_prefix, PrewrittenLeaf::{ base_page_id: Some("old-id-" + i.to_string()), rows_count: rows.length(), rows_digest: catalog_rows_digest(rows), children: [(old_prefix, "h")], paths: ["/p/" + i.to_string()], uploaded_at_ms: 1000L })
+    accum.set(old_prefix, PrewrittenLeaf::{ base_page_id: Some("old-id-" + i.to_string()), rows_count: rows.length(), rows_digest: catalog_rows_digest(rows), edits_count: -1, edits_digest: "", children: [(old_prefix, "h")], paths: ["/p/" + i.to_string()], uploaded_at_ms: 1000L })
     fresh_pages.set(old_prefix + "0", "split-a-" + i.to_string())
     fresh_pages.set(old_prefix + "1", "split-b-" + i.to_string())
   }
@@ -451,9 +451,9 @@ test "R2 P2-3/P2-5/P2-6/tombstone: sweep carry, split leaf pruning, exact pw_lea
   np_parents.set("B0", 2)
   np_parents.set("B", 2)
   let accum_none : Map[String, PrewrittenLeaf] = Map::new()
-  accum_none.set("B0", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("B0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
-  accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
-  accum_none.set("B1", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", children: [("B1", "h")], paths: ["/p/keep"], uploaded_at_ms: 1000L })
+  accum_none.set("B0", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("B0", "h")], paths: ["/p/n0"], uploaded_at_ms: 1000L })
+  accum_none.set("", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("", "h")], paths: ["/p/n1"], uploaded_at_ms: 1000L })
+  accum_none.set("B1", PrewrittenLeaf::{ base_page_id: None, rows_count: 0, rows_digest: "", edits_count: -1, edits_digest: "", children: [("B1", "h")], paths: ["/p/keep"], uploaded_at_ms: 1000L })
   let _ = live_rebase_prune_reuse(accum_none, None, np_pages, np_parents, Map::new(), Map::new(), 1000L)
   debug_assert(!accum_none.contains("B0") && !accum_none.contains("") && accum_none.contains("B1") && accum_none.length() == 1,
     "R3 P2-2 None split B0 and root pruned while unsplit B1 retained, got len=" + accum_none.length().to_string())

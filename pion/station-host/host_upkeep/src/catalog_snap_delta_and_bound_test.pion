@@ -130,8 +130,8 @@ test "T-DeltaOverlay: sparse snap_edits covers set, overwrite, delete, revert, s
   debug_assert(live_ok(snap.get(ks[2])) == Some("v2"), "reverted key matches base")
   debug_assert(live_ok(snap.get(ks[3])) == Some("v3-add"), "added key visible via get")
   debug_assert(snap.snap_edits["B2"].length() == 3, "reverted key dropped from snap_edits")
-  debug_assert(snap.snapshot_leaf_is_empty("B3") == Some(true), "emptied leaf detected zero-copy")
-  debug_assert(snap.snapshot_leaf_is_empty("B2") == Some(false), "non-empty leaf detected zero-copy")
+  debug_assert(live_ok(snap.snapshot_leaf_is_empty("B3")) == Some(true), "emptied leaf detected zero-copy")
+  debug_assert(live_ok(snap.snapshot_leaf_is_empty("B2")) == Some(false), "non-empty leaf detected zero-copy")
 
   // `scan` without `after`: sees merged overlay and excludes deleted keys.
   let no_after : Map[String, String] = Map::new()

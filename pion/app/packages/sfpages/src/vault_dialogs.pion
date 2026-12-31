@@ -22,14 +22,14 @@ pub fn vault_add_personal(core : settings::Core, here : settings::Here, workspac
   let ws_list = if workspaces.is_empty() { [(here.workspace, here.name)] } else { workspaces }
   for pair in ws_list {
     let (w_id, w_name) = pair
-    let v = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(w_id))]; collections::ordered_map_from_array(pairs) })).get().value
-    let plain = settings::flag(v, "plain")
+    guard settings::vaults_of(core, w_id) is Some(v) else { continue }
+    let plain = v.plain == Some(true)
     if plain && plain_fallback is Option::None {
       plain_fallback = Some((w_id, w_name))
     }
-    for x in settings::items(v, "vaults") {
-      if !vault_is_workspace(Some(x)) && (settings::flag(Some(x), "keyed") || plain) {
-        candidates.push((w_id, w_name, settings::text(Some(x), "id"), settings::text(Some(x), "name"), settings::flag(Some(x), "mine"), plain))
+    for x in v.vaults.items {
+      if !vault_is_workspace(x) && (x.keyed || plain) {
+        candidates.push((w_id, w_name, x.id, x.name, x.mine, plain))
       }
     }
   }
@@ -94,12 +94,14 @@ pub fn vault_add_personal(core : settings::Core, here : settings::Here, workspac
 /// Workspace 共享密钥添加：仅含 Profile 账号与当前 Workspace 的共享密钥库类型（不含个人 Slack / 个人库）。
 pub fn vault_add_workspace(core : settings::Core, here : settings::Here, from~ : sf::Beside) -> Unit {
   let ws = here.workspace
-  let v = (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  let plain = settings::flag(v, "plain")
-  let keyed_ws = collections::arr_filter(settings::items(v, "vaults"), fn(x) {
-    vault_is_workspace(Some(x)) && (settings::flag(Some(x), "keyed") || plain)
-  })
-  let targets = collections::arr_map(keyed_ws, fn(x) { (ws, settings::text(Some(x), "id"), settings::text(Some(x), "name")) })
+  let v = settings::vaults_of(core, ws)
+  let plain = v is Some(vv) && vv.plain == Some(true)
+  let targets = match v {
+    Some(vv) => collections::arr_filter_map(vv.vaults.items.to_array(), fn(x) {
+      if vault_is_workspace(x) && (x.keyed || plain) { Some((ws, x.id, x.name)) } else { None }
+    })
+    None => []
+  }
   let kinds = ["profile"]
   if !targets.is_empty() {
     kinds.extend(settings::vault_kinds)
@@ -514,9 +516,9 @@ fn vd_mine_editable(core : settings::Core, ws : String, vault : String) -> Bool 
   if vault == "plain" {
     return false
   }
-  let rows = settings::items((core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ws))])).get().value, "vaults")
-  match collections::arr_iter(rows).find_first(fn(x) { settings::text(Some(x), "id") == vault }) {
-    Some(row) => settings::flag(Some(row), "mine") && !vault_is_workspace(Some(row))
+  guard settings::vaults_of(core, ws) is Some(vv) else { return false }
+  match collections::arr_iter(vv.vaults.items.to_array()).find_first(fn(x) { x.id == vault }) {
+    Some(row) => row.mine && !vault_is_workspace(row)
     None => false
   }
 }
@@ -769,24 +771,13 @@ fn recovery_uncounted(w : String) -> String {
 
 ///|
 /// Formats a join-request row's subtitle (`deviceText · 核对码 K7M-4PX · 3 分钟前`).
-fn vd_join_meta(rv : Option[codec::Json]) -> String {
+fn vd_join_meta(r : core_bus::TypedVaultJoinRequestRow) -> String {
   let parts : Array[String] = []
-  let email = settings::text(rv, "email")
-  if email != "" {
-    parts.push(email)
-  }
-  let dev = settings::text(rv, "deviceText")
-  if dev != "" {
-    parts.push(dev)
-  }
-  let code = settings::text(rv, "deviceCode")
-  if code != "" {
-    parts.push(sf::t("web-pages.vault.devicesDialog.codePrefix", args=[("code", code)]))
-  }
-  let at = settings::text(rv, "atText")
-  if at != "" {
-    parts.push(at)
-  }
+  let email = r.email.unwrap_or("")
+  if email != "" { parts.push(email) }
+  if r.device_text != "" { parts.push(r.device_text) }
+  if r.device_code != "" { parts.push(sf::t("web-pages.vault.devicesDialog.codePrefix", args=[("code", r.device_code)])) }
+  if r.at_text != "" { parts.push(r.at_text) }
   parts.join(" · ")
 }
 
@@ -801,20 +792,19 @@ fn vd_join_meta(rv : Option[codec::Json]) -> String {
 pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_id : String) -> Unit {
   let ws = here.workspace
   let my_sub = here.sub
-  let rv = fn() {
-
-    collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults"))
-    .find_first(fn(r) { settings::text(Some(r), "id") == vault_id })
+  let rv = fn() -> Option[core_bus::TypedVaultRow] {
+    guard settings::vaults_of(core, ws) is Some(vv) else { return None }
+    collections::arr_iter(vv.vaults.items.to_array()).find_first(fn(r) { r.id == vault_id })
   }
   let ws_members = fn() {
     settings::items((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "members")
   }
-  let can_manage = fn() { vault_can_manage(rv()) }
-  let can_give = fn() { can_manage() && settings::flag(rv(), "keyed") }
-  let requests = fn() { settings::items(rv(), "joinRequests") }
-  let joined = fn() { settings::items(rv(), "members") }
-  let joined_subs = fn() { vault_member_subs(rv()) }
-  let req_subs = fn() { collections::arr_map(requests(), fn(r) { settings::text(Some(r), "sub") }) }
+  let can_manage = fn() { rv() is Some(r) && vault_can_manage(r) }
+  let can_give = fn() { rv() is Some(r) && vault_can_manage(r) && r.keyed }
+  let requests = fn() { if rv() is Some(r) && r.join_requests is Some(jr) { jr.items.to_array() } else { [] } }
+  let joined = fn() { if rv() is Some(r) { r.members.items.to_array() } else { [] } }
+  let joined_subs = fn() { collections::arr_filter_map(joined(), fn(m) { if m.sub != "" { Some(m.sub) } else { None } }) }
+  let req_subs = fn() { collections::arr_map(requests(), fn(r) { r.sub }) }
   let unjoined = fn() {
     let in_vault = joined_subs()
     let asking = req_subs()
@@ -838,28 +828,25 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
       sf::group_node(sec, fn(g) {
-        g.each(requests, fn(r) { settings::text(Some(r), "sub") }, fn(row, r) {
-          let req = fn() { Some(r.get()) }
-          let req_sub = signals::untracked(fn() { settings::text(req(), "sub") })
+        g.each(requests, fn(r) { r.sub }, fn(row, r) {
+          let req_sub = signals::untracked(fn() { r.get().sub })
           let busy_approve = fn() { settings::is_doing(core, ["vault.addMember"], [("workspace", ws), ("vault", vault_id), ("sub", req_sub)]) }
           let busy_dismiss = fn() { settings::is_doing(core, ["vault.dismissJoin"], [("workspace", ws), ("vault", vault_id), ("sub", req_sub)]) }
           let approve = fn() {
-            let cur = signals::untracked(req)
-            let params : Array[(String, codec::Json)] = [("vault", settings::str(vault_id)), ("sub", settings::str(req_sub)), ("askAt", codec::Json::Number(settings::number(cur, "at"), Option::None)), ("askDevice", settings::str(settings::text(cur, "device"))), ("askBox", settings::str(settings::text(cur, "box")))]
-            let ask_sig = settings::text(cur, "sig")
-            if ask_sig != "" {
-              params.push(("askSig", settings::str(ask_sig)))
-            }
+            let cur = signals::untracked(fn() { r.get() })
+            let params : Array[(String, codec::Json)] = [("vault", settings::str(vault_id)), ("sub", settings::str(req_sub)), ("askAt", codec::Json::Number(cur.at.to_double(), None)), ("askDevice", settings::str(cur.device)), ("askBox", settings::str(cur.box))]
+            let ask_sig = cur.sig.unwrap_or("")
+            if ask_sig != "" { params.push(("askSig", settings::str(ask_sig))) }
             settings::vault_act(core, ws, "addMember", params, sf::t("web-pages.vault.members.approveWhat"), done=sf::t("web-pages.vault.members.approved"))
           }
           let dismiss = fn() {
-            let cur = signals::untracked(req)
-            settings::vault_act(core, ws, "dismissJoin", [("vault", settings::str(vault_id)), ("sub", settings::str(req_sub)), ("upTo", codec::Json::Number(settings::number(cur, "at"), Option::None))], sf::t("web-pages.vault.members.dismissWhat"), done=sf::t("web-pages.vault.members.dismissed"))
+            let cur = signals::untracked(fn() { r.get() })
+            settings::vault_act(core, ws, "dismissJoin", [("vault", settings::str(vault_id)), ("sub", settings::str(req_sub)), ("upTo", codec::Json::Number(cur.at.to_double(), None))], sf::t("web-pages.vault.members.dismissWhat"), done=sf::t("web-pages.vault.members.dismissed"))
           }
           sf::link_row_node(row, fn() {
-            let n = settings::text(req(), "name")
+            let n = r.get().name
             if n != "" { n } else { req_sub }
-          }, fn() { }, note=fn() { vd_join_meta(req()) }, goes=false, chevron=false, control=fn(c) {
+          }, fn() { }, note=fn() { vd_join_meta(r.get()) }, goes=false, chevron=false, control=fn(c) {
             c.box(fn(acts) {
               acts.row(.Is(true), loc="src/sfpages/vault_dialogs.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/vault_dialogs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
               sf::button_node(acts, fn() { sf::t("web-pages.vault.members.dismiss") }, dismiss, tone=.Ghost, busy=busy_dismiss, disabled=busy_approve, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -880,30 +867,26 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
       sf::group_node(sec, fn(g) {
-        g.each(joined, fn(m) { settings::text(Some(m), "sub") }, fn(row, m) {
-          let mv = fn() { Some(m.get()) }
-          let sub = signals::untracked(fn() { settings::text(mv(), "sub") })
+        g.each(joined, fn(m) { m.sub }, fn(row, m) {
+          let sub = signals::untracked(fn() { m.get().sub })
           let is_me = my_sub != "" && sub == my_sub
           let title = fn() {
-            let n = settings::text(mv(), "name")
-            if n != "" {
-              n
-            } else {
+            let n = m.get().name
+            if n != "" { n } else {
               let e = email_of(sub)
               if e != "" { e } else { sub }
             }
           }
           let note = fn() {
-            let status = if settings::has(mv(), "keyed") {
-              if settings::flag(mv(), "keyed") {
-                sf::t("web-pages.vault.members.statusKeyed")
-              } else if sfbase::count(mv(), "pendingDevices") > 0 {
+            let cur = m.get()
+            let status = match cur.keyed {
+              Some(true) => sf::t("web-pages.vault.members.statusKeyed")
+              Some(false) => if cur.pending_devices.unwrap_or(0L) > 0L {
                 sf::t("web-pages.vault.members.statusPendingDevice")
               } else {
                 sf::t("web-pages.vault.members.statusNoDevice")
               }
-            } else {
-              ""
+              None => ""
             }
             let parts : Array[String] = []
             if is_me {
@@ -978,20 +961,11 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
 
 ///|
 /// Formats a device row's subtitle (`核对码 K7M-4PX · 林 · 3 分钟前`), omitting absent parts.
-fn vd_device_meta(dv : Option[codec::Json]) -> String {
+fn vd_device_meta(d : core_bus::TypedVaultDeviceRow) -> String {
   let parts : Array[String] = []
-  let code = settings::text(dv, "deviceCode")
-  if code != "" {
-    parts.push(sf::t("web-pages.vault.devicesDialog.codePrefix", args=[("code", code)]))
-  }
-  let owner = settings::text(dv, "ownerName")
-  if owner != "" {
-    parts.push(owner)
-  }
-  let at = settings::text(dv, "atText")
-  if at != "" {
-    parts.push(at)
-  }
+  if d.device_code != "" { parts.push(sf::t("web-pages.vault.devicesDialog.codePrefix", args=[("code", d.device_code)])) }
+  if d.owner_name != "" { parts.push(d.owner_name) }
+  if d.at_text != "" { parts.push(d.at_text) }
   parts.join(" · ")
 }
 
@@ -1001,23 +975,22 @@ fn vd_device_meta(dv : Option[codec::Json]) -> String {
 /// fallback for older cores that omit device arrays.
 pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_id : String) -> Unit {
   let ws = here.workspace
-  let rv = fn() {
-
-    collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "vaults"))
-    .find_first(fn(r) { settings::text(Some(r), "id") == vault_id })
+  let rv = fn() -> Option[core_bus::TypedVaultRow] {
+    guard settings::vaults_of(core, ws) is Some(vv) else { return None }
+    collections::arr_iter(vv.vaults.items.to_array()).find_first(fn(r) { r.id == vault_id })
   }
-  let initial_name = settings::text(signals::untracked(rv), "name")
+  let initial_name = if signals::untracked(rv) is Some(r) { r.name } else { "" }
   let title = sf::t("web-pages.vault.devicesDialog.title")
-  let pending = fn() { settings::items(rv(), "pendingDevices") }
-  let authorized = fn() { settings::items(rv(), "authorizedDevices") }
-  let can_give = fn() { vault_can_manage(rv()) && settings::flag(rv(), "keyed") }
+  let pending = fn() { if rv() is Some(r) && r.pending_devices is Some(ds) { ds.items.to_array() } else { [] } }
+  let authorized = fn() { if rv() is Some(r) && r.authorized_devices is Some(ds) { ds.items.to_array() } else { [] } }
+  let can_give = fn() { rv() is Some(r) && vault_can_manage(r) && r.keyed }
   open_dialog_nodes(title, fn(v, _) {
     if initial_name != "" {
       sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.vault"), initial_name)], loc="src/sfpages/vault_dialogs.pion@stillfail")
     }
     // (where these devices come from: the person's trusted devices, managed in 安全 alone, never here)
     sf::words_node(v, fn() {
-      sf::t(if vault_is_workspace(rv()) { "web-pages.vault.devicesDialog.sourceWorkspace" } else { "web-pages.vault.devicesDialog.sourcePersonal" })
+      sf::t(if rv() is Some(r) && vault_is_workspace(r) { "web-pages.vault.devicesDialog.sourceWorkspace" } else { "web-pages.vault.devicesDialog.sourcePersonal" })
     }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
     v.show(fn() { !pending().is_empty() }, fn(sec) {
       sf::style_node(sec, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -1027,14 +1000,14 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       |> ignore
       sf::words_node(sec, fn() { sf::t("web-pages.vault.devicesDialog.pendingNote") }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
       sf::group_node(sec, fn(g) {
-        let pending_key = fn(d : codec::Json) {
-          settings::text(Some(d), "device") + "\u{0}" + settings::text(Some(d), "sub") + "\u{0}" + settings::text(Some(d), "box")
+        let pending_key = fn(d : core_bus::TypedVaultDeviceRow) {
+          d.device + "\u{0}" + d.sub.unwrap_or("") + "\u{0}" + d.box.unwrap_or("")
         }
         g.each(pending, pending_key, fn(row, d) {
-          let dv = fn() { Some(d.get()) }
-          let dev_id = signals::untracked(fn() { settings::text(dv(), "device") })
-          let dev_sub = signals::untracked(fn() { settings::text(dv(), "sub") })
-          let dev_box = signals::untracked(fn() { settings::text(dv(), "box") })
+          let cur0 = signals::untracked(fn() { d.get() })
+          let dev_id = cur0.device
+          let dev_sub = cur0.sub.unwrap_or("")
+          let dev_box = cur0.box.unwrap_or("")
           let doing_on : Array[(String, String)] = [("workspace", ws), ("vault", vault_id), ("device", dev_id)]
           if dev_sub != "" { doing_on.push(("sub", dev_sub)) }
           if dev_box != "" { doing_on.push(("box", dev_box)) }
@@ -1045,7 +1018,7 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
             if dev_box != "" { params.push(("box", settings::str(dev_box))) }
             settings::vault_act(core, ws, "addDevice", params, sf::t("web-pages.vault.addDeviceWhat"), done=sf::t("web-pages.vault.addedDevice"))
           }
-          sf::link_row_node(row, fn() { settings::text(dv(), "deviceText") }, fn() { }, note=fn() { vd_device_meta(dv()) }, goes=false, chevron=false, control=fn(c) {
+          sf::link_row_node(row, fn() { d.get().device_text }, fn() { }, note=fn() { vd_device_meta(d.get()) }, goes=false, chevron=false, control=fn(c) {
             c.show(can_give, fn(btn) {
               sf::row_end_button_node(btn, fn() { sf::t("web-pages.vault.devicesDialog.authorize") }, press, busy=busy, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
             }, loc="src/sfpages/vault_dialogs.pion@stillfail")
@@ -1060,25 +1033,22 @@ pub fn vault_devices_dialog(core : settings::Core, here : settings::Here, vault_
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
       sf::group_node(sec, fn(g) {
-        g.each(authorized, fn(d) { settings::text(Some(d), "device") }, fn(row, d) {
-          let dv = fn() { Some(d.get()) }
+        g.each(authorized, fn(d) { d.device }, fn(row, d) {
           let dev_title = fn() {
-            let name = settings::text(dv(), "deviceText")
-            if settings::flag(dv(), "current") {
-              sf::t("web-pages.vault.devicesDialog.current", args=[("device", name)])
-            } else {
-              name
-            }
+            let cur = d.get()
+            if cur.current { sf::t("web-pages.vault.devicesDialog.current", args=[("device", cur.device_text)]) } else { cur.device_text }
           }
-          sf::link_row_node(row, dev_title, fn() { }, note=fn() { vd_device_meta(dv()) }, goes=false, loc="src/sfpages/vault_dialogs.pion@stillfail")
+          sf::link_row_node(row, dev_title, fn() { }, note=fn() { vd_device_meta(d.get()) }, goes=false, loc="src/sfpages/vault_dialogs.pion@stillfail")
         }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     v.show(fn() { pending().is_empty() && authorized().is_empty() }, fn(fallback) {
       sf::style_node(fallback, fn() { vd_dev_section() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
-      sf::words_node(fallback, fn() { sf::t("web-pages.vault.devicesHold", args=[("n", sfbase::count(rv(), "devices").to_string())]) }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+      sf::words_node(fallback, fn() {
+        sf::t("web-pages.vault.devicesHold", args=[("n", if rv() is Some(r) { r.devices.to_string() } else { "0" })])
+      }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail")
       |> ignore
-      fallback.show(fn() { sfbase::count(rv(), "missing") > 0 }, fn(m) {
+      fallback.show(fn() { rv() is Some(r) && r.missing > 0L }, fn(m) {
         sf::words_node(m, fn() { sf::t("web-pages.vault.devicesDialog.legacyPendingNote") }, fn() { sf::pg_note }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
       }, loc="src/sfpages/vault_dialogs.pion@stillfail")
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")

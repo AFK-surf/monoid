@@ -82,6 +82,7 @@ fn w6c_publish(
   rig : LpuRig,
   head : station_replica::Head,
   pin_ref : Array[String],
+  on_released : (Array[String]) -> Unit = fn(_) {},
 ) -> Result[Int, String] {
   live_publish(
     level,
@@ -99,6 +100,7 @@ fn w6c_publish(
     None,
     "",
     fn(_) { () },
+    on_released=on_released,
   )
 }
 
@@ -272,11 +274,13 @@ test "wave6c: archive-referenced chunk is protected with 0 locked A* idx GETs" (
     base_send(method, url, headers, body)
   })
 
+  let released_seen : Array[String] = []
   let new_chunks = rig.parts("w6c-held-new-", 1)
   let head2 = lps_head(3L, Map::new(), new_chunks)
-  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "replace held chunk")
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref, on_released=fn(hs) { for h in hs { released_seen.push(h) } })) == 0, "replace held chunk")
   let after_pin = pin_ref[0]
 
+  debug_assert(!released_seen.contains(old_hash), "on_released must NOT include archive-referenced chunk " + old_hash)
   debug_assert(locked_a_gets == 0, "wave6c held locked A* idx GETs must be 0, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
   debug_assert(unlocked_a_gets >= 10, "expected >=10 unlocked A* idx GETs, got " + unlocked_a_gets.to_string())
   let after_cat = w6c_open(plain_level.client, pin_ref)

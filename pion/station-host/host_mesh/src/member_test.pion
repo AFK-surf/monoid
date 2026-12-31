@@ -568,7 +568,7 @@ test "a home agent keeps its active member stream and loses station control" (w 
   p.install_members(q, 0L)
   p.members.streams.set(2L, MemberStream::{
     conn: door.conn, sid: 2L, key: viewer_key(old.viewer),
-    queue: [], queued: 0, writing: true, ending: false, want: false,
+    queue: [], queued: 0, writing: true, ending: false, want: false, passive: false,
     zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
     zstd_head: None, raw_queue: [], raw_queued: 0,
   })

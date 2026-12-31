@@ -459,7 +459,7 @@ fn catalog_open_plan_unlocked(
             clear_deferred: batch.clear_deferred,
           }
           cat.loaded_limit = loaded_limit
-          cat.ensure_warm_loaded_capacity()
+          if loaded_limit > LIVE_INVENTORY_LOADED_LIMIT { cat.ensure_warm_loaded_capacity() }
           if opened_limit > 0 { cat.opened_limit = opened_limit }
           Ok(Some((cat, mod_seq0, sweep_seq0, retire_seq0)))
         }, try_only=try_only, on_wait=on_wait, op=op)
@@ -487,7 +487,7 @@ fn catalog_open_plan_unlocked(
     let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int, Int), String] {
       let cat = fallback_open()?
       cat.loaded_limit = loaded_limit
-      cat.ensure_warm_loaded_capacity()
+      if loaded_limit > LIVE_INVENTORY_LOADED_LIMIT { cat.ensure_warm_loaded_capacity() }
       if opened_limit > 0 { cat.opened_limit = opened_limit }
       Ok((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin), catalog_sweep_retire_seq(t, ws, origin)))
     }, try_only=try_only, on_wait=on_wait, op=claim_op)
@@ -511,8 +511,7 @@ fn live_open_init(
   s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,origin,fn() { host_runtime::cancelled(level.stop) },
     fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
       let cat = s3_step("catalog",open_catalog)?
-      cat.loaded_limit = LIVE_LOADED_LIMIT
-      cat.ensure_warm_loaded_capacity()
+      cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
       cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
       let view = LiveView::new(level.client,ws,origin,cat)?
       Ok(LiveInit::{
@@ -655,7 +654,7 @@ fn live_sync_with(
         Ok(CatalogAccess::{..access,check:check})
       },
       max_retries=LIVE_MAX_SNAPSHOT_REFRESHES,
-      loaded_limit=LIVE_LOADED_LIMIT,
+      loaded_limit=LIVE_INVENTORY_LOADED_LIMIT,
       opened_limit=CATALOG_WARM_OPENED_LIMIT,
       stopped_err=S3_STOPPED,
       wait_cancelled_err=S3_STOPPED,

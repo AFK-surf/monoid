@@ -667,7 +667,8 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   } else {
     self.pending_reseal = false
   }
-  let peak_wal = wr.take_peak_wal_bytes()
+  let (write_peak_wal, init_wal, compact_peak_wal) = wr.take_wal_telemetry()
+  let peak_wal = if compact_peak_wal > write_peak_wal { compact_peak_wal } else { write_peak_wal }
   if is_stop {
     wr.close_no_ckpt()
   } else {
@@ -680,8 +681,9 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   } else {
     0L
   }
-  if dirty || self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0 {
-    let outcome = if dirty { "updated" } else { "idle" }
+  let has_file_counts = self.cnt_indexed > 0 || self.cnt_delta > 0 || self.cnt_rebuilt > 0 || self.cnt_skipped_racy > 0 || self.cnt_pruned > 0
+  if dirty || has_file_counts || compact_peak_wal > 0L {
+    let outcome = if dirty { "updated" } else if !has_file_counts && compact_peak_wal > 0L { "compacted" } else { "idle" }
     self.last_log_outcome = outcome
     emit_history_sidecar_build_log(
       w_opt,
@@ -696,7 +698,7 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
       self.cnt_pruned,
       self.cnt_blocks,
       dt_ms,
-      peak_wal=peak_wal,
+      peak_wal=peak_wal, init_wal=init_wal, compact_peak_wal=compact_peak_wal,
     )
     self.reset_counters()
   }
