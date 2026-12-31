@@ -32,11 +32,24 @@ test "voice input's keys: line ends let go of; too short or broken refused befor
 }
 
 test "voice input's plugin: unknown till read; gone, off or not ready, no microphone; its page only the workspace in view's" {
+  let mk_pv = fn(enabled : Bool, state : String) {
+    let f = if enabled { codec::Json::True } else { codec::Json::False }
+    Some(settings::obj([
+      ("id", settings::str("p")), ("name", settings::str("P")), ("version", settings::str("1.0.0")), ("tier", settings::str("Tier1PureWorkspace")),
+      ("enabled", f), ("state", settings::str(state)), ("views", codec::Json::Array([])),
+      ("station", settings::str("st1")), ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::False), ("canWrite", codec::Json::True), ("canSign", codec::Json::False), ("headOk", codec::Json::True),
+      ("summary", settings::str("")), ("why", settings::str("")), ("wasmSha256", settings::str("")),
+      ("wasmSize", codec::Json::Number(0.0, Option::None)), ("installedBy", settings::str("u1")),
+      ("installedEpoch", codec::Json::Number(1.0, Option::None)), ("permissions", codec::Json::Array([])),
+      ("permissionsTotal", codec::Json::Number(0.0, Option::None)),
+    ]))
+  }
   pws_must(speech_plugin_usable(Option::None) is Option::None, "not read yet: unknown")
   pws_must(speech_plugin_usable(Some(codec::Json::Null)) == Some(false), "uninstalled (the core's null): none")
-  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::False), ("state", settings::str("ready"))]))) == Some(false), "turned off")
-  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::True), ("state", settings::str("quarantined"))]))) == Some(false), "not ready")
-  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::True), ("state", settings::str("ready"))]))) == Some(true), "on and ready")
+  pws_must(speech_plugin_usable(mk_pv(false, "ready")) == Some(false), "turned off")
+  pws_must(speech_plugin_usable(mk_pv(true, "quarantined")) == Some(false), "not ready")
+  pws_must(speech_plugin_usable(mk_pv(true, "ready")) == Some(true), "on and ready")
   let c = sfbase::SpeechChoice::{ mode: sfbase::SpeechMode::Device, plugin: "monoid.example.stt-stream", station: "ws1/st1", ports: "" }
   pws_must(speech_plugin_page(c, "ws1") == settings::Route::Plugin("st1#monoid.example.stt-stream"), "its own page in its workspace")
   pws_must(speech_plugin_page(c, "ws2") == settings::Route::Plugins, "another workspace in view: the plugins' page")

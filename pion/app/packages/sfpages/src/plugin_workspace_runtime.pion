@@ -69,22 +69,28 @@ fn runtime_overview_has(ov : core_bus::TypedStationOverview, id : String) -> Boo
 
 ///|
 /// Runtime section of plugin `id` on station `station` whose `plugin` topic is `pv`.
-fn plugin_workspace_runtime_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[codec::Json]) -> Unit {
-  let rt = fn() { settings::field(pv(), "runtime") }
-  let ready = fn() { settings::flag(pv(), "enabled") && settings::text(pv(), "state") == "ready" }
+fn plugin_workspace_runtime_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[core_bus::TypedPluginView]) -> Unit {
+  let rt = fn() {
+    match pv() { Some(p) => p.runtime; Option::None => Option::None }
+  }
+  let ready = fn() {
+    match pv() { Some(p) => p.enabled && p.state == "ready"; Option::None => false }
+  }
   let sep = fn() { sf::t("web-pages.plugins.ws.sep") }
   let transports_text = fn() {
-    collections::arr_map(settings::strings(rt(), "transports"), runtime_transport_words).join(sep())
+    match rt() { Some(r) => collections::arr_map(r.transports.items.to_array(), runtime_transport_words).join(sep()); Option::None => "" }
   }
-  let framing_text = fn() { runtime_framing_words(settings::text(rt(), "framing")) }
+  let framing_text = fn() {
+    match rt() { Some(r) => runtime_framing_words(r.framing); Option::None => "" }
+  }
   let caps_text = fn() {
-    collections::arr_map(settings::strings(rt(), "capabilities"), runtime_cap_words).join(sep())
+    match rt() { Some(r) => collections::arr_map(r.capabilities.items.to_array(), runtime_cap_words).join(sep()); Option::None => "" }
   }
   let add_gate = fn() -> (Bool, String) {
     if !ready() {
       return (false, sf::t("web-pages.plugins.ws.runtime.enableFirst"))
     }
-    let issue = settings::text(rt(), "apiIssue")
+    let issue = match rt() { Some(r) => r.api_issue.unwrap_or(""); Option::None => "" }
     if issue == "api_alpha_disabled" {
       return (false, sf::t("web-pages.plugins.ws.runtime.alphaDisabled"))
     }

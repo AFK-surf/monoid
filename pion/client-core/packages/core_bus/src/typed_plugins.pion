@@ -1,0 +1,108 @@
+// A station's plugins (`plugins`, `PluginsView` / `PluginRow`) and one plugin whole (`plugin`, `PluginView`), matching
+// `shapes_gen.pion` 1:1. Optional fields omit `None` on write via `strip_null_fields` and accept omitted or `null`.
+
+import "json"
+
+/// Shared shape of `PluginMainPage` and `PluginChatListView`.
+#derive(Eq, Json)
+pub struct TypedPluginSlotView {
+  pub id : String
+  pub title : String
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginStt {
+  pub mode : String
+  pub formats : Rows[String]
+  pub max_duration_sec : Int
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginRuntime {
+  pub label : Option[String]
+  pub transports : Rows[String]
+  pub framing : String
+  pub capabilities : Rows[String]
+  pub api_issue : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedPluginPermission {
+  pub key : String
+  pub params : Rows[String]
+  pub tier : String
+  pub truncated : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginQuarantine {
+  pub reason : String
+  pub trap_count : Int64
+  pub at_ms : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginRow {
+  pub id : String
+  pub name : String
+  pub version : String
+  pub tier : String
+  pub enabled : Bool
+  pub state : String
+  pub views : Rows[String]
+  pub main_pages : Option[Rows[TypedPluginSlotView]]
+  pub chat_list_views : Option[Rows[TypedPluginSlotView]]
+  pub stt : Option[TypedPluginStt]
+  pub runtime : Option[TypedPluginRuntime]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginsView {
+  pub station : String
+  pub epoch : Int64
+  pub locked : Bool
+  pub can_write : Bool
+  pub can_sign : Bool
+  pub head_ok : Bool
+  pub total : Int
+  pub page : Int
+  pub page_size : Int
+  pub plugins : Rows[TypedPluginRow]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginView {
+  pub id : String
+  pub name : String
+  pub version : String
+  pub tier : String
+  pub enabled : Bool
+  pub state : String
+  pub views : Rows[String]
+  pub main_pages : Option[Rows[TypedPluginSlotView]]
+  pub chat_list_views : Option[Rows[TypedPluginSlotView]]
+  pub stt : Option[TypedPluginStt]
+  pub runtime : Option[TypedPluginRuntime]
+  pub station : String
+  pub epoch : Int64
+  pub locked : Bool
+  pub can_write : Bool
+  pub can_sign : Bool
+  pub head_ok : Bool
+  pub summary : String
+  pub why : String
+  pub wasm_sha256 : String
+  pub wasm_size : Int64
+  pub installed_by : String
+  pub installed_epoch : Int64
+  pub permissions : Rows[TypedPluginPermission]
+  pub permissions_total : Int
+  pub quarantine : Option[TypedPluginQuarantine]
+}
