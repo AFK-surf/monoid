@@ -117,6 +117,7 @@
   // stillfail-v1 tag before route cutover; never replay the old Worker's migrations here.
   "migrations": [
     { "tag": "stillfail-v1", "new_sqlite_classes": ["Account", "Directory", "LoginAttempt", "LoginLimiter"] },
+    { "tag": "stillfail-v2" },
     { "tag": "stillfail-v3", "new_sqlite_classes": ["ServiceStatus"] },
     { "tag": "stillfail-v4", "new_sqlite_classes": ["Station"] },
     { "tag": "stillfail-v5", "new_sqlite_classes": ["Pairing"] },

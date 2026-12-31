@@ -74,7 +74,7 @@ fn NrChat::restarts(self : NrChat, s : Scope, handed : Bool, starts : () -> Unit
   starts()
   clock.advance(1000L)
   let owner = hcr_process(self.dir, clock, self.launches)
-  sched_must(owner.notices.keep_in(db, stops=from.chat_stops).is_ok(), "what was told")
+  sched_must(owner.notices.keep_in(db, stops=from.chat_stops, let_go=from.notices_gone).is_ok(), "what was told")
   let engine = SessionEngine::{ ..self.engine, owed: OwedEnds::new() }
   engine.owed.notices = Some(owner.notices)
   self.engine = engine

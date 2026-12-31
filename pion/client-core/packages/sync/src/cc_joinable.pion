@@ -201,13 +201,9 @@ fn ClientCore::joinable_value(self : ClientCore, ws : String) -> core_bus::Typed
       Some(o) => o
       None => continue
     }
-    let views = present::cj_arr(self.core_of_workspace(p.id).rigs_devices_value(p.id, true), "rigs")
-    let view_by_id : Map[String, base_codec::Json] = Map::new()
-    for v in views {
-      match cj_string(v, "id") {
-        Some(vid) => if !view_by_id.contains(vid) { view_by_id.set(vid, v) }
-        None => ()
-      }
+    let view_by_id : Map[String, core_bus::TypedRigRow] = Map::new()
+    for v in self.core_of_workspace(p.id).rigs_value(p.id).rigs.items {
+      if !view_by_id.contains(v.id) { view_by_id.set(v.id, v) }
     }
     let mut ws_any_online : Option[Bool] = None
     for r in rigs {
@@ -225,7 +221,7 @@ fn ClientCore::joinable_value(self : ClientCore, ws : String) -> core_bus::Typed
       seen.set(sid, true)
       // (as the rigs' page has it reached, else whether any whole station of its workspace is up)
       let reached : Option[Bool] = match view_by_id.get(sid) {
-        Some(v) => present::cj_bool(v, "reached")
+        Some(v) => v.reached
         None => None
       }
       let online = match reached {

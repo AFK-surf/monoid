@@ -1222,7 +1222,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
   let ws = signals::untracked(own.ws)
   let writing = fn() { sfbase::writing(own.src, sfbase::board_file_key(ws, own.draft_id.get())) }
   let files = fn() {
-    collections::arr_map(writing().files.get(), fn(f) -> sfbase::BoardFile { sfbase::BoardFile::{ id: settings::text(Some(f), "id"), name: settings::text(Some(f), "name") } })
+    collections::arr_map(writing().files.get(), fn(f) -> sfbase::BoardFile { sfbase::BoardFile::{ id: f.id, name: f.name } })
   }
   // (its words let go of with it: the next draft's are its own)
   let emptied = fn(w : sfbase::Writing) {
@@ -1255,7 +1255,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
     let st = signals::untracked(fn() { board_station_now(own) })
     guard st != "" &&
     w.pending.untracked() <= w.pending_text() &&
-    !collections::arr_iter(w.files.untracked()).any(fn(f) { settings::text(Some(f), "error") != "" }) else {
+    !collections::arr_iter(w.files.untracked()).any(fn(f) { f.error.unwrap_or("") != "" }) else {
       return
     }
     w.field.commit_composing() |> ignore
@@ -1327,7 +1327,7 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
     // (let go of with the board, its words and pictures kept for it to come back to: put away only by × or Escape)
     card_at.v = Some(card)
     card.reacts(fn() {
-      collections::arr_filter(collections::arr_map(writing().files.get(), fn(f) { settings::text(Some(f), "error") }), fn(e) { e != "" }).join("\n")
+      collections::arr_filter(collections::arr_map(writing().files.get(), fn(f) { f.error.unwrap_or("") }), fn(e) { e != "" }).join("\n")
     }, fn(error) {
       if error != "" { sfbase::toast_later(error) }
     }, at_start=false)
@@ -1980,7 +1980,7 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
   // to whichever station it is sent to; else its own alone, the station that keeps the files it was given)
   let stations = fn() {
     let all = (own.stations)()
-    let here = collections::arr_map(sfbase::writing(src, sfbase::board_file_key(ws, id)).files.get(), fn(f) { settings::text(Some(f), "id") })
+    let here = collections::arr_map(sfbase::writing(src, sfbase::board_file_key(ws, id)).files.get(), fn(f) { f.id })
     let mut all_here = true
     for f in d0.files {
       if !here.contains(f.id) {

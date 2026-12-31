@@ -66,6 +66,7 @@ pub enum TypedView {
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
   Accounts(Rows[TypedWorkspaceAccountInfo])
+  Composer(TypedComposerView)
   Memberships(TypedMembershipsView)
   ChatGpus(TypedChatGpusView)
   PreviewLoad(TypedPreviewLoadView)
@@ -111,6 +112,9 @@ pub enum TypedView {
   Job(TypedJob)
   ChatJobs(TypedChatJobsView)
   LongJobs(TypedLongJobsView)
+  Rigs(TypedRigsView)
+  Devices(TypedDevicesView)
+  Passwords(TypedPasswordsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -625,6 +629,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
     (TypedView::Accounts(x), TypedView::Accounts(y)) => x == y
+    (TypedView::Composer(x), TypedView::Composer(y)) => x == y
     (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
@@ -670,6 +675,9 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Job(x), TypedView::Job(y)) => x == y
     (TypedView::ChatJobs(x), TypedView::ChatJobs(y)) => x == y
     (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
+    (TypedView::Rigs(x), TypedView::Rigs(y)) => x == y
+    (TypedView::Devices(x), TypedView::Devices(y)) => x == y
+    (TypedView::Passwords(x), TypedView::Passwords(y)) => x == y
     _ => false
   }
 }

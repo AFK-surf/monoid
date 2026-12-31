@@ -61,6 +61,22 @@ class RelayContainer(unittest.TestCase):
         self.assertEqual(monoid['name'], stillfail['name'])
         self.assertEqual(monoid['durable_objects'], stillfail['durable_objects'])
 
+    def test_non_api_workers_never_receive_api_routes_or_vars(self):
+        api_vars = set(deploy.CLOUDS['monoid']['api_vars'])
+        api_routes = deploy.CLOUDS['monoid']['api_routes']
+        for part in ('web', 'web-beta', 'relay'):
+            template = deploy.read_template(deploy.PARTS[part])
+            rendered = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid', is_api=False)
+            for key in api_vars:
+                self.assertNotIn(key, rendered.get('vars', {}), f'{part} must not inherit API var {key}')
+            for route in api_routes:
+                self.assertNotIn(route, rendered.get('routes', []), f'{part} must not inherit API route {route}')
+        api_template = deploy.read_template(deploy.PARTS['api'])
+        api_rendered = deploy.for_cloud(json.loads(json.dumps(api_template)), 'monoid', is_api=True)
+        self.assertEqual(api_rendered['vars'].get('ORG_ORIGIN'), 'https://org.monoid.build')
+        for route in api_routes:
+            self.assertIn(route, api_rendered.get('routes', []))
+
 
 def build_dir(root: Path) -> Path:
     build = root / 'cloud-web'

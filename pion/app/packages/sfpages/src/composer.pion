@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -120,8 +121,7 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
     let ts = q.ts.unwrap_or("")
     let role = q.role.unwrap_or("")
     let there = collections::arr_iter(quoted).any(fn(x) {
-      let o = Some(x)
-      settings::text(o, "ts") == ts && settings::text(o, "text") == q.text && settings::text(o, "author") == q.author
+      x.ts.unwrap_or("") == ts && x.text == q.text && x.author == q.author
     })
     if !there {
       sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(q.author)), ("text", codec::Json::String(q.text)), ("comment", codec::Json::String(q.comment)), ("ts", codec::Json::String(ts)), ("role", codec::Json::String(role))])))
@@ -304,16 +304,16 @@ pub fn pick_files(w : sfbase::Writing) -> Unit {
 /// A file waiting's picture, if it is drawn as one: the bytes picked or pasted here, else (a draft kept, read again as
 /// the app starts) an image's as the device keeps it (`composer.picture`), "" while that is read, or a video's put up
 /// here while its first frame is read; None for any other file, and an image the device keeps none of (drawn as a file).
-fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[codec::Json]) -> Option[String] {
-  let id = settings::text(v, "id")
-  match collections::ordered_map_get_mapkey(sfbase::writing_pictures, id) {
+fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[core_bus::TypedComposerFile]) -> Option[String] {
+  guard v is Some(f) else { return Option::None }
+  match collections::ordered_map_get_mapkey(sfbase::writing_pictures, f.id) {
     Some(picture) => Some(picture)
-    Option::None if file_kind(settings::text(v, "name")) == "image" && waiting_as(v) is .AnyFile =>
-    match (src.draft_picture)(w.key, id) {
+    Option::None if file_kind(f.name) == "image" && waiting_as(v) is .AnyFile =>
+    match (src.draft_picture)(w.key, f.id) {
       "!" => Option::None
       kept => Some(kept)
     }
-    Option::None if file_kind(settings::text(v, "name")) == "video" && sfbase::writing_put_here(id) && waiting_as(v) is .AnyFile => Some("")
+    Option::None if file_kind(f.name) == "video" && sfbase::writing_put_here(f.id) && waiting_as(v) is .AnyFile => Some("")
     Option::None => Option::None
   }
 }
@@ -322,16 +322,16 @@ fn waiting_picture(src : sfbase::Source, w : sfbase::Writing, v : Option[codec::
 /// waiting_picture read by a node of the window's tree (the composer's and the board's made as nodes): told as the
 /// picture picked here is kept or let go and as the device's kept one of a draft comes, where the map and the source's
 /// read alone tell nothing.
-fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[codec::Json]) -> Option[String] {
-  let id = settings::text(v, "id")
-  match sfbase::writing_picture_told(id) {
+fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[core_bus::TypedComposerFile]) -> Option[String] {
+  guard v is Some(f) else { return Option::None }
+  match sfbase::writing_picture_told(f.id) {
     Some(picture) => Some(picture)
-    Option::None if file_kind(settings::text(v, "name")) == "image" && waiting_as(v) is .AnyFile =>
-    match src.draft_picture_told(w.key, id) {
+    Option::None if file_kind(f.name) == "image" && waiting_as(v) is .AnyFile =>
+    match src.draft_picture_told(w.key, f.id) {
       "!" => Option::None
       kept => Some(kept)
     }
-    Option::None if file_kind(settings::text(v, "name")) == "video" && sfbase::writing_put_here(id) && waiting_as(v) is .AnyFile => Some("")
+    Option::None if file_kind(f.name) == "video" && sfbase::writing_put_here(f.id) && waiting_as(v) is .AnyFile => Some("")
     Option::None => Option::None
   }
 }
@@ -339,8 +339,8 @@ fn waiting_picture_told(src : sfbase::Source, w : sfbase::Writing, v : Option[co
 ///|
 /// Whether a file waiting is going up now (its tile darkened with a spinner, its card saying how far): not up, not
 /// failed, nor a new chat's, which waits for its message (nothing going up yet).
-fn going_now(v : Option[codec::Json]) -> Bool {
-  settings::field(v, "done") is Option::None && settings::text(v, "error") == "" && settings::field(v, "waits") is Option::None
+fn going_now(v : Option[core_bus::TypedComposerFile]) -> Bool {
+  match v { Some(f) => f.done is Option::None && f.error.unwrap_or("") == "" && f.waits is Option::None; Option::None => false }
 }
 
 ///|
@@ -354,43 +354,51 @@ enum WaitingAs {
 }
 
 ///|
-fn waiting_as(v : Option[codec::Json]) -> WaitingAs {
-  let ref_ = settings::field(v, "ref")
-  match ref_ {
-    Some(codec::Json::Object(_)) if settings::text(ref_, "mode") != "file" => .ByPath
-    _ if settings::field(v, "link") is Some(codec::Json::Object(_)) => WaitingAs::Link
-    _ if settings::field(v, "pasted") is Some(codec::Json::Object(_)) => WaitingAs::Pasted
-    _ => .AnyFile
-  }
+fn waiting_as(v : Option[core_bus::TypedComposerFile]) -> WaitingAs {
+  guard v is Some(f) else { return .AnyFile }
+  if f.file_ref is Some(r) && r.mode != "file" { return .ByPath }
+  if f.link is Some(_) { return WaitingAs::Link }
+  if f.pasted is Some(_) { return WaitingAs::Pasted }
+  .AnyFile
 }
 
 ///|
 /// Whether pasted words waiting can be put back as words (✎ on their card): while they are kept, and no chat is being
 /// made for them.
-fn restorable(w : sfbase::Writing, v : Option[codec::Json]) -> Bool {
-  settings::field(settings::field(v, "pasted"), "text") is Some(codec::Json::String(_)) && !w.starting.get()
+fn restorable(w : sfbase::Writing, v : Option[core_bus::TypedComposerFile]) -> Bool {
+  match v { Some(f) => (match f.pasted { Some(p) => p.text is Some(_); Option::None => false }) && !w.starting.get(); Option::None => false }
 }
 
 ///|
 /// What a waiting file's ✕ is called: pasted words' their own, a link's or a file's by its name.
-fn remove_label(v : Option[codec::Json], name : String) -> String {
-  if settings::field(v, "pasted") is Some(codec::Json::Object(_)) {
-    sf::t("web-main.composer.removePaste")
-  } else {
-    match settings::field(v, "link") {
-      l if (match l { Some(codec::Json::Object(_)) => true, _ => false }) => sf::t("web-main.file.remove", args=[("name", settings::text(l, "url"))])
-      _ => sf::t("web-main.file.remove", args=[("name", name)])
+fn remove_label(v : Option[core_bus::TypedComposerFile], name : String) -> String {
+  match v {
+    Some(f) => {
+      if f.pasted is Some(_) {
+        sf::t("web-main.composer.removePaste")
+      } else {
+        match f.link {
+          Some(l) => sf::t("web-main.file.remove", args=[("name", l.url)])
+          Option::None => sf::t("web-main.file.remove", args=[("name", name)])
+        }
+      }
     }
+    Option::None => sf::t("web-main.file.remove", args=[("name", name)])
   }
 }
 
 ///|
 /// The fraction of the file the client has sent. The station confirms receipt separately.
-fn gone_up(v : Option[codec::Json]) -> Option[Double] {
-  let size = settings::number(v, "size")
-  match settings::field(v, "sent") {
-    Some(codec::Json::Number(sent, _)) if size > 0.0 => Some(sent / size)
-    _ => Option::None
+fn gone_up(v : Option[core_bus::TypedComposerFile]) -> Option[Double] {
+  match v {
+    Some(f) => {
+      if f.size > 0L {
+        match f.sent { Some(sent) => Some(sent.to_double() / f.size.to_double()); Option::None => Option::None }
+      } else {
+        Option::None
+      }
+    }
+    Option::None => Option::None
   }
 }
 
@@ -464,30 +472,21 @@ pub fn composer_words_width(pane : Double) -> Double {
 ///|
 /// The files of a draft still going up as it is sent (composer.ts take's `uploads`: neither up nor failed, nor a link
 /// or a file named by its path, which go as words), its quotes' own pictures among them.
-fn going_files(w : sfbase::Writing) -> Array[codec::Json] {
+fn going_files(w : sfbase::Writing) -> Array[core_bus::TypedComposerFile] {
   collections::arr_filter(sfbase::writing_files(w), fn(f) {
-    let v = Some(f)
-    settings::field(v, "done") is None &&
-    settings::text(v, "error") == "" &&
-    settings::field(v, "link") is Option::None &&
-    settings::text(settings::field(v, "ref"), "mode") != "path"
+    f.done is None && f.error.unwrap_or("") == "" && f.link is Option::None && (match f.file_ref { Some(r) => r.mode != "path"; Option::None => true })
   })
 }
 
 ///|
 /// The files of a draft that are up, as its message has them (its quotes' own pictures among them): one put up from
 /// here naming its upload (`upload`), as the core's row does (file_key).
-fn up_files(w : sfbase::Writing) -> Array[codec::Json] {
-  let out : Array[codec::Json] = []
+fn up_files(w : sfbase::Writing) -> Array[sfbase::Attachment] {
+  let out : Array[sfbase::Attachment] = []
   for f in sfbase::writing_files(w) {
-    match settings::field(Some(f), "done") {
-      Some(codec::Json::Object(done)) if sfbase::writing_put_here(settings::text(Some(f), "id")) => {
-        let a = done.copy()
-        a.set("upload", codec::Json::String(settings::text(Some(f), "id")))
-        out.push(codec::Json::Object(a))
-      }
-      Some(done) => out.push(done)
-      Option::None => ()
+    if f.done is Some(done) {
+      let a = sfbase::attachment_of_typed(done)
+      out.push(if sfbase::writing_put_here(f.id) { sfbase::Attachment::{ ..a, upload: f.id } } else { a })
     }
   }
   out
@@ -496,28 +495,31 @@ fn up_files(w : sfbase::Writing) -> Array[codec::Json] {
 ///|
 /// The quotes of a draft as its message has them (composer.ts sentQuote): what is said about each trimmed, its own
 /// picture named as its file goes.
-fn sent_quotes(w : sfbase::Writing) -> Array[codec::Json] {
+fn sent_quotes(w : sfbase::Writing) -> Array[core_bus::TypedQuote] {
   collections::arr_map(w.quotes.get(), fn(q) {
-    let v = Some(q)
-    let own = settings::field(v, "own")
-    let file = match settings::field(own, "done") {
-      Some(done) if settings::text(Some(done), "name") != "" => settings::text(Some(done), "name")
-      _ => settings::text(own, "name")
+    let file = match q.own {
+      Some(own) => match own.done { Some(d) => if d.name != "" { d.name } else { own.name }; Option::None => own.name }
+      Option::None => ""
     }
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("author", codec::Json::String(settings::text(v, "author"))), ("text", codec::Json::String(settings::text(v, "text"))), ("comment", codec::Json::String(utf16::trim(settings::text(v, "comment"), chars=" \n\t"))), ("ts", codec::Json::String(settings::text(v, "ts"))), ("role", codec::Json::String(settings::text(v, "role"))), ("file", codec::Json::String(file))]; collections::ordered_map_from_array(pairs) }))
+    core_bus::TypedQuote::{
+      author: q.author,
+      text: q.text,
+      comment: utf16::trim(q.comment, chars=" \n\t"),
+      ts: match q.ts { Some(s) => if s != "" { Some(s) } else { Option::None }; Option::None => Option::None },
+      role: match q.role { Some(s) => if s != "" { Some(s) } else { Option::None }; Option::None => Option::None },
+      file: if file != "" { Some(file) } else { Option::None },
+    }
   })
 }
 
 ///|
 /// What a file waiting is in the message it goes with (file_key: one put up from here, or one with its picture here
 /// still going up (`going`: an image, a video), its upload; any other its path), "" none.
-fn flying_key(v : Option[codec::Json], going : Bool, pictured : Bool) -> String {
-  let id = settings::text(v, "id")
-  match settings::field(v, "done") {
-    Some(_) if sfbase::writing_put_here(id) => sfbase::upload_path(id)
-    Some(done) => settings::text(Some(done), "path")
-    Option::None if going && pictured => sfbase::upload_path(id)
-    Option::None => ""
+fn flying_key(v : Option[core_bus::TypedComposerFile], going : Bool, pictured : Bool) -> String {
+  guard v is Some(f) else { return "" }
+  match f.done {
+    Some(done) => if sfbase::writing_put_here(f.id) { sfbase::upload_path(f.id) } else { done.path }
+    Option::None => if going && pictured { sfbase::upload_path(f.id) } else { "" }
   }
 }
 

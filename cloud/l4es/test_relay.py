@@ -309,14 +309,44 @@ pathlib.Path({str(record_file)!r}).write_text(json.dumps({{"args": args, "cfg": 
         timer_unit = LOAD_TIMER.read_text(encoding="utf-8")
         self.assertIn("OnUnitActiveSec=1min", timer_unit)
 
-        # L5: mk-relay.sh installs and enables basic relay units (without retired relay-load timer)
+        # L5: mk-relay.sh scrubs legacy relay-load units/binaries inherited from earlier.erofs
         builder_text = BUILDER.read_text(encoding="utf-8")
         common_tail = builder_text.rsplit("\nfi\n", 1)[1]
         self.assertIn("systemctl enable stillfail-relay.service stillfail-relay-renew.timer", common_tail)
-        self.assertNotIn("stillfail-relay-load.timer", common_tail)
+        self.assertNotIn("systemctl enable stillfail-relay.service stillfail-relay-renew.timer stillfail-relay-load.timer", common_tail)
         self.assertNotIn("relay-load.sh", common_tail)
         self.assertNotIn("/v1/relays/load", LOAD_SCRIPT.read_text(encoding="utf-8").split("echo ", 1)[0].split("\n", 2)[2])
         self.assertTrue(bool(LOAD_SCRIPT.stat().st_mode & stat.S_IXUSR))
+
+        rm_block = common_tail.split("for unit in ", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = pathlib.Path(tmp) / "root"
+            legacy_paths = [
+                fake_root / "etc/systemd/system/stillfail-relay-load.service",
+                fake_root / "etc/systemd/system/stillfail-relay-load.timer",
+                fake_root / "etc/systemd/system/timers.target.wants/stillfail-relay-load.timer",
+                fake_root / "etc/systemd/system/relay-load.service",
+                fake_root / "etc/systemd/system/relay-load.timer",
+                fake_root / "etc/systemd/system/timers.target.wants/relay-load.timer",
+                fake_root / "usr/libexec/stillfail/relay-load",
+                fake_root / "usr/libexec/stillfail/relay-load-run",
+                fake_root / "usr/local/bin/relay-load",
+            ]
+            for path in legacy_paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if "wants" in str(path):
+                    path.symlink_to("/etc/systemd/system/" + path.name)
+                else:
+                    path.write_text("legacy\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", f'sudo=""\nroot={shlex.quote(str(fake_root))}\n{rm_block}'],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            for path in legacy_paths:
+                self.assertFalse(path.exists() or path.is_symlink(), f"legacy artifact not removed: {path}")
 
 
 if __name__ == "__main__":

@@ -188,7 +188,7 @@ test "opening a draft picture for viewing puts the keyboard away" {
   t.tap_text("发消息")
   t.type_text("写到一半")
   if !(t.ime().0) { panic("assertion failed at ime_dismiss_wbtest.mbt:210: expected true") }
-  let id = settings::text(Some(writing.files.get()[0]), "id")
+  let id = writing.files.get()[0].id
   match t.stays_of("ws1/st1//draft:" + id) {
     Some(((tx, ty, tw, th), _)) => {
 

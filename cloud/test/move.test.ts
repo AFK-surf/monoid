@@ -426,43 +426,85 @@ test("move/import rejects a real export whose present account.sub mismatches its
   }
 });
 
-test("move/import skips retired enterprise tables and unknown columns from older databases", async () => {
+test("move/export uses MOVE_TABLES allowlist and move/import fails closed on non-empty retired tables or non-null unknown columns", async () => {
   const from = await harness();
   const into = await harness({ moving: true });
   try {
     const aliceTokens = await from.login("alice");
     const alice = from.as(aliceTokens);
     const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Legacy" })).json()) as { id: string }).id;
+    const fromDir = await from.object("DIRECTORY", "primary");
+    const intoDir = await into.object("DIRECTORY", "primary");
+
+    // Source DB with a retired table containing digits: moveExport must omit it.
+    await fromDir.sqlRows("CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, org_id INTEGER)");
+    await fromDir.sqlRows("INSERT INTO workspace_l4es (workspace, org_id) VALUES (?, 7)", ws);
     await from.setMoving(true);
     const exported = (await (await from.fetch("/v1/admin/move/export", {
       method: "POST",
       headers: { authorization: `Bearer ${from.adminToken}` },
     })).json()) as { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
+    assert.equal("workspace_l4es" in exported.directory, false, "moveExport must exclude retired tables");
 
-    const withLegacy = {
+    // Target DB with a pre-existing retired table: an empty retired table in the import payload must not clear it.
+    await intoDir.sqlRows("CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, org_id INTEGER)");
+    await intoDir.sqlRows("INSERT INTO workspace_l4es (workspace, org_id) VALUES ('keep', 99)");
+
+    // 1. Empty retired tables (including digit names) and null unknown columns succeed and match move-cloud.ts counts.
+    const emptyLegacy = {
+      ...exported,
+      directory: {
+        ...exported.directory,
+        workspace_l4es: [],
+        feedback: [],
+        billing_customers: [],
+        workspaces: exported.directory.workspaces!.map((row) => ({ ...row, l4es_enabled: null })),
+      },
+    };
+    const okRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(emptyLegacy),
+    });
+    assert.equal(okRes.status, 200);
+    const okBody = (await okRes.json()) as { tables: Record<string, number> };
+    for (const [table, rows] of Object.entries(emptyLegacy.directory)) {
+      assert.equal(okBody.tables[table], rows.length, `count mismatch for ${table}`);
+    }
+    assert.deepEqual(await intoDir.sqlRows("SELECT workspace, org_id FROM workspace_l4es"), [{ workspace: "keep", org_id: 99 }]);
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
+
+    // 2. Non-empty retired table fails closed without touching target data.
+    const nonEmptyTable = {
       ...exported,
       directory: {
         ...exported.directory,
         feedback: [{ id: "fb1", body: "legacy report" }],
-        billing_customers: [{ sub: aliceTokens.subject, customer_id: "cus_legacy" }],
+      },
+    };
+    const badTableRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(nonEmptyTable),
+    });
+    assert.equal(badTableRes.status >= 400, true, "non-empty retired table must be rejected");
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
+
+    // 3. Non-null unknown column fails closed without touching target data.
+    const nonNullCol = {
+      ...exported,
+      directory: {
+        ...exported.directory,
         workspaces: exported.directory.workspaces!.map((row) => ({ ...row, l4es_enabled: 1 })),
       },
     };
-    const res = await into.fetch("/v1/admin/move/import", {
+    const badColRes = await into.fetch("/v1/admin/move/import", {
       method: "POST",
       headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
-      body: JSON.stringify(withLegacy),
+      body: JSON.stringify(nonNullCol),
     });
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as { tables: Record<string, number> };
-    assert.equal("feedback" in body.tables, false);
-    assert.equal("billing_customers" in body.tables, false);
-    assert.equal(body.tables.workspaces, exported.directory.workspaces!.length);
-
-    await into.setMoving(false);
-    const intoDir = await into.object("DIRECTORY", "primary");
-    const rows = (await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws)) as { name: string }[];
-    assert.deepEqual(rows, [{ name: "Legacy" }]);
+    assert.equal(badColRes.status >= 400, true, "non-null unknown column must be rejected");
+    assert.deepEqual(await intoDir.sqlRows("SELECT name FROM workspaces WHERE id = ?", ws), [{ name: "Legacy" }]);
   } finally {
     await from.close();
     await into.close();

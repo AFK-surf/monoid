@@ -28,6 +28,16 @@ else
   $sudo sh -c 'chroot "$1" /opt/certbot/bin/pip freeze > "$1/usr/share/stillfail-relay-python.txt"' sh "$root"
   l4es_debian_done "$root"
 fi
+$sudo rm -f \
+  "$root/etc/systemd/system/stillfail-relay-load.service" \
+  "$root/etc/systemd/system/stillfail-relay-load.timer" \
+  "$root/etc/systemd/system/timers.target.wants/stillfail-relay-load.timer" \
+  "$root/etc/systemd/system/relay-load.service" \
+  "$root/etc/systemd/system/relay-load.timer" \
+  "$root/etc/systemd/system/timers.target.wants/relay-load.timer" \
+  "$root/usr/libexec/stillfail/relay-load" \
+  "$root/usr/libexec/stillfail/relay-load-run" \
+  "$root/usr/local/bin/relay-load"
 for unit in stillfail-relay.service stillfail-relay-renew.service stillfail-relay-renew.timer; do
   $sudo install -m 644 "$here/$unit" "$root/etc/systemd/system/$unit"
 done

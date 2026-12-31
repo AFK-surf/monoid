@@ -341,12 +341,15 @@ fn external_questions_fallback(w : World, job : ConnectPostJob) -> ConnectPostJo
   let rec_tag = words.tr("station.questions.recommended", [])
   let reply_hint = words.tr("station.questions.replyHint", [])
   let lines : Array[String] = []
-  let seen_quote_ts : Map[String, Bool] = Map::new()
+  let seen_quotes : Map[String, Bool] = Map::new()
   let title = field(card, "title").trim()
   let ctx = clean_external_md_images(field(card, "context").trim())
   let quote_line = card_quote_fallback_line(card, job.quotes_raw)
-  let top_qts = field(prop(card, "quote"), "ts").trim()
-  if top_qts != "" { seen_quote_ts.set(top_qts, true) }
+  if field(prop(card, "quote"), "text").trim() != "" {
+    if let Some(dk) = quote_dedup_key(prop(card, "quote")) {
+      seen_quotes.set(dk, true)
+    }
+  }
   if title != "" { lines.push("**" + title + "**") }
   if ctx != "" { lines.push(ctx) }
   if quote_line != "" { lines.push(quote_line) }
@@ -385,13 +388,16 @@ fn external_questions_fallback(w : World, job : ConnectPostJob) -> ConnectPostJo
     }
     let q_quote = prop(q, "quote")
     if q_quote is Obj(_) {
-      let qts = field(q_quote, "ts").trim()
-      let dup = qts != "" && (seen_quote_ts.contains(qts) || quotes_raw_contains_ts(job.quotes_raw, qts))
+      let dk = quote_dedup_key(q_quote)
+      let dup = match dk {
+        Some(key) => seen_quotes.contains(key) || quotes_raw_contains_quote(job.quotes_raw, q_quote)
+        None => false
+      }
       if !dup {
         let q_line = format_external_quote_line(q_quote)
         if q_line != "" {
           lines.push("   " + q_line)
-          if qts != "" { seen_quote_ts.set(qts, true) }
+          if let Some(key) = dk { seen_quotes.set(key, true) }
         }
       }
     }

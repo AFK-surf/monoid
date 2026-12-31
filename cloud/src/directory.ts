@@ -23,7 +23,7 @@ import { DirectoryRelays } from "./directory/relays";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { MOVE_SKIPPED, fail, sockets, type AddedMail, type Delivery, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
+import { MOVE_SKIPPED, MOVE_TABLES, fail, sockets, type AddedMail, type Delivery, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -691,8 +691,8 @@ export class CoreDirectory extends DurableObject<Env> {
 
   moveExport(): Record<string, Row[]> {
     this.#locks.flushDevices(true);
-    const tables = this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'").map((r) => r.name as string);
-    return Object.fromEntries(tables.filter((t) => !MOVE_SKIPPED.has(t)).map((t) => {
+    const present = this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'").map((r) => r.name as string);
+    return Object.fromEntries(present.filter((t) => MOVE_TABLES.has(t) && !MOVE_SKIPPED.has(t)).map((t) => {
       const rows = this.#db.rows(`SELECT * FROM "${t}"`);
       if (t === "workspaces") for (const row of rows) {
         delete row.lock_strict;
@@ -705,35 +705,51 @@ export class CoreDirectory extends DurableObject<Env> {
 
   async moveImport(tables: Record<string, Row[]>): Promise<Record<string, number>> {
     const here = new Set(this.#db.rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name as string));
-    const counts = this.#db.ctx.storage.transactionSync(() => {
-      const counts: Record<string, number> = {};
-      for (const [table, rows] of Object.entries(tables)) {
-        if (!/^[a-z_]+$/.test(table)) throw new Error(`move: invalid table ${table}`);
-        if (table === "lock_aside" || MOVE_SKIPPED.has(table)) continue;
-        // Older or enterprise databases may carry retired tables (e.g. feedback, billing_customers): skip safely.
-        if (!here.has(table)) {
-          if (rows.length > 0) console.warn(`moveImport: skipping unknown table ${table} (${rows.length} rows)`);
+    // Pre-validate every table and column before any DELETE/INSERT so retired non-empty data fails closed.
+    const prepared: Array<{ table: string; rows: Array<{ names: string[]; values: SqlStorageValue[] }> }> = [];
+    const counts: Record<string, number> = {};
+    for (const [table, rows] of Object.entries(tables)) {
+      if (!/^[a-z0-9_]+$/.test(table)) throw new Error(`move: invalid table ${table}`);
+      if (!MOVE_TABLES.has(table) || !here.has(table)) {
+        if (table === "lock_aside" || MOVE_SKIPPED.has(table)) {
+          counts[table] = 0;
           continue;
         }
-        const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
-        const droppedCols = new Set<string>();
-        this.#db.run(`DELETE FROM "${table}"`);
-        for (const row of rows) {
-          const names: string[] = [];
-          for (const name of Object.keys(row)) {
-            if (columns.has(name)) {
-              names.push(name);
-            } else if (!(table === "workspaces" && (name === "lock_strict" || name === "latest_seen")) && !(table === "users" && name === "email_lower")) {
-              droppedCols.add(name);
-            }
-          }
-          if (names.length === 0) continue;
-          this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...names.map((n) => row[n] as SqlStorageValue));
-        }
-        if (droppedCols.size > 0) console.warn(`moveImport: skipping unknown columns on ${table}: ${[...droppedCols].sort().join(",")}`);
-        counts[table] = rows.length;
+        if (rows.length > 0) throw new Error(`move: refusing non-empty retired table ${table} (${rows.length} rows)`);
+        counts[table] = 0;
+        continue;
       }
-      return counts;
+      const columns = new Set(this.#db.rows(`PRAGMA table_info("${table}")`).map((r) => r.name as string));
+      const cleanRows: Array<{ names: string[]; values: SqlStorageValue[] }> = [];
+      for (const row of rows) {
+        const names: string[] = [];
+        const values: SqlStorageValue[] = [];
+        for (const [name, value] of Object.entries(row)) {
+          if (columns.has(name)) {
+            names.push(name);
+            values.push(value as SqlStorageValue);
+          } else if ((table === "workspaces" && (name === "lock_strict" || name === "latest_seen")) || (table === "users" && name === "email_lower")) {
+            continue;
+          } else if (value === null || value === undefined) {
+            continue;
+          } else {
+            throw new Error(`move: refusing non-null unknown column ${table}.${name}`);
+          }
+        }
+        if (names.length > 0) cleanRows.push({ names, values });
+      }
+      prepared.push({ table, rows: cleanRows });
+    }
+    this.#db.ctx.storage.transactionSync(() => {
+      for (const { table, rows } of prepared) {
+        this.#db.run(`DELETE FROM "${table}"`);
+        let written = 0;
+        for (const { names, values } of rows) {
+          this.#db.run(`INSERT INTO "${table}" (${names.map((n) => `"${n}"`).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, ...values);
+          written++;
+        }
+        counts[table] = written;
+      }
     });
     this.#locks.resetDevicesSeen();
     this.#relays.resetRelays();

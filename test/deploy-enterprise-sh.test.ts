@@ -567,13 +567,14 @@ test("fails closed before git clone on non-dry-run api without DEPLOY_KEYS_JSON"
   const ok = f.run(["--dry-run", "api"], {
     PION_TOKEN: "tok",
     DEPLOY_KEYS_JSON: '{"a":1}',
+    L4ES_PLATFORM_JSON: '{"url":"https://l4es.example.test","org_id":1,"token":"tok"}',
     CLOUDFLARE_API_TOKEN: "",
   });
   assert.equal(ok.status, 0, ok.stderr);
   const py = f.readTrace().find((c) => c.tool === "python3");
   assert.equal(py.keysMode, "600");
   assert.equal(py.cfTokenSet, false);
-  assert.deepEqual(py.deployFiles, ["keys.json"]);
+  assert.deepEqual(py.deployFiles, ["keys.json", "l4es-platform.json"]);
 });
 
 test("strips production secrets from pnpm install and unsets GitHub job command files for all tools", (t) => {
@@ -902,8 +903,14 @@ test("all API deployments forward the same settings", () => {
       name === "move-cloud" ? step.includes("sh .github/deploy-enterprise.sh api") : step.startsWith("name: Deploy api"),
     );
     assert.equal(steps.length, name === "monoid" ? 1 : 2);
-    for (const step of steps) for (const key of ["AFK_OIDC_PRIMARY", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON"]) {
-      assert.ok(step.includes(`${key}: \${{ secrets.${key}`), `${name}: missing ${key}`);
+    for (const step of steps) {
+      assert.ok(
+        step.includes("AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}"),
+        `${name}: AFK_OIDC_PRIMARY must include || vars.AFK_OIDC_PRIMARY`,
+      );
+      for (const key of ["L4ES_PLATFORM_JSON", "REPLICA_R2_JSON"]) {
+        assert.ok(step.includes(`${key}: \${{ secrets.${key}`), `${name}: missing ${key}`);
+      }
     }
   }
 });

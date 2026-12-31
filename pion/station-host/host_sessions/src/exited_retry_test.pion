@@ -452,7 +452,7 @@ test "exited retry: handover JSON and SQLite fallback preserve ExitedRetries cou
   let snap = retry_handover_snapshot(owner)
   debug_assert(snap.exited_retries.get("s-ho") == Some(EXITED_RETRY_MOST), "handover_snapshot includes exited_retries=2")
   let snaps = left_running(db, dir, now + 200_000L, [], Map::new(), now_mono=mono + 200_000L, waiting=Some(owner.waiting), exited_retries=snap.exited_retries)
-  let ef = handed_exited_failures(snaps)
+  let ef = handed_counts(snaps, "exitedFailures")
   debug_assert(ef.get("s-ho") == Some(EXITED_RETRY_MOST), "left_running emits exitedFailures=2")
   let (_, nw, _) = handed_silent_state(snaps)
   let ho_owner = wt_test_owner(dir)

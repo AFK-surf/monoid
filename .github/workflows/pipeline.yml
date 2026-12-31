@@ -2826,10 +2826,19 @@ jobs:
               *) public_parts="$public_parts $part" ;;
             esac
           done
+          if [ '${{ needs.plan.outputs.relay }}' = true ]; then
+            case " $public_parts " in
+              *" relay "*) ;;
+              *) public_parts="$public_parts relay" ;;
+            esac
+          fi
           public_parts="${public_parts# }"
           if [ -z "$public_parts" ]; then
-            echo "no public deploy parts selected (enterprise api/admin deploy via deploy-enterprise)"
-            exit 0
+            if [ '${{ needs.plan.outputs.api }}' = true ] || printf ' %s ' '${{ needs.plan.outputs.parts }}' | grep -q ' admin '; then
+              echo "only enterprise api/admin selected (deployed via deploy-enterprise)"
+              exit 0
+            fi
+            public_parts="preview status"
           fi
           sh .github/deploy.sh --dry-run $public_parts
 
@@ -4055,6 +4064,8 @@ jobs:
           rm -f "$pid_file" "$dir_file" "$name_file" "$dev_file" "$rc_file" "$rc_file.tmp" "$dev_file.tmp" "$elapsed_file" "$elapsed_file.tmp" "$log_file"
           # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
           # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          # A hosted Mac keeps its disk, ready or half made: GitHub deletes that Mac after the job, and macOS can take
+          # minutes over an unmount.
           if [ "$(uname -s)" != "Darwin" ] || ! command -v hdiutil >/dev/null 2>&1 || ! command -v diskutil >/dev/null 2>&1; then
             exit 0
           fi
@@ -4072,7 +4083,7 @@ jobs:
               ram_dev=
               cleanup_bg() {
                 trap "" INT TERM
-                if [ "$rc" -ne 0 ]; then
+                if [ "$rc" -ne 0 ] && [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
                   diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
                   diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
                   if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; fi
@@ -4444,6 +4455,8 @@ jobs:
             if [ -s "$ram_pid_file" ] && [ ! -f "$ram_rc_file" ]; then
               stop_tree "$(cat "$ram_pid_file")" || true
             fi
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4496,6 +4509,8 @@ jobs:
               echo "station-host-macos-sessions: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-sessions: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -4616,7 +4631,7 @@ jobs:
           path: ~/.cache/pion-reach/host-sessions-darwin-arm64
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-sessions
         run: &hfs-ram-stop-run |
@@ -4925,6 +4940,8 @@ jobs:
               stop_tree "$ram_pid" || true
             fi
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
+            # (a hosted Mac keeps its disk: the step that mounts it says why)
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then return 0; fi
             if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
             if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
             if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
@@ -4977,6 +4994,8 @@ jobs:
               echo "station-host-macos-build: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
             else
               echo "station-host-macos-build: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              # (a hosted Mac keeps a half-made disk too: the tests get a new directory)
+              if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then ram_name= ram_dev= job_tmp=; fi
               if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
               if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
               if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
@@ -5210,7 +5229,7 @@ jobs:
         continue-on-error: true
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
       - name: Stop and unmount HFS+ RAM disk
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.os == 'macOS' && runner.environment == 'self-hosted'
         env:
           HFS_RAM_LABEL: station-host-macos-build
         run: *hfs-ram-stop-run
@@ -5883,6 +5902,7 @@ jobs:
           L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
+          L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
           STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}

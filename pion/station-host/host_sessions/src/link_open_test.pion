@@ -482,6 +482,43 @@ test "link room: one that stands still drops its wakes alone, says why, and is i
   s.over(w)
 }
 
+test "link room: a wake written into the turn of a station since killed is let go of as the room stands still, and its thread told, though the store cannot be read then" (w : World) {
+  let s = lk_station(w, "still-dark")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let (room, notices) = (s.room("req-000001"), s.owner.notices)
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  // (the station before wrote both into its turn, and was killed)
+  let news = host_link::news_words(room.lang)
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + room.session + "','t1','chat',300)")
+  for text in [news, "a job ended"] { let _ = nkl_seed_given(s.db, room.session, "t1", "w", text, LK_NOW, written=true) }
+  debug_assert(notices.keep_in(s.db).is_ok(), "what it was told is known")
+  let asks = match room.line { Some(l) => l.asks; None => panic("no line") }
+  while asks.try_recv() is Ok(Some(_)) { () }
+  cl_away(s.db, "station_notices")
+  for _ in 0..<2 { let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Stopped(host_link::StopWhy::Untrusted))) }
+  debug_assert((match asks.try_recv() { Ok(Some(NotTaken(text))) => text; _ => "" }) == news && !(asks.try_recv() is Ok(Some(_))), "its thread is told which, once")
+  cl_read(s.db, "station_notices")
+  notices.save_kept(due=true)
+  let left = ot_said(s.db, "SELECT text AS said FROM station_notices ORDER BY id")
+  debug_assert(left == "a job ended", "it alone is let go of: " + left)
+  s.exec("UPDATE turns SET ended_at=400,declared='all_done' WHERE id='t1'")
+  let _ = notices.kept_look(s.db)
+  debug_assert(!s.notes(room).contains(news), "it is told no more")
+  s.over(w)
+}
+
+test "link room: a wake that comes as the station stops is handed on once, whether or not one waits already" (w : World) {
+  let s = lk_station(w, "wake-stopping")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let news = host_link::news_words(room.lang)
+  for _ in 0..<2 {
+    drain_stopping_request(None, s.db, s.owner, Request::LinkSaid(room.session, host_link::RoomWord::Wake(news)))
+    debug_assert(s.notes(room) == [news], "once: " + s.notes(room).join(" | "))
+  }
+  s.over(w)
+}
+
 test "link room: a turn the room alone woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
   let s = lk_station(w, "nudge")
   let _ = s.prepare(w, lk_body("req-000001", "guest"))

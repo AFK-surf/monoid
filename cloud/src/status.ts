@@ -644,7 +644,7 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
   return reply({ ok: true });
 }
 
-/** One round of checks (the cron's, a minute apart). `full`: which limits of its budget still.fail's own relay has reached (relay-load.ts). */
+/** One round of checks (the cron's, a minute apart). `full`: which daily limits of its budget the own relay has reached (`RelayBudget.standing()`). */
 export async function checkServices(env: Env, full: string[]): Promise<void> {
   const pages = Object.entries(env.STATUS_PAGES ?? {}).map(async ([id, url]): Promise<Check> => ({
     id,
@@ -665,7 +665,9 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
     return [];
   });
   const checks = await Promise.all([...pages, asked, ...releases, ...relays]);
-  if (relays.length > 0 && listed !== null) await status.keepRelays(relayUrls(listed).map((url) => ({ url, name: relayName(listed, url) })));
+  if (listed !== null && (relays.length > 0 || (await status.relays()).length > 0)) {
+    await status.keepRelays(relays.length > 0 ? relayUrls(listed).map((url) => ({ url, name: relayName(listed, url) })) : []);
+  }
   await status.record(checks);
 }
 

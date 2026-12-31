@@ -714,7 +714,7 @@ pub fn window_workspace_to(ws : String, write : (String) -> Unit, found? : Bool)
 ///|
 /// The prefs' `workspace` set to `ws` (where the app opens next), as window_workspace_to's `write` is for a source.
 pub fn workspace_pref_set(src : Source, ws : String) -> Unit {
-  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])), answer_unread)
+  (src.call)("prefs.set", codec::Json::Object(settings::ws_params(ws)), answer_unread)
 }
 
 ///|

@@ -38,7 +38,7 @@ test "a picture waiting in the composer, tapped, opens in the viewer from the by
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "照片.png", png_head())
     t.draw()
     t.run_for(ui::move_most_ms)
-    let id = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[0]), "id")
+    let id = sfbase::writing(src, "ws1/st1:s-c1").files.get()[0].id
     let seen = "ws1/st1//draft:" + id
     let (tx, ty, tw, th, _) = match waiting_tile_at(t, seen) {
       Some(tile) => tile
@@ -100,7 +100,7 @@ fn waiting_picture_return(new_chat : Bool) -> Unit {
   sfbase::writing_add(src, w, "ws1/st1", "照片.png", png_head())
   t.draw()
   t.run_for(ui::move_most_ms)
-  let id = settings::text(Some(w.files.get()[0]), "id")
+  let id = w.files.get()[0].id
   let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, id))
   // (its tile where the node composer draws it: the picture drawn whole, as the frame has it)
   let drawn_whole = fn(a : Array[Double]) { a[5] == 4.0 && t.image_src(a[20].to_int()) == picture && a[11] > 0.99 }
@@ -215,7 +215,7 @@ test "what waits to go has its ✕ hung on its corner, its centre on the curve, 
       t.draw()
       t.run_for(ui::move_most_ms)
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 2) { panic("assert_eq failed at composer_parts_wbtest.mbt:206") }
       let (fx, fy, fw, _, corner) = tiles[0]
@@ -253,7 +253,7 @@ test "what waits to go has its ✕ hung on its corner, its centre on the curve, 
       t.draw()
       let left = sfbase::writing(src, "ws1/st1:s-c1").files.get()
       if !(left.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:241") }
-      if !(settings::text(Some(left[0]), "name") == "第二张.png") { panic("assert_eq failed at composer_parts_wbtest.mbt:242") }
+      if !(left[0].name == "第二张.png") { panic("assert_eq failed at composer_parts_wbtest.mbt:242") }
     }
   })
 }
@@ -283,7 +283,7 @@ test "a waiting file's card stands off the composer's frosted ground by its own 
       if !(collections::arr_iter(drawn).any(fn(r) { r.4 == ground })) { panic("assertion failed at composer_parts_wbtest.mbt:269: its ground (platform \{platform}): \{repr_array(collections::arr_map(collections::arr_map(drawn, fn(r) { r.4 }), fn(e) { (e).to_string() }))}, not \{ground}") }
       if collections::arr_iter(t.drawn_shadows()).any(fn(s) { near(s.0, x) && near(s.2, cw) }) { panic("assertion failed at composer_parts_wbtest.mbt:270: a shadow under it (platform \{platform})") }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:274") }
       if !(near(ch, tiles[0].3)) { panic("assertion failed at composer_parts_wbtest.mbt:275: the card \{dmath::format_double_shortest(ch)} high, the picture \{dmath::format_double_shortest(tiles[0].3)} (platform \{platform})") }
@@ -1119,7 +1119,7 @@ test "a video waiting in the composer made as nodes stands on a video's black in
     // (no picture of it yet: its tile its ground alone)
     sfbase::writing_add(src, w, "ws1/st1", "视频.mov", "video".to_bytes())
     t.run_for(ui::move_most_ms)
-    let id = settings::text(Some(w.files.get()[0]), "id")
+    let id = w.files.get()[0].id
     let (x, y, tw, th) = match t.stays_of("ws1/st1//draft:" + id) {
       Some((r, _)) => r
       Option::None => { panic("abort: fail at composer_parts_wbtest.mbt:1118: dark \{dark}: no tile for the video") }
@@ -1506,7 +1506,7 @@ test "what waits in the composer is concentric with its corner where it stands, 
       // (the corner it stands in: Comma's composer corner (26 phone, 24 desk), the app's the corner of its place; 8 in from it)
       let want = if comma { paint::concentric(sf::composer_box_corner(sf::card_corner), sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
       let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
-        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+        waiting_tile_at(t, "ws1/st1//draft:" + f.id)
       })
       if !(tiles.length() == 1) { panic("assert_eq failed: one picture waiting (comma \{comma}, platform \{platform})") }
       let (fx, fy, fw, _, corner) = tiles[0]

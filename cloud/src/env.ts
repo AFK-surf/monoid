@@ -53,11 +53,11 @@ export interface Env {
   /** Set while its accounts move into another cloud, or another's into it (move.ts): every /v1/ call but the move's
    * answered 503 moving. */
   MOVING?: string;
-  /** The admin's console's host (its /v1/ calls come here: see index.ts). */
+  /** Optional operator origin retained for `ADMIN_TOKEN` relay-admin/move compatibility (`compat.ts`). */
   ADMIN_ORIGIN: string;
-  /** The optional organization console. It has its own sign-in and no operator routes. */
+  /** Optional organization console origin retained for guest compatibility (`guests.ts`, `compat.ts`). */
   ORG_ORIGIN?: string;
-  /** Older origins of the console (comma-separated), answered like ADMIN_ORIGIN. */
+  /** Older origins of the above (comma-separated). */
   ADMIN_ORIGIN_ALIASES?: string;
   /**
    * The web app's test channel (https://app.youdid.wtf): the same API on another host, for the accounts the admin lets

@@ -92,7 +92,7 @@ test "a newly added picture appears within the growing composer" {
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_add(src, w, "ws1/st1", "新图片.png", png_head())
   t.run_for(composer_sample_ms)
-  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, w.files.get()[0].id))
   let images = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && t.image_src(a[20].to_int()) == picture })
   let (_, ground_y, _, _) = (match composer_glass(t) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   if !(images.length() > 0) { panic("assertion failed at composer_appearance_wbtest.mbt:90: the picture was not drawn as the composer opened") }
@@ -112,7 +112,7 @@ test "a newly added picture comes in whole, never cut or faded across as the com
   t.run_for(ui::move_most_ms)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_add(src, w, "ws1/st1", "新图片.png", png_head())
-  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, w.files.get()[0].id))
   let mut seen = 0
   let mut ms = 0.0
   while ms < ui::move_most_ms {
@@ -165,7 +165,7 @@ test "a picture sent while the composer opens leaves from where it was seen" {
   t.run_for(ui::move_most_ms)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_add(src, w, "ws1/st1", "新图片.png", png_head())
-  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, settings::text(Some(w.files.get()[0]), "id")))
+  let picture = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writing_pictures, w.files.get()[0].id))
   t.run_for(composer_sample_ms * 2.0)
   let before = (match picture_instances(t, picture) { Ok(v) => v, Err(e) => panic((e).to_string()) })[0].1
   tap_send(t)
@@ -235,7 +235,7 @@ test "a waiting video is a picture tile from the first frame, its composer stead
   sfbase::writing_add(src, w, "ws1/st1", "视频.mov", "video".to_bytes())
   sfbase::writing_add(src, w, "ws1/st1", "日志.txt", "log".to_bytes())
   t.draw()
-  let id = settings::text(Some(w.files.get()[0]), "id")
+  let id = w.files.get()[0].id
   if !(t.query(.Group, label="视频.mov") is Option::None) { panic("assertion failed at composer_appearance_wbtest.mbt:237: expected true") }
   t.run_for(composer_sample_ms)
   match waiting_tile_at(t, "ws1/st1//draft:" + id) {
@@ -371,12 +371,12 @@ test "adding files, wrapping to row 2, stacking quote, and removing all never cl
   sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Ana")), ("text", codec::Json::String(quote_passage)), ("ts", codec::Json::String("ts8"))])))
   (match check_window("quote on files", true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   // remove quote and files one by one
-  let qid = settings::text(Some(w.quotes.get()[0]), "id")
+  let qid = w.quotes.get()[0].id
   sfbase::writing_unquote(src, w, qid)
   (match check_window("remove quote", true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   while w.files.get().length() > 0 {
     let files = w.files.get()
-    let fid = settings::text(Some(files[files.length() - 1]), "id")
+    let fid = files[files.length() - 1].id
     sfbase::writing_remove(src, w, fid)
     (match check_window("remove file left=\{w.files.get().length()}", false) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   }
@@ -412,7 +412,7 @@ test "small screen unfocused capsule adding attachments expands smoothly without
     }
   }
   if !(saw_mid) { panic("assertion failed at composer_appearance_wbtest.mbt:427: phone capsule did not expand smoothly") }
-  let fid = settings::text(Some(w.files.get()[0]), "id")
+  let fid = w.files.get()[0].id
   sfbase::writing_remove(src, w, fid)
   ms = 0.0
   while ms < ui::move_most_ms {
@@ -482,7 +482,7 @@ test "small screen focused composer adding, wrapping, and removing attachments a
   // 1. focused 0->1 picture, then 1->0 remove
   sfbase::writing_add(src, w, "ws1/st1", "新图片.png", png_head())
   assert_smooth_height_change("focused pic 0->1", true)
-  let pic_id = settings::text(Some(w.files.get()[0]), "id")
+  let pic_id = w.files.get()[0].id
   sfbase::writing_remove(src, w, pic_id)
   assert_smooth_height_change("focused pic 1->0", false)
   // 2. focused file 0->1, wrap row1->row2, then unwrap row2->row1
@@ -491,11 +491,11 @@ test "small screen focused composer adding, wrapping, and removing attachments a
   sfbase::writing_add(src, w, "ws1/st1", "构建日志-2.log", "log-2".to_bytes())
   assert_smooth_height_change("focused wrap row1->row2", true)
   let files_after_wrap = w.files.get()
-  let last_id = settings::text(Some(files_after_wrap[files_after_wrap.length() - 1]), "id")
+  let last_id = files_after_wrap[files_after_wrap.length() - 1].id
   sfbase::writing_remove(src, w, last_id)
   assert_smooth_height_change("focused unwrap row2->row1", false)
   // 3. remove last remaining file back to 0 and verify height returns to h0
-  let first_id = settings::text(Some(w.files.get()[0]), "id")
+  let first_id = w.files.get()[0].id
   sfbase::writing_remove(src, w, first_id)
   assert_smooth_height_change("focused remove to 0", false)
   let h_final = ground().3

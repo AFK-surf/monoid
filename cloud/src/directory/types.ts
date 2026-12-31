@@ -132,6 +132,16 @@ for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWo
   "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey"]) FAMILIES[name] = "workspaces";
 /** The tables that are this object's own, not moved into another cloud. */
 export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "push_id_seq"]);
+/** Explicit allowlist of public open-source Directory tables exported and imported by `move.ts`. */
+export const MOVE_TABLES = new Set([
+  "users", "workspaces", "members", "invitations",
+  "stations", "station_caps", "station_members", "stations_taken_out", "enrollments",
+  "revocations", "added", "added_mails", "added_mail_retries",
+  "pending", "invite_codes", "push", "activity_push", "migrations",
+  "lock_entries", "devices", "lock_turned_off", "lock_moved_returns", "lock_requests",
+  "federated_identities", "apple_identities", "provision_keys",
+  "relays", "relay_tokens", "mesh_relays",
+]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
 FAMILIES.relaysNow = "broadcast";

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Deploys still.fail cloud, eight Workers (wrangler.jsonc says what each is; they keep their names from before the
-rename to still.fail, as do their Durable Objects, bucket and secrets: renaming would make new, empty ones):
-  api       stillfail-cloud     the API (wrangler.jsonc)
+"""Deploys still.fail cloud's open-source Workers (wrangler.jsonc says what each is; they keep their names from before
+the rename to still.fail, as do their Durable Objects, bucket and secrets: renaming would make new, empty ones):
+  api       stillfail-cloud     the API (wrangler.jsonc, open-source user system)
   relay     stillfail-relay     the relay and its container (wrangler.relay.jsonc)
   web       stillfail-web       the web app, static (wrangler.web.jsonc): app.still.fail, the stable one
   web-beta  stillfail-web-beta  the same build on app.youdid.wtf, the test channel (wrangler.web-beta.jsonc)
-  admin     stillfail-admin     the admin's console: its files and src/admin-web.ts (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
+Admin console, billing, L4ES, replica broker, Hub, Garden, org SSO, feedback and telemetry deploy exclusively from
+AFK-surf/monoid-enterprise via .github/deploy-enterprise.sh.
 Each is deployed on its own: deploying the API drops no relay connection and serves no page. (And the official
 site, `site`, still-fail-site; and the test channel's, `site-beta`, youdid-wtf-site on youdid.wtf, only when named.)
 The test channel lives on its own domain, youdid.wtf: until that zone is active on Cloudflare (or with STILLFAIL_BETA=off)
@@ -19,7 +20,7 @@ The web app goes to the test channel first: a deploy without parts deploys web-b
 deployed in <deploy>/builds/<commit>/cloud-web (the newest ten). Once tried there, that very build (not a new one) goes
 to app.still.fail with promote-web. `web` named deploys a new build to app.still.fail straight away.
 
-    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, admin, preview, status, site
+    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, preview, status, site
     python3 deploy.py api web-beta      # only these (the static ones are built first)
     python3 deploy.py web               # a new build to app.still.fail, without the test channel
     python3 deploy.py promote-web <dir> # a build already made (a directory, or a commit kept in <deploy>/builds) to app.still.fail
@@ -91,7 +92,6 @@ def deploy_dir() -> Path:
 
 DEPLOY = deploy_dir()
 KEYS = DEPLOY / "keys.json"
-TELEMETRY = DEPLOY / "gcp-telemetry.json"
 # Push notifications: the VAPID key ({public, private, subject}), Firebase's service account
 # and the APNs key ({keyId, teamId, key, topic?}).
 VAPID = DEPLOY / "vapid.json"
@@ -103,11 +103,6 @@ APNS_MORE = DEPLOY / "apns-more.json"
 REVIEW = DEPLOY / "review-accounts.json"
 AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
-L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
-L4ES_PLATFORM = DEPLOY / "l4es-platform.json"
-REPLICA_R2 = DEPLOY / "replica-r2.json"
-FEEDBACK = DEPLOY / "feedback-token"
-STRIPE_CONFIG = DEPLOY / "stripe-config.json"
 AFK_CAN_DELETE_TOKEN = DEPLOY / "afk-can-delete-token"
 # One cloud answering as the other product too (src/guests.ts), once the secret both know is there (forward-secret):
 # the guests its CLOUDS entry lists, with their Google client (guest-google-oauth.json, as google-oauth.json is); for a
@@ -294,10 +289,12 @@ def dropped(text: str, cloud: str = CLOUD) -> bool:
     return cloud != "" and any(re.search(rf"(?<![\w-]){re.escape(zone)}(?![\w-]|\.\w)", text) for zone in CLOUDS[cloud]["dropped"])
 
 
-def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
-    """A part's config as `cloud` has it: still.fail's own as it is."""
+def for_cloud(config: dict, cloud: str = CLOUD, is_api: bool | None = None) -> dict:
+    """A part's config as `cloud` has it: still.fail's own as it is.
+    Only the API Worker (`part == "api"`, or `main == "src/index.ts"`) receives `api_vars` and `api_routes`."""
     if not cloud:
         return config
+    api_worker = (config.get("main") == "src/index.ts") if is_api is None else is_api
     config = json.loads(rehost(json.dumps(config), cloud))
     if "routes" in config:
         config["routes"] = [r for r in config["routes"] if not dropped(json.dumps(r), cloud)]
@@ -305,7 +302,7 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
     for container in config.get("containers", []):
         if container["name"] in container_names:
             container["name"] = container_names[container["name"]]
-    # (the vars that list hosts, comma-separated: PUBLIC_ORIGIN_ALIASES, ADMIN_ORIGIN_ALIASES, of the old ones alone)
+    # (the vars that list hosts, comma-separated: PUBLIC_ORIGIN_ALIASES, of the old ones alone)
     kept = {}
     for key, value in config.get("vars", {}).items():
         if isinstance(value, str) and dropped(value, cloud):
@@ -315,8 +312,8 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
         kept[key] = value
     if "vars" in config:
         config["vars"] = kept
-    if "PUBLIC_ORIGIN" in kept:
-        config["vars"] |= CLOUDS[cloud].get("api_vars", {})
+    if api_worker:
+        config["vars"] = config.get("vars", {}) | CLOUDS[cloud].get("api_vars", {})
         if "routes" in config:
             for route in CLOUDS[cloud].get("api_routes", []):
                 if route not in config["routes"]:
@@ -328,7 +325,7 @@ def read_template(name: str = "wrangler.jsonc") -> dict:
     text = (ROOT / name).read_text()
     text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
     text = re.sub(r",(\s*[}\]])", r"\1", text)
-    return for_cloud(json.loads(text))
+    return for_cloud(json.loads(text), is_api=(name == PARTS["api"]))
 
 
 # Cloudflare's own failures, not the request's: asked again (what is asked of it here is the same done twice). A
@@ -515,15 +512,6 @@ def keys() -> dict:
     return value
 
 
-def telemetry() -> dict:
-    if not TELEMETRY.exists():
-        print(f"note: {TELEMETRY} is missing; the cloud will take no traces")
-        return {}
-    value = TELEMETRY.read_text()
-    json.loads(value)
-    return {"GCP_TELEMETRY": value}
-
-
 def push() -> dict:
     value = {}
     if VAPID.exists():
@@ -593,225 +581,6 @@ def afk() -> dict:
     if primary:
         out["AFK_OIDC_PRIMARY"] = "1"
     return out
-
-
-def l4es() -> dict:
-    if not L4ES_OAUTH.exists():
-        print(f"note: {L4ES_OAUTH} is missing; workspaces cannot connect L4ES")
-        return {}
-    data = json.loads(L4ES_OAUTH.read_text())
-    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ("client_id", "client_secret")):
-        sys.exit(f"{L4ES_OAUTH}: expected {{client_id, client_secret}}")
-    return {"L4ES_CLIENT_ID": data["client_id"].strip(), "L4ES_CLIENT_SECRET": data["client_secret"].strip()}
-
-
-def l4es_platform() -> dict:
-    if not L4ES_PLATFORM.exists():
-        print(f"note: {L4ES_PLATFORM} is missing; platform cloud stations are disabled")
-        return {}
-    raw = L4ES_PLATFORM.read_text().strip()
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
-    if not isinstance(data, dict):
-        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
-    raw_url = data.get("url")
-    if (
-        not isinstance(raw_url, str)
-        or not raw_url
-        or any(c.isspace() for c in raw_url)
-        or "?" in raw_url
-        or "#" in raw_url
-        or ";" in raw_url
-        or not re.fullmatch(r"https://[^/]+/*", raw_url)
-        or re.search(r":/*$", raw_url)
-    ):
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    try:
-        parsed = urllib.parse.urlparse(raw_url)
-        port = parsed.port
-    except ValueError:
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    host = parsed.hostname
-    if not host:
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    if ":" in host or re.fullmatch(r"[0-9.]+", host):
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    if (
-        parsed.scheme != "https"
-        or parsed.username
-        or parsed.password
-        or parsed.params
-        or parsed.query
-        or parsed.fragment
-        or parsed.path.rstrip("/") != ""
-        or (port is not None and not (1 <= port <= 65535))
-    ):
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    clean_url = raw_url.rstrip("/")
-    org_id = data.get("org_id")
-    if isinstance(org_id, bool) or not isinstance(org_id, (int, float)) or not math.isfinite(org_id) or not float(org_id).is_integer():
-        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
-    org_id = int(org_id)
-    if org_id <= 0 or org_id > 9007199254740991:
-        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
-    token = data.get("token")
-    if not isinstance(token, str) or not token or any(c.isspace() for c in token):
-        sys.exit(f"{L4ES_PLATFORM}: token must be a non-empty string without whitespace")
-    return {"L4ES_PLATFORM_JSON": json.dumps({"url": clean_url, "org_id": org_id, "token": token})}
-
-
-_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+$")
-_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-_STRICT_IPV4_PART_RE = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
-
-
-def _is_strict_ipv4(host: str) -> bool:
-    parts = host.split(".")
-    return len(parts) == 4 and all(_STRICT_IPV4_PART_RE.fullmatch(p) and int(p) <= 255 for p in parts)
-
-
-def _is_valid_strict_host(host: str, is_ipv6: bool) -> bool:
-    if not host:
-        return False
-    if is_ipv6:
-        try:
-            ipaddress.IPv6Address(host)
-            return True
-        except ValueError:
-            return False
-    if re.fullmatch(r"[0-9.]+", host):
-        return _is_strict_ipv4(host)
-    if len(host) > 253 or host.startswith(".") or host.endswith("."):
-        return False
-    labels = host.split(".")
-    if not all(_DNS_LABEL_RE.fullmatch(label) for label in labels):
-        return False
-    last = labels[-1]
-    return not last.isdigit() and not re.fullmatch(r"0[xX][0-9a-fA-F]*", last)
-
-
-def _validate_https_origin(raw_url: object, label: Path) -> str:
-    msg = f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash"
-    if (
-        not isinstance(raw_url, str)
-        or not raw_url
-        or not _PRINTABLE_ASCII_RE.fullmatch(raw_url)
-        or "?" in raw_url
-        or "#" in raw_url
-        or ";" in raw_url
-        or "\\" in raw_url
-        or not re.fullmatch(r"https://[^/]+/*", raw_url)
-        or re.search(r":/*$", raw_url)
-    ):
-        sys.exit(msg)
-    authority = raw_url[len("https://"):].rstrip("/")
-    if not authority or "@" in authority:
-        sys.exit(msg)
-    if authority.startswith("["):
-        m = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?", authority)
-        if not m or not _is_valid_strict_host(m.group(1), True):
-            sys.exit(msg)
-        port_raw = m.group(2)
-    else:
-        m = re.fullmatch(r"([^:\[\]]+)(?::([0-9]+))?", authority)
-        if not m or not _is_valid_strict_host(m.group(1), False):
-            sys.exit(msg)
-        port_raw = m.group(2)
-    if port_raw is not None:
-        port = int(port_raw)
-        if not (1 <= port <= 65535):
-            sys.exit(msg)
-    return raw_url.rstrip("/")
-
-
-def _reject_json_constant(token: str) -> None:
-    raise ValueError(f"invalid JSON constant: {token}")
-
-
-def replica_r2() -> dict:
-    if not REPLICA_R2.exists():
-        print(f"note: {REPLICA_R2} is missing; encrypted replica broker is disabled")
-        return {}
-    raw = re.sub(r"^[ \t\r\n]+|[ \t\r\n]+$", "", REPLICA_R2.read_text())
-    try:
-        data = json.loads(raw, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")
-    if not isinstance(data, dict):
-        sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")
-    clean_endpoint = _validate_https_origin(data.get("endpoint"), REPLICA_R2)
-    bucket = data.get("bucket")
-    if not isinstance(bucket, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket):
-        sys.exit(f"{REPLICA_R2}: bucket must match ^[a-z0-9][a-z0-9-]{{1,61}}[a-z0-9]$")
-    access_key_id = data.get("access_key_id")
-    if not isinstance(access_key_id, str) or not _PRINTABLE_ASCII_RE.fullmatch(access_key_id):
-        sys.exit(f"{REPLICA_R2}: access_key_id must be a non-empty printable ASCII string")
-    secret_access_key = data.get("secret_access_key")
-    if not isinstance(secret_access_key, str) or not _PRINTABLE_ASCII_RE.fullmatch(secret_access_key):
-        sys.exit(f"{REPLICA_R2}: secret_access_key must be a non-empty printable ASCII string")
-    raw_region = data.get("region")
-    if raw_region is None:
-        region = "auto"
-    elif isinstance(raw_region, str) and _PRINTABLE_ASCII_RE.fullmatch(raw_region):
-        region = raw_region
-    else:
-        sys.exit(f"{REPLICA_R2}: region must be a non-empty printable ASCII string")
-    return {"REPLICA_R2_JSON": json.dumps({
-        "endpoint": clean_endpoint,
-        "bucket": bucket,
-        "access_key_id": access_key_id,
-        "secret_access_key": secret_access_key,
-        "region": region,
-    })}
-
-
-def feedback() -> dict:
-    return {"FEEDBACK_TOKEN": FEEDBACK.read_text().strip()} if FEEDBACK.exists() else {}
-
-
-def stripe() -> dict:
-    if not STRIPE_CONFIG.exists():
-        print(f"note: {STRIPE_CONFIG} is missing; billing is disabled")
-        return {}
-    raw = STRIPE_CONFIG.read_text().strip()
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        sys.exit(f"{STRIPE_CONFIG}: expected a JSON object")
-    if not isinstance(data, dict) or data.get("default_env") not in ("live", "test", "off") or not isinstance(data.get("envs"), dict):
-        sys.exit(f"{STRIPE_CONFIG}: expected {{default_env, envs}} with default_env in live|test|off")
-    if data["default_env"] != "off" and data["default_env"] not in data["envs"]:
-        sys.exit(f"{STRIPE_CONFIG}: expected default_env present in envs")
-    price_keys = ("pro_monthly", "pro_yearly", "team_monthly", "team_yearly")
-    for env_name, entry in data["envs"].items():
-        if env_name not in ("live", "test") or not isinstance(entry, dict):
-            sys.exit(f"{STRIPE_CONFIG}: envs keys must be live|test objects")
-        secret_key = entry.get("secret_key")
-        valid_prefixes = ("sk_live_", "rk_live_") if env_name == "live" else ("sk_test_", "rk_test_")
-        if not isinstance(secret_key, str) or not secret_key.strip().startswith(valid_prefixes):
-            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.secret_key must start with {' or '.join(valid_prefixes)}")
-        webhook_secret = entry.get("webhook_secret")
-        if not isinstance(webhook_secret, str) or not webhook_secret.strip():
-            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.webhook_secret must be a non-empty string")
-        api_url = entry.get("api_url")
-        if api_url is not None and api_url != "":
-            if not isinstance(api_url, str):
-                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
-            parsed_url = urllib.parse.urlparse(api_url.strip())
-            if parsed_url.scheme != "https" or not parsed_url.netloc or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
-                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
-        prices = entry.get("prices")
-        if not isinstance(prices, dict):
-            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must be an object")
-        vals = [prices.get(k) for k in price_keys]
-        if any(not isinstance(v, str) or not v.strip().startswith("price_") for v in vals) or len({v.strip() for v in vals}) != 4:
-            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must define 4 distinct price_* IDs ({', '.join(price_keys)})")
-    return {"STRIPE_CONFIG": json.dumps(data)}
 
 
 def afk_can_delete() -> dict:

@@ -51,7 +51,7 @@
     `/v1/workspaces/:id/lock`) are verified by `pion/rules` Wasm (`shared/lock.ts`) using linear CAS.
   - Keep Wasm instantiation and RNG calls out of module evaluation.
   - `src/pairing.ts` logs stage only; never log pairing code suffixes.
-  - `src/directory.ts` `moveImport` skips unknown legacy/enterprise tables and columns safely with a warning while rejecting invalid table identifiers.
+  - `src/directory.ts` uses an explicit `MOVE_TABLES` allowlist for `moveExport`/`moveImport`; empty retired tables (including digit names) are skipped with `counts[table] = 0` without clearing target data, while non-empty retired tables or non-null unknown columns fail closed before any writes.
   - Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer; bind by issuer and subject in `federated_identities`.
 - **Checks** (from `cloud/`):
   - `pnpm install --frozen-lockfile && pnpm run types && pnpm exec tsgo --noEmit -p tsconfig.json && pnpm test`

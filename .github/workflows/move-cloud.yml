@@ -46,7 +46,7 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
-          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
           L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
@@ -89,7 +89,7 @@ jobs:
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
-          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY }}
+          AFK_OIDC_PRIMARY: ${{ secrets.AFK_OIDC_PRIMARY || vars.AFK_OIDC_PRIMARY }}
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           L4ES_PLATFORM_JSON: ${{ secrets.L4ES_PLATFORM_JSON }}
           REPLICA_R2_JSON: ${{ secrets.REPLICA_R2_JSON }}

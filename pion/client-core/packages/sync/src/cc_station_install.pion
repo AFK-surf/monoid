@@ -93,8 +93,8 @@ fn ClientCore::station_install_up(self : ClientCore, p : StationPairing, station
   if !p.tasks {
     return self.station_link_of(p.ws + "/" + station).0 == "online"
   }
-  for r in present::cj_arr(self.rigs_devices_value(p.ws, true), "rigs") {
-    if j_str(r, "id") == station { return present::cj_true(r, "reached") }
+  for r in self.rigs_value(p.ws).rigs.items {
+    if r.id == station { return r.reached == Some(true) }
   }
   false
 }

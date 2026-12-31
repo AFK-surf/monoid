@@ -72,26 +72,18 @@ service's `endpoints` before you publish its address.
    without `SBX_ENDPOINTS`. If the cloud lists the relay by DNS name, set `RELAY_HOSTNAME` to that name.
 4. Set `RELAY_ACCESS` to `observe` during rollout and `RELAY_TOKEN_KEYS` to the target cloud's comma-separated Ed25519
    public `x` values. The default access mode is `off`; `observe` and `enforce` both need `RELAY_TOKEN_KEYS`.
-5. Load reporting and endpoint moves (monoid cloud):
-   - The image carries `stillfail-relay-load.{service,timer}` (`/usr/libexec/stillfail/relay-load`, which is
-     `cloud/relay-load.sh`, and `relay-load-run`). With no `/run/sbx/secrets/RELAY_SECRET` (a standalone relay) the
-     timer does nothing and asks the cloud nothing.
+5. Enrollment and endpoint moves (monoid cloud):
+   - `/v1/relays/load` ingestion and `stillfail-relay-load.{service,timer}` moved exclusively to
+     `AFK-surf/monoid-enterprise`; rebuilding an image with `mk-relay.sh` removes any legacy load-reporter units,
+     wants symlinks, and binaries inherited from an earlier image.
    - To enroll a relay or rotate its secret, mint a one-time enroll token in the cloud and run
      `POST /v1/relays/enroll` (`cloud/relay-enroll.sh`) from an operator machine to obtain `RELAY_SECRET`.
    - Keep `RELAY_SECRET` in the service's `secrets`, never on the guest's disk. A service spec's `secrets` replaces the
-     whole set (leaving it out keeps it), so include the others when you update it. Set `RELAY_CLOUD` in `env` only
-     for another cloud (a strict `https://<host>[:<port>]` origin; `https://app.still.fail` by default).
-   - Order for a relay already running: deploy the cloud first; stop the service and wait for the node to confirm,
-     then set the new image (`image: "monoid-relay"`) and `secrets.RELAY_SECRET`, keeping its data disk; start it and
-     check that load samples arrive.
+     whole set (leaving it out keeps it), so include the others when you update it.
    - A row listed by DNS name (`RELAY_HOSTNAME`) keeps its URL across node moves (update DNS to the new node; no
      `move_to`, which non-IP URLs refuse). A bare-IP row may get `move_to` (comma-separated allowed ingress IPv4 or
-     `IPv4:port`) through `POST /v1/admin/relays/put` once its reports are clean. Include its own address to let it
-     move back, and add a new ingress IP before migrating to it. With `move_to` set, the cloud needs
-     `x-stillfail-relay-now` and `cf-connecting-ip` equal to the declared host on every report.
-   - On a guest upgraded from manual timers, remove them once the built-in one reports:
-     `systemctl disable --now relay-load.timer; rm -f /etc/systemd/system/relay-load.{timer,service}
-     /usr/local/bin/relay-load /etc/iroh-relay/load.env; systemctl daemon-reload`.
+     `IPv4:port`) through `POST /v1/admin/relays/put`. Include its own address to let it move back, and add a new
+     ingress IP before migrating to it.
 6. Stop the service and wait for the node to confirm before you change its image or boot configuration. Keep its data
    disk, which holds the ACME account and TLS keys.
 7. Start it. Check the endpoint, certificate, relay process and load samples before you move to the next relay.

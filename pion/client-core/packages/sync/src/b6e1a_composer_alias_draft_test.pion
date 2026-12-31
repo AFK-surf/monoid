@@ -161,7 +161,7 @@ test "b6e1a composer-alias 1/6: late_aliases_join_live_edits_and_a_sent_draft_do
   let st2 = AgStation::new()
   let (again, _) = b6e1a_cad_open_core(rt, sim, st2, "acct-cad-1")
   for k in [old_key, made_key] {
-    let v = again.composers.value(k)
+    let v = cv_json(again.composers.value(k))
     b6e1a_cad_must(cj_string(v, "text") == Some(""), "cleared after restart on " + k + ": " + base_codec::json_stringify(v))
   }
 }
@@ -203,12 +203,12 @@ test "b6e1a composer-alias 3/6: upload_progress_does_not_outrank_a_later_edit_on
   // Upload on `old_key` finishes AFTER `made_key` was edited: upload completion MUST NOT bump `old_key.edited` above `made_key.edited`!
   st.answer("POST", "/uploads/parts?", 200, "{\"have\":1,\"file\":{\"name\":\"a.txt\",\"size\":1,\"path\":\"/u/a.txt\"}}")
   let _ = rt.run_ready()
-  b6e1a_cad_must(base_codec::json_stringify(core.composers.value(old_key)).contains("\"/u/a.txt\""), "upload done on old_key")
+  b6e1a_cad_must(base_codec::json_stringify(cv_json(core.composers.value(old_key))).contains("\"/u/a.txt\""), "upload done on old_key")
 
   b6e1a_cad_make(rt, st)
   let _ = rt.run_ready()
-  b6e1a_cad_must(cj_string(core.composers.value(old_key), "text") == Some("latest text"), "old_key took latest text")
-  b6e1a_cad_must(cj_string(core.composers.value(made_key), "text") == Some("latest text"), "made_key kept latest text")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(old_key)), "text") == Some("latest text"), "old_key took latest text")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(made_key)), "text") == Some("latest text"), "made_key kept latest text")
 }
 
 test "b6e1a composer-alias 4/6: a_send_before_the_alias_is_known_can_still_restore_its_taken_draft" {
@@ -221,10 +221,10 @@ test "b6e1a composer-alias 4/6: a_send_before_the_alias_is_known_can_still_resto
 
   b6e1a_cad_make(rt, st)
   let _ = rt.run_ready()
-  b6e1a_cad_must(cj_string(core.composers.value(old_key), "text") == Some(""), "old_key empty after join")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(old_key)), "text") == Some(""), "old_key empty after join")
 
   let _ = b6e1a_cad_wire(core, "{\"id\":13,\"call\":\"composer.restore\",\"params\":{\"key\":\"" + old_key + "\",\"error\":\"failed\",\"unlessWritten\":false}}")
-  let v = core.composers.value(made_key)
+  let v = cv_json(core.composers.value(made_key))
   b6e1a_cad_must(
     cj_string(v, "text") == Some("sent draft") &&
     cj_string(v, "error") == Some("failed"),
@@ -239,7 +239,7 @@ test "b6e1a composer-alias 5/6: pending_aliases_and_cached_composers_do_not_cros
   b6e1a_cad_make(rt, st)
   let _ = rt.run_ready()
   let _ = b6e1a_cad_wire(core, "{\"id\":10,\"call\":\"composer.text\",\"params\":{\"key\":\"" + old_key + "\",\"text\":\"account A draft\"}}")
-  b6e1a_cad_must(cj_string(core.composers.value(made_key), "text") == Some("account A draft"), "account A alias active")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(made_key)), "text") == Some("account A draft"), "account A alias active")
 
   // Account A signs out; Account B mounts its own database on the same workspace.
   let sim_mem = SimAccountDb::new(rt)
@@ -267,11 +267,11 @@ test "b6e1a composer-alias 5/6: pending_aliases_and_cached_composers_do_not_cros
   b6e1a_cad_must(core.resolve_composer_alias(station, "ember:made").is_none(), "account A alias cleared")
   b6e1a_cad_must(core.resolve_composer_alias(station, pend).is_none(), "account A reverse alias cleared")
   for k in [made_key, old_key] {
-    b6e1a_cad_must(cj_string(core.composers.value(k), "text") == Some(""), "account B starts empty on " + k)
+    b6e1a_cad_must(cj_string(cv_json(core.composers.value(k)), "text") == Some(""), "account B starts empty on " + k)
   }
   let _ = b6e1a_cad_wire(core, "{\"id\":20,\"call\":\"composer.text\",\"params\":{\"key\":\"" + made_key + "\",\"text\":\"account B draft\"}}")
-  b6e1a_cad_must(cj_string(core.composers.value(old_key), "text") == Some(""), "old_key unlinked in account B")
-  b6e1a_cad_must(cj_string(core.composers.value(made_key), "text") == Some("account B draft"), "made_key isolated in account B")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(old_key)), "text") == Some(""), "old_key unlinked in account B")
+  b6e1a_cad_must(cj_string(cv_json(core.composers.value(made_key)), "text") == Some("account B draft"), "made_key isolated in account B")
 }
 
 test "b6e1a composer-alias 6/6: draft_snapshots_clear_whitespace_but_keep_quotes_or_uploaded_files_without_text" {
@@ -281,21 +281,21 @@ test "b6e1a composer-alias 6/6: draft_snapshots_clear_whitespace_but_keep_quotes
   let (core, _) = b6e1a_cad_open_core(rt, sim, st, "acct-cad-6")
 
   let _ = core.composers.put_draft(CH_WS, "new", b6e1a_cad_parse("{\"text\":\"  \"}"))
-  let d0 = core.composers.read_draft(CH_WS, "new")
+  let d0 = core.composers.try_read_draft(CH_WS, "new", allow_uncommitted=true).unwrap_or(base_codec::Json::Null)
   b6e1a_cad_must(
     cj_string(d0, "text") == Some("") &&
     present::cj_arr(d0, "quotes").length() == 0 &&
     present::cj_arr(d0, "files").length() == 0 &&
-    cj_string(core.composers.value("new:" + CH_WS), "text") == Some(""),
+    cj_string(cv_json(core.composers.value("new:" + CH_WS)), "text") == Some(""),
     "whitespace-only draft cleared",
   )
 
   let _ = core.composers.put_draft(CH_WS, "new", b6e1a_cad_parse("{\"quotes\":[{\"author\":\"agent\",\"text\":\"quoted\",\"comment\":\"\"}]}"))
-  let d1 = core.composers.read_draft(CH_WS, "new")
+  let d1 = core.composers.try_read_draft(CH_WS, "new", allow_uncommitted=true).unwrap_or(base_codec::Json::Null)
   b6e1a_cad_must(present::cj_arr(d1, "quotes").length() == 1 && base_codec::json_stringify(d1).contains("quoted"), "quote-only draft kept")
 
   let _ = core.composers.put_draft(CH_WS, "new", b6e1a_cad_parse("{\"files\":[{\"name\":\"a.txt\",\"path\":\"/u/a.txt\",\"size\":1}]}"))
-  let d2 = core.composers.read_draft(CH_WS, "new")
+  let d2 = core.composers.try_read_draft(CH_WS, "new", allow_uncommitted=true).unwrap_or(base_codec::Json::Null)
   b6e1a_cad_must(present::cj_arr(d2, "files").length() == 1 && base_codec::json_stringify(d2).contains("/u/a.txt"), "file-only draft kept")
 }
 
