@@ -364,6 +364,20 @@ const R22_UNTYPED_TOPICS = new Set([
   "way", "workspace",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
+// Rule 28: cross-line `stringify`/`to_string`/`_to_json` -> `parse`/`from_str` roundtrips across `client-core` and
+// `app` production `.pion` files (drop-only ratchet; awaits upstream Pion std/json tree Read/Write derive).
+const R28_JSON_ROUNDTRIP_MOST = {
+  "pion/app/packages/core/src/bus_wire.pion": 1,
+  "pion/app/packages/sfbase/src/station_part_typed.pion": 1,
+  "pion/app/packages/sfbase/src/view_typed.pion": 1,
+  "pion/app/packages/sfpages/src/station_target_tags.pion": 1,
+  "pion/client-core/packages/present/src/chat_pages.pion": 1,
+  "pion/client-core/packages/protocol/src/router_views.pion": 5,
+  "pion/client-core/packages/sync/src/cc_drive_transfers.pion": 1,
+  "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
+};
+const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
+const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
 const R22_UNTYPED_MOST = 31;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
@@ -3080,6 +3094,50 @@ function checkRatchet(label, n, most, why) {
   return [];
 }
 
+/// Rule 28: lines in `text` that serialize a value and parse it back on the same line or the next line.
+function jsonRoundtripLines(text) {
+  const lines = codeOnly(text).split("\n");
+  const hits = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/^\s*(?:pub\s+)?fn\s+/.test(line)) {
+      const brace = line.indexOf("{");
+      if (brace < 0) continue;
+      line = line.slice(brace + 1);
+    }
+    if (!R28_SER.test(line)) continue;
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === "") j++;
+    const next = j < lines.length ? lines[j] : "";
+    if (R28_PARSE.test(line) || R28_PARSE.test(next)) hits.push(i + 1);
+  }
+  return hits;
+}
+
+/// Rule 28: enforce drop-only cross-line stringify->parse ratchet across `client-core` and `app`.
+function checkJsonRoundtrips(coreFiles, coreRead, appFiles, appRead, most = R28_JSON_ROUNDTRIP_MOST) {
+  const found = new Map();
+  const scan = (prefix, files, read) => {
+    for (const rel of files) {
+      if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) continue;
+      const lines = jsonRoundtripLines(read(rel));
+      if (lines.length > 0) found.set(`${prefix}/${rel}`, lines);
+    }
+  };
+  scan("pion/client-core", coreFiles, coreRead);
+  scan("pion/app", appFiles, appRead);
+  const errors = [];
+  for (const [k, lines] of found) {
+    const cap = Object.hasOwn(most, k) ? most[k] : 0;
+    if (lines.length > cap) errors.push(`rule 28: ${k}:${lines.join(",")} has ${lines.length} stringify->parse roundtrip(s), at most ${cap} allowed (R28_JSON_ROUNDTRIP_MOST, which only falls)`);
+  }
+  for (const [k, cap] of Object.entries(most)) {
+    const got = found.get(k)?.length ?? 0;
+    if (got < cap) errors.push(`rule 28: ${k} has ${got} stringify->parse roundtrip(s), fewer than ${cap} in R28_JSON_ROUNDTRIP_MOST: lower it to ${got}`);
+  }
+  return errors;
+}
+
 function checkHonestRatchets(files, read, appFiles, appRead, caps = {
   cbJsonFn: R22_CB_JSON_FN_MOST,
   cbPubBridge: R22_CB_PUB_BRIDGE_MOST,
@@ -4671,6 +4729,21 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(engine(toml, driver + "\n// PRAGMA mmap_size = 1;\n", lock) === "", "rule 25: a comment sets no PRAGMA");
     assert(engine(toml, driver, lock.replace(/version = .*/, 'version = "9.9.9"')) === "sqlite", "rule 25: another SQLite version fails");
   }
+  // Rule 28: cross-line stringify->parse roundtrips held to R28_JSON_ROUNDTRIP_MOST.
+  {
+    assert(jsonRoundtripLines("let x = parse_json_or_str(core_bus::station_row_to_json(n))").join() === "1", "rule 28: single-line roundtrip caught");
+    assert(jsonRoundtripLines("let raw = j.stringify()\nlet res = json::from_str(raw)").join() === "1", "rule 28: cross-line stringify->from_str caught");
+    assert(jsonRoundtripLines("  // let res = json::from_str(j.stringify())").length === 0, "rule 28: comment ignored");
+    assert(jsonRoundtripLines('let u = "https://x.stringify()\nlet p = "json::from_str(u)"').length === 0, "rule 28: string literal ignored");
+    assert(jsonRoundtripLines('let raw = j.stringify()\n// note between lines\nlet res = json::from_str(raw)').join() === "1", "rule 28: comment line between serialize and parse still caught");
+    assert(checkJsonRoundtrips(["packages/views/src/sfreplay_views.pion"], () => "let s = x.stringify()\nlet _ = json::from_str(s)", [], () => "", {}).length === 1, "rule 28: sfreplay_views.pion is not skipped");
+    assert(jsonRoundtripLines("fn foo_to_json(x : Int) -> String {\n  parse_json_or_str(\"\")").length === 0, "rule 28: fn declaration ignored");
+    assert(jsonRoundtripLines("pub fn foo_from_json(x : codec::Json) -> Option[Int] { core_bus::software_version_read(x.stringify()) }").join() === "1", "rule 28: single-line fn body caught");
+    const bad = checkJsonRoundtrips(["packages/probe/src/a.pion"], () => "let s = x.stringify()\nlet _ = json::from_str(s)", [], () => "", {});
+    assert(bad.length === 1 && bad[0].includes("rule 28:"), "rule 28: unlisted cross-line roundtrip fails");
+    const lower = checkJsonRoundtrips([], () => "", [], () => "", { "pion/client-core/packages/probe/src/a.pion": 1 });
+    assert(lower.length === 1 && lower[0].includes("lower it to 0"), "rule 28: stale cap asks to lower");
+  }
   // Rule 27: json_stringify(...) equality/inequality comparisons held to R27_JSON_STRINGIFY_EQ_MOST exactly.
   {
     const rel = "packages/sync/src/x.pion";
@@ -4849,6 +4922,7 @@ if (process.argv.includes("--self-test")) {
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
     ...checkJsonStringifyEq(files, read),
+    ...checkJsonRoundtrips(files, read, shipped.map((f) => `packages/${f}`), appProdRead),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -4858,5 +4932,5 @@ if (process.argv.includes("--self-test")) {
   const bus = busTopicCounts(read(PROTOCOL_SRC));
   const honest = honestCoreCounts(files, read);
   const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls), no stringify->parse roundtrip past R28_JSON_ROUNDTRIP_MOST (${Object.keys(R28_JSON_ROUNDTRIP_MOST).length} files, ${Object.values(R28_JSON_ROUNDTRIP_MOST).reduce((a, b) => a + b, 0)} calls)`);
 }
