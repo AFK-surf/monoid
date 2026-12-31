@@ -305,9 +305,11 @@ fn stop_session_at(
       if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
-      // (one on its way to another station is stopped whatever the store takes of the rest: handoff_subscription.pion)
+      // (one on its way to another station is stopped whatever the store takes of the rest, and the turn held for that is over,
+      // both told so: handoff_subscription.pion)
       let moving = stop_moving_turn(owner, key)
       if moving { rest() }
+      let held = held_turn_over(db, owner, key, now_ms)
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
       let waiting = owner.waiting.contains(key) || (match waited {
         Some(any) => any
@@ -339,10 +341,10 @@ fn stop_session_at(
       if stopped_wait || stopped_tools_retry || warming {
         match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       }
-      let tells = dropped || stopped_wait || stopped_tools_retry
+      let tells = !held && (dropped || stopped_wait || stopped_tools_retry)
       let told = if tells { post_notice() } else { Ok(()) }
       // (its leader too, whether or not its chat was)
-      idle_stop_over(db, owner, key, now_ms, tells=tells && !known, said=tells && told is Ok(_))
+      if tells && !known { idle_stop_told(owner, key, now_ms) }
       told?
       if let Err(e) = left { return Err((500, e)) }
     }
@@ -621,7 +623,7 @@ fn stop_remote_connect_sessions(
             None => {
               let _ = stop_moving_turn(owner, key)
               let told = dropped || stopped_wait || stopped_tools_retry
-              idle_stop_over(db, owner, key, now_ms, tells=told, said=told)
+              if !held_turn_over(db, owner, key, now_ms, says=!told) && told { idle_stop_told(owner, key, now_ms) }
               let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
               if stopped_wait || tools_cancelled || warming {
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

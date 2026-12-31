@@ -875,9 +875,9 @@ fn handle_cross_station_handoff_done(
       }
       Err(err) => io_eprintln(w, "handoff: not let go of here yet session=" + outcome.key + " err=" + handoff_outcome_log_err(err))
     }
-    // (one a person stopped meanwhile was over as they did, unless that was cut short: then it is held till now)
-    if outcome.turn != "" && (!stopped || parked.is_some()) {
-      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
+    // (one a person stopped meanwhile was over as they did: `held_turn_over`)
+    if outcome.turn != "" && !stopped {
+      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(TURN_HANDED_OFF), now_ms)
     }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Ok(rec), Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{

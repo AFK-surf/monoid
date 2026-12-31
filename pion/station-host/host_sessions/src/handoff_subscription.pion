@@ -357,44 +357,25 @@ fn moving_wait_stopped(owner : TurnOwner, key : String) -> Unit {
   cancel_in_flight_handoff(owner, key)
 }
 
-/// The turn that is held of session `key` while it is on its way to another station, taken out: who takes it ends it and tells of
-/// that, so both are done once. "": none is held, or that was done.
-fn take_held_turn(owner : TurnOwner, key : String) -> String {
-  let token = match owner.failover.handoff_in_flight.get(key) { Some(t) => t; None => return "" }
-  match take_parked_rate_limit_run(owner, key, token) { Some(p) => p.run.turn; None => "" }
-}
-
-/// That turn, `turn`, is over as a person stopped it. Its chat is told so now (`says`: not where it was as what waited beside it was
-/// let go of), and its leader (`tells`). The actor writes its end as it goes on, till the store takes it (owed_ends.pion), and what
-/// its chat hears with it where that was not taken now. So the end of the handoff has nothing of it to write, nor to say.
-fn held_turn_over(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64, says~ : Bool = true, tells~ : Bool = true) -> Unit {
+/// The turn that is held of session `key` while it is on its way to another station is over, stopped by a person or as its chat was
+/// put away: who stops it takes it out, so it ends and is told of once. Its chat is told so now (`says`: not where it was as what
+/// waited beside it was let go of), and its leader (`tells`). The actor writes its end as it goes on, till the store takes it
+/// (owed_ends.pion), and what its chat hears with it where that was not taken now. So nothing the store refuses keeps it from being
+/// over, and the end of the handoff has nothing of it to write, nor to say. False: none is held, or that was done.
+fn held_turn_over(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, says~ : Bool = true, tells~ : Bool = true) -> Bool {
+  let token = match owner.failover.handoff_in_flight.get(key) { Some(t) => t; None => return false }
+  let turn = match take_parked_rate_limit_run(owner, key, token) { Some(p) => p.run.turn; None => return false }
   let (state, words) = stopped_opener_state(db, key, turn)
   let said = failover_words_for(None, owner.data).tr("station.notice.stopped", [])
   let notice = if says && say_turn_stopped(db, key, said, now_ms) is Err(_) { Some(OwedNotice::Stopped(said)) } else { None }
   owner.failover.owed.owe_quiet(key, turn, "aborted", base_codec::json_str(STOPPED_DETAIL), now_ms, notice~)
   match owner.opener { Some(tell) if tells => tell(turn, key, state, words); _ => () }
+  true
 }
 
-/// Session `key` was stopped with no turn at work: the turn that is held of it is over, its chat told so here unless it was as the rest
-/// was let go of (`said`), else its leader is told of that rest alone (`tells`).
-fn idle_stop_over(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, tells~ : Bool, said~ : Bool) -> Unit {
-  let turn = take_held_turn(owner, key)
-  if turn != "" { held_turn_over(db, owner, key, turn, now_ms, says=!said) } else if tells { idle_stop_told(owner, key, now_ms) }
-}
-
-/// The same as session `key` is archived: its leader is told where a person did that.
-fn held_turn_archived(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, by_person : Bool) -> Unit {
-  let turn = take_held_turn(owner, key)
-  if turn == "" { return }
-  let _ = stop_moving_turn(owner, key)
-  held_turn_over(db, owner, key, turn, now_ms, says=false, tells=by_person)
-}
-
-/// Turn `turn` of session `key`, which was held for a handoff that has failed now and which a person stopped before, is over at the
-/// latest now. Held till now (`parked`), the stop was cut short by an error before it was told of, so that is done here.
-fn stopped_turn_settled(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, key : String, turn : String, parked : Option[HandoffParkedRun], now_ms : Int64) -> Unit {
-  if parked.is_some() { held_turn_over(db, owner, key, turn, now_ms) }
-  // (its end is owed by now: one that is not taken here is written yet, as any)
+/// Turn `turn` of session `key`, which was held for a handoff that has failed now and which a person stopped before (`held_turn_over`),
+/// is over at the latest now. (Its end is owed by now: one that is not taken here is written yet, as any.)
+fn stopped_turn_settled(w : World, engine : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64) -> Unit {
   match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=false, owe=false) { Err(e) => io_eprintln(w, e); Ok(_) => () }
 }
 
@@ -425,7 +406,7 @@ fn rate_limit_handoff_failed_settle(
   now_ms : Int64,
 ) -> Bool {
   if stopped {
-    stopped_turn_settled(w, engine, db, owner, data, key, turn, parked, now_ms)
+    stopped_turn_settled(w, engine, db, data, key, turn, now_ms)
     return true
   }
   if !subscription_only || retain_in_flight { return false }
@@ -507,7 +488,7 @@ fn auth_handoff_failed_settle(
   now_ms : Int64,
 ) -> Bool {
   if stopped {
-    stopped_turn_settled(w, engine, db, owner, data, key, turn, parked, now_ms)
+    stopped_turn_settled(w, engine, db, data, key, turn, now_ms)
     return true
   }
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }

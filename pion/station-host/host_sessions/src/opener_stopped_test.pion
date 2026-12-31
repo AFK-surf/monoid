@@ -381,7 +381,7 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       if by == "" {
         sched_must(stop_moving_turn(owner, LR_KEY), at + "stopped")
         failed = ot_next_fails(db)
-        idle_stop_over(db, owner, LR_KEY, 10500L, tells=false, said=false)
+        sched_must(held_turn_over(db, owner, LR_KEY, 10500L), at + "one was held")
       } else { it.stops(s, by, 5) }
       let now = if unread == "over" { (it.told(), 1) } else { (it.told(), it.heard()) }
       sched_must(now == (1, 1), at + "told at once " + hco_both(now))
@@ -397,31 +397,43 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
 // The next that is asked of store `db` fails: what that was.
 fn ot_next_fails(db : sql_db::Db) -> Array[String] { let failed = co_fails_after(db, "SELECT 'the next'"); let _ = db.first("SELECT 'the next'", []); failed }
 
-test "opener stopped: a chat that is stopped on its way to another station is told so once, and its leader, whatever its store does not take or read then, and however it is stopped or archived again before that move ends" (w : World) {
+test "opener stopped: a chat that is stopped on its way to another station is told so once, and its leader, whichever one thing its store does not take or read then, also where it is archived before that move ends" (w : World) {
   station_sys::set_world(w)
-  // (a message waits beside it, so its chat is told as that is let go of. `refused`: its store does not take those words. What is asked
-  // of the store next fails too, and (`unread`) the first as that move ends)
-  for why in ["rate_limit", "auth"] { for refused in [false, true] { for then in ["", "button", "hub", "thread", "archived", "archived by an agent"] { for unread in [false, true] {
-    let at = why + (if refused { ", not told then" } else { "" }) + (if then == "" { "" } else { ", then " + then }) + (if unread { ", not read as it ends: " } else { ": " })
-    let it = hco_on_its_way(w, why)
-    let (db, owner) = (it.a.db, it.owner)
-    it.says(4, "and this, please")
-    if refused { it.full("not_said", "INSERT ON entries WHEN NEW.notice LIKE '%station.notice.stopped%'") }
-    scope(w, fn(s : Scope) -> Unit {
-      let mut failed : Array[String] = []
-      let stopped = stop_session_at(db, owner, LR_KEY, waiting_jobs(it.a.dir), 10500L, fn() -> Result[Unit, (Int, String)] {
-        let said = post_session_notice(w, db, it.a.dir, LR_KEY, "station.notice.stopped")
-        failed = ot_next_fails(db)
-        match said { Ok(_) => Ok(()); Err(e) => Err((500, e.message)) }
+  // (a message waits beside it. Its session is read first: where that fails nothing is stopped. Each of what is asked of its store
+  // after that fails in turn, till none is left to)
+  for why in ["rate_limit", "auth"] { for then in ["", "not read as it ends", "archived", "archived by an agent"] {
+    let mut nth = 1
+    let mut last = false
+    while !last {
+      let it = hco_on_its_way(w, why)
+      let db = it.a.db
+      it.says(4, "and this, please")
+      let mut failed = co_fails_after(db, "", nth~)
+      let refused = stop_session(w, db, it.owner, LR_KEY, waiting_jobs(it.a.dir)).is_err()
+      // (the end of a transaction fails unseen: this one is asked next then)
+      let _ = db.first("SELECT 'stopped'", [])
+      last = failed.length() == 0
+      let _ = db.stop_off()
+      db.set_query_observer(None)
+      let at = why + (if then == "" { "" } else { ", " + then }) + ", not taken: " + (if last { "nothing" } else { failed[0].replace("\n", " ") }) + (if refused { ", refused: " } else { ": " })
+      sched_must(!(last && refused), at)
+      // (where who leads it, or where that one is, is not read as its leader is told, the chat says that its leader was not, as of
+      // any end)
+      let untold = it.told(what="station.session.openerNotTold")
+      let mut who = false
+      for read in ["SELECT o.parent,", "SELECT station FROM handed_over ", "SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE("] { who = who || (!last && failed[0].starts_with(read)) }
+      sched_must(untold == 0 || who, at + "its leader is not told")
+      scope(w, fn(s : Scope) -> Unit {
+        if then.starts_with("archived") { it.archived(then != "archived") }
+        if then == "not read as it ends" { failed = co_fails_after(db, "SELECT COALESCE(outcome || ', '") }
+        let all = it.called_off(s, at)
+        sched_must(all == (1, 1 - untold) && (then != "not read as it ends" || failed.length() == 1), at + "in all " + hco_both(all))
       })
-      sched_must(stopped.is_err() == refused && failed.length() == 1 && it.told() == (if refused { 0 } else { 1 }), at + "told then " + it.told().to_string() + ", not read: " + failed.join(" | "))
-      if refused { jno_must_run(db, "DROP TRIGGER not_said", []) }
-      if then.starts_with("archived") { it.archived(then != "archived") } else if then != "" { it.stops(s, then, 7) }
-      if unread { failed = co_fails_after(db, "SELECT COALESCE(outcome || ', '") }
-      let all = it.called_off(s, at)
-      sched_must(all == (1, 1) && failed.length() == 1, at + "in all " + hco_both(all) + ", not read: " + failed.join(" | "))
-    })
-  } } } }
+      it.closed(at)
+      nth += 1
+    }
+    sched_must(nth > 9, why + ": asked " + nth.to_string())
+  } }
 }
 
 test "opener stopped: a chat that is stopped on its way to another station, and on its next way again, is told so each time, and its leader" (w : World) {
@@ -452,11 +464,7 @@ test "opener stopped: the turn of a chat that is stopped on its way to another s
     let it = hco_on_its_way(w, why)
     let db = it.a.db
     scope(w, fn(s : Scope) -> Unit {
-      if by == "not read" {
-        jno_must_run(db, "ALTER TABLE turns RENAME TO not_there", [])
-        sched_must(stop_session(w, db, it.owner, LR_KEY, waiting_jobs(it.a.dir)).is_err(), at + "refused")
-        jno_must_run(db, "ALTER TABLE not_there RENAME TO turns", [])
-      }
+      if by == "not read" { it.refused(at) }
       it.full("no_end", "UPDATE OF ended_at ON turns")
       if by != "not read" { it.stops(s, by, 5) }
       it.moved(s, ends)
