@@ -549,6 +549,7 @@ fn settle_builtin_weixin_connects(
         }
       })
       run.ended.close()
+      if host_runtime::cancelled(run.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { host_plugins::connects_changed() }
     }) })
   }
 }
