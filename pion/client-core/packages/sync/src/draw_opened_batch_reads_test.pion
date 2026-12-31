@@ -168,7 +168,7 @@ test "draw opened batch reads: every statement new or changed searches its prima
   dob_must(linked.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
   let one = dob_plan_ok(db, store::sql_chat_opened_named_station(), [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]"), base_codec::json_int(0)])
   let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}"), base_codec::json_int(1)])
-  dob_must(one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") && many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "opened named by key: " + one + " | " + many)
+  dob_must((one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") || one.contains("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND req_id=?)")) && (many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") || many.contains("SEARCH m USING INDEX sqlite_autoindex_chat_opened_named_1 (station=? AND req_id=?)")), "opened named by key: " + one + " | " + many)
   let named = dob_plan_ok(db, store::sql_chat_named_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
   dob_must(named.contains("SEARCH c USING COVERING INDEX chat_named_id") && named.contains("SEARCH c USING COVERING INDEX chat_session"), "named by id and session: " + named)
   let active = dob_plan_ok(db, store::sql_chat_opened_active_many(), [base_codec::json_str("{\"ws/a\":[\"sub-0\"]}")])
