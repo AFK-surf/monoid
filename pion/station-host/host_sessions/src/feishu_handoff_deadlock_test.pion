@@ -579,7 +579,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
     choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff", failure_reason: "",
     turn: "turn-wtn", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
-    pending_reply: None, subscription_only: true,allow_active_jobs_leave: false}
+    pending_reply: None, subscription_only: true,allow_active_jobs_leave: false, exact_model: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, engine, db, owner, dir, None, wtn_outcome)
   })

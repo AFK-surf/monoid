@@ -415,7 +415,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-stale",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "stale", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false, exact_model: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, stale)
   })
@@ -452,7 +452,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     thread_a: 1L, thread_b: 2L, target_link: "", handoff_id: "h-r2",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false, exact_model: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, committed_r2)
   })
@@ -640,7 +640,7 @@ test "switch_station: post-acceptance async batch drain retries on pool-full and
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-pr1",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "target unreachable", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false, exact_model: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, fail_pr1)
   })

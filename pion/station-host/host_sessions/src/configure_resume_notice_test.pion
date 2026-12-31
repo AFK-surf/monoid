@@ -274,7 +274,7 @@ test "cfgreg: idle non-failed or non-waiting switch posts runChanged without sta
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
 
-  // Account-only change posts zero runChanged notices, yet still clears expired rate_limit wait and resumes.
+  // Account-only change on a rate_limit session posts accountChosen (not runChanged), clears expired wait and resumes.
   let dir2 = fo_temp("cfgreg-acct")
   let key2 = "chat:cfg-acct"
   let (db2, owner2) = cfgreg_setup(dir2, key2, "failed", "rate_limit: cap", "NULL")
@@ -291,11 +291,30 @@ test "cfgreg: idle non-failed or non-waiting switch posts runChanged without sta
     on_resume=Some(fn(_ : Option[Scope], _srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool { resumed2.push(words); true }),
   )
   debug_assert(res2.is_ok(), "account-only configure ok")
-  debug_assert(cfgreg_notices(db2).length() == 0, "manual account-only change must NOT post runChanged notice")
+  let notices2 = cfgreg_notices(db2)
+  debug_assert(notices2.length() == 1 && notices2[0].1.contains("station.notice.accountChosen") && !notices2[0].1.contains("station.notice.runChanged"), "rate_limit account-only change posts accountChosen instead of runChanged")
   debug_assert(!owner2.waiting.contains(key2), "rate_limit wait still cleared on account switch")
   debug_assert(resumed2.length() == 1 && resumed2[0] == station_drivers::GO_ON_AFTER_SPENT, "rate_limit session resumes on new account")
   db2.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+
+  // Account-only change on a healthy session posts zero notices.
+  let dir3 = fo_temp("cfgreg-acct-ok")
+  let key3 = "chat:cfg-acct-ok"
+  let (db3, owner3) = cfgreg_setup(dir3, key3, "completed", "", "'all_done'")
+  let res3 = configure_settings_at(
+    None,
+    db3,
+    owner3,
+    key3,
+    base_codec::json_obj([("profile", base_codec::json_str("cc2"))]),
+    5000L,
+    now_switch=true,
+  )
+  debug_assert(res3.is_ok(), "healthy account-only configure ok")
+  debug_assert(cfgreg_notices(db3).length() == 0, "healthy account-only change posts zero notices")
+  db3.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir3)
 }
 
 test "cfgreg: active turn with now_switch=true posts runChanged before stopping the turn and skips idle goOn" (w : World) {

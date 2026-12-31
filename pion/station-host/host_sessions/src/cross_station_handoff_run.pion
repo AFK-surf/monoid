@@ -572,6 +572,7 @@ fn execute_cross_station_handoff_with(
         ("state", base_codec::json_str(state)), ("startedAt", sql_db::int64_to_json(job.now_ms)),
         ("workspaceAnchor", anchor), ("chain", base_codec::json_arr(trimmed_chain)),
         ("reason", base_codec::json_str(job.reason)), ("triggeringMessages", owed),
+        ("resumeUnanswered", base_codec::json_bool(job.resume_unanswered)),
       ])
     }
     if read_fn is Some(read) && handoff_threads_ours(job.here, threads_json, read) is Err(e) {
@@ -884,8 +885,8 @@ fn try_submit_cross_station_handoff(
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
     Err(e) => return Err("scheduling policy unavailable: " + e)
   }
-  // (a model switch takes along what waits alone)
-  let owed = handoff_owed(db, key, waiting_only=reason == "model_change")?
+  // (a model switch takes along what waits alone, except when resuming a quota-failed turn)
+  let owed = handoff_owed(db, key, waiting_only=reason == "model_change" && !resume_unanswered)?
   if automatic && !handoff_said_there(owed) { return Err(HANDOFF_NOTHING_OWED) }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
@@ -917,7 +918,7 @@ fn try_submit_cross_station_handoff(
     home_ws,
     owed: base_codec::json_stringify(base_codec::json_arr(owed)),
     candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
-    turn, error_msg, fail_kind, pending_reply, subscription_only, refused, jobs_block,
+    turn, error_msg, fail_kind, pending_reply, subscription_only, refused, resume_unanswered, jobs_block,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::Start(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)

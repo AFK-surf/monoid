@@ -140,6 +140,7 @@ pub struct NativeChatHandoffOutcome {
   pub pending_reply : Option[HandoffReply]
   pub subscription_only : Bool
   pub allow_active_jobs_leave : Bool
+  pub exact_model : Bool
 }
 
 pub struct NativeChatActivateJob {
@@ -804,7 +805,7 @@ fn execute_native_chat_handoff_with(
       thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: err,
       failure_reason: why,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
-      subscription_only: job.subscription_only, allow_active_jobs_leave: job.allow_active_jobs_leave,
+      subscription_only: job.subscription_only, allow_active_jobs_leave: job.allow_active_jobs_leave, exact_model: job.exact_model,
     }
   }
   let fail = fn(err : String) -> NativeChatHandoffOutcome { fail_why(err, "") }
@@ -1186,7 +1187,7 @@ fn execute_native_chat_handoff_with(
       thread_b, target_link, handoff_id, exported_max_n, exported_max_letter_n, error: "",
       failure_reason: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
-      subscription_only: job.subscription_only, allow_active_jobs_leave: job.allow_active_jobs_leave,
+      subscription_only: job.subscription_only, allow_active_jobs_leave: job.allow_active_jobs_leave, exact_model: job.exact_model,
     }
   }
   NativeChatHandoffOutcome::{ ..fail_why(last_err, if contact_failed > 0 || (probe_failed > 0 && probed.length() == 0) { "target_unreachable" } else { "no_target" }), to: last_to, to_name: last_to_name }

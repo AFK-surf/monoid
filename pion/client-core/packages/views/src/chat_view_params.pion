@@ -391,6 +391,7 @@ pub fn project_chat_by_params(
   moved_resolved : Bool = false,
   answered : Option[(String, Int, Int) -> Bool] = None,
   out_handoff : Option[Array[base_codec::Json]] = None,
+  out_quota_superseded : Option[Array[String]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let mut eff_station = station
   let mut eff_thread = thread
@@ -550,6 +551,7 @@ pub fn project_chat_by_params(
         out_thread=out_thread,
         answered~,
         out_handoff~,
+        out_quota_superseded~,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v

@@ -688,7 +688,7 @@ fn handoff_chat_activate_db(
         }
       }
     }
-    by_itself = words != "" && !ix(station_store::has_pending_db(t, session_key))?
+    by_itself = words != "" && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true)) && !ix(station_store::has_pending_db(t, session_key))?
     if by_itself { ix(notices.ahead_in_tx(t, session_key, words, "", eff_now))? }
     Ok(())
   })
