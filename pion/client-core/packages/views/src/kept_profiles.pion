@@ -477,7 +477,7 @@ fn flush_yield(
 
 fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> Bool {
   match (base_codec::json_parse(text), crypto::sha256(text.to_bytes())) {
-    (base_codec::JsonParseResult::Ok(j), b) if base_codec::hex_encode(b) == digest => {
+    (base_codec::JsonParseResult::Ok(j), b) if digest_hex_eq(b, digest) => {
       st.items[ord] = Some(j)
       st.digests[ord] = Some(b)
       st.parsed = true
@@ -592,7 +592,7 @@ fn items_made(
             match entry {
               Some((digest, row_opt)) => {
                 let reused = match memo_entry {
-                  Some((_, was, ds)) if ord < ds.length() && ord < was.length() && ds[ord].length() > 0 && base_codec::hex_encode(ds[ord]) == digest => {
+                  Some((_, was, ds)) if ord < ds.length() && ord < was.length() && ds[ord].length() > 0 && digest_hex_eq(ds[ord], digest) => {
                     st.items[ord] = Some(was[ord])
                     st.digests[ord] = Some(ds[ord])
                     true

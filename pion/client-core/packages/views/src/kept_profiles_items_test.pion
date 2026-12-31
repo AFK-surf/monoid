@@ -4,6 +4,8 @@
 //   - Middle holes (both `has_pi = true` and `has_pi = false`), `ord < 0`, `ord >= cnt`, non-integer `ord`
 //     (including directly injected `profile_item.ord = 1.5`), wrong key, `n = 1/40/4096`, `cnt = 0/4097`,
 //     duplicate input addresses, and verified read-only reopen.
+//   - `digest_hex_eq` exhaustive edge-case parity against `base_codec::hex_encode(b) == s`.
+//   - `ITEMS_MADE_VALIDATE_SQL` `THEN`-branch (`has_pi = 1`) direct OOB regression (`-1`, `cnt`, `cnt + 1`, missing `cnt - 1`).
 
 import "base_codec"
 import "crypto"
@@ -240,5 +242,150 @@ test "items_made single-scan: middle hole, direct REAL ord=1.5 in profile_item, 
   kpi_ok(items_made(db_sz, key, ["ws/n4096"], None, "en", pic_served, pic_decorate, out_4096))
   kpi_must(out_4096.contains("ws/n4096") && tr_sz.val_sql == 0 && tr_sz.sp_read_sql == 0, "n=4096 warm cold hit ran 0 validation/sp queries")
   db_sz.close()
+  sh.dispose()
+}
+
+fn kpi_check_digest_eq(b : Bytes, s : String, expected : Bool, label : String) -> Unit {
+  let ref_eq = base_codec::hex_encode(b) == s
+  let got = digest_hex_eq(b, s)
+  kpi_must(ref_eq == expected, label + ": ref mismatch")
+  kpi_must(got == expected, label + ": digest_hex_eq mismatch")
+  kpi_must(got == ref_eq, label + ": parity mismatch")
+}
+
+fn kpi_flip_hex_char(hex : String, idx : Int) -> String {
+  let c = hex.code_unit_at(idx)
+  let rep = match c {
+    48 => "1"
+    57 => "8"
+    97 => "b"
+    102 => "e"
+    _ => if c >= 49 && c <= 56 { "0" } else { "a" }
+  }
+  hex.slice(0, idx) + rep + hex.slice(idx + 1, hex.length())
+}
+
+fn kpi_upper_hex_char(hex : String, idx : Int) -> String {
+  let c = hex.code_unit_at(idx)
+  let rep = match c {
+    97 => "A"
+    98 => "B"
+    99 => "C"
+    100 => "D"
+    101 => "E"
+    102 => "F"
+    _ => hex.slice(idx, idx + 1)
+  }
+  hex.slice(0, idx) + rep + hex.slice(idx + 1, hex.length())
+}
+
+test "digest_hex_eq: full byte, SHA-256, case, length, ASCII boundary, and non-ASCII parity" {
+  kpi_check_digest_eq(Bytes::new(0), "", true, "empty")
+  kpi_check_digest_eq(Bytes::new(0), "0", false, "empty vs odd")
+  kpi_check_digest_eq(Bytes::new(0), "00", false, "empty vs 00")
+  kpi_check_digest_eq(Bytes::new(0), " ", false, "empty vs space")
+
+  // All 256 single-byte values: exact, uppercase, 1-bit flips (hi/lo), truncated, extended.
+  let one = Bytes::new(1)
+  let flipped = Bytes::new(1)
+  for v in 0..<256 {
+    one[0] = v.to_byte()
+    let lo_hex = base_codec::hex_encode(one)
+    let up_hex = base_codec::hex_encode_upper(one)
+    kpi_check_digest_eq(one, lo_hex, true, "byte " + v.to_string() + " exact")
+    kpi_check_digest_eq(one, up_hex, lo_hex == up_hex, "byte " + v.to_string() + " upper")
+    flipped[0] = (v ^ 0x10).to_byte()
+    kpi_check_digest_eq(one, base_codec::hex_encode(flipped), false, "byte " + v.to_string() + " hi flip")
+    flipped[0] = (v ^ 0x01).to_byte()
+    kpi_check_digest_eq(one, base_codec::hex_encode(flipped), false, "byte " + v.to_string() + " lo flip")
+    kpi_check_digest_eq(one, lo_hex.slice(0, 1), false, "byte " + v.to_string() + " truncated")
+    kpi_check_digest_eq(one, lo_hex + "0", false, "byte " + v.to_string() + " odd extended")
+    kpi_check_digest_eq(one, lo_hex + "00", false, "byte " + v.to_string() + " even extended")
+  }
+
+  // SHA-256 32-byte digest: hit, start/middle/end nibble flips, uppercase rejection, truncation/extension.
+  let sha = crypto::sha256("profile-item-digest-parity-seed".to_bytes())
+  let sha_hex = crypto::sha256_hex("profile-item-digest-parity-seed".to_bytes())
+  kpi_must(sha.length() == 32 && sha_hex.length() == 64, "sha256 shape")
+  kpi_check_digest_eq(sha, sha_hex, true, "sha256 exact")
+  kpi_check_digest_eq(sha, base_codec::hex_encode_upper(sha), false, "sha256 all upper")
+  for idx in [0, 1, 31, 32, 62, 63] {
+    kpi_check_digest_eq(sha, kpi_flip_hex_char(sha_hex, idx), false, "sha256 flip at " + idx.to_string())
+  }
+  let mut upper_tested = 0
+  for idx in 0..<sha_hex.length() {
+    let c = sha_hex.code_unit_at(idx)
+    if c >= 97 && c <= 102 {
+      kpi_check_digest_eq(sha, kpi_upper_hex_char(sha_hex, idx), false, "sha256 single upper at " + idx.to_string())
+      upper_tested += 1
+      if upper_tested == 3 { break }
+    }
+  }
+  kpi_must(upper_tested > 0, "sha256 has alpha nibble")
+  kpi_check_digest_eq(sha, sha_hex.slice(0, 63), false, "sha256 trunc 63")
+  kpi_check_digest_eq(sha, sha_hex.slice(0, 62), false, "sha256 trunc 62")
+  kpi_check_digest_eq(sha, "", false, "sha256 vs empty")
+  kpi_check_digest_eq(sha, sha_hex + "0", false, "sha256 ext 65")
+  kpi_check_digest_eq(sha, sha_hex + "00", false, "sha256 ext 66")
+
+  // ASCII chars directly adjacent to '0'..'9' and 'a'..'f' plus non-ASCII/multibyte UTF-8 strings.
+  let b0 = Bytes::new(1)
+  b0[0] = 0x00.to_byte()
+  let ba = Bytes::new(1)
+  ba[0] = 0xAA.to_byte()
+  let b2 = Bytes::new(2)
+  for bad in ["0/", "0:", "0@", "0`", "0g", "g0", "0A", "A0", "é", "éa", "００", "ａａ"] {
+    kpi_check_digest_eq(b0, bad, false, "b0 bad " + bad)
+    kpi_check_digest_eq(ba, bad, false, "ba bad " + bad)
+  }
+  for bad2 in ["中a", "中文", "😀", "000é"] {
+    kpi_check_digest_eq(b2, bad2, false, "b2 bad " + bad2)
+  }
+}
+
+test "ITEMS_MADE_VALIDATE_SQL THEN branch (has_pi=1): rejects ord=-1, cnt, cnt+1, and missing cnt-1" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let key = profile_rows_key("en")
+  let tr = KpiTrace::new()
+  let db = kpi_open_traced(sh, "kpi-then-oob", tr)
+  let slot0_json = pic_profile_json("ws/x", 0, 1)
+  let item_j = prepare_profile("ws/x", match base_codec::json_parse(slot0_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("parse") }, "en", pic_served)
+  let item_txt = base_codec::json_stringify(item_j)
+  let item_dig = crypto::sha256_hex(item_txt.to_bytes())
+
+  let cases : Array[(String, Array[Int], Bool)] = [
+    ("ws/oob-neg", [-1, 0, 1, 2], false),
+    ("ws/oob-eq", [0, 1, 2, 3], false),
+    ("ws/oob-gt", [0, 1, 2, 4], false),
+    ("ws/no-last", [0, 1], false),
+    ("ws/ok", [0, 1, 2], true),
+  ]
+  for c in cases {
+    let addr = c.0
+    let ords = c.1
+    let expect_ok = c.2
+    pic_seed_station(db, addr, 3)
+    pic_run(db, "DELETE FROM station_profile WHERE address=?", params=[base_codec::json_str(addr)])
+    for ord in ords {
+      pic_run(db, "INSERT INTO station_profile(address,ord,json) VALUES (?,?,?)",
+        params=[base_codec::json_str(addr), base_codec::json_int(ord), base_codec::json_str(pic_profile_json(addr, ord, 1))])
+    }
+    // Insert one valid profile_item slot AFTER the OOB station_profile write so has_pi=1 and have=1 < cnt=3.
+    pic_run(db, "INSERT INTO profile_item(address,ord,key,digest,row) VALUES (?,0,?,?,?)",
+      params=[base_codec::json_str(addr), base_codec::json_str(key), base_codec::json_str(item_dig), base_codec::json_str(item_txt)])
+    let param = "[[\"" + addr + "\",3,1]]"
+    let val_rows = kpi_ok(db.all(ITEMS_MADE_VALIDATE_SQL, params=[base_codec::json_str(param)]))
+    let expect_len = if expect_ok { 1 } else { 0 }
+    kpi_must(val_rows.length() == expect_len, addr + ": ITEMS_MADE_VALIDATE_SQL rows=" + val_rows.length().to_string() + " expect=" + expect_len.to_string())
+    if expect_ok {
+      kpi_must(sql::col_text(val_rows[0], 0) == addr, addr + ": validated address mismatch")
+    }
+    tr.clear()
+    let out : Map[String, ItemRows] = Map::new()
+    kpi_ok(items_made(db, key, [addr], None, "en", pic_served, pic_decorate, out))
+    kpi_must(out.contains(addr) == expect_ok, addr + ": items_made contains=" + out.contains(addr).to_string() + " expect=" + expect_ok.to_string())
+    kpi_must(tr.val_sql == 1 && tr.val_params.length() == 1 && tr.val_params[0] == param, addr + ": ran validate with has_pi=1: " + tr.val_params.join(";"))
+  }
+  db.close()
   sh.dispose()
 }
