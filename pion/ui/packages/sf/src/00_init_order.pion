@@ -650,9 +650,6 @@ let code_display_look : view::WordsLook = view::WordsLook::{
 // origin: confirm_node.mbt:360:1:34:34
 let confirm_ground_ms : Double = 180.0
 
-// origin: confirm_node.mbt:364:1:28:28
-let confirm_top : Double = 24.0
-
 // origin: confirm_node.mbt:515:1:37:37
 fn dialog_facts_card() -> ui::Style {
   style_kept(29, fn() {
@@ -879,6 +876,10 @@ fn fact_row() -> ui::Style {
   style_kept(54, fn() { ui::style(row=true, w=.Full, min_h=.Fixed(fact_row_h), gap=.S3, align=.AStart) })
 }
 
+fn fact_small_row() -> ui::Style {
+  css_kept(447, "row w=Full gap=S3 align=AStart")
+}
+
 // origin: facts_list_node.mbt:104:1:29:29
 fn fact_cell() -> ui::Style {
   css_kept(55, "row align=ACenter")
@@ -886,6 +887,8 @@ fn fact_cell() -> ui::Style {
 
 // origin: facts_list_node.mbt:113:1:40:40
 let fact_label_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
+
+let fact_small_label_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O95))), leading=.L5, wrap=false)
 
 // origin: field_bar_node.mbt:153:1:31:31
 let field_bar_over : Double = 20.0
@@ -3368,9 +3371,14 @@ fn title_row_under() -> ui::Style {
 // origin: panel_centred_node.mbt:476:1:24:24
 let top_pad : Double = 12.0
 
+/// How far in from its sides and its top what a panel at a share of the window down holds stands: its rows' grounds.
+pub fn top_share_pad() -> Double {
+  if comma_look_now() { panel_rows_in() } else { top_pad }
+}
+
 // origin: panel_centred_node.mbt:480:1:34:34
 fn top_share_body() -> ui::Style {
-  css_kept(184, "pt=S0")
+  style_kept(184, fn() { if comma_look_now() { ui::css("pt=S0 pb=S0") } else { ui::css("pt=S0") } })
 }
 
 // origin: panel_list_node.mbt:10:1:32:32
@@ -3664,11 +3672,19 @@ fn dialog_body() -> ui::Style {
 
 // origin: parts.mbt:610:1:31:31
 fn dialog_foot() -> ui::Style {
-  css_kept(204, "row w=Full justify=JEnd align=ACenter gap=S2 pt=S6")
+  style_kept(204, fn() { ui::css("row w=Full justify=JEnd align=ACenter gap=S2").then(ui::style(pt=foot_over())) })
 }
 
 // origin: parts.mbt:625:1:27:27
-let dialog_pad : Double = 24.0
+/// How far in from a dialog's sides, top and foot what it holds stands: as far as a card's words from the card's.
+fn dialog_pad() -> Double {
+  card_pad_now()
+}
+
+/// Between what a dialog or a sheet holds and the keys at its foot.
+fn foot_over() -> ui::Space {
+  if comma_look_now() { .S5 } else { .S6 }
+}
 
 // origin: parts.mbt:629:1:28:28
 fn no_style() -> ui::Style {
@@ -3677,7 +3693,7 @@ fn no_style() -> ui::Style {
 
 // origin: parts.mbt:635:1:35:35
 fn dialog_body_end() -> ui::Style {
-  style_kept(206, fn() { dialog_body().then(ui::css("pb=S6")) })
+  style_kept(206, fn() { dialog_body().then(ui::style(pb=room(dialog_pad()))) })
 }
 
 // origin: parts.mbt:642:1:29:29
@@ -3984,7 +4000,8 @@ fn update_dot_bad() -> ui::Style {
 fn menu_row_capsule() -> ui::Style {
   style_kept(236, fn() {
     if comma_look_set.untracked() {
-      ui::style(radius=.Exact(6.0))
+      // (as far in from its dialog's sides and foot as every row of it: concentric with the corner there)
+      ui::style(radius=.Exact(comma_card_corner - panel_rows_in()))
     } else {
       ui::css("radius=Full")
     }
@@ -4090,7 +4107,8 @@ fn workspace_badge_tile() -> ui::Style {
 }
 
 // origin: picture.mbt:181:1:46:46
-let workspace_badge_letter : ui::TextStyle = ui::text_style(size=.Meta, leading=.Font, weight=.Semibold, color=.Muted, wrap=false)
+// (its line no taller than the smallest square it stands in, 16; where it is drawn goes by its ink: mark_words_node)
+let workspace_badge_letter : ui::TextStyle = ui::text_style(size=.Meta, leading=.L4, weight=.Semibold, color=.Muted, wrap=false)
 
 // origin: picture.mbt:214:1:65:84
 let glyphs_read : collections::OrderedMap[String, (Array[String], Array[String])] = collections::ordered_map_new()
@@ -4381,6 +4399,9 @@ let foot_room_lent : view::Lent[Double] = view::Lent::new()
 ///|
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
+/// How far in from its sheet's sides what a sheet's foot holds stands (its keys).
+let foot_side_lent : view::Lent[() -> Double] = view::Lent::new()
+
 // origin: presented_rest.mbt:10:1:58:77
 let presented_sheet_rests : ui::WindowSlot[collections::OrderedMap[Int, (Bool) -> Double]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
@@ -4489,7 +4510,9 @@ let stage_gap : Double = ui::Space::px(.S5)
 let stage_margin : Double = ui::Space::px(.S6)
 
 // origin: presenters.mbt:1984:1:31:31
-let dialog_frame_h : Double = dialog_room + dialog_pad + dialog_pad
+fn dialog_frame_h() -> Double {
+  dialog_room + dialog_pad() * 2.0
+}
 
 // origin: presenters.mbt:1999:1:27:39
 let choosing : signals::Ref[Int] = signals::ref_new(0)
@@ -4538,7 +4561,10 @@ let sheet_row_words : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 let sheet_row_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: presenters.mbt:2242:5:37:37
-pub let sheet_panel_foot : Double = 24.0
+/// What a sheet with no keys at its foot leaves under what it holds: as much as at its sides (a dialog's, dialog_body_end).
+pub fn sheet_panel_foot() -> Double {
+  dialog_pad()
+}
 
 // origin: presenters.mbt:2277:1:34:34
 let sheet_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted)
@@ -4551,12 +4577,17 @@ let sheet_hint : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: presenters.mbt:2291:1:33:33
 fn sheet_foot_at() -> ui::Style {
-  css_kept(252, "row w=Full px=S5 pt=S6 pb=S6 gap=S2 align=ACenter justify=JEnd")
+  style_kept(252, fn() { ui::css("row w=Full gap=S2 align=ACenter justify=JEnd").then(ui::style(px=sheet_keys_in(), pt=foot_over(), pb=room(dialog_pad()))) })
 }
 
 // origin: presenters.mbt:2297:1:39:39
 fn sheet_ruled_foot_at() -> ui::Style {
-  css_kept(253, "row w=Full px=S5 pt=S3 pb=S4 gap=S2 align=ACenter justify=JEnd")
+  style_kept(253, fn() { ui::css("row w=Full pt=S3 pb=S4 gap=S2 align=ACenter justify=JEnd").then(ui::style(px=sheet_keys_in())) })
+}
+
+/// How far in from a sheet's sides the keys at its foot stand: in Comma's look on the line of its words.
+fn sheet_keys_in() -> ui::Space {
+  if comma_look_now() { .S4 } else { .S5 }
 }
 
 // origin: presenters.mbt:2310:1:32:32
@@ -5516,12 +5547,12 @@ fn sheet_title_room() -> ui::Style {
 
 // origin: sheet_node.mbt:123:1:36:36
 fn sheet_flush_held() -> ui::Style {
-  css_kept(309, "w=Full pb=S6")
+  style_kept(309, fn() { ui::style(w=.Full, pb=room(sheet_panel_foot())) })
 }
 
 // origin: sheet_node.mbt:128:1:37:37
 fn sheet_flush_panel() -> ui::Style {
-  style_kept(310, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(310, fn() { ui::css("w=Full gap=S2_5").then(ui::style(pb=room(sheet_panel_foot()))) })
 }
 
 // origin: sheet_node.mbt:1733:1:30:30
@@ -6957,7 +6988,7 @@ fn sheet_grows() -> ui::Style {
 
 // origin: presenters.mbt:2247:1:37:37
 fn sheet_capped_room() -> ui::Style {
-  style_kept(361, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot))) })
+  style_kept(361, fn() { sheet_grows().then(ui::style(pb=room(sheet_panel_foot()))) })
 }
 
 // origin: presenters.mbt:2332:1:31:31
@@ -7928,7 +7959,7 @@ let sheet_row_sides : Double = panel_card_in
 
 // origin: presenters.mbt:2252:1:30:30
 fn sheet_held() -> ui::Style {
-  style_kept(398, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=.S6) })
+  style_kept(398, fn() { ui::style(w=.Full, px=room(sheet_row_sides), pb=room(sheet_panel_foot())) })
 }
 
 // origin: presenters.mbt:2257:1:36:36
@@ -8594,11 +8625,19 @@ pub let panel_words : Double = card_pad
 pub let card_control_end : Double = text_in + dmax(0.0, card_corner - panel_words)
 
 // origin: presenters.mbt:2261:1:34:34
-let sheet_panel_sides : Double = panel_words
+/// How far in from a sheet's sides its words stand: as far as a dialog's.
+fn sheet_panel_sides() -> Double {
+  dialog_pad()
+}
+
+/// How far in from the sides of a dialog or a sheet the grounds of its rows stand.
+fn panel_rows_in() -> Double {
+  if comma_look_now() { corner_inset } else { panel_card_in }
+}
 
 // origin: presenters.mbt:2205:1:35:35
 fn sheet_title_row() -> ui::Style {
-  style_kept(441, fn() { ui::css("row w=Full pt=S0_5 pb=S3_5 align=AFirstLine").then(ui::style(px=room(sheet_panel_sides))) })
+  style_kept(441, fn() { ui::css("row w=Full pt=S0_5 pb=S3_5 align=AFirstLine").then(ui::style(px=room(sheet_panel_sides()))) })
 }
 
 ///|
@@ -8606,7 +8645,7 @@ fn sheet_title_row() -> ui::Style {
 /// band (`sheet_grab_h`), 5pt under the grabber, its title and its end on one middle at least a 32pt button tall,
 /// 4pt over what it holds; 51pt from the sheet's top to its foot where the grabber's band and `sheet_title_row` take 73pt.
 fn sheet_title_row_compact() -> ui::Style {
-  style_kept(18, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides)) })
+  style_kept(18, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides())) })
 }
 
 ///|
@@ -8615,12 +8654,12 @@ let sheet_title_words_one_line : ui::TextStyle = ui::text_style(size=.Xl, leadin
 
 // origin: presenters.mbt:2238:1:31:31
 fn sheet_panel() -> ui::Style {
-  style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), pb=room(sheet_panel_foot), gap=.S2_5) })
+  style_kept(442, fn() { ui::style(w=.Full, px=room(sheet_panel_sides()), pb=room(sheet_panel_foot()), gap=.S2_5) })
 }
 
 // origin: presenters.mbt:2266:1:34:34
 fn sheet_words_at() -> ui::Style {
-  style_kept(443, fn() { ui::style(w=.Full, px=room(sheet_panel_sides), gap=.S2_5) })
+  style_kept(443, fn() { ui::style(w=.Full, px=room(sheet_panel_sides()), gap=.S2_5) })
 }
 
 // origin: presenters.mbt:2273:1:33:33
@@ -8630,12 +8669,12 @@ fn sheet_lead_at() -> ui::Style {
 
 // origin: sheet_shows_node.mbt:432:1:37:37
 fn sheet_rule_across() -> ui::Style {
-  style_kept(445, fn() { sheet_rule().then(ui::style(mx=room(panel_words))) })
+  style_kept(445, fn() { sheet_rule().then(ui::style(mx=room(sheet_panel_sides()))) })
 }
 
 // origin: sheet_shows_node.mbt:437:1:40:40
 fn sheet_heading_across() -> ui::Style {
-  style_kept(446, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides))) })
+  style_kept(446, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides()))) })
 }
 
 // origin: tool_node.mbt:20:5:30:30

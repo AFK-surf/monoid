@@ -671,7 +671,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let seq = match p_u64(params, "seq") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
     let body = base_codec::json_obj([("n", base_codec::json_int64(seq))])
-    return make_station_op(params, "PUT", "/threads/" + th.to_string() + "/dismissed", Some(body), OpEffect::Thread(false))
+    // (`undo`: what the viewer let go of asked of them again, of a station that says `undismiss` alone)
+    let method_name = if p_bool(params, "undo") { "DELETE" } else { "PUT" }
+    return make_station_op(params, method_name, "/threads/" + th.to_string() + "/dismissed", Some(body), OpEffect::Thread(false))
   }
   if op == "decision.close" {
     let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }

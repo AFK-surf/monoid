@@ -18,7 +18,7 @@ test "a new device waiting on this one's code: its panel over the page, where it
   if !(t.find("新设备请求批准") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:11: expected true") }
   if !(t.find("Pixel 9") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:12: expected true") }
   // where it asks to be let in, each workspace by name
-  if !(t.find("申请访问") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:14: expected true") }
+  if !(t.find("进入") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:14: expected true") }
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:15: expected true") }
   if !(t.find("个人") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:16: expected true") }
   if !(t.find("482") is Option::None) { panic("assertion failed at lock_prompts_wbtest.mbt:17: expected true") }
@@ -152,7 +152,7 @@ test "asked into one more workspace meanwhile: named too, its mark before it; th
   t.run_for(ui::move_most_ms)
   if !(sf::presenting()) { panic("assertion failed at lock_prompts_wbtest.mbt:140: expected true") }
   if !(t.find("新设备请求批准") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:141: expected true") }
-  let head = pair_word(t, "申请访问")
+  let head = pair_word(t, "批准后，这台设备可以")
   let (open, star) = (pair_word(t, "开源", under=head.1), pair_word(t, "星火工作室", under=head.1))
   let emoji = pair_word(t, "🌲", under=head.1)
   // (under the others; its emoji before it on its line)
@@ -193,7 +193,7 @@ test "into the person's own lock bound in no workspace: what approving lets it d
   if !(sf::presenting()) { panic("assertion failed at lock_prompts_wbtest.mbt:180: expected true") }
   // (to people there is one safe mode, the user, 2026-11-10: it said 它要加入你的个人锁)
   if !(t.find("获批后，这台设备可以批准电脑任务和手机调试、使用密钥库和批准新设备。") is Some(_)) { panic("assertion failed at lock_prompts_wbtest.mbt:182: expected true") }
-  if !(t.find("申请访问") is Option::None) { panic("assertion failed at lock_prompts_wbtest.mbt:183: expected true") }
+  if !(t.find("批准后，这台设备可以") is Option::None && t.find("进入") is Option::None) { panic("assertion failed at lock_prompts_wbtest.mbt:183: expected true") }
   if !(collections::arr_filter(t.words(), fn(w) { w.0.contains("个人锁") }).length() == 0) { panic("assert_eq failed at lock_prompts_wbtest.mbt:184") }
 }
 
@@ -204,10 +204,12 @@ test "someone's first device in an upgraded workspace: the role approving lets t
     let t = settings_tester("home", mode="settings-lock-prompt-role", shows="settings-lock-prompt-role", platform=platform)
     t.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("assertion failed at lock_prompts_wbtest.mbt:193: expected true") }
-    let ask = pair_word(t, "申请访问")
+    let enter = pair_word(t, "进入")
     let role = pair_word(t, "「星火工作室」：批准后以管理员身份加入")
-    if !(role.1 > ask.1) { panic("assertion failed at lock_prompts_wbtest.mbt:196: platform \{platform}: under 申请访问") }
-    if !(role.0 == ask.0) { panic("assert_eq failed at lock_prompts_wbtest.mbt:197: platform \{platform}: starting where 申请访问 does") }
+    // (whose it is, among the facts over it: every fact's value starts where these do)
+    let whose = pair_word(t, "林，lin@example.com")
+    if !(role.1 >= enter.1 + enter.3) { panic("assertion failed at lock_prompts_wbtest.mbt:196: platform \{platform}: under the workspaces") }
+    if !((role.0 - whose.0).abs() < 0.5 && role.0 > enter.0 + enter.2) { panic("assert_eq failed at lock_prompts_wbtest.mbt:197: platform \{platform}: starting where they do, \{whose.0}: \{role.0}") }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at lock_prompts_wbtest.mbt:199: platform \{platform}: " + faults.join(" | ")) }
   }
@@ -265,7 +267,7 @@ test "where its words stand on each screen: whose and what, where it asks in, th
     pair_accept(t)
     if !sf::presenting() || settings::fixture_pair_ended() == "deny" { panic("接受 pressed twice, turned away: " + about) }
     let body = pair_word(t, "在新设备上输入下方安全码。")
-    let head = pair_word(t, "申请访问")
+    let head = pair_word(t, "批准后，这台设备可以")
     let (star, mine) = (pair_word(t, "星火工作室", under=head.1), pair_word(t, "个人", under=head.1))
     let code = pair_code(t)
     let (until, note) = (pair_word(t, "14:05 前有效"), pair_word(t, "安全码只显示在此设备上，不会发送给任何人"))

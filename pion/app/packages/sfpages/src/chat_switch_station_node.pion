@@ -391,7 +391,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
   }
   // (what stands on no card of its own starts where the cards' words and the tick row's box do)
   let on_words_column = fn(b : view::View) -> ui::Style {
-    sf::panel_card_out_node(b).then(ui::style(px=sf::room_of(sf::card_pad_now())))
+    if sf::comma_look_now() { ui::style() } else { sf::panel_card_out_node(b).then(ui::style(px=sf::room_of(sf::card_pad_now()))) }
   }
   open_dialog_nodes(sf::t("web-main.chat.switchStation.elsewhere"), fn(v, _) {
     v.reacts(fn() { (remote_blocked(), targets().length()) }, at_start=true, fn(pair) {

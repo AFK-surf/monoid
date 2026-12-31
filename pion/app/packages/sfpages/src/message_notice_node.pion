@@ -80,7 +80,7 @@ fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNo
 /// Outer concentric corner radius for `openedChat` cards; inner row highlight uses `outer - pad` (14 - 4 = 10).
 let opened_card_radius : Double = 14.0
 let opened_row_radius : Double = 10.0
-let opened_card_max_w : Double = 480.0
+let opened_card_max_w : Double = sfbase::ask_card_most
 
 ///|
 /// Session- and kind-scoped key for `notice_group_windows` and `notice_group_sought`.

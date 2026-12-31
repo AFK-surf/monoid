@@ -714,6 +714,9 @@ pub struct ChatView {
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
+  /// The post this chat waits on that can be asked again once let go of (the core's `askBack`): asked still, or let go
+  /// of; none on a station that cannot take that back.
+  pub ask_back : Option[Double]
   pub ask_clear : Bool
   pub archived : Bool
   pub archivable : Bool

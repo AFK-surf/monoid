@@ -31,9 +31,9 @@ pub fn link_node(parent : view::View, words : () -> String, press : () -> Unit, 
 
 ///|
 /// link_node's link that opens what goes beside it (a popover or detail panel): `open` given the link node itself as
-/// it is pressed.
+/// it is pressed. `said`: what it is read out as where its words alone do not say which it is (one of a list's rows').
 
-pub fn link_opens_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, icon? : String, chevron? : Bool, style? : () -> ui::TextStyle, ink? : () -> Int64, on? : () -> Bool, busy? : () -> Bool, shrink? : Double, role? : view::Role, loc~ : String = "") -> view::View {
+pub fn link_opens_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, icon? : String, chevron? : Bool, style? : () -> ui::TextStyle, ink? : () -> Int64, on? : () -> Bool, busy? : () -> Bool, shrink? : Double, role? : view::Role, said? : () -> String, loc~ : String = "") -> view::View {
   let icon = match icon { Some(v) => v, None => "" }
   let chevron = match chevron { Some(v) => v, None => false }
   let style = match style { Some(v) => v, None => fn() { link_words } }
@@ -42,18 +42,18 @@ pub fn link_opens_node(parent : view::View, words : () -> String, open : (view::
   let shrink = match shrink { Some(v) => v, None => 0.0 }
   let role = match role { Some(v) => v, None => .Button }
 
-  link_made(loc=loc, parent, words, open, icon, chevron, style, ink, on, busy, shrink, role)
+  link_made(loc=loc, parent, words, open, icon, chevron, style, ink, on, busy, shrink, role, said?=said)
 }
 
 ///|
 
-fn link_made(parent : view::View, words : () -> String, press : (view::View) -> Unit, icon : String, chevron : Bool, style : () -> ui::TextStyle, ink : () -> Int64, on : () -> Bool, busy : Option[() -> Bool], shrink : Double, role : view::Role, loc~ : String = "") -> view::View {
+fn link_made(parent : view::View, words : () -> String, press : (view::View) -> Unit, icon : String, chevron : Bool, style : () -> ui::TextStyle, ink : () -> Int64, on : () -> Bool, busy : Option[() -> Bool], shrink : Double, role : view::Role, said? : () -> String, loc~ : String = "") -> view::View {
   let on = match busy { Some(at_it) => fn() { on() && !at_it() }, None => on }
   parent.box(made_for=loc, fn(b) {
     style_node(b, fn() { link_box() }, in_row=true, loc="src/controls/link_node.pion@ui")
     b.shrink(.Is(shrink), loc="src/controls/link_node.pion@ui") |> ignore
     presses_node(b, fn() { press(b) }, on=on)
-    b.says(.By(fn() { Some(view::said(role, label=words())) }), loc="src/controls/link_node.pion@ui") |> ignore
+    b.says(.By(fn() { Some(view::said(role, label=(said.unwrap_or(words))())) }), loc="src/controls/link_node.pion@ui") |> ignore
     let holds = fn(row : view::View) {
       if icon != "" {
         icon_node(row, icon, link_icon, .By(ink), loc="src/controls/link_node.pion@ui") |> ignore

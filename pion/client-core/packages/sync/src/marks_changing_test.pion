@@ -121,6 +121,25 @@ test "workspaceMarks: unrelated station rows read no pending dismiss or close, a
   }
 }
 
+test "workspaceMarks: the last word on a card stands, let go of or asked again, before its station says either" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = marks_flow(rt)
+  let st = ch_st("st1")
+  marks_card_row(core, 7)
+  ch_must(marks_wait(core, true) == "1", "one card waits")
+  for i, undo in [false, true, false, true] {
+    let _ = ch_call(core, 10 + i, "decision.dismiss", "{\"station\":\"" + st + "\",\"thread\":7,\"seq\":4" + (if undo { ",\"undo\":true}" } else { "}" }))
+    let _ = rt.run_ready()
+    let want = if undo { "1" } else { "absent" }
+    ch_must(marks_wait(core, true) == want && marks_wait(core, false) == want, "press " + i.to_string())
+  }
+  ch_must(core.local_outbox.queued_overlays.length() == 4, "every press is on its way")
+  // (read anew of what is written down, whatever order it was held in: the same)
+  core.workspace_marks.clear_projection()
+  ch_must(marks_wait(core, true) == "1" && marks_wait(core, false) == "1", "after a reload")
+  core.stop()
+}
+
 fn marks_held_cost(size : Int) -> (Int, Int, Int) {
   let rt = effect::Runtime::new()
   let (core, station, meter) = marks_flow(rt)

@@ -629,9 +629,10 @@ fn ClientCore::pair_until_text(self : ClientCore, until : Int64) -> String {
   i18n::tr(self.lang, "core-misc.lock.pairUntil", [("time", time)])
 }
 
-/// 12月12日 14:05 前有效: when a 24h persisted pending approval is too old (`pendingUntilText`, `format.dateClock`).
+/// 12月12日 14:05 前: until when a 24h persisted pending approval is offered, as what the page says after 有效期
+/// (`pendingUntilText`, `format.dateClock`).
 fn ClientCore::pair_pending_until_text(self : ClientCore, until : Int64) -> String {
-  i18n::tr(self.lang, "core-misc.lock.pairUntil", [("time", views::format_date_clock(until, self.utc_offset_min, self.lang))])
+  i18n::tr(self.lang, "core-misc.lock.pendingUntil", [("time", views::format_date_clock(until, self.utc_offset_min, self.lang))])
 }
 
 /// A workspace's name as people know it (`nameOf`): the cloud view's, else its id.

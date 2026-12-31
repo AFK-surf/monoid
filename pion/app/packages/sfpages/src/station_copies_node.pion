@@ -1721,7 +1721,7 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
       sf::input_node(f, f_enc, secret=true, label=sf::t("web-pages.stations.copies.s3FieldEncKey")) |> ignore
     }, loc="src/sfpages/station_copies_node.pion@stillfail")
   }, fn(v, shut) {
-    sf::words_node(v, fn() {
+    let note = sf::words_node(v, fn() {
       match test_res.get() {
         Some((_, message)) => message
         None => sf::t("web-pages.stations.copies.s3TestNote")
@@ -1732,7 +1732,9 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
         Some((false, _)) => st_problem_bad
         None => st_memory
       }
-    }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_copies_node.pion@stillfail")
+    // (in Comma's look the whole of its line over the keys: it begins where the dialog's other words do)
+    if sf::comma_look_now() { note.width_share(.Is(1.0), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore }
     sf::button_node(v, fn() { sf::t("web-pages.stations.copies.s3Test") }, fn() {
       if address == "" {
         return

@@ -348,7 +348,13 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 
   let bh = sf::button_height()
   let rows = if narrow { 2.0 } else { 1.0 }
-  pb_gap + sf::card_foot_in(bh) * 2.0 + bh * rows + pb_gap * (rows - 1.0) + pb_gap
+  pb_gap + pb_pad(bh) * 2.0 + bh * rows + pb_gap * (rows - 1.0) + pb_gap
+}
+
+///|
+/// The dock's room on every side of its keys, `bh` tall: a corner's inset in Comma's look, else as a card's foot has them.
+fn pb_pad(bh : Double) -> Double {
+  if sf::comma_look_now() { sf::corner_inset } else { sf::card_foot_in(bh) }
 }
 
 ///|
@@ -362,7 +368,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
   margin()
   parent.box(fn(dock) {
     let bh = sf::button_height()
-    let pad = sf::card_foot_in(bh)
+    let pad = pb_pad(bh)
     dock
     .grow(.Is(0.0), loc="src/sfpages/profiles_batch.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")

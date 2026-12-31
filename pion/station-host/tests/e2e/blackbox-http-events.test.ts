@@ -536,12 +536,18 @@ test("blackbox HTTP: GET /events opening frames and follow headers, session/thre
     assert.equal(dataOf(pin).session, key1);
     assert.equal(typeof dataOf(pin).at, "number");
     assert.deepEqual(dataOf(await sBob.waitFor((e) => e.event === "read", "bob read")), { thread: tid1, n: 2, viewer: "bob@example.com" });
-    // Muted, and a kept chat let go (`kept: false`), as written to Lin's streams alone.
+    // Muted, a card let go of and asked again, and a kept chat let go (`kept: false`), as written to Lin's streams alone.
+    // A card asked again is told by a name of its own, so a core from before it never takes it for a dismissal.
     assert.equal((await lin.ask("PUT", `/threads/${tid1}/muted`, { muted: true })).status, 200);
+    const askedAgain = await lin.ask("DELETE", `/threads/${tid1}/dismissed`, { n: 2 });
+    assert.equal(askedAgain.status, 200, askedAgain.text);
     const unkept = await lin.ask("DELETE", `/threads/${tid1}/keep`);
     assert.equal(unkept.status, 200, unkept.text);
     assert.deepEqual(dataOf(await sLin.waitFor((e) => e.event === "muted", "lin muted")), { thread: tid1, muted: true });
     assert.deepEqual(dataOf(await sLin.waitFor((e) => e.event === "kept" && dataOf(e).kept === false, "lin kept: false")), { thread: tid1, kept: false });
+    // (told before the last one, so heard by now)
+    assert.deepEqual(sLin.events.filter((e) => e.event === "undismiss").map(dataOf), [{ thread: tid1, n: 2 }]);
+    assert.equal(sLin.events.filter((e) => e.event === "dismiss").length, 1);
     // What is written of a chat beside what is said in it (a share to another workspace): `chat-mark`, to all who see it.
     const shared = await lin.ask("PUT", `/sessions/${encodeURIComponent(key1)}/xshare`, { to: [{ workspace: "w-ext-1", name: "Partner", stations: [{ id: "ab".repeat(32), name: "p1" }] }], write: false });
     assert.equal(shared.status, 200, shared.text);

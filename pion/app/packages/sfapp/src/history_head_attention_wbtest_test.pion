@@ -244,6 +244,8 @@ test "wide: multiple quota chips in the history header drop excess chips cleanly
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {
@@ -380,6 +382,8 @@ test "wide: an account warning keeps room and expands when excess quota chips dr
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {
@@ -504,6 +508,8 @@ test "wide: account and disk warnings paired with multiple quota chips in the hi
         s.rect.0 < only_io.0 &&
         s.rect.1 < head_y &&
         s.rect.1 + s.rect.3 > head_y &&
+        // (as high as the head's buttons: not a post's time in the chat beside it)
+        s.rect.3 >= 24.0 &&
         s.rect.0 > w / 2.0
       }))
       if !(model_btn.rect.2 >= 70.0) {

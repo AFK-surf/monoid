@@ -7,11 +7,13 @@
 
 import "base_codec"
 import "effect"
+import "sqlite_shell"
 import "wire"
 
 /// A chat row of Maple as its station lists it: `state` of its agent (`run`, `block`, `failed`, else done), its last
-/// message `seq` by `by` (`agent` or a person's email), unread or not.
-fn nr_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, by : String, text : String, need_seq : Int = 0) -> String {
+/// message `seq` by `by` (`agent` or a person's email), unread or not; `need_seq`: the message that says what it needs
+/// (another agent's while this one runs), `need_gone`: that let go of.
+fn nr_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, by : String, text : String, need_seq : Int = 0, need_gone : Bool = false) -> String {
   let (process, declared, outcome) = if state == "run" {
     ("running", "null", "completed")
   } else if state == "block" {
@@ -22,7 +24,7 @@ fn nr_row(id : String, thread : Int, state : String, seq : Int, unread : Bool, b
     ("warm", "\"final\"", "completed")
   }
   let ns = (if need_seq > 0 { need_seq } else { seq }).to_string()
-  let need = if state == "block" { "\"need\":{\"seq\":" + ns + ",\"message\":{\"seq\":" + ns + ",\"text\":\"x\"}}," } else { "" }
+  let need = if state == "block" || need_seq > 0 { "\"need\":{" + (if need_gone { "\"dismissed\":true," } else { "" }) + "\"seq\":" + ns + ",\"message\":{\"seq\":" + ns + ",\"text\":\"x\"}}," } else { "" }
   let (kind, author) = if by == "agent" { ("agent", id) } else if by == "station" { ("station", "station") } else { ("person", by) }
   "{" + need + "\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() + ",\"title\":\"Deploy\",\"mine\":true,\"unread\":" +
   (if unread { "true" } else { "false" }) + ",\"connect\":null,\"lastActiveAt\":" + seq.to_string() +
@@ -92,7 +94,11 @@ fn nr_pushed(core : ClientCore, sub : Int, needle : String) -> Bool {
 /// A core with Maple's rows listed once (its first rows, where it starts from), the `notices` and `notify` topics
 /// shown.
 fn nr_core(rt : effect::Runtime) -> ClientCore {
-  let core = ch_core(rt, ChStation::new())
+  nr_begun(ch_core(rt, ChStation::new()))
+}
+
+/// `core` begun so.
+fn nr_begun(core : ClientCore) -> ClientCore {
   let _ = ch_topic(core, 90, "{\"topic\":\"notices\"}")
   let _ = ch_topic(core, 91, "{\"topic\":\"notify\"}")
   // (done and unread already as it is first read: nothing of how it was at first)
@@ -201,6 +207,81 @@ test "notices: a block told once by what it needs; a session or a thread removed
   ch_must(!core.notices.heard.knows(ch_st("st1"), Some("c2")), "its row forgotten")
   nr_told(core, [("thread-removed", "{\"id\":7}")])
   ch_must(!core.notices.heard.knows(ch_st("st1"), Some("c1")), "its thread's rows forgotten")
+}
+
+test "notices: what a chat needs let go of is told by none: asked again, it is no news, whether it was told before, let go of as it came or so at first; the next need is" {
+  let rt = effect::Runtime::new()
+  let on_it = nr_row("c2", 8, "run", 3, true, "agent", "on it")
+  let needs = fn(core : ClientCore, seq : Int, need : Int, gone : Bool) {
+    nr_listed(core, [nr_row("c1", 7, "block", seq, false, "agent", "need a key", need_seq=need, need_gone=gone), on_it])
+  }
+  // told, let go of, asked again
+  let core = nr_core(rt)
+  needs(core, 4, 4, false)
+  needs(core, 4, 4, true)
+  needs(core, 4, 4, false)
+  ch_must(nr_kinds(core) == "block;", "told before: " + nr_kinds(core))
+  // the next, let go of on another device before this one hears of it, then asked again
+  needs(core, 6, 6, true)
+  ch_must(nr_kinds(core) == "block;", "let go of as it came: " + nr_kinds(core))
+  needs(core, 6, 6, false)
+  ch_must(nr_kinds(core) == "block;", "then asked again: " + nr_kinds(core))
+  needs(core, 8, 8, false)
+  ch_must(nr_kinds(core) == "block;block;", "the next need: " + nr_kinds(core))
+  // let go of as the station's rows are first read
+  let core = ch_core(rt, ChStation::new())
+  needs(core, 4, 4, true)
+  needs(core, 4, 4, false)
+  ch_must(nr_kinds(core) == "", "let go of at first: " + nr_kinds(core))
+}
+
+test "notices: two agents of a chat wait, the need of one let go of: said of the chat while the other works on, it makes no news of what the other was told to wait on, nor is it news asked again" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let says = fn(state : String, seq : Int, need : Int, gone : Bool) {
+    nr_listed(core, [nr_row("c1", 7, state, seq, false, "agent", "need a key", need_seq=need, need_gone=gone), nr_row("c2", 8, "run", 3, true, "agent", "on it")])
+  }
+  says("block", 6, 6, false)
+  says("block", 6, 6, true)
+  says("block", 8, 8, false)
+  ch_must(nr_kinds(core) == "block;block;", "each as it came: " + nr_kinds(core))
+  // the other woken by a job, then blocked on the same again
+  says("run", 8, 6, true)
+  says("block", 9, 8, false)
+  ch_must(nr_kinds(core) == "block;block;", "the other's told again: " + nr_kinds(core))
+  // the one let go of asked again meanwhile, and all the chat waits on once the other is answered
+  says("run", 9, 6, true)
+  says("run", 9, 6, false)
+  says("block", 10, 8, false)
+  says("block", 11, 6, false)
+  ch_must(nr_kinds(core) == "block;block;", "asked again: " + nr_kinds(core))
+  says("block", 12, 12, false)
+  ch_must(nr_kinds(core) == "block;block;block;", "the next need: " + nr_kinds(core))
+}
+
+test "notices: a card is told once: let go of and asked again, with its chat told between, it is no news; the next card is" {
+  let rt = effect::Runtime::new()
+  // (what a mark changes of a row is written by SQLite's own reading of it)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let core = nr_begun(ch_core_db(rt, ChStation::new(), db))
+  let asks = fn(seq : Int, card : Int, gone : Bool) -> (String, String) {
+    let row = nr_row("c1", 7, "block", seq, false, "agent", "pick one", need_seq=card)
+    ("chat-shared", row.slice(0, row.length() - 1) + ",\"decision\":{\"seq\":" + card.to_string() + (if gone { ",\"dismissed\":true" } else { "" }) + ",\"options\":[{\"label\":\"A\"}],\"message\":{\"seq\":" + card.to_string() + ",\"text\":\"Ship it?\"}}}")
+  }
+  let mark = fn(name : String, card : Int) -> (String, String) { (name, "{\"thread\":7,\"n\":" + card.to_string() + "}") }
+  nr_told(core, [asks(5, 5, false)])
+  ch_must(nr_kinds(core) == "wait;", "a card: " + nr_kinds(core))
+  nr_told(core, [mark("dismiss", 5)])
+  nr_told(core, [asks(6, 5, true)])
+  ch_must(nr_kinds(core) == "wait;", "let go of: " + nr_kinds(core))
+  nr_told(core, [mark("undismiss", 5)])
+  nr_told(core, [asks(7, 5, false)])
+  ch_must(nr_kinds(core) == "wait;", "asked again: " + nr_kinds(core))
+  nr_told(core, [asks(8, 8, false)])
+  ch_must(nr_kinds(core) == "wait;wait;", "the next card: " + nr_kinds(core))
+  db.close()
+  sh.dispose()
 }
 
 test "notices: the account going, the workspace dropped or its permissions confirmed again let go of all of it; a station not of its view says nothing" {

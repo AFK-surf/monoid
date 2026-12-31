@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -472,7 +473,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
             })
           })
         }, tone=sf::Tone::GhostDanger, busy=fn() { settings::is_doing(core, ["vault.deleteItem"], on) }, disabled=is_revoked, loc="src/sfpages/vault_dialogs.pion@stillfail")
-        |> ignore
+        |> sf::foot_start_key_node
       }
       None => ()
     }
@@ -782,9 +783,50 @@ fn vd_join_meta(r : core_bus::TypedVaultJoinRequestRow) -> String {
 }
 
 ///|
+/// A request to join the vault (`req`, by `who`) in its row `row` in Comma's look, laid out as every card that waits for
+/// a person: who and when, their account, what they ask from and the code to check it by; last 通过 (waiting while
+/// `approving`, taking no press while `held`) and at the row's end 拒绝 (waiting while `dismissing`).
+fn vd_join_card_node(row : view::View, req : () -> core_bus::TypedVaultJoinRequestRow, who : () -> String, approve : () -> Unit, dismiss : () -> Unit, approving~ : () -> Bool, dismissing~ : () -> Bool, held~ : () -> Bool) -> Unit {
+  let loc = "src/sfpages/vault_dialogs.pion@stillfail"
+  let email = fn() { req().email.unwrap_or("") }
+  row.box(fn(c) {
+    sf::style_node(c, fn() { vd_join_card() }, loc=loc)
+    c.box(fn(head) {
+      sf::style_node(head, fn() { vd_join_head() }, loc=loc)
+      head.lines_up_baseline(.Is(true), loc=loc) |> ignore
+      sf::words_node(head, who, fn() { vd_join_who }, loc=loc).grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc).allow_ellipsis(.Is(true), loc=loc) |> ignore
+      sf::words_node(head, fn() { req().at_text }, fn() { vd_join_when }, loc=loc).shrink(.Is(0.0), loc=loc) |> ignore
+    }, loc=loc)
+    |> ignore
+    c.show(at_once=true, fn() { email() != "" }, fn(line) { sf::words_node(line, email, fn() { vd_join_line }, loc=loc) |> ignore }, loc=loc)
+    // (what the device says of itself, its name and its app: the core joins the two with a dot, a line of a card with
+    // its language's comma)
+    c.show(at_once=true, fn() { req().device_text != "" }, fn(line) {
+      sf::words_node(line, fn() { req().device_text.split(" · ").join(sf::t("web-pages.vault.members.sep")) }, fn() { vd_join_line }, loc=loc) |> ignore
+    }, loc=loc)
+    c.show(at_once=true, fn() { req().device_code != "" }, fn(line) {
+      line.box(fn(k) {
+        sf::style_node(k, fn() { vd_join_code_row() }, loc=loc)
+        k.lines_up_baseline(.Is(true), loc=loc) |> ignore
+        sf::words_node(k, fn() { sf::t("web-pages.security.pairDeviceCode") }, fn() { vd_join_when }, loc=loc) |> ignore
+        sf::runs_node(k, fn() { [text::span(req().device_code, mono=true)] }, fn() { vd_join_code }, loc=loc) |> ignore
+      }, loc=loc)
+      |> ignore
+    }, loc=loc)
+    c.box(fn(foot) {
+      sf::style_node(foot, fn() { vd_join_foot() }, loc=loc)
+      sf::button_node(foot, fn() { sf::t("web-pages.vault.members.approve") }, approve, tone=.Primary, compact=true, busy=approving, disabled=held, loc=loc) |> ignore
+      sfbase::away_end_node(foot, fn() { sf::t("web-pages.vault.members.dismiss") }, fn(_) { dismiss() }, on=fn() { !approving() }, busy=dismissing, loc=loc) |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+}
+
+///|
 /// Reactive workspace vault member management dialog:
 /// - **申请加入中** (admin only, shown when non-empty): pending join request cards with `通过` (`vault.addMember` with
-///   `askAt`/`askDevice`/`askBox`) and `忽略` (`vault.dismissJoin`).
+///   `askAt`/`askDevice`/`askBox`) and `拒绝` (`vault.dismissJoin`).
 /// - **已加入**: current vault members with status (`当前账号` / `已获钥` / `等待设备授权` / `等待对方打开密钥库`)
 ///   and admin `移除` (`vault.removeMember` after key-rotation confirmation).
 /// - **未加入** (admin only, shown when non-empty): workspace members not yet in the vault with 1-click `拉入`
@@ -843,15 +885,21 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
             let cur = signals::untracked(fn() { r.get() })
             settings::vault_act(core, ws, "dismissJoin", [("vault", settings::str(vault_id)), ("sub", settings::str(req_sub)), ("upTo", codec::Json::Number(cur.at.to_double(), None))], sf::t("web-pages.vault.members.dismissWhat"), done=sf::t("web-pages.vault.members.dismissed"))
           }
-          sf::link_row_node(row, fn() {
+          let who = fn() {
             let n = r.get().name
             if n != "" { n } else { req_sub }
-          }, fn() { }, note=fn() { vd_join_meta(r.get()) }, goes=false, chevron=false, control=fn(c) {
+          }
+          let held = fn() { !can_give() || busy_dismiss() }
+          if sf::comma_look_now() {
+            vd_join_card_node(row, fn() { r.get() }, who, approve, dismiss, approving=busy_approve, dismissing=busy_dismiss, held=held)
+            return
+          }
+          sf::link_row_node(row, who, fn() { }, note=fn() { vd_join_meta(r.get()) }, goes=false, chevron=false, control=fn(c) {
             c.box(fn(acts) {
               acts.row(.Is(true), loc="src/sfpages/vault_dialogs.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/vault_dialogs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
               sf::button_node(acts, fn() { sf::t("web-pages.vault.members.dismiss") }, dismiss, tone=.Ghost, busy=busy_dismiss, disabled=busy_approve, loc="src/sfpages/vault_dialogs.pion@stillfail")
               |> ignore
-              sf::row_end_button_node(acts, fn() { sf::t("web-pages.vault.members.approve") }, approve, busy=busy_approve, disabled=fn() { !can_give() || busy_dismiss() }, loc="src/sfpages/vault_dialogs.pion@stillfail")
+              sf::row_end_button_node(acts, fn() { sf::t("web-pages.vault.members.approve") }, approve, busy=busy_approve, disabled=held, loc="src/sfpages/vault_dialogs.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/vault_dialogs.pion@stillfail")
             |> ignore
@@ -900,7 +948,7 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
             if status != "" {
               parts.push(status)
             }
-            parts.join(" · ")
+            parts.join(if sf::comma_look_now() { sf::t("web-pages.vault.members.sep") } else { " · " })
           }
           let busy = fn() { settings::is_doing(core, ["vault.removeMember"], [("workspace", ws), ("vault", vault_id), ("sub", sub)]) }
           let remove_press = fn() {
@@ -955,7 +1003,9 @@ pub fn vault_members_dialog(core : settings::Core, here : settings::Here, vault_
     }, loc="src/sfpages/vault_dialogs.pion@stillfail")
   }, fn(v, shut) {
     sf::foot_spacer_node(v, loc="src/sfpages/vault_dialogs.pion@stillfail")
-    sf::button_node(v, fn() { sf::t("common.close") }, fn() { shut() }, tone=.Primary, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
+    // (one main button at once: with someone asking, 通过 is it)
+    let asked = sf::comma_look_now() && signals::untracked(fn() { can_manage() && !requests().is_empty() })
+    sf::button_node(v, fn() { sf::t("common.close") }, fn() { shut() }, tone=if asked { sf::Tone::Plain } else { sf::Tone::Primary }, loc="src/sfpages/vault_dialogs.pion@stillfail") |> ignore
   })
 }
 

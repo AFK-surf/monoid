@@ -83,7 +83,7 @@ pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], act
         r.box(fn(f) {
           f.width_share(.Is(1.0), loc=loc) |> ignore
           f.box(fn(o) {
-            sf::style_node(o, fn() { ui::css("row pl=S2 pr=S2 pb=S2") }, loc=loc)
+            sf::style_node(o, fn() { ui::css("row pb=S2") }, loc=loc)
             chooser(o)
           }, loc=loc) |> ignore
           actions_row(f, true)
@@ -891,7 +891,6 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       z.show(line_in_zone, fn(s) {
         s
         .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-        .padding(.Is((vault_comma_field_in, 0.0, 0.0, 0.0)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
         sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -1042,7 +1041,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     w.box(fn(head) {
       sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       head.box(fn(title_col) {
-        sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        sf::style_node(title_col, fn() { ask_head_title(over=if ask().oauth != "" { 0.0 } else if vault_hero(ask()) { 4.0 } else { 2.0 }) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
         title_col.pick(fn() { ask().oauth != "" }, fn(s, is_oauth) {
           if is_oauth {
@@ -1266,7 +1265,7 @@ fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> 
     .padding(.By(fn() {
       let p = sf::card_foot_in(sf::button_height())
       if words_in {
-        (8.0, if standalone() { 2.0 } else { 0.0 }, 8.0, if standalone() { 8.0 } else { 0.0 })
+        (0.0, if standalone() { 2.0 } else { 0.0 }, 0.0, 0.0)
       } else {
         let more = sf::card_pad_now() - p
         if standalone() {
@@ -1277,6 +1276,8 @@ fn ask_tray_note_node(v : view::View, words : () -> String, standalone? : () -> 
       }
     }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
+    // (the last line of the card, its words as far from the foot as from its side: a line is taller than they are)
+    n.margin(.By(fn() { (0.0, 0.0, 0.0, if words_in && standalone() { -3.0 } else { 0.0 }) }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     sf::words_node(n, words, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   |> ignore
@@ -1336,6 +1337,13 @@ fn vault_top_deny_node(v : view::View, core : Core, ws : () -> String, request :
 // moved to 00_init_order.pion: vault_head_title
 
 ///|
+/// An asking card's title, its words as far from the card's top as from its side in Comma's look: a line is taller than
+/// its words, by `over` over them.
+fn ask_head_title(over~ : Double = 2.0) -> ui::Style {
+  if sf::comma_look_now() { vault_head_title().then(ui::style(mt=sf::room_of(-over))) } else { vault_head_title() }
+}
+
+///|
 /// Top-right concentric `×` (28×28 at 12pt from top and right of the 26pt card corner;
 /// top padding of `vault_asked_node` is 18pt, right padding is `card_pad = 24pt`).
 // moved to 00_init_order.pion: vault_dismiss_side
@@ -1380,8 +1388,8 @@ fn vault_pass_card_node(parent : view::View, body : (view::View) -> Unit, comma_
 /// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment. Every ask's glass card's (a vault's,
 /// a sign-in's: message_signin_node).
 /// `words_in`: its foot's edges where the card's words are (card_pad), not concentric with its corners (a vault card's in
-/// Comma's look, its buttons squared to the words over them).
-pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in? : Bool) -> Unit {
+/// Comma's look, its buttons squared to the words over them); `over`: how far it is under what is over it, then.
+pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in? : Bool, over~ : Double = 0.0) -> Unit {
   let words_in = match words_in { Some(w) => w, None => false }
   let comma = sf::comma_look_now()
   parent.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(0.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
@@ -1397,7 +1405,7 @@ pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit, words_in?
     .padding(.By(fn() {
       let p = sf::card_foot_in(sf::button_height())
       if words_in {
-        (8.0, 0.0, 8.0, 8.0)
+        (16.0, over, 16.0, 16.0)
       } else {
         (p, if comma { 4.0 } else { 10.0 }, p, p)
       }

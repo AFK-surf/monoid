@@ -1400,8 +1400,8 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
       t.tap(rx, ry)
       t.run_for(ui::move_most_ms)
       if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "without" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
-      // (the row's own, over the composer: a decision of the chat's may be put aside too)
-      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "忽略" && s.rect.1 >= ry - 20.0 }) {
+      // (知道了: the row's own word, which puts it away; nothing of 待处理 is let go of by it)
+      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "知道了" && s.rect.1 >= ry - 20.0 }) {
         Some(dismiss_btn) => {
 
           t.tap(dismiss_btn.rect.0 + dismiss_btn.rect.2 / 2.0, dismiss_btn.rect.1 + dismiss_btn.rect.3 / 2.0)

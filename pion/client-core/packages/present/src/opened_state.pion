@@ -497,7 +497,8 @@ pub fn chat_end_state(view : core_bus::TypedChatView, row : base_codec::Json, la
     if !heard { return view }
   }
 
-  if op_let_go(row) {
+  // (what a card asks, let go of, is said in its place under its post, not here too)
+  if op_let_go(row) && views::card_of_row(row).is_none() {
     for a in agents {
       if any_working {
         let key = a.key()

@@ -940,14 +940,17 @@ fn row_decision_shown(card : base_codec::Json, lang : String) -> core_bus::Typed
 }
 
 /// `row` as this device has it while what it asks is being let go from here (`dismissed`: those seqs, `local.ts`
-/// `lettingGo`): that one said let go at once (`decisions.ts` `withLetGo`), else as it is.
-fn with_let_go(row : base_codec::Json, dismissed : Array[Int64]) -> base_codec::Json {
+/// `lettingGo`) or asked again (`asked_again`): that one said so at once (`decisions.ts` `withLetGo`), else as it is.
+fn with_let_go(row : base_codec::Json, dismissed : Array[Int64], asked_again~ : Array[Int64] = []) -> base_codec::Json {
   let asking = match asked_of_row(row) {
     Some(d) => j_opt_int64(d, "seq").unwrap_or(-1L)
     None => return row
   }
-  if !dismissed.contains(asking) { return row }
-  let let_go = fn(v : base_codec::Json) -> base_codec::Json { cl_with(v, "dismissed", base_codec::json_bool(true)) }
+  let gone = dismissed.contains(asking)
+  if !gone && !asked_again.contains(asking) { return row }
+  let let_go = fn(v : base_codec::Json) -> base_codec::Json {
+    if gone { cl_with(v, "dismissed", base_codec::json_bool(true)) } else { cl_without(v, ["dismissed"]) }
+  }
   let card = base_codec::json_get(row, "card")
   if j_u64(j_get_opt(card, "seq")).is_some() && j_is_obj(j_get_opt(card, "card")) {
     return cl_with(row, "card", let_go(card.unwrap_or(base_codec::Json::Null)))

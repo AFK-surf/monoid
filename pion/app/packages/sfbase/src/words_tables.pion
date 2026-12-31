@@ -297,6 +297,7 @@ let words_keys : String =
 "android-misc.invite.ignore\u{1e}" +
 "android-misc.invite.ignored\u{1e}" +
 "android-misc.invite.invitedAs\u{1e}" +
+"android-misc.invite.invitedBy\u{1e}" +
 "android-misc.invite.invitedYou\u{1e}" +
 "android-misc.invite.invitedYouAs\u{1e}" +
 "android-misc.invite.invitedYouAsOnly\u{1e}" +
@@ -652,8 +653,11 @@ let words_keys : String =
 "core-logic.choose.account.all\u{1e}" +
 "core-logic.choose.context.whole\u{1e}" +
 "core-logic.choose.context.whole_of\u{1e}" +
+"core-logic.decisions.dismissedNeed\u{1e}" +
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
+"core-logic.format.ago.hours\u{1e}" +
+"core-logic.format.ago.minutes\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
 "core-logic.history.waited\u{1e}" +
 "core-logic.hubConnect.changed\u{1e}" +
@@ -1157,6 +1161,7 @@ let words_keys : String =
 "web-main.decisions.answerSome\u{1e}" +
 "web-main.decisions.answerWhat\u{1e}" +
 "web-main.decisions.dismissWhat\u{1e}" +
+"web-main.decisions.dismissed\u{1e}" +
 "web-main.decisions.multiHint\u{1e}" +
 "web-main.decisions.multiOptionalHint\u{1e}" +
 "web-main.decisions.notePlaceholder\u{1e}" +
@@ -1174,6 +1179,7 @@ let words_keys : String =
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
 "web-main.decisions.skipped\u{1e}" +
+"web-main.decisions.yours\u{1e}" +
 "web-main.doing.failed\u{1e}" +
 "web-main.draft.notSent\u{1e}" +
 "web-main.feedback.detailTitle\u{1e}" +
@@ -2040,10 +2046,13 @@ let words_keys : String =
 "web-main.restartInterrupted.dismiss\u{1e}" +
 "web-main.restartInterrupted.dismissAll\u{1e}" +
 "web-main.restartInterrupted.dismissTip\u{1e}" +
+"web-main.restartInterrupted.happened\u{1e}" +
 "web-main.restartInterrupted.more\u{1e}" +
 "web-main.restartInterrupted.resume\u{1e}" +
 "web-main.restartInterrupted.resumeAll\u{1e}" +
 "web-main.restartInterrupted.resumeTip\u{1e}" +
+"web-main.restartInterrupted.stands\u{1e}" +
+"web-main.restartInterrupted.standsSince\u{1e}" +
 "web-main.restartInterrupted.title\u{1e}" +
 "web-main.share.accounts\u{1e}" +
 "web-main.share.accountsCount\u{1e}" +
@@ -4753,6 +4762,7 @@ let words_keys : String =
 "web-pages.security.newcomerReady\u{1e}" +
 "web-pages.security.newcomerSending\u{1e}" +
 "web-pages.security.newcomerUnsent\u{1e}" +
+"web-pages.security.pairDeviceCode\u{1e}" +
 "web-pages.security.peopleCount\u{1e}" +
 "web-pages.security.requestAdmins\u{1e}" +
 "web-pages.security.resetCopied\u{1e}" +
@@ -5721,6 +5731,7 @@ let words_keys : String =
 "web-pages.vault.members.removed\u{1e}" +
 "web-pages.vault.members.requestsTitle\u{1e}" +
 "web-pages.vault.members.saved\u{1e}" +
+"web-pages.vault.members.sep\u{1e}" +
 "web-pages.vault.members.statusKeyed\u{1e}" +
 "web-pages.vault.members.statusNoDevice\u{1e}" +
 "web-pages.vault.members.statusPendingDevice\u{1e}" +
@@ -6200,9 +6211,10 @@ let zh_packed : String =
 "免费版仅可创建 2 个 workspace，继续创建需要邀请码\u{1e}" +
 "邀请码已被使用\u{1e}" +
 "不加入，创建自己的 workspace\u{1e}" +
-"忽略\u{1e}" +
-"已忽略邀请\u{1e}" +
+"拒绝\u{1e}" +
+"已拒绝邀请\u{1e}" +
 "{inviter}邀请 {email} 以{role}身份加入\u{1e}" +
+"{inviter}邀请你加入\u{1e}" +
 "{inviter}邀请你加入「{name}」\u{1e}" +
 "{inviter}邀请你以{role}身份加入。\u{1e}" +
 "{inviter}邀请你以{role}身份加入。此邀请只能由 {email} 接受。\u{1e}" +
@@ -6558,8 +6570,11 @@ let zh_packed : String =
 "全选\u{1e}" +
 "完整\u{1e}" +
 "完整 · {window}\u{1e}" +
+"已忽略：{text}\u{1e}" +
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
+"{n} 小时前\u{1e}" +
+"{n} 分钟前\u{1e}" +
 "刚刚\u{1e}" +
 "已等待 {waited}\u{1e}" +
 "连接已变更。重新打开详情后再试。\u{1e}" +
@@ -6731,10 +6746,10 @@ let zh_packed : String =
 "清除已读\u{1e}" +
 "清除已读（{n}）\u{1e}" +
 "忽略\u{1e}" +
-"忽略故障\u{1e}" +
-"忽略此卡\u{1e}" +
+"忽略\u{1e}" +
+"忽略\u{1e}" +
 "忽略：从待处理中移除，再出错时会重新出现\u{1e}" +
-"忽略：从待处理中移除（选项在对话中仍可使用）\u{1e}" +
+"忽略：从你所有设备的待处理中移除\u{1e}" +
 "暂无待处理\u{1e}" +
 "没有待你处理的\u{1e}" +
 "暂无最近通知\u{1e}" +
@@ -6934,7 +6949,7 @@ let zh_packed : String =
 "有 {n} 个后台任务，暂不可切换\u{1e}" +
 "正在查询额度…\u{1e}" +
 "账号用不了时，自动切换 station\u{1e}" +
-"忽略\u{1e}" +
+"不切换\u{1e}" +
 "在其他 station 继续\u{1e}" +
 "切换并继续\u{1e}" +
 "后台任务处理方式\u{1e}" +
@@ -7063,6 +7078,7 @@ let zh_packed : String =
 "回复所选的 {n} 项\u{1e}" +
 "回复「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
+"已忽略\u{1e}" +
 "可多选\u{1e}" +
 "可多选 · 可跳过\u{1e}" +
 "补充说明（可选）\u{1e}" +
@@ -7080,6 +7096,7 @@ let zh_packed : String =
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
 "已跳过\u{1e}" +
+"待你决策\u{1e}" +
 "失败\u{1e}" +
 "发送失败：{error}\u{1e}" +
 "反馈详情\u{1e}" +
@@ -7943,13 +7960,16 @@ let zh_packed : String =
 "分组\u{1e}" +
 "还没有可看的数据\u{1e}" +
 "{ago}前中断\u{1e}" +
-"忽略\u{1e}" +
-"全部忽略\u{1e}" +
-"忽略「{title}」\u{1e}" +
+"不继续\u{1e}" +
+"都不继续\u{1e}" +
+"不继续「{title}」\u{1e}" +
+"{station}意外重启了\u{1e}" +
 "还有 {count} 个对话\u{1e}" +
-"拉起\u{1e}" +
-"全部拉起\u{1e}" +
-"拉起「{title}」\u{1e}" +
+"继续\u{1e}" +
+"全部继续\u{1e}" +
+"继续「{title}」\u{1e}" +
+"{n} 个对话停在半路\u{1e}" +
+"{n} 个对话停在半路，{ago}\u{1e}" +
 "意外重启，{count} 个对话中断\u{1e}" +
 "分享订阅额度\u{1e}" +
 "个订阅账号\u{1e}" +
@@ -10659,6 +10679,7 @@ let zh_packed : String =
 "管理员 {name} 现在在线：点「请管理员批准」，安全码会显示在 TA 的设备上\u{1e}" +
 "正在通知管理员…\u{1e}" +
 "暂时没能通知到管理员：请稍后重试，或直接联系他们打开 app\u{1e}" +
+"核对码\u{1e}" +
 "{n} 人\u{1f}{n} 人\u{1e}" +
 "请管理员批准\u{1e}" +
 "已复制命令\u{1e}" +
@@ -11612,9 +11633,9 @@ let zh_packed : String =
 "已通过并拉入团队密钥库\u{1e}" +
 "{n} 位成员\u{1f}{n} 位成员\u{1e}" +
 "Workspace 密钥库成员\u{1e}" +
-"忽略\u{1e}" +
-"忽略加入申请\u{1e}" +
-"已忽略该申请\u{1e}" +
+"拒绝\u{1e}" +
+"拒绝加入申请\u{1e}" +
+"已拒绝该申请\u{1e}" +
 "拉入\u{1e}" +
 "拉入团队密钥库\u{1e}" +
 "已拉入并授予钥匙\u{1e}" +
@@ -11627,6 +11648,7 @@ let zh_packed : String =
 "已移除成员并轮换密钥\u{1e}" +
 "申请加入中\u{1e}" +
 "已更新共享成员\u{1e}" +
+"，\u{1e}" +
 "已获钥\u{1e}" +
 "等待对方打开密钥库\u{1e}" +
 "等待设备授权\u{1e}" +
@@ -11803,8 +11825,8 @@ let zh_packed : String =
 "Git 提交署名已保存\u{1e}" +
 "未设置 · 使用这个 workspace 各 station 的默认 git 配置\u{1e}" +
 "请至少填写 Git 姓名或 Git 邮箱\u{1e}" +
-"无法忽略：{error}\u{1e}" +
-"已忽略邀请\u{1e}" +
+"无法拒绝：{error}\u{1e}" +
+"已拒绝邀请\u{1e}" +
 "已加入「{name}」\u{1e}" +
 "例如：产品团队\u{1e}" +
 "此 workspace 中没有该 station\u{1e}" +
@@ -12106,9 +12128,10 @@ let zh_tw_packed : String =
 "免費版僅可建立 2 個 workspace，繼續建立需要邀請碼\u{1e}" +
 "邀請碼已被使用\u{1e}" +
 "不加入，建立自己的 workspace\u{1e}" +
-"忽略\u{1e}" +
-"已忽略邀請\u{1e}" +
+"拒絕\u{1e}" +
+"已拒絕邀請\u{1e}" +
 "{inviter}邀請 {email} 以{role}身分加入\u{1e}" +
+"{inviter}邀請你加入\u{1e}" +
 "{inviter}邀請你加入「{name}」\u{1e}" +
 "{inviter}邀請你以{role}身分加入。\u{1e}" +
 "{inviter}邀請你以{role}身分加入。此邀請只能由 {email} 接受。\u{1e}" +
@@ -12464,8 +12487,11 @@ let zh_tw_packed : String =
 "全選\u{1e}" +
 "完整\u{1e}" +
 "完整 · {window}\u{1e}" +
+"已忽略：{text}\u{1e}" +
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
+"{n} 小時前\u{1e}" +
+"{n} 分鐘前\u{1e}" +
 "剛剛\u{1e}" +
 "已等待 {waited}\u{1e}" +
 "連線已變更。重新開啟詳細資料後再試。\u{1e}" +
@@ -12637,10 +12663,10 @@ let zh_tw_packed : String =
 "清除已讀\u{1e}" +
 "清除已讀（{n}）\u{1e}" +
 "忽略\u{1e}" +
-"忽略異常\u{1e}" +
-"忽略此卡\u{1e}" +
+"忽略\u{1e}" +
+"忽略\u{1e}" +
 "忽略：從待處理中移除，再次出錯時會重新出現\u{1e}" +
-"忽略：從待處理中移除（選項在對話中仍可使用）\u{1e}" +
+"忽略：從你所有裝置的待處理中移除\u{1e}" +
 "尚無待處理\u{1e}" +
 "沒有待你處理的\u{1e}" +
 "暫無最近通知\u{1e}" +
@@ -12840,7 +12866,7 @@ let zh_tw_packed : String =
 "有 {n} 個背景任務，暫不可切換\u{1e}" +
 "正在查詢額度…\u{1e}" +
 "帳號用不了時，自動切換 station\u{1e}" +
-"忽略\u{1e}" +
+"不切換\u{1e}" +
 "在其他 station 繼續\u{1e}" +
 "切換並繼續\u{1e}" +
 "背景任務處理方式\u{1e}" +
@@ -12969,6 +12995,7 @@ let zh_tw_packed : String =
 "回覆所選的 {n} 項\u{1e}" +
 "回覆「{option}」\u{1e}" +
 "不再提醒\u{1e}" +
+"已忽略\u{1e}" +
 "可多選\u{1e}" +
 "可多選 · 可略過\u{1e}" +
 "補充說明（可選）\u{1e}" +
@@ -12986,6 +13013,7 @@ let zh_tw_packed : String =
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
 "已略過\u{1e}" +
+"待你決策\u{1e}" +
 "失敗\u{1e}" +
 "傳送失敗：{error}\u{1e}" +
 "意見回饋詳情\u{1e}" +
@@ -13849,13 +13877,16 @@ let zh_tw_packed : String =
 "分組\u{1e}" +
 "還沒有可看的資料\u{1e}" +
 "{ago}前中斷\u{1e}" +
-"忽略\u{1e}" +
-"全部忽略\u{1e}" +
-"忽略「{title}」\u{1e}" +
+"不繼續\u{1e}" +
+"都不繼續\u{1e}" +
+"不繼續「{title}」\u{1e}" +
+"{station}意外重新啟動了\u{1e}" +
 "還有 {count} 個對話\u{1e}" +
-"恢復\u{1e}" +
-"全部恢復\u{1e}" +
-"恢復「{title}」\u{1e}" +
+"繼續\u{1e}" +
+"全部繼續\u{1e}" +
+"繼續「{title}」\u{1e}" +
+"{n} 個對話停在半路\u{1e}" +
+"{n} 個對話停在半路，{ago}\u{1e}" +
 "意外重新啟動，{count} 個對話中斷\u{1e}" +
 "分享訂閱額度\u{1e}" +
 "個訂閱帳號\u{1e}" +
@@ -16565,6 +16596,7 @@ let zh_tw_packed : String =
 "管理員 {name} 現在在線：點「請管理員核准」，安全碼會顯示在對方的裝置上\u{1e}" +
 "正在通知管理員…\u{1e}" +
 "暫時沒能通知到管理員：請稍後重試，或直接聯絡他們打開 app\u{1e}" +
+"核對碼\u{1e}" +
 "{n} 人\u{1f}{n} 人\u{1e}" +
 "請管理員核准\u{1e}" +
 "已複製指令\u{1e}" +
@@ -17518,9 +17550,9 @@ let zh_tw_packed : String =
 "已通過並拉入團隊金鑰庫\u{1e}" +
 "{n} 位成員\u{1f}{n} 位成員\u{1e}" +
 "Workspace 金鑰庫成員\u{1e}" +
-"忽略\u{1e}" +
-"忽略加入申請\u{1e}" +
-"已忽略該申請\u{1e}" +
+"拒絕\u{1e}" +
+"拒絕加入申請\u{1e}" +
+"已拒絕該申請\u{1e}" +
 "拉入\u{1e}" +
 "拉入團隊金鑰庫\u{1e}" +
 "已拉入並授予鑰匙\u{1e}" +
@@ -17533,6 +17565,7 @@ let zh_tw_packed : String =
 "已移除成員並輪替金鑰\u{1e}" +
 "申請加入中\u{1e}" +
 "已更新共享成員\u{1e}" +
+"，\u{1e}" +
 "已獲鑰\u{1e}" +
 "等待對方開啟金鑰庫\u{1e}" +
 "等待裝置授權\u{1e}" +
@@ -17709,8 +17742,8 @@ let zh_tw_packed : String =
 "Git 提交署名已儲存\u{1e}" +
 "未設定 · 使用這個 workspace 各 station 的預設 git 設定\u{1e}" +
 "請至少填寫 Git 姓名或 Git 信箱\u{1e}" +
-"無法忽略：{error}\u{1e}" +
-"已忽略邀請\u{1e}" +
+"無法拒絕：{error}\u{1e}" +
+"已拒絕邀請\u{1e}" +
 "已加入「{name}」\u{1e}" +
 "例如：產品團隊\u{1e}" +
 "此 workspace 中沒有該 station\u{1e}" +
@@ -18012,9 +18045,10 @@ let en_packed : String =
 "The free plan includes 2 workspaces; creating more requires an invite code\u{1e}" +
 "Invite code already used\u{1e}" +
 "Create my own workspace instead\u{1e}" +
-"Ignore\u{1e}" +
-"Invite ignored\u{1e}" +
+"Decline\u{1e}" +
+"Invite declined\u{1e}" +
 "{inviter} invited {email} · {role}\u{1e}" +
+"{inviter} invited you\u{1e}" +
 "{inviter} invited you to join “{name}”\u{1e}" +
 "{inviter} invited you with the {role} role.\u{1e}" +
 "{inviter} invited you with the {role} role. Only {email} can accept.\u{1e}" +
@@ -18370,8 +18404,11 @@ let en_packed : String =
 "All\u{1e}" +
 "Full\u{1e}" +
 "Full · {window}\u{1e}" +
+"Dismissed: {text}\u{1e}" +
 "{name} replied\u{1e}" +
 "You\u{1e}" +
+"{n} hr ago\u{1f}1 hr ago\u{1e}" +
+"{n} min ago\u{1e}" +
 "just now\u{1e}" +
 "Waited {waited}\u{1e}" +
 "The connection changed. Reopen its details and try again.\u{1e}" +
@@ -18543,10 +18580,10 @@ let en_packed : String =
 "Clear read\u{1e}" +
 "Clear read ({n})\u{1e}" +
 "Dismiss\u{1e}" +
-"Dismiss error\u{1e}" +
-"Dismiss card\u{1e}" +
+"Dismiss\u{1e}" +
+"Dismiss\u{1e}" +
 "Dismiss: remove from your to-do list until it fails again\u{1e}" +
-"Dismiss: remove from your to-do list (options still work in the chat)\u{1e}" +
+"Dismiss: remove from your to-do list on all your devices\u{1e}" +
 "Nothing to do\u{1e}" +
 "Nothing needs you\u{1e}" +
 "No recent notifications\u{1e}" +
@@ -18746,7 +18783,7 @@ let en_packed : String =
 "{n} active jobs running, can’t switch yet\u{1e}" +
 "Checking quota…\u{1e}" +
 "Auto-switch stations if the account can’t be used\u{1e}" +
-"Dismiss\u{1e}" +
+"Don’t switch\u{1e}" +
 "Use another station\u{1e}" +
 "Switch and continue\u{1e}" +
 "Background jobs\u{1e}" +
@@ -18875,6 +18912,7 @@ let en_packed : String =
 "Reply with {n} selected\u{1e}" +
 "reply \"{option}\"\u{1e}" +
 "dismiss it\u{1e}" +
+"Dismissed\u{1e}" +
 "Multiple\u{1e}" +
 "Multiple · Optional\u{1e}" +
 "Add a note (optional)\u{1e}" +
@@ -18892,6 +18930,7 @@ let en_packed : String =
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
 "Skipped\u{1e}" +
+"Your call\u{1e}" +
 "Failed\u{1e}" +
 "Couldn't send: {error}\u{1e}" +
 "Feedback\u{1e}" +
@@ -19755,13 +19794,16 @@ let en_packed : String =
 "Grouped\u{1e}" +
 "Nothing to show yet\u{1e}" +
 "cut off {ago} ago\u{1e}" +
-"Dismiss\u{1e}" +
-"Dismiss all\u{1e}" +
-"Dismiss “{title}”\u{1e}" +
+"Leave stopped\u{1e}" +
+"Leave all stopped\u{1e}" +
+"Leave “{title}” stopped\u{1e}" +
+"{station} restarted unexpectedly\u{1e}" +
 "{count} more\u{1e}" +
 "Resume\u{1e}" +
 "Resume all\u{1e}" +
 "Resume “{title}”\u{1e}" +
+"{n} chats stopped midway\u{1f}1 chat stopped midway\u{1e}" +
+"{n} chats stopped midway, {ago}\u{1f}1 chat stopped midway, {ago}\u{1e}" +
 "Restarted, {count} interrupted\u{1e}" +
 "Share subscriptions\u{1e}" +
 "subscription accounts\u{1e}" +
@@ -22471,6 +22513,7 @@ let en_packed : String =
 "{name} (admin) is online now: tap Ask an admin to approve, and the security code shows on their device\u{1e}" +
 "Notifying the admins…\u{1e}" +
 "The admins couldn't be notified right now. Try again later, or ask them directly to open the app\u{1e}" +
+"Device code\u{1e}" +
 "{n} people\u{1f}{n} person\u{1e}" +
 "Ask an admin to approve\u{1e}" +
 "Command copied\u{1e}" +
@@ -23424,9 +23467,9 @@ let en_packed : String =
 "Approved and added to workspace vault\u{1e}" +
 "{n} members\u{1f}{n} member\u{1e}" +
 "Workspace vault members\u{1e}" +
-"Dismiss\u{1e}" +
-"dismiss join request\u{1e}" +
-"Join request dismissed\u{1e}" +
+"Decline\u{1e}" +
+"decline join request\u{1e}" +
+"Join request declined\u{1e}" +
 "Add\u{1e}" +
 "add to workspace vault\u{1e}" +
 "Added and keyed\u{1e}" +
@@ -23439,6 +23482,7 @@ let en_packed : String =
 "Member removed and vault rekeyed\u{1e}" +
 "Join requests\u{1e}" +
 "Shared members updated\u{1e}" +
+", \u{1e}" +
 "Keyed\u{1e}" +
 "Waiting to open Vault\u{1e}" +
 "Awaiting device key\u{1e}" +
@@ -23615,8 +23659,8 @@ let en_packed : String =
 "Git commit identity saved\u{1e}" +
 "Not set · uses each station's default git config\u{1e}" +
 "Enter at least a Git name or Git email\u{1e}" +
-"Couldn't ignore: {error}\u{1e}" +
-"Invite ignored\u{1e}" +
+"Couldn't decline: {error}\u{1e}" +
+"Invite declined\u{1e}" +
 "Joined “{name}”\u{1e}" +
 "e.g. Product team\u{1e}" +
 "This station isn't in this workspace\u{1e}" +
@@ -23918,9 +23962,10 @@ let ja_packed : String =
 "無料プランのワークスペース利用枠は 2 件までです。追加作成には招待コードが必要です\u{1e}" +
 "この招待コードは使用済みです\u{1e}" +
 "参加せず自分のワークスペースを作成\u{1e}" +
-"無視\u{1e}" +
-"招待を無視しました\u{1e}" +
+"辞退\u{1e}" +
+"招待を辞退しました\u{1e}" +
 "{inviter}が {email} を{role}として招待しました\u{1e}" +
+"{inviter}があなたを招待しました\u{1e}" +
 "{inviter}があなたを「{name}」に招待しました\u{1e}" +
 "{inviter}があなたを{role}として招待しました。\u{1e}" +
 "{inviter}があなたを{role}として招待しました。この招待は {email} のみ承諾できます。\u{1e}" +
@@ -24276,8 +24321,11 @@ let ja_packed : String =
 "すべて\u{1e}" +
 "フル\u{1e}" +
 "フル · {window}\u{1e}" +
+"スキップ済み：{text}\u{1e}" +
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
+"{n} 時間前\u{1e}" +
+"{n} 分前\u{1e}" +
 "たった今\u{1e}" +
 "{waited} 待機\u{1e}" +
 "接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
@@ -24449,10 +24497,10 @@ let ja_packed : String =
 "既読を消去\u{1e}" +
 "既読を消去（{n}）\u{1e}" +
 "非表示\u{1e}" +
-"エラーを閉じる\u{1e}" +
-"カードを閉じる\u{1e}" +
+"非表示\u{1e}" +
+"非表示\u{1e}" +
 "非表示：次にエラーが起きるまで要対応リストから外します\u{1e}" +
-"非表示：要対応リストから外します（チャット内の選択肢は引き続き使えます）\u{1e}" +
+"非表示：すべての端末の要対応リストから外します\u{1e}" +
 "要対応の項目はありません\u{1e}" +
 "対応が必要な項目はありません\u{1e}" +
 "最近の通知はありません\u{1e}" +
@@ -24652,7 +24700,7 @@ let ja_packed : String =
 "実行中の処理 {n} 件のため切替不可\u{1e}" +
 "残量を確認中…\u{1e}" +
 "アカウント使用不可時は自動切替\u{1e}" +
-"非表示\u{1e}" +
+"切り替えない\u{1e}" +
 "別の station で続行\u{1e}" +
 "切り替えて続行\u{1e}" +
 "バックグラウンド処理の扱い\u{1e}" +
@@ -24781,6 +24829,7 @@ let ja_packed : String =
 "選んだ {n} 件で返信\u{1e}" +
 "「{option}」と返信\u{1e}" +
 "非表示にする\u{1e}" +
+"非表示にしました\u{1e}" +
 "複数選択可\u{1e}" +
 "複数選択可 · 任意\u{1e}" +
 "補足メモ（任意）\u{1e}" +
@@ -24798,6 +24847,7 @@ let ja_packed : String =
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
 "スキップ\u{1e}" +
+"あなたの判断待ち\u{1e}" +
 "失敗\u{1e}" +
 "送信できませんでした：{error}\u{1e}" +
 "フィードバックの詳細\u{1e}" +
@@ -25661,13 +25711,16 @@ let ja_packed : String =
 "グループ別\u{1e}" +
 "表示できるデータがまだありません\u{1e}" +
 "{ago}前に中断\u{1e}" +
-"閉じる\u{1e}" +
-"すべて閉じる\u{1e}" +
-"「{title}」を閉じる\u{1e}" +
+"再開しない\u{1e}" +
+"すべて再開しない\u{1e}" +
+"「{title}」を再開しない\u{1e}" +
+"{station} が予期せず再起動しました\u{1e}" +
 "ほか {count} 件のチャット\u{1e}" +
 "再開\u{1e}" +
 "すべて再開\u{1e}" +
 "「{title}」を再開\u{1e}" +
+"{n} 件のチャットが途中で停止\u{1e}" +
+"{n} 件のチャットが途中で停止、{ago}\u{1e}" +
 "予期せぬ再起動により {count} 件のチャットが中断されました\u{1e}" +
 "サブスクリプション利用枠を共有\u{1e}" +
 "件のサブスクリプションアカウント\u{1e}" +
@@ -28377,6 +28430,7 @@ let ja_packed : String =
 "管理者 {name} がオンラインです。「管理者に承認を依頼」をタップすると、相手のデバイスにセキュリティコードが表示されます\u{1e}" +
 "管理者に通知しています…\u{1e}" +
 "管理者に通知できませんでした。後でもう一度試すか、管理者に直接アプリを開くよう伝えてください\u{1e}" +
+"確認コード\u{1e}" +
 "{n} 人\u{1f}{n} 人\u{1e}" +
 "管理者に承認を依頼\u{1e}" +
 "コマンドをコピーしました\u{1e}" +
@@ -29330,9 +29384,9 @@ let ja_packed : String =
 "承認してワークスペースのキー保管庫に追加しました\u{1e}" +
 "{n} 人のメンバー\u{1f}{n} 人のメンバー\u{1e}" +
 "ワークスペースのキー保管庫メンバー\u{1e}" +
-"無視\u{1e}" +
-"参加申請の無視\u{1e}" +
-"参加申請を無視しました\u{1e}" +
+"拒否\u{1e}" +
+"参加申請の拒否\u{1e}" +
+"参加申請を拒否しました\u{1e}" +
 "追加\u{1e}" +
 "ワークスペースのキー保管庫への追加\u{1e}" +
 "追加してキーを付与しました\u{1e}" +
@@ -29345,6 +29399,7 @@ let ja_packed : String =
 "メンバーを削除し、キーをローテーションしました\u{1e}" +
 "参加申請\u{1e}" +
 "共有メンバーを更新しました\u{1e}" +
+"、\u{1e}" +
 "キー付与済み\u{1e}" +
 "キー保管庫の起動待ち\u{1e}" +
 "デバイス承認待ち\u{1e}" +
@@ -29521,8 +29576,8 @@ let ja_packed : String =
 "Git コミット署名を保存しました\u{1e}" +
 "未設定 · このワークスペースの各 station のデフォルト git 設定を使用\u{1e}" +
 "Git 名前または Git メールのどちらかを入力してください\u{1e}" +
-"無視できませんでした：{error}\u{1e}" +
-"招待を無視しました\u{1e}" +
+"辞退できませんでした：{error}\u{1e}" +
+"招待を辞退しました\u{1e}" +
 "「{name}」に参加しました\u{1e}" +
 "例：プロダクトチーム\u{1e}" +
 "この station はこのワークスペースにありません\u{1e}" +
@@ -29824,9 +29879,10 @@ let ko_packed : String =
 "무료 플랜에서는 워크스페이스를 2개까지만 만들 수 있으며, 추가 생성에는 초대 코드가 필요합니다\u{1e}" +
 "이미 사용된 초대 코드입니다\u{1e}" +
 "참여하지 않고 내 워크스페이스 만들기\u{1e}" +
-"무시\u{1e}" +
-"초대 무시됨\u{1e}" +
+"거절\u{1e}" +
+"초대를 거절했습니다\u{1e}" +
 "{inviter}: {email} 초대 · {role}\u{1e}" +
+"{inviter}의 초대\u{1e}" +
 "{inviter}의 ‘{name}’ 참여 초대\u{1e}" +
 "{role} 역할로 초대되었습니다 (초대: {inviter}).\u{1e}" +
 "{role} 역할로 초대되었습니다 (초대: {inviter}). 이 초대는 {email} 계정만 수락할 수 있습니다.\u{1e}" +
@@ -30182,8 +30238,11 @@ let ko_packed : String =
 "전체 선택\u{1e}" +
 "전체\u{1e}" +
 "전체 · {window}\u{1e}" +
+"무시됨: {text}\u{1e}" +
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
+"{n}시간 전\u{1e}" +
+"{n}분 전\u{1e}" +
 "방금\u{1e}" +
 "{waited} 대기함\u{1e}" +
 "연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
@@ -30355,10 +30414,10 @@ let ko_packed : String =
 "읽은 항목 지우기\u{1e}" +
 "읽은 항목 지우기 ({n})\u{1e}" +
 "무시\u{1e}" +
-"오류 닫기\u{1e}" +
-"카드 닫기\u{1e}" +
+"무시\u{1e}" +
+"무시\u{1e}" +
 "무시: 다시 오류가 발생할 때까지 할 일 목록에서 제거합니다\u{1e}" +
-"무시: 할 일 목록에서 제거합니다(대화 내 선택지는 계속 사용 가능)\u{1e}" +
+"무시: 모든 기기의 할 일 목록에서 제거합니다\u{1e}" +
 "할 일 없음\u{1e}" +
 "처리할 항목이 없습니다\u{1e}" +
 "최근 알림이 없습니다\u{1e}" +
@@ -30558,7 +30617,7 @@ let ko_packed : String =
 "백그라운드 작업 {n}개 실행 중, 전환 불가\u{1e}" +
 "한도 확인 중…\u{1e}" +
 "계정을 쓸 수 없으면 station 자동 전환\u{1e}" +
-"무시\u{1e}" +
+"전환 안 함\u{1e}" +
 "다른 station에서 계속\u{1e}" +
 "전환하고 계속\u{1e}" +
 "백그라운드 작업 처리\u{1e}" +
@@ -30687,6 +30746,7 @@ let ko_packed : String =
 "선택한 {n}개로 답장\u{1e}" +
 "\"{option}\" 답장\u{1e}" +
 "알림 해제\u{1e}" +
+"무시됨\u{1e}" +
 "복수 선택\u{1e}" +
 "복수 선택 · 선택\u{1e}" +
 "추가 메모 (선택)\u{1e}" +
@@ -30704,6 +30764,7 @@ let ko_packed : String =
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
 "건너뜀\u{1e}" +
+"내 결정 대기\u{1e}" +
 "실패\u{1e}" +
 "전송할 수 없습니다: {error}\u{1e}" +
 "피드백 상세\u{1e}" +
@@ -31567,13 +31628,16 @@ let ko_packed : String =
 "그룹별\u{1e}" +
 "아직 표시할 데이터가 없습니다\u{1e}" +
 "{ago} 전 중단\u{1e}" +
-"무시\u{1e}" +
-"모두 무시\u{1e}" +
-"“{title}” 무시\u{1e}" +
+"재개 안 함\u{1e}" +
+"모두 재개 안 함\u{1e}" +
+"“{title}” 재개 안 함\u{1e}" +
+"{station}이(가) 예기치 않게 재시작됨\u{1e}" +
 "외 {count}개 대화\u{1e}" +
 "재개\u{1e}" +
 "모두 재개\u{1e}" +
 "“{title}” 재개\u{1e}" +
+"대화 {n}개가 중간에 멈춤\u{1e}" +
+"대화 {n}개가 중간에 멈춤, {ago}\u{1e}" +
 "예기치 않게 재시작됨, 대화 {count}개 중단됨\u{1e}" +
 "구독 한도 공유\u{1e}" +
 "개 구독 계정\u{1e}" +
@@ -34283,6 +34347,7 @@ let ko_packed : String =
 "관리자 {name}님이 지금 온라인입니다. '관리자에게 승인 요청'을 누르면 상대 기기에 보안 코드가 표시됩니다\u{1e}" +
 "관리자에게 알리는 중…\u{1e}" +
 "지금은 관리자에게 알리지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 직접 앱을 열어 달라고 요청하세요\u{1e}" +
+"확인 코드\u{1e}" +
 "{n}명\u{1f}{n}명\u{1e}" +
 "관리자에게 승인 요청\u{1e}" +
 "명령을 복사했습니다\u{1e}" +
@@ -35236,9 +35301,9 @@ let ko_packed : String =
 "승인되어 워크스페이스 키 보관함에 추가되었습니다\u{1e}" +
 "멤버 {n}명\u{1f}멤버 {n}명\u{1e}" +
 "워크스페이스 키 보관함 멤버\u{1e}" +
-"무시\u{1e}" +
-"참여 요청 무시\u{1e}" +
-"참여 요청을 무시했습니다\u{1e}" +
+"거부\u{1e}" +
+"참여 요청 거부\u{1e}" +
+"참여 요청을 거부했습니다\u{1e}" +
 "추가\u{1e}" +
 "워크스페이스 키 보관함에 추가\u{1e}" +
 "추가 및 키 발급 완료\u{1e}" +
@@ -35251,6 +35316,7 @@ let ko_packed : String =
 "멤버가 제거되고 보관함 키가 교체되었습니다\u{1e}" +
 "참여 요청\u{1e}" +
 "공유 멤버가 업데이트되었습니다\u{1e}" +
+", \u{1e}" +
 "키 발급됨\u{1e}" +
 "키 보관함 열기 대기 중\u{1e}" +
 "기기 키 대기 중\u{1e}" +
@@ -35427,8 +35493,8 @@ let ko_packed : String =
 "Git 커밋 서명이 저장되었습니다\u{1e}" +
 "설정 안 됨 · 이 워크스페이스의 각 station 기본 git 설정 사용\u{1e}" +
 "Git 이름 또는 Git 이메일을 하나 이상 입력하세요\u{1e}" +
-"무시할 수 없습니다: {error}\u{1e}" +
-"초대 무시됨\u{1e}" +
+"거절할 수 없습니다: {error}\u{1e}" +
+"초대를 거절했습니다\u{1e}" +
 "“{name}”에 참여함\u{1e}" +
 "예: 프로덕트 팀\u{1e}" +
 "이 워크스페이스에 해당 station이 없습니다\u{1e}" +

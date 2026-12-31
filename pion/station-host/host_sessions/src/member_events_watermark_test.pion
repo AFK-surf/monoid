@@ -2,6 +2,7 @@ import "station_sys"
 import "host_plugins"
 import "host_shim"
 import "base_codec"
+import "host_http"
 import "host_mesh"
 
 test "member watermark: a mark's reply and its idempotent replay carry the original event head" (w : World) {
@@ -72,6 +73,37 @@ test "member watermark: shared acknowledgements follow their own diff and cancel
   change()
   ev.fail_shared()
   mwc_must(seen.length() == 5 && seen[4].is_none(), "failure")
+  db.close()
+}
+
+test "a dismissal taken back: that member's mark on that card alone goes, told to them by a name of its own" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("undismiss")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  ev.listened = events_now()
+  mwc_must(db.exec("INSERT INTO dismissed(viewer,thread,n,at) VALUES('alice@example.com',1,4,1),('alice@example.com',1,5,1),('alice@example.com',2,4,1),('bob@example.com',1,4,1)").is_ok(), "let go of before")
+  let take_back = fn(body : String) -> host_http::Reply {
+    let ask = move_ask(host_mesh::PlaneInbox::new(), 1L, "/threads/1/dismissed", method="DELETE", body=body)
+    match chat_mark(w, db, ev, dir, Map::new(), ask.viewer, "DELETE", ["","threads","1","dismissed"], body, "{}", ask) { Some(r) => r; None => panic("not taken") }
+  }
+  let left = fn() -> String {
+    match db.first("SELECT group_concat(x, ', ') AS x FROM (SELECT viewer||' '||thread||' '||n AS x FROM dismissed ORDER BY 1)", []) {
+      Ok(Some(row)) => text_column(row, "x")
+      Ok(None) => ""
+      Err(e) => panic(e.message)
+    }
+  }
+  let before = ev.log.at()
+  let r = take_back("{\"n\":4}")
+  mwc_must(r.status == 200 && r.body == "{\"undismissed\":{\"thread\":1,\"n\":4}}", r.body)
+  mwc_must(left() == "alice@example.com 1 5, alice@example.com 2 4, bob@example.com 1 4", left())
+  let told = ev.log.after(before)
+  mwc_must(told.length() == 1 && told[0].text.contains("event: undismiss\n") && told[0].text.contains("{\"thread\":1,\"n\":4}"), "told once")
+  mwc_must(base_codec::json_stringify(told[0].to).contains("\"email\":\"alice@example.com\""), "to them alone")
+  // (a second press, or a card nobody let go of: nothing to take back, and no error)
+  mwc_must(take_back("{\"n\":4}").status == 200 && take_back("{\"n\":99}").status == 200 && take_back("{\"n\":\"x\"}").status == 400, "again")
+  mwc_must(left() == "alice@example.com 1 5, alice@example.com 2 4, bob@example.com 1 4", left())
   db.close()
 }
 
@@ -172,6 +204,7 @@ fn member_watermark_routes_case(w : World) -> Unit {
     check(s, "PUT", "/threads/1/muted", "{\"muted\":true}", "muted", false)
     for method in ["PUT", "DELETE"] { check(s, method, "/threads/1/keep", "{}", "kept", false) }
     check(s, "PUT", "/threads/1/dismissed", "{\"n\":1}", "dismiss", false)
+    check(s, "DELETE", "/threads/1/dismissed", "{\"n\":1}", "undismiss", false)
     check(s, "PUT", "/threads/1/closed-card", "{\"n\":1,\"option\":\"no\"}", "chat-shared", false)
     check(s, "POST", "/sessions/home/title", "{\"title\":\"session\"}", "chat-shared", false)
     check(s, "PUT", "/threads/1/title", "{\"title\":\"thread\"}", "chat-shared", true)

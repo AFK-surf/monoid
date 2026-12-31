@@ -356,6 +356,64 @@ test "model_triple_stations: mobile sheet includes Station in run settings and o
   triple_reset()
 }
 
+test "model_triple_stations: in Comma's look a row's check box and end words stand on the panel's line, its ground out past it, in the sheet and in the popover" {
+  for wide in [false, true] {
+    let t = ui::Tester::new(fn(_) { }, w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=if wide { 0 } else { 2 })
+    sf::presenters_reset()
+    sfbase::reset()
+    triple_reset()
+    sf::set_comma_look(true)
+    let pick_val = mts_pick_json(",\"stationScope\":{\"auto\":false,\"stations\":[\"st-a\",\"st-b\"]},\"stationScopeWritable\":true")
+    let stations_val = mts_sample_stations()
+    let src = sfbase::made_source(
+      topic=fn(name, _) {
+        if name == "pick" { pick_val } else if name == "stations" { stations_val } else { None }
+      },
+      call=fn(_, _, k) { k(Ok(codec::Json::Object(collections::ordered_map_new()))) },
+    )
+    sf::set_words(sfbase::fill)
+    sf::set_language(Some("zh"))
+    ui::set_tree_theme(sf::ui_theme_now)
+    ui::set_view_app(fn(root) { sf::presented_nodes(root) }, theme=sf::ui_theme_now)
+    t.draw()
+    open_triple_panel(src, "ws1/st-a", "session:s-1", .At(120.0, 740.0, 200.0, 36.0))
+    t.run_for(ui::move_most_ms)
+    if !wide {
+      t.click(.Button, label="运行设置")
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label=if wide { "2 台" } else { "Station 2 台" })
+    t.run_for(ui::move_most_ms)
+    // (the sheet's words 16 in from its sides, its rows' grounds 8; a small panel's 22 and 6)
+    let (line, ground) = if wide { (22.0, 6.0) } else { (16.0, 8.0) }
+    let (sx, sy, sw, _) = t.get(.Dialog, label="Station").rect
+    for name in ["Station Alpha", "Station Beta", "Station Gamma", "Station Delta"] {
+      let row = t.get(.Button, label=name).rect
+      if (row.0 - sx - ground).abs() > 0.6 { panic("wide \{wide}, \{name}: its ground \{row.0 - sx} in from the panel, not \{ground}") }
+    }
+    let side = sf::theme().rows.check
+    let boxes = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.1 > sy && (r.2 - side).abs() < 0.01 && (r.3 - side).abs() < 0.01 })
+    if boxes.length() < 4 { panic("wide \{wide}: \{boxes.length()} check boxes") }
+    for b in boxes {
+      if (b.0 - sx - line).abs() > 0.6 { panic("wide \{wide}: a check box \{b.0 - sx} in from the panel, not \{line}") }
+    }
+    let mut ends = 0
+    for w in t.words() {
+      if w.2 > sy && (w.0 == "当前" || w.0 == "切换" || w.0 == "离线" || w.0 == "不可用") {
+        ends += 1
+        if (sx + sw - line - w.1 - w.3).abs() > 0.6 { panic("wide \{wide}, \{w.0}: ends \{sx + sw - w.1 - w.3} in from the panel, not \{line}") }
+      }
+    }
+    if ends != 5 { panic("wide \{wide}: \{ends} words at the rows' ends, not 5") }
+    sf::close_all_presented()
+    t.run_for(ui::move_most_ms)
+    sf::set_comma_look(false)
+    sf::set_language(None)
+    sfbase::reset()
+    triple_reset()
+  }
+}
+
 test "model_triple_stations: offline station included in all-state matching and toggle" {
   sf::presenters_reset()
   sfbase::reset()

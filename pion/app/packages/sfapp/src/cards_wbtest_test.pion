@@ -197,7 +197,9 @@ test "忽略 on screen: let go at once (decision.dismiss), the card's options an
   if !(named(calls, "decision.dismiss").length() == 1) { panic("assert_eq failed at cards_wbtest.mbt:193") }
   t.run_for(answer_over_ms)
   if !(t.find("把首页和聊天页的截图都更新") is Option::None) { panic("assertion failed at cards_wbtest.mbt:195: expected true") }
-  if !(t.find("忽略") is Option::None) { panic("assertion failed at cards_wbtest.mbt:196: expected true") }
+  if !(t.query(.Button, label="忽略") is Option::None) { panic("assertion failed at cards_wbtest.mbt:196: expected true") }
+  // (what came of it is said in its place at the press, not as the core says it later)
+  if t.find("已忽略") is Option::None { panic("not told that it is let go of") }
   t.assert_idle()
 }
 

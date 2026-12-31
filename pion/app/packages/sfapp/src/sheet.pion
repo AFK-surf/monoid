@@ -117,12 +117,24 @@ fn sheet_open() -> Bool {
 // moved to 00_init_order.pion: share_panel_top_share
 
 ///|
+/// The wide panel's rows' grounds as far in as its own padding (`sf::top_share_pad`).
+fn share_rows_inset() -> ui::Style {
+  css_kept("w=Full px=S2")
+}
+
+///|
 /// How what is shared is laid out where node `v` is made: as a sheet on 小屏 (a narrow look), as the wide panel in a
 /// dialog in the middle of the window on 中屏 and 大屏 (a wide one), as the presenters show the sheet there.
+/// In Comma's look its words, marks and pictures are as far in as every dialog's (sf::card_pad_now), its foot as far under
+/// its last row; the wide panel's rows' grounds as far in as its own padding.
 fn share_look_of(v : view::View) -> ShareLook {
-  if sf::layout(v.window_w()) is sf::Layout::Small {
-    share_narrow
+  let small = sf::layout(v.window_w()) is sf::Layout::Small
+  if !sf::comma_look_now() {
+    if small { share_narrow } else { share_wide_look }
+  } else if small {
+    ShareLook::{ ..share_narrow, files_top: sf::card_pad_now() - sf::sheet_grab_h, list_pb: 0.0 }
   } else {
-    share_wide_look
+    let in_ = sf::card_pad_now() - sf::top_share_pad()
+    ShareLook::{ ..share_wide_look, side: in_, head_pt: in_, row_padx: in_, row_corner: sf::quiet_row_corner, inset: share_rows_inset(), files_in: in_, files_top: in_ }
   }
 }

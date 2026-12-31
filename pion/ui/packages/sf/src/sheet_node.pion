@@ -1790,9 +1790,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (once the sheet is dragged or sized by the user, capped lists fill it rather than leaving blank space below)
                       let sheet_sized = fn() { shows() && (tall_held.get() is Some(_) || sized.get()) }
                       if ruled_foot {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides() - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_rows_in()), round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       } else {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides(), sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       }
                       col.lends(sheet_win_lent, body_win_h) |> ignore
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
@@ -1879,7 +1879,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         } else if flush {
                           if pressed { sheet_flush_held() } else { sheet_flush_panel() }
                         } else if pressed && !own_sides && !f_now && !x.grows {
-                          sheet_held().then(ui::style(px=room(sheet_panel_sides)))
+                          sheet_held().then(ui::style(px=room(sheet_panel_sides())))
                         } else if pressed {
                           if f_now { sheet_held_sides() } else { sheet_held() }
                         } else {
@@ -1895,11 +1895,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         // sheet's rows leave of its words' in one a press opened, its rows out to its words' in one opened
                         // by nothing)
                         if own_sides {
-                          panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                          panel_in_lend(col, .Narrow, sheet_panel_sides(), sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         } else if float_held {
-                          panel_in_lend(col, .Narrow, 0.0, sides=sheet_panel_sides, rows_out=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                          panel_in_lend(col, .Narrow, 0.0, sides=sheet_panel_sides(), rows_out=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         } else {
-                          panel_in_lend(col, .Narrow, if pressed { sheet_panel_sides - sheet_row_sides } else { 0.0 }, sides=if pressed { sheet_row_sides } else { sheet_panel_sides }, rows_out=if float_plain { 0.0 } else { dmax(0.0, (if pressed { sheet_row_sides } else { sheet_panel_sides }) - panel_card_in) }, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                          panel_in_lend(col, .Narrow, if pressed { sheet_panel_sides() - sheet_row_sides } else { 0.0 }, sides=if pressed { sheet_row_sides } else { sheet_panel_sides() }, rows_out=if float_plain { 0.0 } else { dmax(0.0, (if pressed { sheet_row_sides } else { sheet_panel_sides() }) - panel_rows_in()) }, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         }
                         col.lends(sheet_win_lent, body_win_h) |> ignore
                         // (what it holds come to another height for a cause of its own: panel_reshaped_node)
@@ -1932,8 +1932,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         |> ignore
                       }
                       fw.box(fn(row) {
-                        style_node(row, fn() {
-                          let base = if x.ruled { sheet_ruled_foot_at() } else { sheet_foot_at() }
+                        // (how far it is on its way to floating, down and across, and how far in its keys stand there)
+                        let floats = fn() {
                           let ft = if shows() {
                             sheet_float_t(row)
                           } else {
@@ -1949,18 +1949,24 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           // (floating, its buttons concentric in its foot's corners: capsules standing in from them as far
                           // as makes them so; where the corners are too tight for that (a small screen corner), the foot's
                           // own room)
-                          let side = ui::Space::S5.px()
-                          let bottom = if x.ruled { ui::Space::S4.px() } else { ui::Space::S6.px() }
-                          let arc = sheet_float_arc_clear()
-                          if (ft > 0.001 || ft_x > 0.001) && foot_inset(x.even_foot,arc) is Some(inset) {
-                            // The navigation spacer already contributes the arc clearance at the floating end.
-                            let px = side + (inset - side) * ft_x
-                            let pb = bottom + (inset - arc - bottom) * ft
-                            base.then(ui::style(px=room(px), pb=room(pb)))
-                          } else {
-                            base
+                          if (ft > 0.001 || ft_x > 0.001) && foot_inset(x.even_foot,sheet_float_arc_clear()) is Some(inset) { Some((ft, ft_x, inset)) } else { None }
+                        }
+                        let side = fn() {
+                          let own = sheet_keys_in().px()
+                          match floats() { Some((_, ft_x, inset)) => own + (inset - own) * ft_x, None => own }
+                        }
+                        style_node(row, fn() {
+                          let base = if x.ruled { sheet_ruled_foot_at() } else { sheet_foot_at() }
+                          match floats() {
+                            Some((ft, _, inset)) => {
+                              // The navigation spacer already contributes the arc clearance at the floating end.
+                              let bottom = if x.ruled { ui::Space::S4.px() } else { dialog_pad() }
+                              base.then(ui::style(px=room(side()), pb=room(bottom + (inset - sheet_float_arc_clear() - bottom) * ft)))
+                            }
+                            None => base
                           }
                         }, loc="src/controls/sheet_node.pion@ui")
+                        row.lends(foot_side_lent, side) |> ignore
                         foot_stays(row, shows, own_height)
                         // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
                         // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
@@ -2449,7 +2455,7 @@ fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool, co
   // (a tall root sheet's, no `<` nor `×` to stand beside: no 44pt strut, drawn up 8pt into the stack's bleed (7pt under
   // the grabber), its words as far in as the sheet's own, 10pt over what it holds)
   if compact.unwrap_or(false) {
-    return ui::style(row=true, w=.Full, align=.ACenter, gap=if has_custom_end { .S2 } else { .S0 }, px=room(sheet_panel_sides), pb=.S2_5, mt=room(-8.0))
+    return ui::style(row=true, w=.Full, align=.ACenter, gap=if has_custom_end { .S2 } else { .S0 }, px=room(sheet_panel_sides()), pb=.S2_5, mt=room(-8.0))
   }
   let line = node_sp_line(v, ui::style_words(sheet_title_words).size, ui::tree_theme().leading.l7)
   let raw_over = sheet_step_key_at - sheet_grab_h - dmax(0.0, (line - sheet_step_back_side) / 2.0)

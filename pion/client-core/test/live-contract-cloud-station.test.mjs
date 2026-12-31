@@ -180,6 +180,10 @@ const SAID = [
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],
+  ["pion/station-host/host_sessions/src/member_chat_marks.pion", read("pion/station-host/host_sessions/src/member_chat_marks.pion"), [
+    '((method == "PUT" && (action == "keep" || action == "dismissed" || action == "title")) || (method == "DELETE" && (action == "keep" || action == "dismissed")))',
+    'let n = match whole_of(base_codec::json_get(i,"n"),1L) {',
+  ]],
   ["pion/station-host/host_sessions/src/git_identities.pion", read("pion/station-host/host_sessions/src/git_identities.pion"), [
     'if path != "/git-identities"',
     'match base_codec::json_get(parsed,"personal") {',
@@ -1347,6 +1351,13 @@ class Loopback {
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
+    // a card its viewer let go of, or asks again (pion/station-host member_chat_marks.pion)
+    if ((method === "PUT" || method === "DELETE") && p === "/threads/1/dismissed") {
+      let n;
+      try { n = JSON.parse(raw).n; } catch { n = undefined; }
+      if (!Number.isInteger(n) || n < 1) return this.#refuse(res, `${method} /threads/1/dismissed: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { [method === "PUT" ? "dismissed" : "undismissed"]: { thread: 1, n } }, headers);
+    }
     // the person's own Git identity for every workspace (pion/station-host git_identities.pion)
     if (method === "GET" && p === "/git-identities") return this.#json(res, 200, { workspace: WS, me: { email: "lin@example.com", active: false }, personal: this.gitPersonal ?? null, members: [] }, headers);
     if (method === "PUT" && p === "/git-identities") {
@@ -1999,6 +2010,13 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "POST" && e.path === "/threads/1/messages");
     assert.equal(station.posted.length, 1);
     assert.equal(station.posted[0].text, "contract hello");
+    // a card let go of, then asked again: each the card's number, as the station takes it
+    for (const [id, undo, method] of [[13, {}, "PUT"], [14, { undo: true }, "DELETE"]]) {
+      const answer = await core.call(id, "decision.dismiss", { station: `${WS}/${STATION_ID}`, thread: 1, seq: 3, ...undo });
+      assert.ok(!answer.error, JSON.stringify(answer));
+      const ask = await station.heard((e) => e.method === method && e.path === "/threads/1/dismissed");
+      assert.deepEqual(JSON.parse(ask.raw), { n: 3 });
+    }
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
     await station.heard((e) => e.path === "/moved");
     await station.heard((e) => e.path === "/station-marks");

@@ -656,7 +656,7 @@ fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts
       match pv() {
         Some(r) => {
           let code = r.device_code.unwrap_or("")
-          let until = r.until_text
+          let until = if r.until_text == "" { "" } else { sfbase::fill("web-pages.security.pendingUntil", [("time", r.until_text)]) }
           if code != "" && until != "" { code + " · " + until } else if code != "" { code } else { until }
         }
         None => ""

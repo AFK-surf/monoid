@@ -1050,7 +1050,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     false
   }
   let row_now = match self.chat_meta {
-    Some(_) => Some(if self.chat_row_ov.dismissed.length() > 0 { with_let_go(self.chat_doc, self.chat_row_ov.dismissed) } else { self.chat_doc })
+    Some(_) => {
+      let ov = self.chat_row_ov
+      Some(if ov.dismissed.length() + ov.asked_again.length() > 0 { with_let_go(self.chat_doc, ov.dismissed, asked_again=ov.asked_again) } else { self.chat_doc })
+    }
     None => None
   }
   let row_system = match row_now {
@@ -1145,7 +1148,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     Some(row) if !self.eff_archived_bool => row_asks(row, chat_viewer(self.viewer_email), answered, self.lang)
     _ => []
   }
-  let need = chat_need_state(self.chat_doc, self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, self.chat_row_ov.dismissed, self.lang, self.eff_archived_bool, outbox_raw~)
+  let need = chat_need_state(row_now.unwrap_or(self.chat_doc), self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, self.lang, self.eff_archived_bool, outbox_raw~)
   let ask_clear = finish_chat_asks(need, asks, shown_messages, outbox_out.length() > 0, self.newer)
   let classified = match self.chat_doc { base_codec::Json::Obj(_) => self.chat_doc; _ => self.thread_json }
   let (project, project_locked, tags) = classified_typed(classified, self.classify_overlay, self.tag_changes, self.station)
@@ -1229,6 +1232,9 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     state_rest: need.state_rest,
     ask_clear,
     state_ask: need.state_ask,
+    ask_back: if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
+      match decision { Some(d) => Some(d.seq); None => need.asked }
+    } else { None },
     archivable,
     project,
     project_locked,

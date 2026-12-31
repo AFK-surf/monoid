@@ -657,7 +657,7 @@ fn vault_timeout_open(request : String, minutes : Int, max_minutes : Int, scope_
         sf::style_node(n, fn() {
           // Follow the dialog title on desktop and the choice titles in a sheet.
           let row = vault_timeout_note()
-          if sf::look_node(n) is .Wide { row } else { row.then(sf::panel_card_out_node(n)).then(ui::style(px=sf::room_of(sf::card_pad))) }
+          if sf::look_node(n) is .Wide { row } else { row.then(sf::panel_card_out_node(n)).then(ui::style(px=sf::room_of(sf::card_pad_now()))) }
         }, loc="src/sfapp/settings/vault_ask.pion@stillfail")
         let note_ink = fn() {
           let t = sf::theme()

@@ -624,10 +624,11 @@ fn StationEvents::apply_one_sse_event_untimed(
   if ev_name == "pin" {
     return self.apply_sse_pin(b, payload, changed_chats)
   }
-  if ev_name == "dismiss" {
+  if ev_name == "dismiss" || ev_name == "undismiss" {
+    let let_go = ev_name == "dismiss"
     let th = match j_opt_u64(payload, "thread") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json`
+    // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json` (`undismiss`: asked again)
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
     let chat_rows = match store::rows_typed(
       b.db,
@@ -652,7 +653,7 @@ fn StationEvents::apply_one_sse_event_untimed(
                 match j_opt_u64(sub, "seq") {
                   Some(sv) =>
                   if sv.to_int() == n {
-                    updated = j_set_field(updated, ak, j_set_field(sub, "dismissed", base_codec::json_bool(true)))
+                    updated = j_set_field(updated, ak, if let_go { j_set_field(sub, "dismissed", base_codec::json_bool(true)) } else { j_without_keys(sub, ["dismissed"]) })
                   }
                   None => ()
                 }

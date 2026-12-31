@@ -690,7 +690,7 @@ pub fn card_corner_out() -> Double {
 /// button, a field there: concentric with the card's corner), and its ground reaching past the card's words (card_pad
 /// in) to there: across the card, or at its start with its words where they were (`words_in`: its own padding).
 pub fn card_foot_in(height : Double) -> Double {
-  if comma_look_set.untracked() { return comma_tokens::space_md }
+  if comma_look_set.untracked() { return card_pad_now() }
   paint::capsule_in(card_corner, height)
 }
 
@@ -709,6 +709,7 @@ pub fn foot_across(height : Double) -> ui::Style {
 ///|
 /// How much room a control in the card's corner leaves before its words, so they start at the card's words.
 fn card_foot_words_in(height : Double) -> Double {
+  if comma_look_set.untracked() { return comma_tokens::space_md }
   card_pad_now() - card_foot_in(height)
 }
 

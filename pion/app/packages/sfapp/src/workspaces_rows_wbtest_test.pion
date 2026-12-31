@@ -164,8 +164,8 @@ test "the workspaces: an invitation that comes while they are up shows over the 
     let (_, oy) = ws_at(t, "个人", at)
     if !(iy < cy && cy < oy) { panic("assertion failed at workspaces_rows_wbtest.mbt:151: \{at}: \{dmath::format_double_shortest(iy)} \{dmath::format_double_shortest(cy)} \{dmath::format_double_shortest(oy)}") }
     if !(ws_in_panel(t, "邀请") is Some(_)) { panic("assertion failed at workspaces_rows_wbtest.mbt:152: " + at) }
-    // 忽略: asked, then answered and told so: gone
-    let (x, y) = ws_at(t, "忽略", at)
+    // 拒绝: asked, then answered and told so: gone
+    let (x, y) = ws_at(t, "拒绝", at)
     t.tap(x, y)
     t.frame()
     if !(calls.length() == 1) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:157: " + at) }
@@ -245,7 +245,7 @@ test "the workspaces: 加入 pressed, both its buttons wait, a second press noth
   t.frame()
   if !(calls.length() == 1) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:232") }
   if !(calls[0].name == "invitation.accept") { panic("assert_eq failed at workspaces_rows_wbtest.mbt:233") }
-  let (x, y) = ws_at(t, "忽略", at)
+  let (x, y) = ws_at(t, "拒绝", at)
   t.tap(x, y)
   t.frame()
   if !(calls.length() == 1) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:237") }
@@ -330,9 +330,9 @@ test "the workspaces on each screen: 邀请 and its invitation, the workspaces i
     for i in 1..<ys.length() {
       if !(ys[i - 1] >= 0.0 && ys[i - 1] < ys[i]) { panic("assertion failed at workspaces_rows_wbtest.mbt:317: \{at}: \{repr_array(collections::arr_map(ys, fn(x) { dmath::format_double_shortest(x) }))}") }
     }
-    // the invitation's buttons beside its words, 加入 before 忽略
+    // the invitation's buttons beside its words, 加入 before 拒绝
     let (jx, jy) = collections::opt_unwrap(ws_in_panel(t, "加入"))
-    let (ix, iy) = collections::opt_unwrap(ws_in_panel(t, "忽略"))
+    let (ix, iy) = collections::opt_unwrap(ws_in_panel(t, "拒绝"))
     if !(jy == iy && jx < ix) { panic("assertion failed at workspaces_rows_wbtest.mbt:322: " + at) }
     // the one in use checked
     if !(ws_selected(t, "星火工作室")) { panic("assertion failed at workspaces_rows_wbtest.mbt:324: " + at) }

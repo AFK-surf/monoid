@@ -506,7 +506,8 @@ fn share_add_node(v : view::View, field : ui::Field, placeholder : String, add :
       sf::input_node(g, field, placeholder=placeholder, small=true, submitted=fn(_) { go() }) |> ignore
     }, loc="src/sfpages/share_labels.pion@stillfail")
     |> ignore
-    sf::button_node(r, fn() { sf::t("web-pages.profiles.share.selectorAdd") }, go, tone=.Ghost, disabled=fn() { utf16::str_is_empty(typed()) }, loc="src/sfpages/share_labels.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    let key = sf::button_node(r, fn() { sf::t("web-pages.profiles.share.selectorAdd") }, go, tone=.Ghost, disabled=fn() { utf16::str_is_empty(typed()) }, loc="src/sfpages/share_labels.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/share_labels.pion@stillfail")
+    sf::on_words_line_node(key, by=sf::button_padx, at_end=true)
   }, loc="src/sfpages/share_labels.pion@stillfail")
   |> ignore
 }

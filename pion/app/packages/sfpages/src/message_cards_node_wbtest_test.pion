@@ -89,10 +89,11 @@ fn card_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platfor
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
+    let view = card_view()
     let here : MessageNodeHere = MessageNodeHere::{
       station: "ws1/st1",
       session: "s-c1",
-      view: card_view,
+      view: fn() { view },
       width: fn() { w },
       tips: tips,
       stint: fn() { 0 },
@@ -703,10 +704,11 @@ fn card_row_new(w : Double, src : sfbase::Source, m : sfbase::Message) -> ui::Te
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
+    let view = card_view()
     let here : MessageNodeHere = MessageNodeHere::{
       station: "ws1/st1",
       session: "s-c1",
-      view: card_view,
+      view: fn() { view },
       width: fn() { w },
       tips: tips,
       stint: fn() { 0 },

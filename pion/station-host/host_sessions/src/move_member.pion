@@ -79,7 +79,7 @@ fn session_action(method : String, action : String) -> Bool {
 fn thread_action(method : String, action : String) -> Bool {
   match method {
     "POST" => ["messages","archive","regenerate-title","sessions","relay"].contains(action)
-    "DELETE" => ["archive","keep"].contains(action)
+    "DELETE" => ["archive","keep","dismissed"].contains(action)
     "PUT" => ["title","closed-card","classification","keep","dismissed","hidden","muted"].contains(action)
     _ => false
   }

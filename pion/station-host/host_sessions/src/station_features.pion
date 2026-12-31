@@ -24,7 +24,9 @@ import "station_sys"
 // moving files and schedules together without replaying plain commands; older stations refuse active jobs with 409.
 // `sessionAgyFileInput`: `POST /sessions` and `POST /sessions/:key/settings` honor per-session `agyFileInput` (`true`,
 // `false`, or `null`); older stations silently ignore the field, so clients hide the model-panel switch without it.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting", "rateLimitActions", "handoffActiveJobs", "sessionAgyFileInput"]
+// `undismiss`: `DELETE /threads/:id/dismissed` takes a member's dismissal of a card back; older stations have no such
+// route, so clients offer it only where this is listed.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions", "moveSkipModules", "retryWaiting", "rateLimitActions", "handoffActiveJobs", "sessionAgyFileInput", "undismiss"]
 
 fn effective_station_channel(cfg : base_codec::Json, app : String) -> String {
   let given = field(cfg, "updateChannel").trim()

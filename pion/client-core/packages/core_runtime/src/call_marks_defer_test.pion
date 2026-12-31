@@ -52,6 +52,7 @@ fn marks_params(name : String, close : Bool, key : String) -> String {
     "chat.retry" | "chat.discard" => target + "\"id\":\"m1\"}"
     "decision.reply" => target + "\"seq\":1,\"text\":\"Yes\"}"
     "decision.dismiss" => target + "\"seq\":1}"
+    "decision.dismiss undo" => target + "\"seq\":1,\"undo\":true}"
     _ => target + "\"seq\":1,\"option\":\"" + (if close { "Stop" } else { "OK" }) + "\",\"idem\":\"answer-43\"}"
   }
 }
@@ -120,6 +121,40 @@ test "marks drain: decision.close" {
 
 test "marks drain: decision.dismiss" {
   for count in [true, false] { check_marks_call("decision.dismiss", true, count) }
+}
+
+// A card let go of, then asked again: either makes the marks once as it is pressed, and they say the same as the station
+// answers (its answer lets go of the word held here, for which they are made again).
+test "marks drain: decision.dismiss taken back" {
+  for count in [true, false] {
+    let (sess, station, key) = marks_scene("decision.dismiss")
+    let marks = fn() -> String {
+      match sess.core.router.active_sub_value(63L) {
+        Some(v) => base_codec::json_stringify(v)
+        None => panic("missing marks")
+      }
+    }
+    let counts : Map[Int64, Int] = Map::new()
+    if count { frd_install_counter(sess, counts, []) }
+    for call in [(64L, "decision.dismiss"), (66L, "decision.dismiss undo")] {
+      let (id, name) = call
+      let before = frd_count(counts, 63L)
+      let why = fn(at : String) -> String {
+        name + " " + at + " count=" + count.to_string() + " reads=" + (frd_count(counts, 63L) - before).to_string() + " marks=" + marks() + " " + emitted_text()
+      }
+      unsafe { pion_rt_test_emitted_clear() }
+      pf_send("{\"id\":" + id.to_string() + ",\"call\":\"decision.dismiss\",\"params\":" + marks_params(name, true, key) + "}")
+      fsl_wakes(sess)
+      let shown = marks()
+      must_hold(fus_lines(id).length() == 0 && (!count || frd_count(counts, 63L) - before == 1), why("pressed"))
+      station.answer("/threads/43/dismissed", 200, "{}")
+      fsl_wakes(sess)
+      must_hold(fus_lines(id).length() == 1 && fus_lines(id)[0].contains("\"ok\":"), why("answered"))
+      must_hold(frd_count(counts, 63L) - before <= 3 && (count || marks() == shown), why("answered") + " shown=" + shown)
+    }
+    stop_runtime_session(sess)
+    set_current_session(None)
+  }
 }
 
 test "marks drain: chat.send" {

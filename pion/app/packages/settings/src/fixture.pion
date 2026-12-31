@@ -4524,7 +4524,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
         ("workspaces", codec::Json::Array(if remaining { [places[1]] } else { places })),
         ("created_at", codec::Json::Number(0.0, Option::None)),
         ("expiresAt", codec::Json::Number(86400000.0, Option::None)),
-        ("untilText", str("12月12日 14:05 前有效")),
+        ("untilText", str("12月12日 14:05 前")),
       ]
       if other {
         fields.push(("roleText", str("「星火工作室」：批准后以管理员身份加入")))

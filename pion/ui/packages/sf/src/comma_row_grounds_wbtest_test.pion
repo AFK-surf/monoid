@@ -262,7 +262,7 @@ fn crg_disc_in(t : ui::Tester, row : (Double, Double, Double, Double), d : Doubl
 }
 
 ///|
-test "a question card's row keeps its disc Comma's space-lg (12) in from its start and top and as far from its foot, on a desk and a phone, one or several; the glass row's own pads in still.fail's" {
+test "a question card's row keeps its disc Comma's space-md (8) in from its start and top and as far from its foot, on a desk and a phone, one or several; the glass row's own pads in still.fail's" {
   let faults : Array[String] = []
   for comma in [true, false] {
     for platform in [0, 2] {
@@ -295,7 +295,7 @@ test "a question card's row keeps its disc Comma's space-lg (12) in from its sta
           let start = disc.0 - row.0
           let top = disc.1 - row.1
           let foot = row.1 + row.3 - (disc.1 + disc.3)
-          let (want_start, want_top) = if comma { (12.0, 12.0) } else { (if multi { option_row_corner } else { ot.pad_in }, ot.pad_in) }
+          let (want_start, want_top) = if comma { (8.0, 8.0) } else { (if multi { option_row_corner } else { ot.pad_in }, ot.pad_in) }
           if disc.2 == 0.0 {
             faults.push("\{at} \{name}: no disc")
           } else if (start - want_start).abs() > 0.5 || (top - want_top).abs() > 0.5 || (comma && (foot - top).abs() > 0.5) {

@@ -41,7 +41,7 @@ test "Comma vault duration stays beside pending actions on phones and aligns wit
       if (deny.1 + deny.3 / 2.0 - y).abs() >= 2.0 || deny.0 + deny.2 > allow.0 { panic("actions misaligned") }
       if width < 300.0 {
         let title = collections::opt_unwrap(t.rect_of("使用密钥"))
-        if chooser.1 + chooser.3 > deny.1 || (chooser.0 - 32.0).abs() >= 0.5 || (chooser.0 - title.0).abs() >= 0.5 || (allow.0 + allow.2 - (width - 24.0)).abs() >= 0.5 { panic("wrapped duration x \{chooser.0}, title \{title.0}, action end \{allow.0 + allow.2}") }
+        if chooser.1 + chooser.3 > deny.1 || (chooser.0 - 32.0).abs() >= 0.5 || (chooser.0 - title.0).abs() >= 0.5 || (allow.0 + allow.2 - (width - 32.0)).abs() >= 0.5 { panic("wrapped duration x \{chooser.0}, title \{title.0}, action end \{allow.0 + allow.2}") }
       } else if (chooser.1 + chooser.3 / 2.0 - y).abs() >= 2.0 || chooser.0 + chooser.2 > deny.0 {
         panic("width \{width}: chooser y \{chooser.1}, allow y \{allow.1}")
       }
