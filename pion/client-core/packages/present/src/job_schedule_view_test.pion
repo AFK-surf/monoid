@@ -92,3 +92,26 @@ test "the countdown ticks once per second in the final minute" {
     }
   }
 }
+
+test "omitted runs preserve runCount and given pulse across job, chatJobs, and longJobs" {
+  let c = PresentClock::{ now: 1797500000000L, offset_min: 0, lang: "zh", origin: "" }
+  let spec = "{\"id\":\"j0\",\"session\":\"chat:c-42\",\"state\":\"running\",\"name\":\"ReviewJob\",\"startedAt\":1710000000,\"kind\":\"schedule\",\"runCount\":5,\"schedule\":{\"type\":\"cron\",\"mode\":\"wake\",\"tz\":\"UTC\",\"expr\":\"0 9 * * *\"}}"
+  let raw_no_pulse = match base_codec::json_parse(spec) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("fixture")
+  }
+  let raw_with_pulse = cj_with(raw_no_pulse, "pulse", base_codec::json_str("ox"))
+  let assert_kept = fn(j : core_bus::TypedJob, want_pulse : Option[String]) {
+    if j.runs is Some(_) { panic("unexpected runs") }
+    if j.run_count != Some(5L) { panic("lost runCount") }
+    if j.pulse != want_pulse { panic("pulse mismatch") }
+  }
+  assert_kept(job_shown(raw_no_pulse, c), None)
+  assert_kept(job_shown(raw_with_pulse, c), Some("ox"))
+  let (cj, _) = chat_jobs_of([raw_with_pulse], c)
+  if cj.jobs.items.length() != 1 { panic("chatJobs count") }
+  assert_kept(cj.jobs.items[0], Some("ox"))
+  let lj = long_jobs([("ws/st", Some("Local"), [raw_with_pulse])], c, every=true)
+  if lj.groups.items.length() != 1 || lj.groups.items[0].jobs.items.length() != 1 { panic("longJobs count") }
+  assert_kept(lj.groups.items[0].jobs.items[0], Some("ox"))
+}

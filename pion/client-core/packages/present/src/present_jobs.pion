@@ -371,7 +371,7 @@ fn job_shown_core(input : base_codec::Json, c : PresentClock, listed : Bool) -> 
       let all = if told_n > shown.length().to_int64() { told_n } else { shown.length().to_int64() }
       (Some(core_bus::Rows::of(shown)), Some(p), Some(all))
     }
-    _ => (None, None, None)
+    _ => (None, cj_string(input, "pulse"), jb_int(input, "runCount"))
   }
   let chat = match cj_get(input, "chat") {
     Some(ch) => if cj_is_obj(ch) { jb_chat_of(ch) } else { None }
