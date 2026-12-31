@@ -74,7 +74,7 @@ pub fn ensure_card_outbox_in_tx(db : sql_db::Db) -> Result[Unit, String] {
     ("table", "card_outbox_head"),
   ]) {
     Ok(xs) => xs.length() == 3 && xs[0] && xs[1] && xs[2]
-    Err(_) => false
+    Err(e) => return Err(sql_err(e))
   }
   if ready {
     return Ok(())

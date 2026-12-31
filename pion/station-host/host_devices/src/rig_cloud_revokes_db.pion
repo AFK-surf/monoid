@@ -78,7 +78,7 @@ fn ensure_rig_cloud_revokes_schema(db : sql_db::Db) -> Result[Unit, String] {
     ("index", "rig_cloud_revokes_order"),
   ]) {
     Ok(xs) => xs.length() == 2 && xs[0] && xs[1]
-    Err(_) => false
+    Err(e) => return Err(sql_err(e))
   }
   if ready {
     return Ok(())

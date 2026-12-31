@@ -71,7 +71,8 @@ fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db
 fn ensure_builds_tables(db : sql_db::Db) -> Result[Unit, String] {
   match db.has_schemas([("table", "device_builds"), ("table", "device_builds_since")]) {
     Ok(got) if got.length() == 2 && got[0] && got[1] => return Ok(())
-    _ => ()
+    Ok(_) => ()
+    Err(e) => return Err(builds_sql_err(e))
   }
   match db.exec(
     "CREATE TABLE IF NOT EXISTS device_builds (id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL); " +

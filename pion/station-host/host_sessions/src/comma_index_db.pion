@@ -42,7 +42,7 @@ fn removed_rev_sql(n : String) -> String {
 fn RevIndex::open(db : sql_db::Db, name : String) -> Result[RevIndex, String] {
   let has_all = match db.has_schemas([("table", "meta"), ("table", name), ("index", name + "_rev")]) {
     Ok(got) => got[0] && got[1] && got[2]
-    Err(_) => false
+    Err(e) => return ix(Err(e))
   }
   if !has_all {
     ix(db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))?
@@ -104,7 +104,8 @@ fn RevIndex::guard_prunes(self : RevIndex) -> Bool {
       self.guarded = true
       return true
     }
-    _ => ()
+    Ok(_) => ()
+    Err(_) => return false
   }
   match self.db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     // Both indexes share the schema version. Neither DDL changes rowids, but an earlier VACUUM may have.

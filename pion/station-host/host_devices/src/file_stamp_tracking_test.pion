@@ -337,13 +337,14 @@ test "DevicesStore ensure_*_schema creates missing tables once then hits cache w
     Ok(s) => s
     Err(e) => panic("open failed: " + e)
   }
-  debug_assert(!store.db.has_schema("table", "rig_outbox").unwrap_or(true), "rig_outbox initially absent")
+  debug_assert(store.db.has_schema("table", "rig_outbox").unwrap_or(false), "DevicesStore::init_schema creates rig_outbox")
+  debug_assert(store.db.has_schema("index", "rig_outbox_by_rig").unwrap_or(false), "DevicesStore::init_schema creates rig_outbox_by_rig")
   debug_assert(!store.db.has_schema("table", "rig_cloud_revokes").unwrap_or(true), "rig_cloud_revokes initially absent")
 
-  // First call auto-creates missing tables and indexes.
-  debug_assert(rig_outbox_queue(store.db, "ws-1", "rig-1", "settings", "{}"), "first rig_outbox write creates schema")
+  // First call hits rig_outbox schema created by init_schema and auto-creates missing rig_cloud_revokes.
+  debug_assert(rig_outbox_queue(store.db, "ws-1", "rig-1", "settings", "{}"), "first rig_outbox write succeeds")
   debug_assert(rig_cloud_revoke_insert_row(store.db, "ws-1", "rig-1", "r-init", "{}").is_ok(), "first rig_cloud_revokes write creates schema")
-  debug_assert(store.db.has_schema("table", "rig_outbox").unwrap_or(false), "rig_outbox created")
+  debug_assert(store.db.has_schema("table", "rig_outbox").unwrap_or(false), "rig_outbox exists")
   debug_assert(store.db.has_schema("table", "rig_cloud_revokes").unwrap_or(false), "rig_cloud_revokes created")
 
   let (fk, gen) = match reader.external_write_token() {
