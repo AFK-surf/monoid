@@ -270,7 +270,7 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
     }),
-    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
+    routes=Some(HandRoutes::{ went: fn(_, _) { Ok(()) }, own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Err("hub route timeout")
     } }),
@@ -306,7 +306,7 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     "",
     hooks,
     ask_for,
-    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
+    routes=Some(HandRoutes::{ went: fn(_, _) { Ok(()) }, own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Err("hub still unavailable")
     } }),
@@ -324,7 +324,7 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
     "",
     hooks,
     ask_for,
-    routes=Some(HandRoutes::{ own: fn(_, _) { Ok(()) }, others: fn(_, _) {
+    routes=Some(HandRoutes::{ went: fn(_, _) { Ok(()) }, own: fn(_, _) { Ok(()) }, others: fn(_, _) {
       route_calls += 1
       Ok(())
     } }),

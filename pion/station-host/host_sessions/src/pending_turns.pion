@@ -630,7 +630,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let local_runs : Array[String] = []
   let remote_runs : Array[String] = []
   for r in all_runs {
-    if r.starts_with(REMOTE_RUN_PREFIX) { remote_runs.push(r) } else { local_runs.push(r) }
+    if r.starts_with(REMOTE_RUN_PREFIX) { remote_runs.push(r) } else if !r.starts_with(FAILED_RUN) { local_runs.push(r) }
   }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)

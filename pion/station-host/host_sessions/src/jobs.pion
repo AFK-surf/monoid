@@ -931,15 +931,15 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   let (id, key, state) = (text_column(row,"id"), text_column(row,"session_key"), text_column(row,"state"))
   // (one stopped wakes nobody)
   let tells = if outcome == "failed" && int_column(row,"scheduled") != 0L && state != "stopped" { notices } else { None }
-  let words = job_runs::schedule_failed_text(text_column(row,"name"),id,0L,station_store::job_notice_text(summary))
+  let (words, named) = (job_runs::schedule_failed_text(text_column(row,"name"),id,0L,station_store::job_notice_text(summary)), failure_named(id))
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let _ = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true)?
-    if tells.is_some() { job_tells_in_tx(t,tells,key,id,words,"",now,here,home_ws) } else { Ok(false) }
+    if tells.is_some() { job_tells_in_tx(t,tells,key,id,words,named,now,here,home_ws) } else { Ok(false) }
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
     Ok(left) => {
       note_job_committed(jobs, id, prev_running=Some(state == "running"))
-      match tells { Some(n) if !left => schedule_tell(jobs,n,key,words,""); _ => () }
+      match tells { Some(n) if !left => schedule_tell(jobs,n,key,words,named); _ => () }
       told(key)
       reply(200,"{\"ok\":true}")
     }
@@ -950,7 +950,7 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   }
 }
 
-// `msg` of job `id` kept for its agent (session `key`), as run `run`'s, in the write that has what it tells of: whether for
+// `msg` of job `id` kept for its agent (session `key`), as run `run`'s or named so, in the write that has what it tells of: whether for
 // the station its chat went to. Else it is told here once that is committed.
 fn job_tells_in_tx(t : sql_db::Db, notices : Option[InboxNotices], key : String, id : String, msg : String, run : String, now : Int64, here : String, home_ws : String) -> Result[Bool, sql_db::SqlError] {
   if notices_live(t, key)? {

@@ -156,17 +156,22 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
 
 fn hf_hooks() -> host_upkeep::HandoverHooks { host_upkeep::HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } } }
 
-/// The routes that go with the chats, and those that follow them, as st1 keeps them or asks for them. "st9 is asked" (`stops`): thread om_1 is
+/// What goes with the chats as st1 has it, and the routes that follow them, as it asks for them. "st9 is asked" (`stops`): thread om_1 is
 /// back at st1 by the time that st9 says whose it is.
-fn HfMove::routes(self : HfMove, stops~ : String = "") -> host_upkeep::HandRoutes {
-  let own = fn(o : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(o, t, "ws1") }
+fn HfMove::routes(self : HfMove, w : World, stops~ : String = "") -> host_upkeep::HandRoutes {
+  let plane = self.st1.plane
+  let its : Array[host_upkeep::HandRoutes] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { match plane.recv_next(5000L) { Ok(Some(host_mesh::PlaneMessage::Rosters(reply))) => reply.tell(Ok(host_mesh::PeerAnswer::of(sched_j("{\"station\":\"st1\",\"home\":\"ws1\"}"), None))); _ => () } })
+    its.push(hub_handover_routes(plane))
+  })
   let others = fn(o : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
     handover_routes_with(o, db, "ws1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_ : String, station : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       if stops == "st9 is asked" && field(req, "threadTs") == "om_1" { self.comes_back() }
       self.asks("st1", station, req, [])
     })
   }
-  host_upkeep::HandRoutes::{ own, others }
+  host_upkeep::HandRoutes::{ ..its[0], others }
 }
 
 /// The first request of the hand-over, with whose the chat's connect is as st1 says it, and that as st2 names it.
@@ -205,7 +210,7 @@ fn HfMove::goes(self : HfMove, w : World, stops : String) -> Result[Unit, String
     w, self.out(), hf_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { self.step(w, stops, req, bytes, None) },
     sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { self.step(w, stops, req, None, hhp_spooled(self.st2.dir, f)) }),
-    routes=Some(self.routes(stops~)),
+    routes=Some(self.routes(w, stops~)),
   )
 }
 
@@ -213,7 +218,7 @@ fn HfMove::goes(self : HfMove, w : World, stops : String) -> Result[Unit, String
 fn HfMove::settles(self : HfMove, w : World) -> String {
   host_upkeep::settle_outs(w, self.st1.dir, "st1", "", hf_hooks(), fn(_ : String, _ : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { self.step(w, "", req, bytes, None) }
-  }, routes=Some(self.routes()))
+  }, routes=Some(self.routes(w)))
   field(handoff_read_json(self.st1.dir + "/replica/handover/out/hf-1.json").unwrap_or(base_codec::json_null()), "step")
 }
 
@@ -263,6 +268,57 @@ test "handoff_files_go: whoever is away as a chat goes with its files, what is s
     debug_assert(m.st2.has() == "1 " + texts.join(" "), what + ": st2 has: " + m.st2.has())
     debug_assert(station_sys::read_file_strict(m.st2.dir + m.key.replace("feishu-1", "/sessions/feishu-1").replace(":oc_1:", "/oc_1-") + "/workspace/notes.md") is Ok(_), what + ": with its files")
     for text in texts { debug_assert(told.split("\\n" + text + "\\n").length() == 2, what + ": st2 is told " + text + ": " + told) }
+    m.end()
+  }
+}
+
+/// What st1 has yet to send after the chat goes to st2, asked twice, as its pump does it: what st2 is told of it.
+fn HfMove::sends(self : HfMove) -> String {
+  let told : Array[String] = []
+  let rows = match self.st1.store.db.all("SELECT id, run_id, kind, text FROM left_job_notices WHERE acked_at IS NULL ORDER BY at", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  for r in rows {
+    let ask = sched_j("{\"noticeId\":\"" + text_column(r, "id") + "\",\"session\":\"" + self.key + "\",\"runId\":\"" + text_column(r, "run_id") + "\",\"kind\":\"" + text_column(r, "kind") + "\",\"text\":\"" + text_column(r, "text") + "\"}")
+    for _ in 0..<2 { if peer_job_notice_at(self.st2.store.db, self.st2.owner.notices, "ws1", "ws1", "st1", ask, 11000L) is Ok((_, true)) { told.push(text_column(r, "text")) } }
+  }
+  told.join(" ")
+}
+
+test "handoff_files_go: a failure of its schedules that the chat's agent has not read goes with it, in the write that says it gone" (w : World) {
+  station_sys::set_world(w)
+  // (what is as the chat goes, and whether it went by then)
+  for row in [("", true), ("show", true), ("its store keeps nothing to send", false), ("st2", false)] {
+    let (stops, went) = row
+    let m = hf_move(w, "told", false)
+    let (db, notices) = (m.st1.store.db, m.st1.owner.notices)
+    debug_assert(notices.keep_in(db).is_ok() && ensure_left_job_tables(db).is_ok(), "what waits is kept")
+    let tell = fn(text : String, run : String) -> Unit {
+      notices.waking = run
+      debug_assert(notices.push(db, m.key, text, 9000L) is Ok(true), text)
+      notices.waking = ""
+    }
+    tell("read", failure_named("night"))
+    notices.handed(m.key, notices.snapshot_through(m.key, 1000L), "t-1", "", 9001L, saved=false)
+    notices.ack(m.key, 1000L)
+    for text in ["one", "two"] { tell(text, failure_named("night")) }
+    tell("else", "run-1")
+    if stops == "st2" { m.away.set("st2", true) }
+    if stops.starts_with("its store") { jno_must_run(db, "CREATE TRIGGER no_way BEFORE INSERT ON left_job_notices BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
+    let sent = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT GROUP_CONCAT(text, ' ') FROM (SELECT text FROM left_job_notices ORDER BY at, rowid)), '') AS v", []) }
+    debug_assert(m.goes(w, stops).is_ok() == (stops == ""), stops + ": it goes")
+    debug_assert(sent() == (if went { "one two" } else { "" }), stops + ": to be sent: " + sent())
+    if !went {
+      let waits : Array[String] = []
+      for n in notices.pending.get(m.key).unwrap_or([]) { waits.push(n.text) }
+      debug_assert(waits.join(" ") == "one two else" && notices_live(db, m.key) is Ok(true), stops + ": it stays, and is told here: " + waits.join(" "))
+      m.end()
+      continue
+    }
+    // (from then on nobody reads it here, and the station lets go of it: before that other has shown the chat, or after)
+    notices.clear(m.key)
+    m.away.clear()
+    debug_assert(m.settles(w) == "done", stops + ": settled")
+    let told = m.sends()
+    debug_assert(told == "one two", stops + ": st2 is told: " + told)
     m.end()
   }
 }
@@ -329,8 +385,8 @@ test "handoff_files_go: the routes that st1 keeps go with a chat in more threads
   let db = m.st1.store.db
   jno_must_run(db, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT 1000+i,'slack:T_DEMO','C_DEMO','7.'||i,1 FROM n", [])
   jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,?1,'of-one-session',1 FROM threads WHERE id>1000", [base_codec::json_str(m.key)])
-  debug_assert((m.routes().own)(m.out(), db).is_ok() && m.whose() == "st2", "its own: " + m.whose())
-  debug_assert((m.routes().others)(m.out(), db) is Err(e) && e.contains("too many"), "the others are too many to ask of")
+  debug_assert((m.routes(w).own)(m.out(), db).is_ok() && m.whose() == "st2", "its own: " + m.whose())
+  debug_assert((m.routes(w).others)(m.out(), db) is Err(e) && e.contains("too many"), "the others are too many to ask of")
   m.end()
 }
 
