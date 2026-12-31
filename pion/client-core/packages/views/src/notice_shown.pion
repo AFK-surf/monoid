@@ -361,39 +361,34 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
-/// Whether an agent waits for a slot on its account.
-fn waits_slot(agents : Array[session_state::RawSession]) -> Bool {
-  for raw in agents {
-    let turn = base_codec::json_get(raw.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
-    if standing_state(raw, j_str(turn, "outcome"), j_str(turn, "detail"), session_state::session_status(raw)) == "slot" { return true }
-  }
-  false
-}
-
 /// The page without the notices of a place in a queue (`passing`, each by its seq) once it is had: what they said was so
 /// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
 /// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
 /// is known yet, nor for what is said after it, which waits as well. No turn names what a person's press on one was
-/// answered (`answers`, of them): it says how that wait goes on, and is there as long as one said before it on the page
-/// is, or, where that is on an earlier page, while an agent waits so.
+/// answered (`answers`, of them): it is there while an agent waits at one said before it that offers what was pressed
+/// (`offers`), on the page or not.
 pub fn without_passed(
   messages : Array[core_bus::TypedChatMessage],
   passing : Array[Int64],
   agents : Array[session_state::RawSession],
   left : Array[Int64],
   answers~ : Array[Int64] = [],
+  offers~ : Array[Int64] = [],
 ) -> Array[core_bus::TypedChatMessage] {
   if passing.length() == 0 { return messages }
   let gone_on = went_on_at(agents)
-  let mut waits : Option[Bool] = None
+  let waits_since_before = fn(seq : Int64) -> Bool {
+    for at in offers { if at < seq { return true } }
+    false
+  }
   let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
-    if !passing.contains(m.seq) { out.push(m); continue }
-    let mut holds = m.notice is Some(n) && n.standing.is_some() || !left.contains(m.seq) && (m.created_at == 0L || gone_on <= m.created_at)
-    if answers.contains(m.seq) {
-      holds = waits.unwrap_or(holds || waits_slot(agents))
+    let holds = if !passing.contains(m.seq) {
+      true
+    } else if answers.contains(m.seq) && agents.length() > 0 {
+      waits_since_before(m.seq)
     } else {
-      waits = Some(holds || waits == Some(true))
+      m.notice is Some(n) && n.standing.is_some() || !left.contains(m.seq) && (m.created_at == 0L || gone_on <= m.created_at)
     }
     if holds { out.push(m) }
   }
@@ -650,8 +645,9 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// station takes a try of one that waits for its own (`store::station_retries_waiting`); `cut_short`: the seqs of the
 /// notices of a turn stopped under way at its account's calls of the hour; `compacted_at`: the seq it last said a context
 /// was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing they waited for before goes on
-/// by itself. As its notice says, so its page shows it (`agents_out`). The seqs of the notices a turn names that its agent
-/// stands at no more, for `settle_notices` (`left`).
+/// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
+/// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
+/// `settle_notices` (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -665,6 +661,7 @@ pub fn mark_turn_notices(
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
+  slots : Array[Int64] = [],
   held : Array[Int] = [],
   failure : Option[(Int) -> Option[String]] = None,
   failure_dismissed : Option[(String) -> Bool] = None,
@@ -693,6 +690,7 @@ pub fn mark_turn_notices(
     // A rate_limit prefix alone also covers a quota the station will not retry.
     let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
     let state = if state == "refill" && manual { "stopped" } else { state }
+    if state == "slot" { slots.push(about_seq) }
     let mut at = -1
     for i in 0..<messages.length() {
       let m = messages[i]

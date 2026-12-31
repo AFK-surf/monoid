@@ -174,6 +174,36 @@ test "find in a chat: what a press on a queue's notice was answered is found whi
   }
 }
 
+test "find in a chat: what a press on a queue's notice was answered is on the page and found alike, wherever the page begins" {
+  let stays = "留在原来的账号排队"
+  let queued = fn(key : String) -> String { NFD_QUEUED.replace("accountCapPaused", key) }
+  let waits = cfn_agent("k", 2, 5000, detail="other: session_cap")
+  for c in [
+    // (one agent, the notice it stood at, that of another at work since, and whether the answer stays: the press was on the
+    // first, whose agent waits there or was stopped, or on the second, the first offering no other account)
+    (waits, "accountCapChoice", "accountRateCapPaused", true),
+    (cfn_agent("k", 2, 5000, outcome="aborted", detail="other: stopped while waiting"), "accountCapChoice", "accountRateCapPaused", false),
+    (waits, "accountCapPaused", "accountCapChoice", false),
+  ] {
+    let (agent, first, second, holds) = c
+    // (with the first on the page, and on an earlier one)
+    for last in [40, 52] {
+      let core = nfd_core(last, agent + "," + cfn_agent("k2", 3, 5000, more=",\"process\":\"running\""))
+      nfd_said(core, 1, "person", "lin@example.com", "开始吧")
+      nfd_notice(core, 2, "⏳ 排队中", queued(first))
+      nfd_notice(core, 3, "⏳ 排队中", queued(second))
+      nfd_notice(core, 4, "没有空闲的账号", "{'key':'station.notice.accountCapChoiceUnavailable'}")
+      for n in 5..=last { nfd_said(core, n, "person", "lin@example.com", "第 " + n.to_string() + " 句") }
+      let on_page : Array[String] = []
+      for m in present::cj_arr(cfn_open(core, 11), "messages") { on_page.push(b6a_json(present::cj_at(m, "seq"))) }
+      let what = first + ", " + last.to_string() + " messages, " + holds.to_string() + ": "
+      nfd_must(on_page.contains("2") == (agent == waits && last == 40) && on_page.contains("4") == holds, what + "the page has " + on_page.join(" "))
+      nfd_must(nfd_found(core, stays) == (if holds { "4x1" } else { "" }), what + "found " + nfd_found(core, stays))
+      nfd_must(nfd_listed(core, stays).contains("4 ") == holds, what + "the outline has " + nfd_listed(core, stays))
+    }
+  }
+}
+
 test "find in a chat: an account that somebody chose is found, one changed for the agent is not" {
   for c in [("accountChosen", "2x1"), ("runAccountChanged", "")] {
     let core = nfd_core(2, "")
