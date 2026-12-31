@@ -80,7 +80,7 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
   }
 }
 
-test "what a press on a queue's notice was answered is there as long as an agent waits at one before it that offers it" {
+test "what a press on a queue's notice was answered is there as long as an agent waits for a slot at one before it" {
   let queued = fn(n : Int, key : String) -> (Int, String) { nc_msg(n, "queued", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice." + key, args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false)) }
   let choice = fn(n : Int) -> (Int, String) { queued(n, "accountCapChoice") }
   let answer = fn(n : Int) -> (Int, String) { nc_msg(n, "none free", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapChoiceUnavailable", failed=false)) }
@@ -90,14 +90,13 @@ test "what a press on a queue's notice was answered is there as long as an agent
   let long_ago = (nw_turn("completed", "", 9, 500), "")
   let busy = (long_ago.0, NW_RUNNING)
   // (one wait, at 2, its answer at 3; two, at 2 and 3, one of them answered at 4; the first over, and another begun at 4;
-  // the answer alone, what it is of on an earlier page; the first of two for the calls of the hour, or offering no other
-  // account, neither of which a press can be on; one for the calls at 3, what the answer is of on an earlier page)
+  // the answer alone, what it is of on an earlier page; the first of two for the calls of the hour, which no press can be
+  // on; one for the calls at 3, what the answer is of on an earlier page)
   let one = [nc_said(1), choice(2), answer(3)]
   let two = [nc_said(1), choice(2), choice(3), answer(4)]
   let next = [nc_said(1), choice(2), answer(3), choice(4)]
   let apart = [answer(3), nc_said(4)]
   let calls = [nc_said(1), queued(2, "accountRateCapPaused"), choice(3), answer(4)]
-  let bare = [nc_said(1), queued(2, "accountCapPaused"), choice(3), answer(4)]
   let later = [queued(3, "accountRateCapPaused"), answer(4)]
   for c in [
     ("its agent waits", one, [(at(2), "")], "1 2 3"),
@@ -118,8 +117,6 @@ test "what a press on a queue's notice was answered is there as long as an agent
     ("its agent was stopped, and another waits for its calls, both at one of an earlier page", apart, [nw_stopped(), (calls_at(2), "")], "4"),
     ("its agent waits, and another for its calls", calls, [(calls_at(2), ""), (at(3), "")], "1 2 3 4"),
     ("its agent is at work, and another waits for its calls", calls, [(calls_at(2), ""), (at(3), NW_RUNNING)], "1 2"),
-    ("its agent waits, and another at one that offers nothing", bare, [(at(2), ""), (at(3), "")], "1 2 3 4"),
-    ("its agent is at work, and another waits at one that offers nothing", bare, [(at(2), ""), (at(3), NW_RUNNING)], "1 2"),
     ("its agent waits at one of an earlier page, another waited for its calls", later, [(at(2), ""), (calls_at(3), NW_RUNNING)], "4"),
     ("its agent was stopped, at one of an earlier page, another waits for its calls", later, [nw_stopped(), (calls_at(3), "")], "3"),
   ] {

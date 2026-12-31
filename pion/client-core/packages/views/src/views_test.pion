@@ -763,10 +763,6 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
       }
       None => ()
     }
-  } else if stmt == store::sql_entry_by_seq() {
-    for e in self.entries.get(vt_param_str(p, 0) + ":" + vt_param_int(p, 1).to_string()).unwrap_or([]) {
-      if e.0 == vt_param_int(p, 2) { rows.push(base_codec::json_arr([base_codec::json_str(e.1)])) }
-    }
   } else if stmt == store::sql_entry_exists_before() {
     let key = vt_param_str(p, 0) + ":" + vt_param_int(p, 1).to_string()
     let before_n = vt_param_int(p, 2)

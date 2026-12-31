@@ -365,20 +365,20 @@ pub fn notice_fields_of(
 /// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
 /// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
 /// is known yet, nor for what is said after it, which waits as well. No turn names what a person's press on one was
-/// answered (`answers`, of them): it is there while an agent waits at one said before it that offers what was pressed
-/// (`offers`), on the page or not.
+/// answered (`answers`, of them), nor does it say which one: it is there while an agent waits for a slot at any said
+/// before it (`slots`), on the page or not, and says only how that press went.
 pub fn without_passed(
   messages : Array[core_bus::TypedChatMessage],
   passing : Array[Int64],
   agents : Array[session_state::RawSession],
   left : Array[Int64],
   answers~ : Array[Int64] = [],
-  offers~ : Array[Int64] = [],
+  slots~ : Array[Int64] = [],
 ) -> Array[core_bus::TypedChatMessage] {
   if passing.length() == 0 { return messages }
   let gone_on = went_on_at(agents)
   let waits_since_before = fn(seq : Int64) -> Bool {
-    for at in offers { if at < seq { return true } }
+    for at in slots { if at < seq { return true } }
     false
   }
   let out : Array[core_bus::TypedChatMessage] = []
