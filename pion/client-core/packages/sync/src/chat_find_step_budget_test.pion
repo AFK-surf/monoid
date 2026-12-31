@@ -144,8 +144,18 @@ fn sb_left_keyed(core : ClientCore) -> Int {
   cb_count(core.db, "SELECT count(*) FROM chat_find WHERE key <> '" + core.chat_find_key() + "'")
 }
 
-fn sb_det_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
-  let wrapped = det_sql_shell(rt, s)
+fn sb_det_core(
+  rt : effect::Runtime,
+  s : sqlite_shell::SqliteShell,
+  name : String,
+  on_budget : Option[(String, base_codec::Json) -> Unit] = None,
+) -> ClientCore {
+  let wrapped = det_sql_shell_with(rt, s, fn(op : String, args : base_codec::Json) {
+    match on_budget {
+      Some(cb) => cb(op, args)
+      None => ()
+    }
+  })
   seed_empty_account(s, name)
   let h = match store::open_account_db(wrapped, name) {
     sql::SqlResult::Ok(h) => h
@@ -219,11 +229,25 @@ test "chat.find: a quick read and plan are written in the same step under what i
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
   let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
-  let core = sb_det_core(rt, s, "acct-sb-quick")
+  let read_ms_seen : Array[Option[Int64]] = []
+  let begin_ms_seen : Array[Option[Int64]] = []
+  let core = sb_det_core(rt, s, "acct-sb-quick", on_budget=Some(fn(op : String, args : base_codec::Json) {
+    if op == "sql.begin" {
+      begin_ms_seen.push(det_budget_ms_of(args))
+    } else if base_codec::json_get(args, "budget").is_some() {
+      read_ms_seen.push(det_budget_ms_of(args))
+    }
+  }))
   ck_fill(core, 0, 40)
   clock.read_ms = 5L
   let size = sb_size()
   let run = sb_run()
+  read_ms_seen.clear()
+  begin_ms_seen.clear()
+  let first = sb_step(core, s, size, run, sb_budget())
+  sb_must(first is store::MaintStepped::More(_), "first quick step progressed")
+  sb_must(read_ms_seen.length() >= 1 && read_ms_seen[0] == Some(store::MAINT_STEP_MS), "first read must carry ms=50")
+  sb_must(begin_ms_seen.length() >= 1 && begin_ms_seen[0] == Some(store::MAINT_STEP_MS - 5L), "first same-step sql.begin must carry remaining ms=45")
   let done = sb_steps(core, s, size, run, 50)
   sb_must(done, "all made")
   sb_must(run.read_and_wrote >= 1 && core.station_searches.find_planned.is_none(), "read and written in one step")

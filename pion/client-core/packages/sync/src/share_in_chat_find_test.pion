@@ -56,12 +56,14 @@ fn sif_det_core(
   rt : effect::Runtime,
   s : sqlite_shell::SqliteShell,
   name : String,
-  seen_ms : Array[Int64],
+  seen_read_ms : Array[Option[Int64]],
+  seen_begin_ms : Array[Option[Int64]],
 ) -> ClientCore {
-  let wrapped = det_sql_shell_with(rt, s, fn(_op : String, args : base_codec::Json) {
-    match det_budget_ms_of(args) {
-      Some(ms) => seen_ms.push(ms)
-      None => ()
+  let wrapped = det_sql_shell_with(rt, s, fn(op : String, args : base_codec::Json) {
+    if op == "sql.begin" {
+      seen_begin_ms.push(det_budget_ms_of(args))
+    } else if base_codec::json_get(args, "budget").is_some() {
+      seen_read_ms.push(det_budget_ms_of(args))
     }
   })
   seed_empty_account(s, name)
@@ -82,28 +84,46 @@ fn sif_det_core(
   core
 }
 
+fn sif_assert_ms(ms_list : Array[Option[Int64]], want : Int64, label : String) -> Unit {
+  cf_must(ms_list.length() > 0, label + " observed budgeted ops")
+  for ms in ms_list {
+    cf_must(ms == Some(want), label + " budget ms mismatch: want " + want.to_string())
+  }
+}
+
+fn sif_assert_rw_ms(
+  read_ms : Array[Option[Int64]],
+  begin_ms : Array[Option[Int64]],
+  want : Int64,
+  label : String,
+) -> Unit {
+  sif_assert_ms(read_ms, want, label + " read")
+  sif_assert_ms(begin_ms, want, label + " sql.begin")
+  read_ms.clear()
+  begin_ms.clear()
+}
+
 test "share_in chat_find: a heavy batch yields to maintenance, a single edit settles inline" {
   for topic in ["search", "shareIn"] {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
-    let seen_ms : Array[Int64] = []
-    let core = sif_det_core(rt, s, "sif-" + topic, seen_ms)
+    let seen_read_ms : Array[Option[Int64]] = []
+    let seen_begin_ms : Array[Option[Int64]] = []
+    let core = sif_det_core(rt, s, "sif-" + topic, seen_read_ms, seen_begin_ms)
     sif_fill(core, 64)
     let state = core.station_searches
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     let _ = sif_sub(core, 83, topic, "needle")
-    cf_must(seen_ms.length() > 0, topic + " observed inline settle ms budget")
-    for ms in seen_ms {
-      cf_must(ms == 8L, topic + " production inline budget ms=8 preserved: " + ms.to_string())
-    }
-    seen_ms.clear()
+    // Heavy inline batch holds over after reading/planning without opening a write transaction.
+    sif_assert_ms(seen_read_ms, 8L, topic + " inline settle read")
+    cf_must(seen_begin_ms.length() == 0, topic + " heavy inline batch must not open sql.begin")
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     cf_must(state.find_owed && core.maint_has("chat.find"), topic + " owes a refresh")
     cf_must(state.find_planned.is_some() || state.find_chunk_run.is_some(), topic + " saved work")
     let _ = core.maint_run()
-    cf_must(seen_ms.length() > 0, topic + " observed maint_run ms budget")
-    for ms in seen_ms {
-      cf_must(ms == store::MAINT_STEP_MS, topic + " production native maint budget ms=50 preserved: " + ms.to_string())
-    }
-    seen_ms.clear()
+    sif_assert_rw_ms(seen_read_ms, seen_begin_ms, store::MAINT_STEP_MS, topic + " maint_run")
     cf_must(!state.find_owed && !core.chat_find_left() && !core.maint_has("chat.find"), "drained")
     let got = dp_s(match core.router.active_sub_value(83L) {
       Some(v) => v
@@ -115,12 +135,11 @@ test "share_in chat_find: a heavy batch yields to maintenance, a single edit set
     let baseline = dp_s(sif_sub(core, 84, topic, "needle"))
     cf_must(got.contains("needle") && got == baseline, topic + " converged: " + got + " vs " + baseline)
     mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','editednow') WHERE id='c-12'")
+    seen_read_ms.clear()
+    seen_begin_ms.clear()
     let one = sif_sub(core, 85, topic, "editednow")
     cf_must(dp_s(one).contains("editednow") && !core.chat_find_left() && state.find_one == state.chat_table_gen.gen, "one edit: " + dp_s(one))
-    cf_must(seen_ms.length() > 0, topic + " observed single-edit inline settle ms budget")
-    for ms in seen_ms {
-      cf_must(ms == 8L, topic + " production single-edit inline budget ms=8 preserved: " + ms.to_string())
-    }
+    sif_assert_rw_ms(seen_read_ms, seen_begin_ms, 8L, topic + " single-edit inline settle")
     core.stop()
   }
 }

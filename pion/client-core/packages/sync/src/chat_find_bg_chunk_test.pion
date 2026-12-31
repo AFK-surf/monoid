@@ -563,7 +563,7 @@ test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk
   let whole = ck_whole(rt, s, "acct-bg-ms-out-whole", fn(c : ClientCore) {
     bg_put_rows(c, [(0, 0x4E00, 360)])
   })
-  let begin_ms : Array[Int64] = []
+  let begin_ms : Array[Option[Int64]] = []
   let inject_left = [1]
   let injected = [0]
   let pending_ms_preempt = [false]
@@ -574,24 +574,25 @@ test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       if det_is_budget_op(op) {
         if op == "sql.begin" {
-          match det_budget_ms_of(args) {
-            Some(ms) => begin_ms.push(ms)
-            None => ()
-          }
+          begin_ms.push(det_budget_ms_of(args))
         }
         if op == "sql.run" && inject_left[0] > 0 {
           let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
           if q.contains("INTO chat_find_gram") {
             let res = s.sh.ask(op, det_strip_budget_ms(args))
-            if res is shell::AskResult::Ok(_) {
-              inject_left[0] -= 1
-              injected[0] += 1
-              pending_ms_preempt[0] = true
-              return shell::AskResult::Err(shell::ShellError::{
-                message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":1,\"ms\":16,\"fp\":\"chat_find_gram\"}",
-              })
+            match res {
+              shell::AskResult::Ok(base_codec::Json::Num(changes, _)) => {
+                bg_must(changes.to_int() > 0, "intercepted chat_find_gram insert must change > 0 rows: " + changes.to_string())
+                inject_left[0] -= 1
+                injected[0] += 1
+                pending_ms_preempt[0] = true
+                return shell::AskResult::Err(shell::ShellError::{
+                  message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":1,\"ms\":16,\"fp\":\"chat_find_gram\"}",
+                })
+              }
+              shell::AskResult::Ok(_) => bg_must(false, "intercepted chat_find_gram insert returned non-numeric changes")
+              shell::AskResult::Err(_) => return res
             }
-            return res
           }
         }
         return s.sh.ask(op, det_strip_budget_ms(args))
@@ -632,16 +633,22 @@ test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk
   core.set_maint_web(true)
   bg_put_rows(core, [(0, 0x4E00, 360)])
 
+  let row_before = ck_row(core.db, 0)
+  begin_ms.clear()
   let st_out = core.chat_find_maint_step(Some(bg_web_budget()), 4, inline=false)
   bg_must(injected[0] == 1 && rolled_back[0] == 1, "by=ms inject and rollback ran once")
+  bg_must(begin_ms.length() == 1 && begin_ms[0] == Some(store::MAINT_STEP_MS_WEB), "preempted write sql.begin must carry ms=16")
   bg_must(st_out is store::MaintStepped::Out, "by=ms preemption returned Out")
   bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == 0, "by=ms Out rolled back gram writes")
-  bg_must(core.station_searches.find_gram_chunk < CHAT_FIND_GRAM_CHUNK, "chunk shrunk on by=ms Out")
+  bg_must(ck_row(core.db, 0) == row_before, "by=ms Out preserved chat_find row state")
+  let half_chunk = CHAT_FIND_GRAM_CHUNK / 2
+  bg_must(core.station_searches.find_gram_chunk == half_chunk, "chunk shrunk 512 -> 256 on by=ms Out: " + core.station_searches.find_gram_chunk.to_string())
   match core.station_searches.find_chunk_run {
     Some(run) => bg_must(run.at == 0, "cursor did not advance on by=ms Out: " + run.at.to_string())
     None => panic("chat_find_bg_chunk_test: expected find_chunk_run after by=ms Out")
   }
 
+  begin_ms.clear()
   let mut steps = 0
   let mut max_attempt_grams = 0
   let mut done = false
@@ -649,6 +656,9 @@ test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk
     let from = s.ran.length()
     let st = core.chat_find_maint_step(Some(bg_web_budget()), 4, inline=false)
     let g = bg_gram_writes(s, from)
+    if steps == 0 {
+      bg_must(g >= 1 && g <= half_chunk, "first recovery step must write 1..=256 grams: " + g.to_string())
+    }
     if g > max_attempt_grams { max_attempt_grams = g }
     bg_must(g <= CHAT_FIND_GRAM_CHUNK, "post by=ms recovery step within chunk: " + g.to_string())
     steps += 1
@@ -661,9 +671,9 @@ test "chat.find bg: wall-clock Out (by=ms) rolls back chunk write, shrinks chunk
     }
   }
   bg_must(done, "converged after by=ms Out")
-  bg_must(begin_ms.length() >= 2, "observed budgeted sql.begin calls")
+  bg_must(begin_ms.length() >= 1, "observed recovery budgeted sql.begin calls")
   for ms in begin_ms {
-    bg_must(ms == store::MAINT_STEP_MS_WEB, "production web budget ms=16 preserved: " + ms.to_string())
+    bg_must(ms == Some(store::MAINT_STEP_MS_WEB), "recovery sql.begin must carry ms=16")
   }
   bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "recovery max grams capped")
   bg_must(!core.chat_find_left() && ck_check(core.db, "bg ms out recover") == 0, "recovered cleanly")
