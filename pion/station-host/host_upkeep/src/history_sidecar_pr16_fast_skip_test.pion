@@ -1,0 +1,601 @@
+// Deterministic regression tests and micro-benchmark for PR16:
+// - Single-pass search-scoped owner cache collected in `HistorySegmentReader::query()`
+// - Zero-open fast skip for unchanged zero-hit sessions across bounded cap-4 LRU cold pool
+// - All fast-skip safety negative cases (unstable mtime, appended, rewritten/stale, deleted,
+//   tombstoned+recreated, mixed multi-file segment base index, stale owner_cache_gen,
+//   trust_append_only=false with trust_level=1, unsealed hot concurrent write).
+
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn pr16_line(text : String) -> String {
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-20T09:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" +
+  text +
+  "\"}]}}\n"
+}
+
+fn pr16_lines(texts : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for t in texts {
+    sb.write_string(pr16_line(t))
+  }
+  sb.to_string()
+}
+
+fn pr16_append_text(w : World, path : String, extra : String) -> Unit {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: false, truncate: false, append: true }
+  let f = match fs::open(w, path, opts) {
+    Ok(x) => x
+    Err(e) => panic("pr16 open append " + path + ": " + e.message)
+  }
+  match fs::write_all(w, f, extra.to_bytes()) {
+    Ok(()) => ()
+    Err(e) => {
+      let _ = fs::close(w, f)
+      panic("pr16 write append " + path + ": " + e.message)
+    }
+  }
+  let _ = fs::close(w, f)
+}
+
+fn pr16_open_main_db(dir : String) -> (String, sql_db::Db) {
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create_isolated(db_path, 1000) {
+    Ok(d) => d
+    Err(e) => panic("pr16 open main db: " + e.message)
+  }
+  (db_path, db)
+}
+
+fn pr16_file_mtime_ms(w : World, path : String) -> Int64 {
+  match fs::stat(w, path) {
+    Ok(m) => m.mtime_ms
+    Err(e) => panic("pr16 stat " + path + ": " + e.message)
+  }
+}
+
+fn pr16_index_file(
+  w : World,
+  wr : builders_search::HistorySegmentWriter,
+  path : String,
+  now_ms : Int64,
+  trust_append_only~ : Bool = true,
+  wall_ms~ : Int64 = 0L,
+) -> Unit {
+  match wr.index_file(path, "claude", now_ms=now_ms, world=Some(w), trust_append_only=trust_append_only, wall_ms=wall_ms) {
+    Ok(_) => ()
+    Err(e) => panic("pr16 index_file " + path + ": " + e)
+  }
+}
+
+fn pr16_query_hits(
+  rd : builders_search::HistorySegmentReader,
+  words : Array[String],
+  wall_ms : Int64,
+) -> builders_search::HistorySegmentHits {
+  match rd.query(words, allow_full_verify=false, wall_ms=wall_ms) {
+    Ok(builders_search::HistorySegmentLookup::Hits(h)) => h
+    Ok(builders_search::HistorySegmentLookup::NoGrams) => panic("pr16 query: unexpected NoGrams")
+    Ok(builders_search::HistorySegmentLookup::NotReady) => panic("pr16 query: unexpected NotReady")
+    Err(e) => panic("pr16 query: " + e)
+  }
+}
+
+fn pr16_make_fb(
+  w : World,
+  words : Array[String],
+  called : Array[Int],
+) -> (String, String, Int, Int, Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+  fn(fpath : String, rt : String, base_idx : Int, room : Int, _is_tail : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    called[0] = called[0] + 1
+    let text = hssc_read_logical_text(w, fpath)
+    if text == "" {
+      return Ok((0L, []))
+    }
+    let state = builders_search::ReadState::new()
+    let out : Array[builders_search::Entry] = []
+    let all : Array[builders_search::HistStep] = []
+    let mut cur_idx = 0
+    let tlen = text.length()
+    let mut ls = 0
+    while true {
+      let mut lf = ls
+      while lf < tlen && text.code_unit_at(lf) != 0x0A { lf = lf + 1 }
+      if lf >= tlen { break }
+      let le = if lf > ls && text.code_unit_at(lf - 1) == 0x0D { lf - 1 } else { lf }
+      if le > ls {
+        let line = text.slice(ls, le)
+        match js_json::parse(line) {
+          Ok(rec) => {
+            match builders_search::timeline_of(rt, rec, state, out) {
+              Ok(()) => ()
+              Err(e) => return Err(e)
+            }
+            for ei in 0..<out.length() {
+              let e = out[ei]
+              match hssc_history_text(e) {
+                Some(ht) => if builders_search::has(ht, words) {
+                  let at_ms = match e.at { Some(a) => builders_search::date_parse(a); None => None }
+                  let ex = match e.text_units {
+                    Some(u) => if e.kind == "assistant" || e.kind == "thinking" {
+                      builders_search::excerpt_units_from_utf16(u, words)
+                    } else {
+                      builders_search::excerpt_units(ht, words)
+                    }
+                    None => builders_search::excerpt_units(ht, words)
+                  }
+                  all.push(builders_search::HistStep::{
+                    index: base_idx + cur_idx,
+                    entry: e.kind,
+                    tool: e.tool,
+                    at: at_ms,
+                    text_units: ex,
+                  })
+                }
+                None => ()
+              }
+              cur_idx = cur_idx + 1
+            }
+            out.clear()
+          }
+          Err(_) => ()
+        }
+      }
+      ls = lf + 1
+    }
+    let rev : Array[builders_search::HistStep] = []
+    let mut i = all.length() - 1
+    while i >= 0 && rev.length() < room {
+      rev.push(all[i])
+      i = i - 1
+    }
+    Ok((cur_idx.to_int64(), rev))
+  }
+}
+
+fn pr16_steps_match(a : Array[builders_search::HistStep], b : Array[builders_search::HistStep]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].index != b[i].index || a[i].entry != b[i].entry || a[i].text_units.length() != b[i].text_units.length() {
+      return false
+    }
+    for j in 0..<a[i].text_units.length() {
+      if a[i].text_units[j] != b[i].text_units[j] {
+        return false
+      }
+    }
+  }
+  true
+}
+
+fn pr16_file_trust_level(dir : String, seg_id : Int64, target_path : String) -> Int {
+  let db_p = builders_search::history_v3_seg_db_path(dir, seg_id)
+  let db = match sql_db::Db::attach_isolated(db_p, 1000) {
+    Ok(d) => d
+    Err(e) => panic("pr16 attach seg db: " + e.message)
+  }
+  let mut trust = -1
+  hssc_ok_db(
+    db.each_row_args(
+      "SELECT trust_level FROM files WHERE path = ?1 AND status = 0",
+      [sql_db::SqlArg::Str(target_path)],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        trust = cur.raw_i64(0).to_int()
+      },
+    ),
+    "select trust_level",
+  )
+  db.close()
+  trust
+}
+
+test "history_sidecar_pr16: 12 cold segments cap-4 LRU 200 sessions zero-hit fast skip and benchmark" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("pr16-bench")
+  hssc_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  hssc_assert(station_sys::mkdir_p(dir + "/search-index"), "mkdir search-index")
+  let (main_p, main_db) = pr16_open_main_db(dir)
+
+  let n_segs = 12
+  let n_sessions = 200
+  let hit_a = 37
+  let hit_b = 162
+  let needle = "pr16needle"
+  let paths : Array[String] = []
+  let mut max_mtime = 0L
+
+  for i in 0..<n_sessions {
+    let fp = dir + "/sess_" + i.to_string() + ".jsonl"
+    let content = if i == hit_a || i == hit_b {
+      pr16_lines(["common filler alpha " + i.to_string(), "special " + needle + " token " + i.to_string(), "tail filler beta"])
+    } else {
+      pr16_lines(["common filler alpha " + i.to_string(), "ordinary line gamma " + i.to_string(), "tail filler beta"])
+    }
+    hssc_write_text(fp, content)
+    let mt = pr16_file_mtime_ms(w, fp)
+    if mt > max_mtime { max_mtime = mt }
+    paths.push(fp)
+  }
+  let wall = max_mtime + 10000L
+
+  let wr = hssc_ok_str(builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, wall_ms=wall), "open writer")
+  // Distribute 200 sessions across exactly 12 sealed cold segments.
+  for s in 0..<n_segs {
+    let start = (s * n_sessions) / n_segs
+    let stop = ((s + 1) * n_sessions) / n_segs
+    for i in start..<stop {
+      pr16_index_file(w, wr, paths[i], wall + i.to_int64(), wall_ms=wall)
+    }
+    let rolled = hssc_ok_str(wr.roll_hot_to_cold(wall_ms=wall), "roll seg " + s.to_string())
+    hssc_assert(rolled, "expected roll_hot_to_cold true for seg " + s.to_string())
+  }
+  hssc_assert(wr.cold_count() == n_segs, "expected 12 cold segments, got " + wr.cold_count().to_string())
+  wr.close()
+
+  let oracle_hits : Array[Array[builders_search::HistStep]] = []
+  for i in 0..<n_sessions {
+    oracle_hits.push(hssc_brute_collect(w, [(paths[i], "claude")], [needle], 10))
+  }
+  hssc_assert(oracle_hits[hit_a].length() == 1 && oracle_hits[hit_b].length() == 1, "expected exactly 2 oracle hits")
+
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("unexpected_fallback")
+  }
+
+  // Build interleaved session indices across the 12 segments so baseline thrashes the cap-4 LRU pool.
+  let visit_order : Array[Int] = []
+  let max_per_seg = (n_sessions + n_segs - 1) / n_segs
+  for k in 0..<max_per_seg {
+    for s in 0..<n_segs {
+      let start = (s * n_sessions) / n_segs
+      let stop = ((s + 1) * n_sessions) / n_segs
+      if start + k < stop {
+        visit_order.push(start + k)
+      }
+    }
+  }
+  hssc_assert(visit_order.length() == n_sessions, "visit_order must cover all 200 sessions")
+
+  // Baseline (without fast-skip): `precomputed_lookup=None` forces opening cold DBs per session.
+  let rd_base = hssc_ok_str(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall), "open baseline reader")
+  let base_start_opens = rd_base.cold_open_count()
+  let base_t0 = host_shim::now_ms()
+  let _ = pr16_query_hits(rd_base, [needle], wall)
+  for idx in visit_order {
+    match rd_base.collect_session_with_fallback(w, [(paths[idx], "claude")], [needle], 10, no_fb, precomputed_lookup=None, trust_append_only=true, allow_full_verify=false, wall_ms=wall) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+        hssc_assert(pr16_steps_match(hs, oracle_hits[idx]), "baseline parity mismatch at session " + idx.to_string())
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("baseline fallback at " + idx.to_string() + ": " + e)
+    }
+  }
+  let base_ms = host_shim::now_ms() - base_t0
+  let base_opens = rd_base.cold_open_count() - base_start_opens
+  rd_base.release_cold_handles()
+  rd_base.close()
+
+  // PR16 fast-skip path: single-pass query owner cache + zero-open skip for 198 zero-hit sessions.
+  let rd = hssc_ok_str(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall), "open pr16 reader")
+  let pr16_start_opens = rd.cold_open_count()
+  let pr16_t0 = host_shim::now_ms()
+  let hits = pr16_query_hits(rd, [needle], wall)
+  let mut skipped_zero_sql = 0
+  let mut total_hits_found = 0
+  for idx in visit_order {
+    match rd.collect_session_with_fallback(w, [(paths[idx], "claude")], [needle], 10, no_fb, precomputed_lookup=Some(hits), trust_append_only=true, allow_full_verify=false, wall_ms=wall) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+        hssc_assert(pr16_steps_match(hs, oracle_hits[idx]), "pr16 parity mismatch at session " + idx.to_string())
+        total_hits_found = total_hits_found + hs.length()
+        if idx != hit_a && idx != hit_b {
+          hssc_assert(st.files_exact == 1 && st.files_skipped == 1 && st.sql_queries == 0, "expected zero-sql fast skip for session " + idx.to_string())
+          skipped_zero_sql = skipped_zero_sql + 1
+        }
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("pr16 fallback at " + idx.to_string() + ": " + e)
+    }
+  }
+  let pr16_ms = host_shim::now_ms() - pr16_t0
+  let pr16_opens = rd.cold_open_count() - pr16_start_opens
+  let pr16_peak = rd.peak_open_cold_count()
+  rd.release_cold_handles()
+  let pr16_idle_open = rd.open_cold_count()
+  rd.close()
+
+  io_println(w, "PR16_BENCH n_segs=12 n_sessions=200 base_opens=" + base_opens.to_string() + " base_ms=" + base_ms.to_string() + " pr16_opens=" + pr16_opens.to_string() + " pr16_ms=" + pr16_ms.to_string() + " peak_open=" + pr16_peak.to_string())
+  hssc_assert(total_hits_found == 2, "expected 2 total hits")
+  hssc_assert(skipped_zero_sql == 198, "expected 198 zero-sql fast skips, got " + skipped_zero_sql.to_string())
+  hssc_assert(pr16_opens <= 14, "expected pr16 cold opens <= 14, got " + pr16_opens.to_string())
+  hssc_assert(pr16_peak <= builders_search::HISTORY_V3_READER_MAX_OPEN_COLD, "expected peak open cold <= 4, got " + pr16_peak.to_string())
+  hssc_assert(pr16_idle_open == 0, "expected open_cold_count == 0 after release_cold_handles, got " + pr16_idle_open.to_string())
+
+  let _ = main_db.close()
+  host_native::release_shell()
+}
+
+test "history_sidecar_pr16: all zero-hit fast-skip safety negative cases" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("pr16-neg")
+  hssc_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  hssc_assert(station_sys::mkdir_p(dir + "/search-index"), "mkdir search-index")
+  let (main_p, main_db) = pr16_open_main_db(dir)
+
+  let f_unstable = dir + "/unstable.jsonl"
+  let f_append = dir + "/append.jsonl"
+  let f_stale = dir + "/stale.jsonl"
+  let f_deleted = dir + "/deleted.jsonl"
+  let f_tomb = dir + "/tomb.jsonl"
+  let f_multi0 = dir + "/multi0.jsonl"
+  let f_multi1 = dir + "/multi1.jsonl"
+  let f_gen = dir + "/gen.jsonl"
+  let f_trust = dir + "/trust.jsonl"
+  let f_hot = dir + "/hot.jsonl"
+
+  hssc_write_text(f_unstable, pr16_line("unstable base text"))
+  hssc_write_text(f_append, pr16_line("append base text"))
+  hssc_write_text(f_stale, pr16_lines(["stale original line one", "stale original line two"]))
+  hssc_write_text(f_deleted, pr16_line("deleted base text"))
+  hssc_write_text(f_tomb, pr16_line("tomb base text"))
+  hssc_write_text(f_multi0, pr16_lines(["m0 line 0", "m0 line 1", "m0 line 2", "m0 line 3", "m0 line 4"]))
+  hssc_write_text(f_multi1, pr16_lines(["m1 line 0", "m1 line 1", "m1 has pr16multi hit"]))
+  hssc_write_text(f_gen, pr16_line("gen has pr16toka only"))
+  hssc_write_text(f_trust, pr16_line("trust base text"))
+
+  let stable_wall = hssc_file_stable_wall(w, f_multi1) + 10000L
+  let wr = hssc_ok_str(builders_search::HistorySegmentWriter::open(dir, main_p, max_chunks=16L, wall_ms=stable_wall), "open neg writer")
+
+  // Cold segment 1: multi0 (zero-hit), unstable, append, stale, deleted, tomb, gen.
+  for fp in [f_multi0, f_unstable, f_append, f_stale, f_deleted, f_tomb, f_gen] {
+    pr16_index_file(w, wr, fp, stable_wall, wall_ms=stable_wall)
+  }
+  hssc_assert(hssc_ok_str(wr.roll_hot_to_cold(wall_ms=stable_wall), "roll cold 1"), "roll cold 1")
+
+  // Cold segment 2: multi1 (hit for pr16multi), trust (indexed with delta append -> trust_level=1), tombstone for f_tomb.
+  pr16_index_file(w, wr, f_multi1, stable_wall + 1L, wall_ms=stable_wall)
+  let trust_seg_id = wr.hot_seg_id()
+  pr16_index_file(w, wr, f_trust, stable_wall + 2L, trust_append_only=true, wall_ms=stable_wall)
+  // Append in-place to f_trust with a stable wall and trust_append_only=true so writer commits a delta with trust_level=1.
+  pr16_append_text(w, f_trust, pr16_line("trust appended line"))
+  let trust_delta_wall = pr16_file_mtime_ms(w, f_trust) + 10000L
+  pr16_index_file(w, wr, f_trust, trust_delta_wall, trust_append_only=true, wall_ms=trust_delta_wall)
+  let trust_after = pr16_file_trust_level(dir, trust_seg_id, f_trust)
+  hssc_assert(trust_after == 1, "expected trust_level == 1 on delta-appended file, got " + trust_after.to_string())
+  hssc_assert(hssc_ok_str(wr.delete_file(f_tomb, now_ms=stable_wall + 3L), "delete f_tomb"), "delete f_tomb")
+  hssc_assert(hssc_ok_str(wr.roll_hot_to_cold(wall_ms=stable_wall), "roll cold 2"), "roll cold 2")
+
+  // Unsealed hot segment with f_hot.
+  hssc_write_text(f_hot, pr16_line("hot initial zero hit text"))
+  pr16_index_file(w, wr, f_hot, stable_wall + 4L, wall_ms=stable_wall)
+
+  let rd = hssc_ok_str(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=stable_wall), "open neg reader")
+  let no_fb = fn(_p : String, _rt : String, _b : Int, _r : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    Err("unexpected_fallback")
+  }
+
+  // (a) Unstable file (mtime within < 2s of wall_ms): must NOT fast-skip; runs regular anchor check.
+  let unstable_wall = pr16_file_mtime_ms(w, f_unstable) + 500L
+  let h_unstable = pr16_query_hits(rd, ["pr16absent"], unstable_wall)
+  let opens_a0 = rd.cold_open_count()
+  match rd.collect_session_with_fallback(w, [(f_unstable, "claude")], ["pr16absent"], 10, no_fb, precomputed_lookup=Some(h_unstable), trust_append_only=true, allow_full_verify=false, wall_ms=unstable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      hssc_assert(hs.length() == 0, "unstable file should have 0 hits")
+      hssc_assert(rd.cold_open_count() > opens_a0, "unstable file must open cold segment instead of fast-skipping")
+      hssc_assert(st.source_bytes_read > 0L, "unstable file must verify anchors")
+      hssc_assert(st.sql_queries > 0, "unstable file must run regular sidecar query")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unstable file unexpected fallback: " + e)
+  }
+
+  // (b) Appended file (in-place preserving inode): must detect append and return the newly appended hit.
+  let h_append = pr16_query_hits(rd, ["pr16appendedhit"], stable_wall)
+  pr16_append_text(w, f_append, pr16_line("new pr16appendedhit line"))
+  let append_wall = pr16_file_mtime_ms(w, f_append) + 10000L
+  let fb_b = [0]
+  match rd.collect_session_with_fallback(w, [(f_append, "claude")], ["pr16appendedhit"], 10, pr16_make_fb(w, ["pr16appendedhit"], fb_b), precomputed_lookup=Some(h_append), trust_append_only=true, allow_full_verify=false, wall_ms=append_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      let exp = hssc_brute_collect(w, [(f_append, "claude")], ["pr16appendedhit"], 10)
+      hssc_assert(st.files_appended == 1 && fb_b[0] == 0, "appended file must hit append tail path")
+      hssc_assert(hs.length() == 1 && pr16_steps_match(hs, exp), "appended file must return new hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("appended file fallback: " + e)
+  }
+
+  // (c) Rewritten/truncated (stale) file: must go through fallback and return new content.
+  let h_stale = pr16_query_hits(rd, ["pr16rewritten"], stable_wall)
+  hssc_write_text(f_stale, pr16_line("short pr16rewritten"))
+  let stale_wall = pr16_file_mtime_ms(w, f_stale) + 10000L
+  let fb_c = [0]
+  match rd.collect_session_with_fallback(w, [(f_stale, "claude")], ["pr16rewritten"], 10, pr16_make_fb(w, ["pr16rewritten"], fb_c), precomputed_lookup=Some(h_stale), trust_append_only=true, allow_full_verify=false, wall_ms=stale_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      let exp = hssc_brute_collect(w, [(f_stale, "claude")], ["pr16rewritten"], 10)
+      hssc_assert(fb_c[0] == 1 && st.files_fallback == 1, "stale file must invoke fallback")
+      hssc_assert(hs.length() == 1 && pr16_steps_match(hs, exp), "stale file must return rewritten hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("stale file fallback: " + e)
+  }
+
+  // (d) Indexed file deleted on disk: must return Fallback("file_missing_indexed") and enqueue.
+  builders_search::clear_history_sidecar_urgent_queue()
+  let h_del = pr16_query_hits(rd, ["pr16absent"], stable_wall)
+  hssc_assert(station_sys::unlink(f_deleted), "remove f_deleted")
+  match rd.collect_session_with_fallback(w, [(f_deleted, "claude")], ["pr16absent"], 10, no_fb, precomputed_lookup=Some(h_del), trust_append_only=true, allow_full_verify=false, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_missing_indexed") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("deleted indexed expected file_missing_indexed, got " + e)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("deleted indexed must not return Collected")
+  }
+  let mut saw_deleted_queued = false
+  while builders_search::history_sidecar_urgent_pending() > 0 {
+    match builders_search::pop_history_sidecar_urgent_item() {
+      Some((qp, _, _)) if qp == f_deleted => saw_deleted_queued = true
+      _ => ()
+    }
+  }
+  hssc_assert(saw_deleted_queued, "deleted indexed file must be enqueued in urgent queue")
+
+  // (e) Tombstoned file recreated on disk: must go through fallback and return new hit.
+  let h_tomb = pr16_query_hits(rd, ["pr16tombnew"], stable_wall)
+  hssc_write_text(f_tomb, pr16_line("recreated pr16tombnew content"))
+  let tomb_wall = pr16_file_mtime_ms(w, f_tomb) + 10000L
+  let fb_e = [0]
+  match rd.collect_session_with_fallback(w, [(f_tomb, "claude")], ["pr16tombnew"], 10, pr16_make_fb(w, ["pr16tombnew"], fb_e), precomputed_lookup=Some(h_tomb), trust_append_only=true, allow_full_verify=false, wall_ms=tomb_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      let exp = hssc_brute_collect(w, [(f_tomb, "claude")], ["pr16tombnew"], 10)
+      hssc_assert(fb_e[0] == 1 && st.files_fallback == 1, "recreated tombstoned file must invoke fallback")
+      hssc_assert(hs.length() == 1 && pr16_steps_match(hs, exp), "recreated tombstoned file must return new hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("tomb recreated fallback: " + e)
+  }
+
+  // (f) Multi-file session: file0 zero-hit in cold seg 1 + file1 hit in cold seg 2.
+  //     Cold seg 1 must NOT be opened, and file1's hit index must equal 5 + 2 = 7.
+  let h_multi = pr16_query_hits(rd, ["pr16multi"], stable_wall)
+  let opens_f0 = rd.cold_open_count()
+  match rd.collect_session_with_fallback(w, [(f_multi0, "claude"), (f_multi1, "claude")], ["pr16multi"], 10, no_fb, precomputed_lookup=Some(h_multi), trust_append_only=true, allow_full_verify=false, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      let exp = hssc_brute_collect(w, [(f_multi0, "claude"), (f_multi1, "claude")], ["pr16multi"], 10)
+      hssc_assert(rd.cold_open_count() - opens_f0 == 1, "multi-file must only open cold seg B, opens delta=" + (rd.cold_open_count() - opens_f0).to_string())
+      hssc_assert(st.files_exact == 2 && st.files_skipped == 1, "expected 2 exact and 1 skipped file")
+      hssc_assert(hs.length() == 1 && hs[0].index == 7 && pr16_steps_match(hs, exp), "expected hit index == 7, got " + (if hs.length() > 0 { hs[0].index.to_string() } else { "none" }))
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("multi-file fallback: " + e)
+  }
+
+  // (g) Stale HistorySegmentHits from an earlier query(): owner_cache_words mismatch must disable fast skip.
+  let h_gen_old = pr16_query_hits(rd, ["pr16toka"], stable_wall)
+  let _h_gen_new = pr16_query_hits(rd, ["pr16tokb"], stable_wall)
+  let opens_g0 = rd.cold_open_count()
+  match rd.collect_session_with_fallback(w, [(f_gen, "claude")], ["pr16toka"], 10, no_fb, precomputed_lookup=Some(h_gen_old), trust_append_only=true, allow_full_verify=false, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      hssc_assert(rd.cold_open_count() > opens_g0, "stale owner_cache_words must open cold segment")
+      hssc_assert(st.sql_queries > 0, "stale owner_cache_words must run sidecar query")
+      hssc_assert(hs.length() == 1, "stale owner_cache_words must return pr16toka hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("stale owner_cache_words fallback: " + e)
+  }
+
+  // (g2) Cross-reader hits reuse: reader A queries toka, reader B queries tokb, then B uses A's hits for toka.
+  let rd_a = hssc_ok_str(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=stable_wall), "open reader A")
+  let rd_b = hssc_ok_str(builders_search::HistorySegmentReader::open_fast(dir, wall_ms=stable_wall), "open reader B")
+  let h_from_a = pr16_query_hits(rd_a, ["pr16toka"], stable_wall)
+  let _h_from_b = pr16_query_hits(rd_b, ["pr16tokb"], stable_wall)
+  let opens_b0 = rd_b.cold_open_count()
+  match rd_b.collect_session_with_fallback(w, [(f_gen, "claude")], ["pr16toka"], 10, no_fb, precomputed_lookup=Some(h_from_a), trust_append_only=true, allow_full_verify=false, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      hssc_assert(rd_b.cold_open_count() > opens_b0, "cross-reader hits reuse must open cold segment")
+      hssc_assert(st.sql_queries > 0, "cross-reader hits reuse must run sidecar query")
+      hssc_assert(hs.length() == 1, "cross-reader hits reuse must return pr16toka hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("cross-reader hits reuse fallback: " + e)
+  }
+  rd_a.close()
+  rd_b.close()
+
+  // (h) trust_append_only=false with trust_level=1 file: must NOT fast-skip.
+  let h_trust = pr16_query_hits(rd, ["pr16absent"], stable_wall)
+  let fb_h = [0]
+  match rd.collect_session_with_fallback(w, [(f_trust, "claude")], ["pr16absent"], 10, pr16_make_fb(w, ["pr16absent"], fb_h), precomputed_lookup=Some(h_trust), trust_append_only=false, allow_full_verify=false, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      hssc_assert(hs.length() == 0, "trust_level=1 zero-hit should return 0 hits")
+      hssc_assert(fb_h[0] == 1 && st.files_fallback == 1, "trust_append_only=false with trust_level=1 must not fast-skip")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("trust_level=1 fallback: " + e)
+  }
+
+  // (i) Unsealed hot segment concurrently updated after query(): must NOT miss new hit.
+  let h_hot = pr16_query_hits(rd, ["pr16hotneedle"], stable_wall)
+  pr16_append_text(w, f_hot, pr16_line("hot concurrent pr16hotneedle write"))
+  let hot_wall = pr16_file_mtime_ms(w, f_hot) + 10000L
+  // Case i-1: appended on disk before writer commits into hot segment.
+  let fb_i1 = [0]
+  match rd.collect_session_with_fallback(w, [(f_hot, "claude")], ["pr16hotneedle"], 10, pr16_make_fb(w, ["pr16hotneedle"], fb_i1), precomputed_lookup=Some(h_hot), trust_append_only=true, allow_full_verify=false, wall_ms=hot_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      let exp = hssc_brute_collect(w, [(f_hot, "claude")], ["pr16hotneedle"], 10)
+      hssc_assert(hs.length() == 1 && pr16_steps_match(hs, exp), "concurrent unsealed hot disk append must return new hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("concurrent hot disk append fallback: " + e)
+  }
+  // Case i-2: writer also commits updated hot segment after query() returned `h_hot`.
+  pr16_index_file(w, wr, f_hot, hot_wall, wall_ms=hot_wall)
+  let fb_i2 = [0]
+  match rd.collect_session_with_fallback(w, [(f_hot, "claude")], ["pr16hotneedle"], 10, pr16_make_fb(w, ["pr16hotneedle"], fb_i2), precomputed_lookup=Some(h_hot), trust_append_only=true, allow_full_verify=false, wall_ms=hot_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      let exp = hssc_brute_collect(w, [(f_hot, "claude")], ["pr16hotneedle"], 10)
+      hssc_assert(hs.length() == 1 && pr16_steps_match(hs, exp), "concurrent unsealed hot commit must return new hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback("sidecar_advanced") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("concurrent hot commit unexpected fallback: " + e)
+  }
+
+  // (i-3) Real snap_ok == false: inject a hot-segment commit via `now_ms` right before
+  //       `collect_owner_recs_for_query` reads the unsealed hot segment while `f_hot` stays
+  //       untouched on disk; fast-skip MUST NOT fire (proving snap_ok == false set has_hits=true).
+  let f_snap_bump = dir + "/snap_bump.jsonl"
+  hssc_write_text(f_snap_bump, pr16_line("unrelated snap bump content"))
+  let snap_wall = pr16_file_mtime_ms(w, f_snap_bump) + 10000L
+  let probe_ticks = [0]
+  let _ = rd.query(
+    ["pr16absent"],
+    now_ms=Some(fn() -> Int64 { probe_ticks[0] = probe_ticks[0] + 1; 1L }),
+    deadline_ms=1000000L,
+    allow_full_verify=false,
+    wall_ms=snap_wall,
+  )
+  hssc_assert(probe_ticks[0] >= 4, "expected multiple now_ms checks during hot query, got " + probe_ticks[0].to_string())
+  let mut saw_snap_no_skip = false
+  let mut try_at = probe_ticks[0] - 1
+  while try_at >= 1 && !saw_snap_no_skip {
+    let f_bump_i = dir + "/snap_bump_" + try_at.to_string() + ".jsonl"
+    hssc_write_text(f_bump_i, pr16_line("snap bump iteration " + try_at.to_string()))
+    let bump_wall = pr16_file_mtime_ms(w, f_bump_i) + 10000L
+    let inject_ticks = [0]
+    let injected = [false]
+    let target_tick = try_at
+    let h_snap = match rd.query(
+      ["pr16absent"],
+      now_ms=Some(fn() -> Int64 {
+        inject_ticks[0] = inject_ticks[0] + 1
+        if inject_ticks[0] == target_tick && !injected[0] {
+          injected[0] = true
+          pr16_index_file(w, wr, f_bump_i, bump_wall, wall_ms=bump_wall)
+        }
+        1L
+      }),
+      deadline_ms=1000000L,
+      allow_full_verify=false,
+      wall_ms=bump_wall,
+    ) {
+      Ok(builders_search::HistorySegmentLookup::Hits(h)) => h
+      Ok(_) => panic("snap_ok test unexpected lookup")
+      Err(e) => panic("snap_ok test query err: " + e)
+    }
+    if injected[0] {
+      match rd.collect_session_with_fallback(w, [(f_hot, "claude")], ["pr16absent"], 10, no_fb, precomputed_lookup=Some(h_snap), trust_append_only=true, allow_full_verify=false, wall_ms=bump_wall) {
+        builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+          hssc_assert(hs.length() == 0, "snap_ok test expects 0 hits on f_hot")
+          if st.sql_queries > 0 {
+            saw_snap_no_skip = true
+          }
+        }
+        builders_search::HistorySidecarCollectResult::Fallback("sidecar_advanced") => {
+          saw_snap_no_skip = true
+        }
+        builders_search::HistorySidecarCollectResult::Fallback(e) => panic("snap_ok test unexpected fallback: " + e)
+      }
+    }
+    try_at = try_at - 1
+  }
+  hssc_assert(saw_snap_no_skip, "real snap_ok == false must prevent fast-skipping untouched unsealed hot file")
+
+  rd.close()
+  wr.close()
+  let _ = main_db.close()
+  host_native::release_shell()
+}
