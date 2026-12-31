@@ -104,6 +104,8 @@ pub struct HistoryLink {
   rest_cursor : Array[Option[HistoryIdleCursor]]
   // True when an uncached session-only `chat` subscription waited on untallied catching (`Some(-1)`) or `detail_reading`.
   mut uncached_waiters : Bool
+  // Response bytes received on `!idle` history reads in the current sweep (reset on `history_catching_from`/`history_start`).
+  mut first_batch_bytes : Int64
 }
 
 fn HistoryLink::new() -> HistoryLink {
@@ -135,6 +137,7 @@ fn HistoryLink::new() -> HistoryLink {
     probing: false,
     rest_cursor: [None],
     uncached_waiters: false,
+    first_batch_bytes: 0L,
   }
 }
 
@@ -302,6 +305,7 @@ fn ClientCore::history_told(self : ClientCore, station : String = "") -> Unit {
 fn ClientCore::history_catching_from(self : ClientCore, st : String, resumed : Bool) -> Unit {
   self.client_reports.first_round_begins(st, resumed)
   let link = self.history_link(st)
+  link.first_batch_bytes = 0L
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, tallying: false, caught: Map::new(), behind: Map::new(), boosted: Map::new() })
   self.fresh_link(st)
@@ -470,6 +474,7 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.sweep += 1
   link.probing = false
+  link.first_batch_bytes = 0L
   let sweep = link.sweep
   let sy = match self.station_sync(st) {
     Some(s) => s
@@ -978,6 +983,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     done()
     return
   }
+  if !idle && history_first_soft_exceeded(link) {
+    self.history_defer_first_rest(st, link, sweep)
+    done()
+    return
+  }
   let queue = if idle { link.rest } else { link.first }
   let batch : Array[HistoryRead] = []
   let most = if idle { HISTORY_IDLE_BATCH } else { HISTORY_BATCH }
@@ -1037,16 +1047,24 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let carry = wire::Carry::new()
   let whole = wire::Carry::new()
   let bad : Array[Bool] = [false]
+  let budget_cut : Array[Bool] = [false]
   let ended : Array[Bool] = [false]
   let received : Array[Int64] = [0L]
+  let parsed_bytes : Array[Int64] = [0L]
+  let req_epoch = link.catching_epoch
+  let req_prior_bytes = if !idle { link.first_batch_bytes } else { 0L }
   // (the read in a task of its own: cut as the batch ends before it, so the station stops sending what is not taken)
   let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let window = [false]
   let cut = self.revision_cut(st)
   let enqueue_next = fn(after : HistoryRead) -> Unit {
-    if self.history_stands(st, f) && link.asked.get(after.path()).is_none() && self.history_entry_dispatch_allowed(st, after) {
-      if !idle && history_is_backward_backfill(after) { link.rest.push(after) } else { queue.push(after) }
+    if !self.history_stands(st, f) || link.asked.get(after.path()).is_some() || !self.history_entry_dispatch_allowed(st, after) {
+      return
     }
+    if !idle && history_first_soft_exceeded(link) {
+      return
+    }
+    if !idle && history_is_backward_backfill(after) { link.rest.push(after) } else { queue.push(after) }
   }
   let take_many = fn(items : Array[base_codec::Json]) -> Unit {
     let pending_entries : Array[(Int, TRead, base_codec::Json)] = []
@@ -1115,9 +1133,16 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     }
     // (of the rest, asked again only while its workspace is in view)
     let again = !idle || self.history_in_view(st)
+    if budget_cut[0] {
+      self.history_defer_first_rest(st, link, sweep, unapplied=batch, from=applied[0])
+      done()
+      return
+    }
     match outcome {
       Ok(_) => {
-        if queue.length() > 0 {
+        if !idle && history_first_soft_exceeded(link) {
+          self.history_defer_first_rest(st, link, sweep)
+        } else if queue.length() > 0 {
           if again {
             self.history_enqueue(st, sweep, 0, idle)
           }
@@ -1136,6 +1161,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         }
       }
       Err((code, why)) => {
+        if !idle && history_first_soft_exceeded(link) && !(code == Some(404) && why.contains("no route")) {
+          self.history_defer_first_rest(st, link, sweep, unapplied=batch, from=applied[0])
+          done()
+          return
+        }
         let unanswered = match code { None => true; Some(c) => c >= 500 }
         let retried = unanswered && attempt < HISTORY_RETRIES
         // (of the rest, a batch its station will not answer is let go of with this sweep: put back, it would be asked
@@ -1185,6 +1215,13 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     })
   }
   let fiber = self.rt.fork_quiet_named("history-batch:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let fk_done : Array[Bool] = [false]
+    let finish_fk = fn() -> Unit {
+      if !fk_done[0] {
+        fk_done[0] = true
+        fk(effect::Exit::Succeeded(()))
+      }
+    }
     read_within_k(streams, "POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
       status_box[0] = status
       for h in hs {
@@ -1197,9 +1234,35 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       if ended[0] || bad[0] {
         return
       }
-      received[0] = received[0] + piece.length().to_int64()
-      if status_box[0] < 200 || status_box[0] >= 300 || !lines_box[0] {
-        whole.push(piece)
+      let piece_len = piece.length().to_int64()
+      received[0] = received[0] + piece_len
+      if !idle && self.history_stands(st, f) {
+        self.history_record_first_bytes(link, req_epoch, piece_len)
+      }
+      // Track this request's effective cumulative total independently of `link.first_batch_bytes` resets
+      // so resumed/stale requests keep the 512 KiB hard cap and multi-batch single chunks match streaming.
+      let req_received_total = req_prior_bytes + received[0]
+      let cur_received_total = if link.catching_epoch == req_epoch && link.first_batch_bytes > req_received_total {
+        link.first_batch_bytes
+      } else {
+        req_received_total
+      }
+      let is_err = status_box[0] < 200 || status_box[0] >= 300
+      if is_err || !lines_box[0] {
+        if is_err {
+          history_push_err_excerpt(whole, piece)
+        } else {
+          whole.push(piece)
+        }
+        let over_hard = if is_err {
+          cur_received_total >= FIRST_ROUND_BATCH_HARD_BYTES
+        } else {
+          cur_received_total > FIRST_ROUND_BATCH_HARD_BYTES
+        }
+        if !idle && over_hard {
+          budget_cut[0] = true
+          finish(Err((Some(if is_err { status_box[0] } else { 0 }), "budget_cut")))
+        }
         return
       }
       // (a line at a time as it comes: every line the station makes ends with '\n';
@@ -1213,12 +1276,17 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
               bad[0] = true
               break
             }
+            parsed_bytes[0] = parsed_bytes[0] + line.length().to_int64() + 1L
             match base_codec::json_parse(line) {
               base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => chunk_items.push(base_codec::Json::Obj(fs))
               _ => {
                 bad[0] = true
                 break
               }
+            }
+            if !idle && req_prior_bytes + parsed_bytes[0] >= FIRST_ROUND_BATCH_HARD_BYTES {
+              budget_cut[0] = true
+              break
             }
           }
           None => break
@@ -1235,41 +1303,45 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         finish(Err((Some(500), "bad batch")))
         return
       }
-    }, fn(ex : effect::Exit[Unit]) -> Unit {
-      if ended[0] {
+      if budget_cut[0] || (!idle && cur_received_total >= FIRST_ROUND_BATCH_HARD_BYTES) {
+        budget_cut[0] = true
+        finish(Err((Some(0), "budget_cut")))
         return
       }
-      match ex {
-        effect::Exit::Succeeded(_) => {
-          let code = status_box[0]
-          if code < 200 || code >= 300 {
-            finish(Err((Some(code), bytes_to_str(whole.take()))))
-            return
-          }
-          if !lines_box[0] && !bad[0] {
-            // (a station from before streams: all of them in one `{ answers }`)
-            match base_codec::json_parse(bytes_to_str(whole.take())) {
-              base_codec::JsonParseResult::Ok(j) => {
-                let answers = present::hw_arr(j, "answers")
-                if answers.length() != batch.length() {
-                  bad[0] = true
-                } else {
-                  take_many(answers)
+    }, fn(ex : effect::Exit[Unit]) -> Unit {
+      if !ended[0] {
+        match ex {
+          effect::Exit::Succeeded(_) => {
+            let code = status_box[0]
+            if code < 200 || code >= 300 {
+              finish(Err((Some(code), bytes_to_str(whole.take()))))
+            } else {
+              if !lines_box[0] && !bad[0] {
+                // (a station from before streams: all of them in one `{ answers }`)
+                match base_codec::json_parse(bytes_to_str(whole.take())) {
+                  base_codec::JsonParseResult::Ok(j) => {
+                    let answers = present::hw_arr(j, "answers")
+                    if answers.length() != batch.length() {
+                      bad[0] = true
+                    } else {
+                      take_many(answers)
+                    }
+                  }
+                  _ => bad[0] = true
                 }
               }
-              _ => bad[0] = true
+              if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
+                finish(Err((Some(500), "bad batch")))
+              } else {
+                finish(Ok(()))
+              }
             }
           }
-          if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
-            finish(Err((Some(500), "bad batch")))
-          } else {
-            finish(Ok(()))
-          }
+          effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
+          effect::Exit::Interrupted => finish(Err((None, "interrupted")))
         }
-        effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
-        effect::Exit::Interrupted => finish(Err((None, "interrupted")))
       }
-      fk(effect::Exit::Succeeded(()))
+      finish_fk()
     }, json=true)
   })
   if ended[0] {
@@ -1288,6 +1360,7 @@ fn ClientCore::history_each(self : ClientCore, st : String, sweep : Int) -> Unit
   }
   link.each_sweep = sweep
   if link.each_busy { return }
+  if self.history_each_soft_defer(st, link, sweep) { return }
   while link.first.length() > 0 {
     let r = link.first.shift()
     if link.asked.contains(r.path()) { continue }
@@ -1352,14 +1425,20 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
         self.history.asked_log.push("get:" + read.path())
       }
       let cut = self.revision_cut(st)
+      let is_idle = priority == effect::priority_idle()
+      let req_epoch = link.catching_epoch
       let sent = self.station_get_k(st, read.path(), "history", fn(got : StationGot) -> Unit {
         if self.history_stands(st, f) {
           match got {
             StationGot::Answered(status, body) =>
-            match self.history_apply(st, read, status, body, idle=priority == effect::priority_idle(), cut=cut) {
+            match self.history_apply(st, read, status, body, idle=is_idle, cut=cut) {
               // (each read once a sweep: a station saying the same again is not asked again)
               Some(after) => if link.asked.get(after.path()).is_none() {
-                if priority == effect::priority_idle() || history_is_backward_backfill(after) { link.rest.push(after) } else { link.first.push(after) }
+                if is_idle || history_is_backward_backfill(after) {
+                  link.rest.push(after)
+                } else if !history_first_soft_exceeded(link) {
+                  link.first.push(after)
+                }
               }
               None => ()
             }
@@ -1370,7 +1449,11 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
           }
         }
         tk(effect::Exit::Succeeded(()))
-      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) })
+      }, on_drop=fn() -> Unit { tk(effect::Exit::Succeeded(())) }, on_body_bytes=if is_idle { None } else { Some(fn(n : Int64) -> Unit {
+        if self.history_stands(st, f) {
+          self.history_record_first_bytes(link, req_epoch, n)
+        }
+      }) })
       if !sent {
         tk(effect::Exit::Succeeded(()))
       }
@@ -1396,91 +1479,4 @@ fn media_type_of(v : String) -> String {
     }
   }
   trim_ascii_str_sync(if end == bs.length() { v } else { v.slice(0, end) })
-}
-
-/// A station's reads still to ask, in order (`Link`'s `history`, `idleHistory`): taken from its head and put back
-/// before it in O(1) a read (a head index over an array, compacted as it is used up), never copied whole for each.
-struct HistQueue {
-  mut items : Array[HistoryRead]
-  mut head : Int
-}
-
-fn HistQueue::new() -> HistQueue {
-  HistQueue::{ items: [], head: 0 }
-}
-
-fn HistQueue::length(self : HistQueue) -> Int {
-  self.items.length() - self.head
-}
-
-fn HistQueue::push(self : HistQueue, r : HistoryRead) -> Unit {
-  self.items.push(r)
-}
-
-fn HistQueue::clear(self : HistQueue) -> Unit {
-  self.items = []
-  self.head = 0
-}
-
-/// `reads` in place of all of it.
-fn HistQueue::set_all(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
-  self.items = reads
-  self.head = 0
-}
-
-/// The first taken off it (one there: `length() > 0`). The reads taken off stay held in `items` below `head` only
-/// until they are as many as what is left (and at least 64): then what is left is moved to an array of its own, so a
-/// queue that is never emptied (a read put on as one is taken) holds what it has, not all it ever held, at O(1) a
-/// read.
-fn HistQueue::shift(self : HistQueue) -> HistoryRead {
-  let first = self.items[self.head]
-  self.head += 1
-  if self.head == self.items.length() {
-    self.items = []
-    self.head = 0
-  } else if self.head >= 64 && self.head * 2 >= self.items.length() {
-    let rest : Array[HistoryRead] = []
-    for i in self.head..<self.items.length() {
-      rest.push(self.items[i])
-    }
-    self.items = rest
-    self.head = 0
-  }
-  first
-}
-
-/// `reads` put back before what is left, in their order: into the room taken off its head where they fit (a batch put
-/// back is one just taken), else what is left copied once.
-fn HistQueue::put_front(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
-  let n = reads.length()
-  if n == 0 {
-    return
-  }
-  if n <= self.head {
-    self.head -= n
-    for i in 0..<n {
-      self.items[self.head + i] = reads[i]
-    }
-    return
-  }
-  let out : Array[HistoryRead] = []
-  for r in reads {
-    out.push(r)
-  }
-  for i in self.head..<self.items.length() {
-    out.push(self.items[i])
-  }
-  self.items = out
-  self.head = 0
-}
-
-/// All of it taken, in order.
-fn HistQueue::take_all(self : HistQueue) -> Array[HistoryRead] {
-  let out : Array[HistoryRead] = []
-  for i in self.head..<self.items.length() {
-    out.push(self.items[i])
-  }
-  self.items = []
-  self.head = 0
-  out
 }
