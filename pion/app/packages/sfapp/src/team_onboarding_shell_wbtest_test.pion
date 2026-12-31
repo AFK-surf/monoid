@@ -9,11 +9,11 @@ import "signals"
 import "ui"
 
 // The AI colleague's onboarding through the app itself (what each step does is sfpages' team_onboarding_wbtest): what opens
-// it and what never does, that it stands over the whole window with nothing of a shell under it, and that the stack and a
-// browser's tab are as they were once it is left.
+// it and what never does, that it stands over the whole window with nothing of a shell under it, where the app is once it is
+// left, and that a browser's tab is there with it.
 
 ///|
-/// What stands beside the app: the Slack connectors the Hub runs (their ids), whether the viewer may set the Hub's, where
+/// What stands beside the app: the Slack connectors the Hub runs (their ids: tos_row), whether the viewer may set the Hub's, where
 /// this device keeps that onboarding stands ("" none), whether the core says at once what a link opens (else the test
 /// does), and the calls made.
 struct TosWorld {
@@ -29,18 +29,33 @@ fn tos_world(slacks~ : Array[String] = [], manages~ : Bool = true, kept~ : Strin
 }
 
 ///|
-/// A Slack connector as the core makes the Hub's rows: no chats counted, whatever it has been used for; the shared app's, put
-/// there by the asking `st-1`.
+/// A Slack connector as the core makes the Hub's rows: no chats counted, whatever it has been used for; the shared app's,
+/// `hub-slack-1` put there by the asking `st-1`, `hub-slack-0` by `st-0`.
 fn tos_row(id : String) -> codec::Json {
   settings::obj([
-    ("sharedApp", codec::Json::True), ("lastOAuthState", settings::str("st-1")),
+    ("sharedApp", codec::Json::True), ("lastOAuthState", settings::str("st-" + id.slice(id.length() - 1, id.length()))),
     ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True),
-    ("connect", settings::obj([
-      ("id", settings::str(id)), ("name", settings::str("Maya")), ("kind", settings::str("slack")), ("mode", settings::str("single-session")),
-      ("sessions", codec::Json::Number(0.0, Option::None)), ("statusText", settings::str("Connected")), ("presence", settings::str("online")),
-      ("modeText", settings::str("Single session")), ("modeShort", settings::str("Single")), ("runtimeText", settings::str("Gemini")),
-      ("placeText", settings::str("Monoid Hub")),
-    ])),
+    ("connect", tos_connect(id)),
+  ])
+}
+
+fn tos_connect(id : String) -> codec::Json {
+  settings::obj([
+    ("id", settings::str(id)), ("name", settings::str("Maya")), ("kind", settings::str("slack")), ("mode", settings::str("single-session")),
+    ("sessions", codec::Json::Number(0.0, Option::None)), ("statusText", settings::str("Connected")), ("presence", settings::str("online")),
+    ("modeText", settings::str("Single session")), ("modeShort", settings::str("Single")), ("modeLabel", settings::str("Single session")),
+    ("modeSentence", settings::str("One session")), ("runtimeText", settings::str("Gemini")), ("runText", settings::str("Gemini")),
+    ("placeText", settings::str("Monoid Hub")), ("bind", settings::obj([("runtime", settings::str("agy")), ("model", settings::str("gemini-3-pro"))])),
+  ])
+}
+
+///|
+/// The connector `id` as its own page has it: on Gemini's runtime for every task, as the colleague is.
+fn tos_connector(id : String) -> codec::Json {
+  settings::obj([
+    ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True), ("connect", tos_connect(id)),
+    ("revision", codec::Json::Number(3.0, Option::None)), ("hubCanManage", codec::Json::True), ("auto", settings::obj([("models", codec::Json::Array([]))])),
+    ("sessions", codec::Json::Array([])), ("changes", codec::Json::Array([])),
   ])
 }
 
@@ -75,6 +90,10 @@ fn tos_app(on : TosWorld, w~ : Double = 1280.0, h~ : Double = 800.0, platform~ :
         ("hubCanManage", if on.manages { codec::Json::True } else { codec::Json::False }),
         ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
       ])) }
+      "connect" if settings::text(Some(codec::Json::Object(params)), "station") == "hub" => {
+        let id = settings::text(Some(codec::Json::Object(params)), "id")
+        sfbase::Topic::{ ..got, error: Option::None, value: Some(if on.slacks.get().contains(id) { tos_connector(id) } else { codec::Json::Null }) }
+      }
       "prefs" => {
         let prefs = match got.value { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
         prefs.set("teamOnboarding", settings::obj([("ws1", settings::str(on.kept.get()))]))
@@ -139,6 +158,16 @@ fn tos_is(t : ui::Tester, step : Int, stage : String) -> Unit {
   faults.extend(t.gap_faults())
   faults.extend(t.tree_room_faults())
   if faults != [] { panic("\{stage}: \{faults.join(" | ")}") }
+}
+
+/// The app is on at the page of connector `id`, drawn, the onboarding's no more; `over`: the page back from there.
+fn tos_at_connector(t : ui::Tester, id : String, over : sfbase::Page, stage : String) -> Unit {
+  tos_is(t, 0, stage)
+  let pages = sfbase::app.nav.pages()
+  let kinds = collections::arr_map(pages, sfbase::page_kind).join(", ")
+  if pages[pages.length() - 1] != sfbase::Page::Setting(settings::Route::Connect("hub", id)) { panic("\{stage}: on at \{kinds}") }
+  if pages.length() < 2 || pages[pages.length() - 2] != over { panic("\{stage}: over \{kinds}") }
+  if t.find("Maya").is_none() { panic("\{stage}: its connector's page is not drawn: \{tos_drawn(t)}") }
 }
 
 fn tos_press(t : ui::Tester, key : String) -> Unit {
@@ -226,7 +255,7 @@ test "team onboarding in the app: its addresses open it over Home in their works
 }
 
 ///|
-test "team onboarding in the app: Slack asked for before a restart, its connector there: taken up again by itself, once" {
+test "team onboarding in the app: Slack asked for before a restart, its connector there: taken up again by itself, once; skipped, on at its page" {
   for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4)] {
     let at = "\{size.0} on \{size.2}"
     let on = tos_world(slacks=["hub-slack-1"], kept="asked=st-1")
@@ -236,21 +265,25 @@ test "team onboarding in the app: Slack asked for before a restart, its connecto
     if on.kept.untracked() != "asked:hub-slack-1" { panic("\{at}: kept `\{on.kept.untracked()}`") }
     tos_press(t, "web-main.onboarding.skip")
     t.run_for(tos_settled_ms)
-    tos_is(t, 0, at + ", skipped")
+    tos_at_connector(t, "hub-slack-1", .Home, at + ", skipped")
+    if on.kept.untracked() != "done" { panic("\{at}: skipped, kept `\{on.kept.untracked()}`") }
   }
 }
 
 ///|
-test "team onboarding in the app: in a browser Slack comes back to its address with the connector it put there, which is gone on with" {
+test "team onboarding in the app: in a browser Slack comes back to its address, and none is its connector but by its state, whatever the address says" {
   for size in [(1280.0, 840.0), (390.0, 844.0)] {
-    // (asked for of a Hub that said no state: which of the two it is, the address alone says)
-    let on = tos_world(slacks=["hub-slack-0", "hub-slack-1"], kept="asked")
-    let t = tos_app(on, w=size.0, h=size.1, platform=4, link="/w/ws1/onboarding?connect=hub-slack-1")
-    t.run_for(tos_settled_ms)
-    tos_is(t, 2, "\{size.0}")
-    if on.kept.untracked() != "asked:hub-slack-1" { panic("\{size.0}: kept `\{on.kept.untracked()}`") }
-    let places = web_places(t)
-    if places[places.length() - 1] != ("replace", "/w/ws1/onboarding", 0) { panic("\{size.0}: the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+    // (another's connector named, as anyone may write an address: beside its own, or alone there)
+    for case in [(["hub-slack-0", "hub-slack-1"], 2, "asked:hub-slack-1"), (["hub-slack-0"], 1, "asked=st-1")] {
+      let at = "\{size.0}, \{case.0.join(" ")} there"
+      let on = tos_world(slacks=case.0, kept="asked=st-1")
+      let t = tos_app(on, w=size.0, h=size.1, platform=4, link="/w/ws1/onboarding?connect=hub-slack-0&state=st-0")
+      t.run_for(tos_settled_ms)
+      tos_is(t, case.1, at)
+      if on.kept.untracked() != case.2 { panic("\{at}: kept `\{on.kept.untracked()}`") }
+      let places = web_places(t)
+      if places[places.length() - 1] != ("replace", "/w/ws1/onboarding", 0) { panic("\{at}: the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+    }
   }
 }
 
@@ -283,14 +316,17 @@ test "team onboarding in the app: one at something else is told Slack is there, 
     toast_pressed()
     t.run_for(tos_settled_ms)
     tos_is(t, 2, at + ", gone to from there")
+    let chat = sfbase::app.nav.pages()[sfbase::app.nav.depth() - 2]
     tos_press(t, "web-main.onboarding.skip")
-    tos_is(t, 0, at + ", back")
-    if !top_session_is("s-c1") { panic("\{at}: not back in the chat") }
+    tos_at_connector(t, "hub-slack-1", chat, at + ", skipped")
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if !top_session_is("s-c1") { panic("\{at}: back from its page is not the chat: \{sfbase::page_kind(sfbase::app.nav.top())}") }
   }
 }
 
 ///|
-test "team onboarding in the app: the system's back closes it, keeping nothing; a browser's back and forward go off it and on to it" {
+test "team onboarding in the app: the system's back closes it, keeping nothing, on in Slack on at its connector's page; a browser's back and forward go off it and on to it" {
   let on = tos_world()
   let t = tos_app(on, w=390.0, h=844.0, platform=2, link="/onboarding")
   tos_is(t, 1, "a phone")
@@ -298,6 +334,17 @@ test "team onboarding in the app: the system's back closes it, keeping nothing; 
   t.run_for(ui::move_most_ms)
   tos_is(t, 0, "a phone, back")
   if sfbase::app.nav.top() != sfbase::Page::Home || on.kept.untracked() != "" { panic("back to \{sfbase::page_kind(sfbase::app.nav.top())}, kept `\{on.kept.untracked()}`") }
+  // At the last step it is that step's own way back: on at its connector's page, and back from there to what was under it.
+  let on = tos_world(slacks=["hub-slack-1"], kept="done:hub-slack-1")
+  let t = tos_app(on, w=390.0, h=844.0, platform=2, link="/onboarding")
+  tos_is(t, 3, "a phone, on in Slack")
+  t.back()
+  t.run_for(tos_settled_ms)
+  tos_at_connector(t, "hub-slack-1", .Home, "a phone, on in Slack, back")
+  t.back()
+  t.run_for(tos_settled_ms)
+  tos_is(t, 0, "a phone, back from its connector's page")
+  if sfbase::app.nav.top() != sfbase::Page::Home || on.kept.untracked() != "done:hub-slack-1" { panic("back to \{sfbase::page_kind(sfbase::app.nav.top())}, kept `\{on.kept.untracked()}`") }
 
   let t = tos_app(tos_world(), h=840.0, platform=4, at=tos_connects)
   tos_press(t, "web-main.onboarding.entry")
@@ -329,7 +376,7 @@ test "team onboarding in the app: where the window's own buttons are in the app'
 }
 
 ///|
-test "team onboarding in the app: the whole way in a browser's tab, Slack's page opened in the browser, on in Slack, back to Home" {
+test "team onboarding in the app: the whole way in a browser's tab, Slack's page opened in the browser, on in Slack, the app on at its connector's page" {
   let on = tos_world()
   let t = tos_app(on, h=840.0, platform=4, link="/onboarding")
   tos_is(t, 1, "begun")
@@ -347,9 +394,10 @@ test "team onboarding in the app: the whole way in a browser's tab, Slack's page
   if on.kept.untracked() != "done:hub-slack-1" { panic("kept `\{on.kept.untracked()}`") }
   tos_press(t, "web-main.onboarding.openSlack")
   if t.opened()[t.opened().length() - 1] != "https://slack.com/app_redirect?channel=D01" { panic("Slack opened at \{t.opened().join(",")}") }
-  tos_is(t, 3, "on in Slack")
-  t.click(.Button, label=sf::t("web-main.onboarding.backTo", args=[("app", sf::product())]))
   t.run_for(tos_settled_ms)
-  tos_is(t, 0, "back")
+  tos_at_connector(t, "hub-slack-1", .Home, "on in Slack")
+  // (its address no more, nor an entry added: loaded again, or gone back in, the tab never opens it)
+  let places = web_places(t)
+  if places[places.length() - 1] != ("replace", "/", 0) { panic("on in Slack, the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
   if named(on.calls, "workspace.addServerless").length() != 0 { panic("a workspace that is there starts no cloud station") }
 }

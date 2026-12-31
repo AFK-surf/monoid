@@ -263,6 +263,15 @@ fn hub_first_but_claude(pick : Option[codec::Json]) -> Option[(String, String)] 
   first
 }
 
+/// What the AI colleague runs on (`runs`: runtime, model, effort) as the Hub is told of it (a connector's `bind`): that one
+/// run for every task, what it leaves open cleared. The Hub lays a bind over what the connector had before: a field that is
+/// not said stays as it was, and so do the runs picked by how heavy a task is (`auto`), Claude's among them.
+fn hub_colleague_bind(runs : (String, String, String)) -> codec::Json {
+  let (runtime, model, effort) = runs
+  let or_none = fn(s : String) -> codec::Json { if s == "" { codec::Json::Null } else { settings::str(s) } }
+  settings::obj([("runtime", settings::str(runtime)), ("model", or_none(model)), ("effort", or_none(effort)), ("auto", codec::Json::Null)])
+}
+
 /// Whether it may run on `runtime`, with `model` where one is said (its maker's id `maker`): the AI colleague never as
 /// Claude.
 fn hub_draft_takes(d : HubDraft, runtime : String, model : String = "", maker : String = "") -> Bool {
@@ -342,7 +351,7 @@ fn hub_draft_config(d : HubDraft) -> Option[Array[(String, codec::Json)]] {
   if model != "" { bind.push(("model", settings::str(model))) }
   if effort != "" { bind.push(("effort", settings::str(effort))) }
   let (mode, mention, threads) = d.mode.untracked()
-  fields.push(("bind", settings::obj(bind)))
+  fields.push(("bind", if d.colleague { hub_colleague_bind((runtime, model, effort)) } else { settings::obj(bind) }))
   fields.push(("kind", settings::str(hub_draft_kind(d))))
   fields.push(("mode", settings::str(mode)))
   fields.push(("requireMention", hub_bool(mode == "multi-session" || mention)))

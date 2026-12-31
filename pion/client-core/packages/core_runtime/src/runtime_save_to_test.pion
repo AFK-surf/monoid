@@ -74,8 +74,8 @@ test "runtime prefs: where a workspace's onboarding stands is kept on this devic
   rpw_must(base_codec::json_get(prefs, "teamOnboarding").is_none(), "none kept, none said")
   let mut longest = "h"
   for _ in 0..<7 { longest = longest + longest }
-  let writes = [("{\"ws1\":\"asked\"}", "{\"ws1\":\"asked\"}"),
-    ("{\"ws2\":\"done\"}", "{\"ws1\":\"asked\",\"ws2\":\"done\"}"),
+  let writes = [("{\"ws1\":\"asked=st-1\"}", "{\"ws1\":\"asked=st-1\"}"),
+    ("{\"ws2\":\"done\"}", "{\"ws1\":\"asked=st-1\",\"ws2\":\"done\"}"),
     ("{\"ws1\":\"\"}", "{\"ws1\":\"\",\"ws2\":\"done\"}"),
     ("{\"ws1\":\"asked:hub-slack-1\"}", "{\"ws1\":\"asked:hub-slack-1\",\"ws2\":\"done\"}"),
     ("{\"ws1\":\"asked:" + longest + "\"}", "{\"ws1\":\"asked:" + longest + "\",\"ws2\":\"done\"}"),
@@ -92,7 +92,7 @@ test "runtime prefs: where a workspace's onboarding stands is kept on this devic
     let kept = base_codec::json_stringify(base_codec::json_get(prefs, "teamOnboarding").unwrap_or(base_codec::Json::Null))
     rpw_must(kept == writes[i].1, "teamOnboarding projection: " + kept)
   }
-  for invalid in ["123", "{\"ws1\":true}", "{\"ws1\":\"begun\"}", "{\"ws1\":\"asked:\"}", "{\"ws1\":\"asked:" + longest + "h" + "\"}", "{\"ws1\":\"asked=\"}", "{\"ws1\":\"asked=" + longest + "h" + "\"}", "{\"ws1\":\"done=st\"}", "{\"ws1\":\"done:\"}", "{\"ws1\":\"done:" + longest + "h" + "\"}"] {
+  for invalid in ["123", "{\"ws1\":true}", "{\"ws1\":\"begun\"}", "{\"ws1\":\"asked\"}", "{\"ws1\":\"asked:\"}", "{\"ws1\":\"asked:" + longest + "h" + "\"}", "{\"ws1\":\"asked=\"}", "{\"ws1\":\"asked=" + longest + "h" + "\"}", "{\"ws1\":\"done=st\"}", "{\"ws1\":\"done:\"}", "{\"ws1\":\"done:" + longest + "h" + "\"}"] {
     unsafe { pion_rt_test_emitted_clear() }
     send(h, sess, "{\"id\":70,\"call\":\"prefs.set\",\"params\":{\"teamOnboarding\":" + invalid + "}}")
     settle_storage(h)

@@ -707,9 +707,8 @@ export interface PrefsView {
 	/**
 	 * Where the AI colleague's onboarding stands on this device, by workspace: `asked=<state>` (Slack was asked for here, by the
 	 * authorization of that `state`: the connector it brings is this one's, the channels are next, after a restart too), `asked:<id>`
-	 * (that connector is there: this one alone), `done:<id>` (its channels joined) or `done` (skipped: it never comes back by
-	 * itself); `asked` alone (from before, or where the Hub said no `state`) names none. None, or empty: not begun here, or nothing
-	 * came of it.
+	 * (that connector is there and runs as the colleague does: this one alone), `done:<id>` (its channels joined) or `done`
+	 * (skipped: it never comes back by itself). None, or empty: not begun here, or nothing came of it.
 	 */
 	teamOnboarding?: Record<string, string>;
 	/**

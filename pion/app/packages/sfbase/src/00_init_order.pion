@@ -3084,10 +3084,6 @@ pub let security_return : ShellSignal[Option[SecurityReturn]] = ShellSignal::new
 // Pending `/account?billing=...&session_id=...` return handoff to the Account settings page in this window.
 pub let billing_link_pending : ShellSignal[Option[(String, String)]] = ShellSignal::new(signals::signal(Option::None))
 
-// The connector a link says the Hub came back from Slack's page with (`/w/<ws>/onboarding?connect=<id>`), after the
-// workspace it is of, till the onboarding's page of that workspace in this window takes it.
-pub let onboarding_back : ShellSignal[Option[(String, String)]] = ShellSignal::new(signals::signal(Option::None))
-
 // monoid-process-global: account billing status version shared across windows so kept Usage pages re-read after billing updates
 pub let billing_generation : signals::Signal[Int] = signals::signal(0)
 
@@ -5854,7 +5850,6 @@ let init_window_shell : Unit = {
   shell_kept(list_scope_take, list_scope_fresh)
   shell_kept_signal(security_return, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(billing_link_pending, fn() { signals::signal(Option::None) })
-  shell_kept_signal(onboarding_back, fn() { signals::signal(Option::None) })
   shell_kept_signal(remote_hub_all, fn() { signals::signal([]) })
   shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   shell_kept_signal(remote_spaces, fn() { signals::signal([]) })

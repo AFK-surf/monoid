@@ -230,16 +230,24 @@ pub fn close_page(p : Page) -> Bool {
 
 ///|
 /// Page `p` on top closed with nothing sliding: one drawn over the whole window in a shell of its own (the AI colleague's
-/// onboarding), which the stack under it never drew. At the root, Home in its place. Whether it was on top.
-pub fn close_page_at_once(p : Page) -> Bool {
+/// onboarding), which the stack under it never drew. At the root, Home in its place. `next`: the page it goes on to,
+/// opened over those as the layout has it and at once too, back from there never at `p`. Whether it was on top.
+pub fn close_page_at_once(p : Page, next? : Page) -> Bool {
   guard app.nav.top() == p else { return false }
   let under = app.nav.depth() - 1
-  if under < 1 {
-    app.nav.replace_above(0, [Page::Home])
-  } else {
-    app.nav.replace_above(under, [])
-  }
-  history_closed()
+  signals::batch(fn() {
+    if under < 1 {
+      app.nav.replace_above(0, [Page::Home])
+    } else {
+      app.nav.replace_above(under, [])
+    }
+    if next is Some(to) {
+      (shell.v.open)(to)
+      // (where it stands now, not on its way there)
+      app.nav.replace(app.nav.top())
+    }
+    history_closed()
+  })
   true
 }
 

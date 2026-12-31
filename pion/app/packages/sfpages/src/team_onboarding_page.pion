@@ -92,7 +92,7 @@ fn tob_title(step : Int) -> String {
 }
 
 /// What a step says under its title; `again`: of one the shared Slack app has put there before, which the same Slack
-/// connected again would only rename.
+/// connected again keeps, its name, when it answers and what it runs on made what is asked for here.
 fn tob_lead(step : Int, again : Bool) -> String {
   if step == 2 { return sf::t("web-main.onboarding.channelsLead", args=[("n", tob_channels_most.to_string())]) }
   sf::t(if step == 3 {
@@ -117,6 +117,8 @@ let tob_quiet_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wra
 
 let tob_row_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
+let tob_more_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false, w=.Cut)
+
 /// A step that takes another's place comes in: up a little, and into sight.
 fn tob_comes(v : view::View) -> Unit {
   if ui::reduced_motion() { return }
@@ -138,16 +140,18 @@ pub fn team_onboarding_page_node(page : view::View, src : sfbase::Source, w : sf
 
 fn team_onboarding_with_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, top : () -> Double) -> Unit {
   let st = team_onboarding_state(w.id)
-  // (another one begun and nothing asked for of it, the page was left: it opens at the one done with)
-  st.anew.set(false)
+  // (opened again, it is gone on with, though it was skipped)
+  st.skipped.set(false)
   if !st.name_seeded.v {
     st.name_seeded.v = true
     if signals::untracked(fn() { st.name_field.text() }) == "" { st.name_field.set(signals::untracked(team_onboarding_default_name)) }
   }
   let now = fn() { team_onboarding_step(src, core, w) }
-  let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)) }
+  let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)), asked: signals::ref_new(-1) }
   on.follows(page, now)
-  page.takes_back(fn() { on.close() }) |> ignore
+  page.owns(fn() { on.gone() }) |> ignore
+  // (the last step's own way back to the app is the system's too)
+  page.takes_back(fn() { if on.step.untracked() == 3 { on.leave() } else { on.close() } }) |> ignore
   page.pick(fn() { page.window_w() < tob_wide_from }, at_once=true, fn(v, near) {
     v.over(.Is(true)) |> ignore
     sf::look_lent(v, if near { sf::Look::Narrow } else { sf::Look::Wide })
@@ -230,14 +234,7 @@ fn TobPage::narrow_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
     foot.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), 8.0, f.pad(), 16.0) })) |> ignore
     self.note_node(foot, true)
     self.button_node(foot)
-    if buttons == 2 {
-      self.leave_node(foot)
-      foot.box(fn(r) {
-        r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, 8.0, 0.0, 0.0))).lies_along(.Is(.Middle)) |> ignore
-        self.another_node(r)
-      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-      |> ignore
-    }
+    if buttons == 2 { self.leave_node(foot) }
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
@@ -321,11 +318,6 @@ fn TobPage::leave_node(self : TobPage, b : view::View) -> Unit {
   |> ignore
 }
 
-/// The last step's quiet way on to another one.
-fn TobPage::another_node(self : TobPage, r : view::View) -> Unit {
-  sf::link_node(r, fn() { sf::t("web-main.onboarding.addAnother") }, fn() { self.another() }, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
-}
-
 /// What to do next, or what went wrong: under the button, or `over` it where the button stands at the foot.
 fn TobPage::note_node(self : TobPage, p : view::View, over : Bool) -> Unit {
   p.show(fn() { self.note().0 != "" }, at_once=true, fn(n) {
@@ -347,7 +339,7 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
   }
   let size = signals::computed(fn(_) { f.title(b) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   // (as it is while the step comes: what the step says never changes over what is being pressed)
-  let again = step == 1 && collections::arr_any(self.slacks_now(), fn(x) { x.shared })
+  let again = step == 1 && collections::arr_any(signals::untracked(fn() { team_onboarding_connects(self.core, self.here()).slacks }), fn(x) { x.shared })
   b.box(fn(h) {
     h.shrink(.Is(0.0)).gap(.Is(12.0)) |> ignore
     sf::words_node(h, fn() { tob_title(step) }, fn() {
@@ -371,13 +363,6 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     |> ignore
   }
   if step == 1 { self.links_node(b) }
-  if step == 3 && !f.near {
-    b.box(fn(r) {
-      r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
-      self.another_node(r)
-    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-    |> ignore
-  }
   if f.near && step != 2 {
     b.box(fn(c) {
       c.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))).points(.Is(false)).hides(.Is(true)) |> ignore
@@ -429,7 +414,7 @@ fn tob_row_h() -> Double {
   if sf::touch_input() { 44.0 } else { 36.0 }
 }
 
-/// How high the box of `n` channels is: as high as they are, three at least, up to what the page has for it.
+/// How high the box of `n` rows is: as high as they are, three at least, up to what the page has for it.
 fn TobFrame::list_h(self : TobFrame, n : Int) -> Double {
   let shown = (if n < 3 { 3 } else { n }).to_double()
   let rows = shown * tob_row_h() + (shown - 1.0) * sf::rule_w + 8.0
@@ -437,19 +422,24 @@ fn TobFrame::list_h(self : TobFrame, n : Int) -> Double {
   if rows > most { most } else { rows }
 }
 
+/// What the row after the last channel is kept by, where there are more to be read (Slack's ids are never in small letters).
+let tob_more : String = "more"
+
 /// 2: the channels the bot reads of Slack, to pick of; the box holds what is said while there are none.
 fn TobPage::channels_node(self : TobPage, b : view::View, f : TobFrame) -> Unit {
   let st = self.st
   let many = fn() { st.channels.get().length() > tob_find_from }
+  let left = fn() { st.channels_left.get().length() > 0 }
   let found = signals::computed(fn(_) {
     let by = if many() { utf16::to_lower(utf16::trim(st.find_field.text(), chars=" \t\n#")) } else { "" }
     collections::arr_filter_map(st.channels.get(), fn(ch) { if by == "" || utf16::to_lower(ch.name).contains(by) { Some(ch.id) } else { None } })
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-  // (the channel each stands under, "" for the first)
+  let rows = signals::computed(fn(_) { if left() { collections::arr_concat(found.get(), [tob_more]) } else { found.get() } }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  // (the row each stands under, "" for the first)
   let above = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, String] = collections::ordered_map_new()
     let mut last = ""
-    for id in found.get() {
+    for id in rows.get() {
       out.set(id, last)
       last = id
     }
@@ -470,7 +460,7 @@ fn TobPage::channels_node(self : TobPage, b : view::View, f : TobFrame) -> Unit 
   b.box(fn(list) {
     list
     .margin(.By(fn() { (0.0, if many() { 8.0 } else { tob_apart }, 0.0, 0.0) }))
-    .height(.By(fn() { Some(f.list_h(st.channels.get().length())) }))
+    .height(.By(fn() { Some(f.list_h(st.channels.get().length() + (if left() { 1 } else { 0 }))) }))
     .min_height(.Is(Some(116.0)))
     .shrink(.By(fn() { if f.near && (f.h)() >= tob_low_under { 1.0 } else { 0.0 } }))
     .padding(.Is((4.0, 4.0, 4.0, 4.0)))
@@ -479,7 +469,7 @@ fn TobPage::channels_node(self : TobPage, b : view::View, f : TobFrame) -> Unit 
     .edge(.By(fn() { (1.0, sf::theme().p.line) }))
     |> ignore
     list.pick(fn() {
-      if st.channels_loading.get() {
+      if self.reads() {
         1
       } else if st.channels_error.get() != "" {
         2
@@ -493,11 +483,13 @@ fn TobPage::channels_node(self : TobPage, b : view::View, f : TobFrame) -> Unit 
     }, at_once=true, fn(p, how) {
       p.fill() |> ignore
       if how == 0 {
-        sf::panel_list_node(p, fn() { found.get() }, fn(r, id) {
-          self.channel_node(r, id, fn() { collections::ordered_map_get_mapkey(above.get(), id).unwrap_or("") }, lit)
+        sf::panel_list_node(p, fn() { rows.get() }, fn(r, id) {
+          tob_row_line(r, id, fn() { collections::ordered_map_get_mapkey(above.get(), id).unwrap_or("") }, lit)
+          if id == tob_more { self.more_node(r, lit) } else { self.channel_node(r, id, lit) }
         }, est=36.0, est_by=fn() { tob_row_h() + sf::rule_w }, fills=true, bleed=false, at_once=true, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
       } else {
         self.no_channels_node(p, how)
+        p.show(left, at_once=true, fn(r) { self.more_node(r, lit) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
       }
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
@@ -532,16 +524,51 @@ fn TobPage::no_channels_node(self : TobPage, p : view::View, how : Int) -> Unit 
   |> ignore
 }
 
-/// A channel, a line over it but the first's (`above`: the one it stands under): its name, whether it is private, and at
-/// its end its tick. That alone says it is picked: only the row under the hand has a ground, so two picked one under the
-/// other never stand as two round grounds against each other, and the lines beside a lit row (`lit`) go meanwhile.
-fn TobPage::channel_node(self : TobPage, r : view::View, id : String, above : () -> String, lit : sf::CardRowLit) -> Unit {
-  let st = self.st
+/// The line over the row `id` of the channels but the first's (`above`: the one it stands under); those beside a lit row
+/// (`lit`) go meanwhile.
+fn tob_row_line(r : view::View, id : String, above : () -> String, lit : sf::CardRowLit) -> Unit {
   let under = signals::computed(fn(_) { above() }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   sf::card_sep_node(r, fn() { if under.get() == "" { .CardTop } else { .CardBetween } }, lit=lit, key=id, prev_key=fn() {
     let over = under.get()
     if over == "" { None } else { Some(over) }
   }, inset=10.0, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+}
+
+/// The row `id` of the channels in `b`, its `words` first: a ground under the hand alone.
+fn tob_row_box(b : view::View, id : String, lit : sf::CardRowLit, words : () -> String, style : ui::TextStyle) -> Unit {
+  b
+  .row(.Is(true))
+  .height(.By(fn() { Some(tob_row_h()) }))
+  .padding(.Is((10.0, 0.0, 10.0, 0.0)))
+  .gap(.Is(10.0))
+  .radius(.Is(8.0))
+  .lines_up(.Is(Some(.Middle)))
+  |> ignore
+  sf::hover_ground_node(b)
+  lit.bind_top(id, b)
+  sf::words_node(b, words, fn() { style }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  .grow(.Is(1.0))
+  .shrink(.Is(1.0))
+  .basis(.Is(Some(0.0)))
+  .min_width(.Is(Some(0.0)))
+  |> ignore
+}
+
+/// After the last channel read, the rest of them read on; a ring where a channel has its tick while they are.
+fn TobPage::more_node(self : TobPage, r : view::View, lit : sf::CardRowLit) -> Unit {
+  let words = fn() { sf::t("web-pages.projects.load_more") }
+  let on_way = fn() { self.st.channels_more.get() }
+  sf::action_box_node(r, words, fn(_) { self.more() }, busy=on_way, fn(b) {
+    tob_row_box(b, tob_more, lit, words, tob_more_words)
+    b.show(on_way, at_once=true, fn(m) { sf::spinner_node(m, size=16.0, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  |> ignore
+}
+
+/// A channel: its name, whether it is private, and at its end its tick. That alone says it is picked, so two picked one
+/// under the other never stand as two round grounds against each other.
+fn TobPage::channel_node(self : TobPage, r : view::View, id : String, lit : sf::CardRowLit) -> Unit {
+  let st = self.st
   let of = fn() -> Option[TeamOnboardingChannel] {
     for ch in st.channels.get() {
       if ch.id == id { return Some(ch) }
@@ -551,22 +578,7 @@ fn TobPage::channel_node(self : TobPage, r : view::View, id : String, above : ()
   let name = fn() { match of() { Some(ch) => "#" + ch.name; None => "" } }
   let picked = fn() { st.selected_ids.get().contains(id) }
   sf::action_box_node(r, name, fn(_) { self.pick(id) }, fn(b) {
-    b
-    .row(.Is(true))
-    .height(.By(fn() { Some(tob_row_h()) }))
-    .padding(.Is((10.0, 0.0, 10.0, 0.0)))
-    .gap(.Is(10.0))
-    .radius(.Is(8.0))
-    .lines_up(.Is(Some(.Middle)))
-    |> ignore
-    sf::hover_ground_node(b)
-    lit.bind_top(id, b)
-    sf::words_node(b, name, fn() { tob_row_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-    .grow(.Is(1.0))
-    .shrink(.Is(1.0))
-    .basis(.Is(Some(0.0)))
-    .min_width(.Is(Some(0.0)))
-    |> ignore
+    tob_row_box(b, id, lit, name, tob_row_words)
     b.show(fn() { of() is Some(ch) && ch.is_private }, at_once=true, fn(t) {
       sf::tag_node(t, fn() { sf::t("web-main.onboarding.channelsPrivate") }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")

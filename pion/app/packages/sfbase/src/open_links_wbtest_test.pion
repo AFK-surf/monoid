@@ -129,17 +129,6 @@ test "link_target decodes /account billing fields cleanly" {
 }
 
 ///|
-test "link_target decodes the connector Slack's page came back to the onboarding with, none where the link says none" {
-  let _t = ui::Tester::new(fn(_) { }, platform=0)
-  let said = fn(more : Array[(String, codec::Json)]) {
-    link_target(settings::obj(collections::arr_concat([("opens", settings::str("onboarding")), ("workspace", settings::str("ws1"))], more)))
-  }
-  if said([("connect", settings::str("hub-slack-1"))]).connect != "hub-slack-1" || said([("connect", codec::Json::Null)]).connect != "" || said([]).connect != "" {
-    panic("the connector it says")
-  }
-}
-
-///|
 test "signed_out_links preserves /account billing handoff and redacts session_id from logs" {
   let seen_logs : Array[String] = []
   let t = ui::Tester::new(fn(_) { }, platform=0)

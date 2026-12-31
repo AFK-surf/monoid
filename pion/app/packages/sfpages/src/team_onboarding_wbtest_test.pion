@@ -45,8 +45,19 @@ fn to_connect_row(station : String, station_name : String, hub_hosted : Bool, id
   ], more))
 }
 
+/// What a connector the Hub runs is set to run on: its revision, its runtime and model, and whether it picks between runs by
+/// how heavy a task is (`auto`).
+#derive(Eq)
+struct ToRunsOn {
+  revision : Double
+  runtime : String
+  model : String
+  auto : Bool
+}
+
 /// What stands beside the connects: the device's own record of where onboarding stands (`kept`, "" none), whether the
-/// person may set the Hub's (`manages`) and its list is being read again (`rereads`), what its stations run (`runs`) and
+/// person may set the Hub's (`manages`) and its list is being read again (`rereads`), what each of its connectors runs on
+/// (`runs_on`, by id; none said, Gemini's alone), what its stations run (`runs`) and
 /// what a model control stands on of itself (`stands`: its runtime and its model), a new connector's pick as it was saved,
 /// the workspace's chats (`chats`), the settings pages opened (`opened`), what time it is (`now`), and, of the calls `holds`
 /// names (of `connect.hubAdmin`, its action), those not answered yet (`held`: what each asked, and its answer's way).
@@ -54,6 +65,7 @@ struct ToWorld {
   kept : signals::Signal[String]
   manages : Bool
   rereads : signals::Signal[Bool]
+  runs_on : signals::Signal[Array[(String, ToRunsOn)]]
   runs : Array[codec::Json]
   stands : (String, String)
   picked : signals::Signal[Option[codec::Json]]
@@ -64,9 +76,10 @@ struct ToWorld {
   held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]
 }
 
-fn to_world(kept? : String, runs? : Array[codec::Json], stands? : (String, String), manages? : Bool) -> ToWorld {
+fn to_world(kept? : String, runs? : Array[codec::Json], stands? : (String, String), manages? : Bool, runs_on? : Array[(String, ToRunsOn)]) -> ToWorld {
   ToWorld::{
-    kept: signals::signal(kept.unwrap_or("")), manages: manages.unwrap_or(true), rereads: signals::signal(false), runs: runs.unwrap_or(to_runs()),
+    kept: signals::signal(kept.unwrap_or("")), manages: manages.unwrap_or(true), rereads: signals::signal(false), runs_on: signals::signal(runs_on.unwrap_or([])),
+    runs: runs.unwrap_or(to_runs()),
     stands: stands.unwrap_or(("claude", "claude-opus-5-5")), picked: signals::signal(None), chats: signals::signal([]), opened: [], now: signals::ref_new(0.0),
     holds: signals::ref_new([]), held: [],
   }
@@ -94,6 +107,52 @@ fn ToWorld::pick(self : ToWorld, asked : String) -> codec::Json {
     _ => if self.runs.length() == 0 { settings::obj([]) } else { settings::obj([("runtime", settings::str(self.stands.0)), ("model", settings::str(self.stands.1))]) }
   }
   settings::obj([("options", codec::Json::Array(self.runs)), ("value", value), ("draft", value)])
+}
+
+/// What the connector `id` runs on.
+fn ToWorld::runs_on_of(self : ToWorld, id : String) -> ToRunsOn {
+  for x in self.runs_on.get() {
+    if x.0 == id { return x.1 }
+  }
+  ToRunsOn::{ revision: 7.0, runtime: "agy", model: "gemini-3-pro", auto: false }
+}
+
+/// The connector `id` of `rows` as its own page has it, null where there is none.
+fn ToWorld::connector(self : ToWorld, rows : Array[codec::Json], id : String) -> codec::Json {
+  for row in rows {
+    guard settings::field(Some(row), "connect") is Some(codec::Json::Object(o)) && settings::text(Some(codec::Json::Object(o)), "id") == id else { continue }
+    let on = self.runs_on_of(id)
+    let of = o.copy()
+    for more in [("runText", "Gemini"), ("modeLabel", "Single session"), ("modeSentence", "One session"), ("runtimeText", on.runtime)] { of.set(more.0, settings::str(more.1)) }
+    of.set("bind", settings::obj([("runtime", settings::str(on.runtime)), ("model", if on.model == "" { codec::Json::Null } else { settings::str(on.model) })]))
+    let run = settings::obj([("decisionModel", settings::str("gemini-3-flash")), ("decisionName", settings::str("Gemini 3 Flash")), ("tiers", settings::obj([
+      ("high", settings::str("claude-opus-5-5")), ("medium", settings::str(on.model)), ("low", settings::str("claude-haiku-5-5")),
+    ]))])
+    return settings::obj([
+      ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True), ("connect", codec::Json::Object(of)),
+      ("revision", codec::Json::Number(on.revision, Option::None)), ("hubCanManage", if self.rereads.get() { codec::Json::Null } else { codec::Json::True }),
+      ("auto", settings::obj(collections::arr_concat([("models", codec::Json::Array([]))], if on.auto { [("run", run)] } else { [] }))),
+      ("sessions", codec::Json::Array([])), ("changes", codec::Json::Array([])),
+    ])
+  }
+  codec::Json::Null
+}
+
+/// A connector there set again (`connect.hubUpsert` of its id), as the Hub does it: at the revision it is at alone; what is
+/// said of what it runs on laid over what it had, and the runs picked by a task's weight gone only where none are asked for.
+fn ToWorld::set_again(self : ToWorld, params : codec::Json) -> Result[codec::Json, codec::Json] {
+  let p = Some(params)
+  let id = settings::text(p, "id")
+  let was = signals::untracked(fn() { self.runs_on_of(id) })
+  if settings::field(p, "revision") != Some(codec::Json::Number(was.revision, Option::None)) { return to_refused("invalid", "connector record changed") }
+  let bind = settings::field(settings::field(p, "config"), "bind")
+  let runtime = if settings::has(bind, "runtime") { settings::text(bind, "runtime") } else { was.runtime }
+  let next = ToRunsOn::{
+    revision: was.revision + 1.0, runtime, model: if settings::has(bind, "model") { settings::text(bind, "model") } else { was.model },
+    auto: was.auto && settings::field(bind, "auto") != Some(codec::Json::Null),
+  }
+  self.runs_on.set(collections::arr_concat(collections::arr_filter(self.runs_on.untracked(), fn(x) { x.0 != id }), [(id, next)]))
+  Ok(settings::obj([("id", settings::str(id))]))
 }
 
 /// The page as the app's shell shows it: over the whole window while it is on top of the stack, and what takes it up again
@@ -137,6 +196,9 @@ fn to_tester(
           error: None,
         }
       }
+      if name == "connect" && settings::text(Some(codec::Json::Object(params)), "station") == "hub" {
+        return sfbase::Topic::{ ..got, value: Some(on.connector(connect_rows.get(), settings::text(Some(codec::Json::Object(params)), "id"))), error: None }
+      }
       if name == "prefs" {
         let prefs = match got.value { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
         prefs.set("teamOnboarding", settings::obj([("ws1", settings::str(on.kept.get()))]))
@@ -177,6 +239,10 @@ fn to_tester(
           return
         }
         None => ()
+      }
+      if name == "connect.hubUpsert" && settings::text(p, "id") != "" {
+        done(on.set_again(params))
+        return
       }
       (base.call)(name, params, done)
     },
@@ -330,12 +396,17 @@ fn to_toast_pressed() -> Unit {
   run()
 }
 
-/// The session of the chat on top, "" where another page is.
-fn to_chat_open() -> String {
+/// The connector whose own page is on top of the stack, "" where another page is.
+fn to_connect_open() -> String {
   match sfbase::app.nav.top() {
-    sfbase::Page::Chat(r) => r.station + " " + r.session
+    sfbase::Page::Setting(settings::Route::Connect(station, id)) => station + " " + id
     _ => ""
   }
+}
+
+/// What the colleague is bound to: one run for every task, what is left open cleared.
+fn to_bind(runtime : String, model : String) -> codec::Json {
+  settings::obj([("runtime", settings::str(runtime)), ("model", if model == "" { codec::Json::Null } else { settings::str(model) }), ("effort", codec::Json::Null), ("auto", codec::Json::Null)])
 }
 
 fn to_chat(station : String, session : String, app~ : String = "", url~ : String = "") -> codec::Json {
@@ -389,8 +460,9 @@ fn to_no_more(t : ui::Tester) -> Bool {
   t.find(sf::t("web-main.onboarding.channelsLimit", args=[("n", "8")])).is_some()
 }
 
-/// The whole way through at a window's size: Slack asked for, its connector come, six channels picked, on in Slack.
-fn to_way_through(w : Double, h : Double) -> Unit {
+/// The whole way through at a window's size: Slack asked for, its connector come, six channels picked, on in Slack
+/// (`slack`), or back to the app.
+fn to_way_through(w : Double, h : Double, slack : Bool) -> Unit {
   let at = w.to_int().to_string() + ": "
   let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
   let calls : Array[(String, codec::Json)] = []
@@ -411,9 +483,8 @@ fn to_way_through(w : Double, h : Double) -> Unit {
     panic(at + "unexpected shared OAuth params: " + oauth[0].stringify())
   }
   // What it runs on is said, never left for the Hub to take Claude's: the first not used up of what the stations run.
-  let bind = settings::field(op, "bind")
-  if settings::text(bind, "runtime") != "agy" || settings::text(bind, "model") != "gemini-3-pro" {
-    panic(at + "expected the stations' Gemini bound: " + oauth[0].stringify())
+  if settings::field(op, "bind") != Some(to_bind("agy", "gemini-3-pro")) {
+    panic(at + "expected the stations' Gemini bound, for every task: " + oauth[0].stringify())
   }
   if on.kept.untracked() != "asked=st-1" {
     panic(at + "Slack asked for is not kept on this device by its state: " + on.kept.untracked())
@@ -484,29 +555,31 @@ fn to_way_through(w : Double, h : Double) -> Unit {
   }
   to_looked_at(t, at + "step 3")
 
-  // On in Slack, where its bot writes to the person (its station has not said the conversation yet); the page stays.
-  to_press(t, sf::t("web-main.onboarding.openSlack"))
-  if t.opened() != ["https://slack.com/app_redirect?channel=D01"] {
-    panic(at + "Slack opened at: " + t.opened().join(","))
+  // On in Slack, where its bot writes to the person (its station has not said the conversation yet), or back to the app:
+  // either way the app is on at the connector's own page.
+  if slack {
+    to_press(t, sf::t("web-main.onboarding.openSlack"))
+    if t.opened() != ["https://slack.com/app_redirect?channel=D01"] {
+      panic(at + "Slack opened at: " + t.opened().join(","))
+    }
+  } else {
+    to_press(t, tob_leave_words())
   }
-  to_expect(t, "web-main.onboarding.handoffTitle", at + "Slack opened")
-  to_press(t, tob_leave_words())
   t.run_for(to_settled_ms)
   to_no_onboarding(t, at + "left")
-  if to_chat_open() != "" {
-    panic(at + "a chat opened that is not there: " + to_chat_open())
-  }
-  if cw_calls(calls, "workspace.addServerless").length() != 0 {
-    panic(at + "an existing workspace must start no cloud station")
+  if to_connect_open() != "hub hub-slack-1" || t.opened().length() != (if slack { 1 } else { 0 }) { panic(at + "on at: " + to_connect_open()) }
+  // (one that ran as the colleague does from the start is never set again)
+  if cw_calls(calls, "connect.hubUpsert").length() != 0 || cw_calls(calls, "workspace.addServerless").length() != 0 {
+    panic(at + "an existing workspace must start no cloud station, nor its connector be set again")
   }
 }
 
 test "team onboarding: the whole way on a wide window" {
-  to_way_through(1280.0, 800.0)
+  to_way_through(1280.0, 800.0, true)
 }
 
 test "team onboarding: the whole way on a phone" {
-  to_way_through(390.0, 844.0)
+  to_way_through(390.0, 844.0, false)
 }
 
 test "team onboarding: eight channels at most: a ninth is not picked, and that is said; one let go of makes room for it" {
@@ -551,7 +624,7 @@ test "team onboarding: eight channels at most: a ninth is not picked, and that i
 /// `token` (the Hub has no shared app), `barred` (an admin has to), `many` (more channels than are looked through by eye, as
 /// many picked as may be), `long` (as many joined, each of a long name).
 fn to_stage(w : Double, h : Double, stage : String) -> ui::Tester {
-  let connected = ["again", "b", "c", "many", "long"].contains(stage)
+  let connected = ["again", "b", "more", "c", "many", "long"].contains(stage)
   let rows : signals::Signal[Array[codec::Json]] = signals::signal(if connected { [to_new_slack("hub-slack-1")] } else { [] })
   let t = to_tester(w, h, rows, [], [], to_hub, seed=if stage == "many" { "b" } else if stage == "long" { "c" } else { stage }, on=to_world(manages=stage != "barred"))
   let st = team_onboarding_state("ws1")
@@ -576,7 +649,7 @@ let to_languages : Array[String] = ["zh", "zh-TW", "en", "ja", "ko"]
 test "team onboarding: every language fits the narrowest column, a wide window and a phone, larger type too" {
   let wrong : Array[String] = []
   for size in [(1280.0, 800.0), (860.0, 640.0), (390.0, 844.0), (320.0, 640.0)] {
-    for stage in ["a", "again", "waiting", "token", "barred", "b", "many", "c", "long"] {
+    for stage in ["a", "again", "waiting", "token", "barred", "b", "more", "many", "c", "long"] {
       let t = to_stage(size.0, size.1, stage)
       for scale in [1.0, 1.3] {
         t.set_font_scale(scale)
@@ -631,7 +704,7 @@ test "team onboarding: a restart takes it up again at the channels of the Slack 
     let t = to_tester(case.0, case.1, rows, [], [], to_hub, on=on)
     to_expect(t, "web-main.onboarding.handoffTitle", "joined, then opened by its address")
     to_press(t, sf::t("web-main.onboarding.openSlack"))
-    if t.opened() != [case.2] { panic("Slack opened at: " + t.opened().join(",")) }
+    if t.opened() != [case.2] || to_connect_open() != "hub hub-slack-1" { panic("Slack opened at: " + t.opened().join(",") + ", on at " + to_connect_open()) }
   }
   // Still asked for, with no connector of its own there: nothing comes by itself.
   for there in [[], [to_connect_row("ws1/st-local", "Office Mac", false, "st-slack-1", "slack", 4.0)], [to_new_slack("hub-slack-old", state="st-0")]] {
@@ -646,7 +719,7 @@ test "team onboarding: a Slack there before never brings it by itself, and opene
     to_no_onboarding(to_tester(size.0, size.1, rows, calls, [], to_hub, opened=false), "a Hub Slack from before")
     let t = to_tester(size.0, size.1, rows, calls, [], to_hub)
     to_expect(t, "web-main.onboarding.title", "opened by hand")
-    // (the same Slack connected again would only rename it: said before it is)
+    // (the same Slack connected again keeps it, and sets it as is asked for here: said before it is)
     to_expect(t, "web-main.onboarding.leadAgain", "opened by hand")
     to_looked_at(t, "opened by hand")
     if to_read_of(calls) != [] {
@@ -684,7 +757,7 @@ test "team onboarding: with nothing said of what the stations run, Gemini's is a
     let t = to_tester(1280.0, 800.0, signals::signal([]), calls, [], to_hub, on=to_world(runs=runs))
     to_press(t, sf::t("web-main.onboarding.connectSlack"))
     let asked = cw_calls(calls, "connect.hubSharedSlackOAuthStart")
-    if asked.length() != 1 || settings::field(Some(asked[0]), "bind") != Some(settings::obj([("runtime", settings::str("agy"))])) {
+    if asked.length() != 1 || settings::field(Some(asked[0]), "bind") != Some(to_bind("agy", "")) {
       panic("expected Gemini's runtime alone: " + asked[0].stringify())
     }
   }
@@ -768,7 +841,7 @@ test "team onboarding: Slack is never waited for: gone on without it, its coming
   to_press(t, sf::t("web-main.onboarding.skip"))
   t.run_for(to_settled_ms)
   to_no_onboarding(t, "skipped")
-  if on.kept.untracked() != "done" { panic("skipped, kept: " + on.kept.untracked()) }
+  if on.kept.untracked() != "done" || to_connect_open() != "hub hub-slack-1" { panic("skipped, kept: " + on.kept.untracked() + ", on at " + to_connect_open()) }
   to_no_onboarding(to_tester(1280.0, 800.0, rows, [], [], to_hub, on=on, opened=false), "skipped, then begun again")
 }
 
@@ -856,8 +929,7 @@ test "team onboarding: its own Slack bot made goes on to the channels where it i
     let added = cw_calls(calls, "connect.hubUpsert")
     if added.length() != 1 { panic(at + "added once: " + cw_words(t)) }
     let config = settings::field(Some(added[0]), "config")
-    let bind = settings::field(config, "bind")
-    if settings::text(bind, "runtime") != "agy" || settings::text(bind, "model") != "gemini-3-pro" { panic(at + "bound to the stations' Gemini: " + added[0].stringify()) }
+    if settings::field(config, "bind") != Some(to_bind("agy", "gemini-3-pro")) { panic(at + "bound to the stations' Gemini, for every task: " + added[0].stringify()) }
     if settings::text(config, "mode") != "single-session" || settings::flag(config, "requireMention") || !settings::flag(config, "ambientTriage") {
       panic(at + "one conversation, no @ waited for but only what no one took answered: " + added[0].stringify())
     }
@@ -873,7 +945,7 @@ test "team onboarding: its own Slack bot made goes on to the channels where it i
     rows.set([to_new_slack("hub-another")])
     t.run_for(to_settled_ms)
     to_expect(t, "web-main.onboarding.title", at + "its own gone")
-    if to_read_of(calls) != ["hub-new"] { panic(at + "another's channels read") }
+    if to_read_of(calls) != ["hub-new"] || cw_calls(calls, "connect.hubUpsert").length() != 1 { panic(at + "another's channels read, or one set again") }
   }
 }
 
@@ -961,38 +1033,25 @@ test "team onboarding: Slack refused keeps nothing asked for, and one another ad
   to_expect(t, "web-main.onboarding.title", "refused, another's Slack come")
   if to_read_of(calls) != [] { panic("refused, another's channels read") }
 
-  // Another's come while it was asked for: only the one after it is its own (a Hub that says no state).
+  // A Hub that says no state of what it asks: Slack's page is opened, and no connector is ever taken for its own, neither
+  // the only one come since nor one named as it was asked for. Nothing is kept of it, so nothing waits for it either.
   let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
   let calls : Array[(String, codec::Json)] = []
+  let links : Array[String] = []
   let on = to_world()
-  let t = to_tester(1280.0, 800.0, rows, calls, [], fn(name, params) {
-    if name == "connect.hubSharedSlackOAuthStart" { rows.set([to_new_slack("hub-another")]) }
+  let t = to_tester(1280.0, 800.0, rows, calls, links, fn(name, params) {
+    if name == "connect.hubSharedSlackOAuthStart" { return Some(Ok(settings::obj([("authorizeUrl", settings::str("https://slack.com/oauth/v2/authorize"))]))) }
     to_hub(name, params)
   }, on=on)
+  team_onboarding_state("ws1").name_field.set("Nova")
+  t.frame()
   to_press(t, sf::t("web-main.onboarding.connectSlack"))
-  t.run_for(to_settled_ms)
-  to_expect(t, "web-main.onboarding.title", "another's come meanwhile")
-  if to_read_of(calls) != [] { panic("another's channels read") }
-  rows.set([to_new_slack("hub-another"), to_new_slack("hub-mine")])
-  t.run_for(to_settled_ms)
-  to_expect(t, "web-main.onboarding.channelsTitle", "its own come after another's")
-  if to_read_of(calls) != ["hub-mine"] || on.kept.untracked() != "asked:hub-mine" { panic("its own: " + on.kept.untracked()) }
-}
-
-test "team onboarding: of several come at once to a Hub that says no state, the one named as it was asked for; none of that name, none" {
-  for case in [("Nova", "hub-b"), ("Maya", "")] {
-    let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
-    let calls : Array[(String, codec::Json)] = []
-    let t = to_tester(1280.0, 800.0, rows, calls, [], to_hub)
-    team_onboarding_state("ws1").name_field.set(case.0)
-    t.frame()
-    to_press(t, sf::t("web-main.onboarding.connectSlack"))
-    // (a bot's of its own is never the one asked for, whatever its name)
-    rows.set([to_new_slack("hub-a", name="Rio"), to_new_slack("hub-b", name="Nova"), to_new_slack("hub-own", name=case.0, own=true)])
+  for there in [[to_new_slack("hub-another")], [to_new_slack("hub-another"), to_new_slack("hub-mine", name="Nova")]] {
+    rows.set(there)
     t.run_for(to_settled_ms)
-    if to_read_of(calls).join(",") != case.1 { panic(case.0 + ": read of " + to_read_of(calls).join(",")) }
-    to_expect(t, if case.1 == "" { "web-main.onboarding.title" } else { "web-main.onboarding.channelsTitle" }, case.0)
+    to_expect(t, "web-main.onboarding.slackWaiting", "no state said")
   }
+  if links != ["https://slack.com/oauth/v2/authorize"] || to_read_of(calls) != [] || on.kept.untracked() != "" { panic("no state said: kept " + on.kept.untracked() + ", read of " + to_read_of(calls).join(",")) }
 }
 
 test "team onboarding: its connector is told by the authorization it was put there by, one there before too; Slack's page shut takes none" {
@@ -1029,7 +1088,7 @@ test "team onboarding: a restart takes the connector kept, or the one put there 
   for case in [
     ("asked:hub-b", both, "hub-b"), ("asked:hub-gone", both, ""), ("asked=st-2", both, "hub-b"), ("asked=st-9", both, ""),
     // (the only one there is none the less: it may have been there before)
-    ("asked=st-1", one, ""), ("asked", one, ""), ("asked", both, ""),
+    ("asked=st-1", one, ""),
   ] {
     let (kept, there, taken) = case
     let calls : Array[(String, codec::Json)] = []
@@ -1045,7 +1104,7 @@ test "team onboarding: a restart takes the connector kept, or the one put there 
   }
 }
 
-test "team onboarding: in a browser Slack comes back to this page, told the connector it put there; a Hub of another address is asked again without that" {
+test "team onboarding: in a browser Slack comes back to this page; a Hub of another address is asked again without that" {
   let back = sfbase::cloud_origin() + "/w/ws1/onboarding"
   let asked = fn(calls : Array[(String, codec::Json)]) {
     collections::arr_map(cw_calls(calls, "connect.hubSharedSlackOAuthStart"), fn(c) { if settings::has(Some(c), "returnUrl") { settings::text(Some(c), "returnUrl") } else { "none" } })
@@ -1058,23 +1117,11 @@ test "team onboarding: in a browser Slack comes back to this page, told the conn
     let t = to_tester(1280.0, 800.0, rows, calls, [], to_hub, on=on, web=case.0)
     to_press(t, sf::t("web-main.onboarding.connectSlack"))
     if asked(calls) != case.1 { panic("to come back to: " + asked(calls).join(",")) }
-    // Two come, neither told by its state: the one the address says, of this workspace alone.
-    rows.set([to_new_slack("hub-a"), to_new_slack("hub-b")])
-    sfbase::onboarding_back.set(Some(("ws2", "hub-a")))
-    t.run_for(to_settled_ms)
-    to_expect(t, "web-main.onboarding.slackWaiting", "another workspace's")
-    sfbase::onboarding_back.set(Some(("ws1", "hub-b")))
+    rows.set([to_new_slack("hub-a", state="st-9"), to_new_slack("hub-b", state="st-1")])
     t.run_for(to_settled_ms)
     to_expect(t, "web-main.onboarding.channelsTitle", "come back")
     if to_read_of(calls) != ["hub-b"] || on.kept.untracked() != "asked:hub-b" { panic("come back: " + on.kept.untracked()) }
   }
-  // An address says nothing where nothing was asked for here.
-  let calls : Array[(String, codec::Json)] = []
-  let t = to_tester(1280.0, 800.0, signals::signal([to_new_slack("hub-a")]), calls, [], to_hub, web=true)
-  sfbase::onboarding_back.set(Some(("ws1", "hub-a")))
-  t.run_for(to_settled_ms)
-  to_expect(t, "web-main.onboarding.title", "nothing asked for")
-  if to_read_of(calls) != [] { panic("nothing asked for, another's channels read") }
 
   // The Hub refuses to come back to an address that is not its own cloud's: asked for once more without it, and no word of
   // that; refused so too, why is said.
@@ -1135,6 +1182,75 @@ test "team onboarding: every page of its channels is read, what is picked meanwh
   if i != tob_pages_most || team_onboarding_state("ws1").channels_loading.untracked() { panic("pages read: " + i.to_string()) }
 }
 
+/// The page `i` (from 1) of a team's channels, one to a page: `team-<i>`, and the next page there is, `last` the last.
+fn to_page_of(i : Int, last : Int) -> Result[codec::Json, codec::Json] {
+  to_page([to_channel("C" + (100 + i).to_string(), "team-" + i.to_string(), false)], if i == last { "" } else { "p" + (i + 1).to_string() })
+}
+
+test "team onboarding: past the pages read by themselves, the rest are read on from where they stopped, by the row after the last" {
+  for size in [(1280.0, 800.0), (390.0, 844.0)] {
+    let at = size.0.to_int().to_string() + ": "
+    let last = tob_pages_most * 2 + 1
+    let on = to_world(kept="asked:hub-slack-1")
+    on.holds.v = ["channels"]
+    let t = to_tester(size.0, size.1, signals::signal([to_new_slack("hub-slack-1")]), [], [], to_hub, on=on)
+    let more = sf::t("web-pages.projects.load_more")
+    let st = team_onboarding_state("ws1")
+    let cursor = fn(i : Int) { settings::text(settings::field(Some(on.held[i].0), "params"), "cursor") }
+    let there = fn() { st.channels.untracked().length() }
+    let found = fn(name : String) {
+      st.find_field.set(name)
+      t.run_for(ui::move_most_ms)
+    }
+    for i in 1..<(tob_pages_most + 1) {
+      if t.query(.Button, label=more).is_some() { panic(at + "offered while they are read by themselves") }
+      (on.held[i - 1].1)(to_page_of(i, last))
+      t.run_for(ui::move_most_ms)
+    }
+    if on.held.length() != tob_pages_most || there() != tob_pages_most { panic(at + "read by themselves: " + there().to_string()) }
+    // One on the eleventh page: not found, and that is no dead end.
+    let eleventh = "team-" + (tob_pages_most + 1).to_string()
+    found(eleventh)
+    to_expect(t, "web-main.onboarding.searchNone", at + "the eleventh page's")
+    to_looked_at(t, at + "more to read")
+    to_press(t, more)
+    to_press(t, more)
+    if on.held.length() != tob_pages_most + 1 || cursor(tob_pages_most) != "p" + (tob_pages_most + 1).to_string() { panic(at + "read on from where it stopped, once: " + on.held.length().to_string()) }
+    if t.get(.Button, label=more).disabled != true { panic(at + "on its way, not said") }
+    to_looked_at(t, at + "being read on")
+    // It went wrong: why is said, those there stay, and the same page may be asked for again.
+    (on.held[tob_pages_most].1)(to_refused("slack", "Slack is busy"))
+    t.run_for(ui::move_most_ms)
+    if t.find("Slack is busy").is_none() || there() != tob_pages_most { panic(at + "why they cannot be read on: " + cw_words(t)) }
+    to_press(t, more)
+    if t.find("Slack is busy").is_some() || cursor(tob_pages_most + 1) != "p" + (tob_pages_most + 1).to_string() { panic(at + "the same page again") }
+    (on.held[tob_pages_most + 1].1)(to_page_of(tob_pages_most + 1, last))
+    t.run_for(ui::move_most_ms)
+    to_press(t, "#" + eleventh)
+    if st.selected_ids.untracked() != ["C" + (100 + tob_pages_most + 1).to_string()] { panic(at + "the eleventh page's picked: " + st.selected_ids.untracked().join(",")) }
+    // As many pages again, then the row stands after the last channel; pressed, the last page, and it is gone.
+    found("")
+    for i in (tob_pages_most + 2)..<(tob_pages_most * 2 + 1) {
+      (on.held[i].1)(to_page_of(i, last))
+      t.run_for(ui::move_most_ms)
+    }
+    if there() != tob_pages_most * 2 || st.channels_more.untracked() || on.held.length() != tob_pages_most * 2 + 1 { panic(at + "as many again: " + there().to_string()) }
+    st.find_field.set("team-" + (tob_pages_most * 2).to_string())
+    t.run_for(ui::move_most_ms)
+    let (_, under, _, _) = t.get(.Button, label=more).rect
+    let (_, over, _, h) = t.get(.Button, label="#team-" + (tob_pages_most * 2).to_string()).rect
+    if under < over + h || under > over + h + 4.0 { panic(at + "the row after the last channel") }
+    // (Enter picks the only one found: the row after it is none)
+    if t.all(.Button, checked=.Off).length() + t.all(.Button, checked=.On).length() != 1 { panic(at + "found with it: " + cw_words(t)) }
+    to_looked_at(t, at + "the row after the last channel")
+    to_press(t, more)
+    (on.held[tob_pages_most * 2 + 1].1)(to_page_of(last, last))
+    t.run_for(ui::move_most_ms)
+    if there() != last || t.query(.Button, label=more).is_some() { panic(at + "every page read: " + there().to_string()) }
+    if st.selected_ids.untracked().length() != 1 { panic(at + "what was picked meanwhile is kept") }
+  }
+}
+
 test "team onboarding: the channels of a connector let go of never stand for the next one's" {
   let on = to_world()
   on.holds.v = ["channels"]
@@ -1145,10 +1261,7 @@ test "team onboarding: the channels of a connector let go of never stand for the
     call: fn(name, params, done) { if name == "connect.hubAdmin" { on.held.push((params, done)) } },
   }
   let st = team_onboarding_state("ws1")
-  let told = fn(id : String) {
-    team_onboarding_hold(core, st, "ws1", id)
-    team_onboarding_fetch_channels(core, st, "ws1", id)
-  }
+  let told = fn(id : String) { team_onboarding_takes(core, st, sfbase::Workspace::{ id: "ws1", name: "Willow Lab", email: "lin@example.com", emoji: "", icon: "" }, id, TobOwed::Channels) }
   told("hub-a")
   told("hub-a")
   if on.held.length() != 1 { panic("asked twice of one connector") }
@@ -1189,6 +1302,47 @@ test "team onboarding: an answer that comes once it was skipped, or another way 
   (on.held[1].1)(to_oauth("st-2"))
   t.run_for(ui::move_most_ms)
   if links.length() != 1 || on.kept.untracked() != "asked=st-2" { panic("asked for again: " + on.kept.untracked()) }
+
+  // Slack's page asked for, then the page left, the way back or by another page over it: nothing opens as it comes, and
+  // nothing is kept, whether the page is open again by then or not.
+  for way in ["back", "over", "back, then open again"] {
+    let links : Array[String] = []
+    let on = to_world()
+    on.holds.v = [oauth]
+    let t = to_tester(1280.0, 800.0, signals::signal([]), [], links, to_hub, on=on)
+    to_press(t, sf::t("web-main.onboarding.connectSlack"))
+    if way == "over" { sfbase::open_page(sfbase::Page::Setting(settings::Route::Appearance)) } else { t.back() }
+    t.run_for(to_settled_ms)
+    if way != "over" { to_no_onboarding(t, way) }
+    if way == "back, then open again" { again(t) }
+    (on.held[0].1)(to_oauth("st-1"))
+    t.run_for(to_settled_ms)
+    if links != [] || on.kept.untracked() != "" { panic(way + ", Slack's page come: " + links.join(",") + ", kept " + on.kept.untracked()) }
+    // (and it may be asked for anew)
+    if way == "over" { sfbase::close_page(sfbase::Page::Setting(settings::Route::Appearance)) |> ignore } else if way == "back" { sfbase::open_page(sfbase::onboarding_page) }
+    t.run_for(to_settled_ms)
+    to_press(t, sf::t("web-main.onboarding.connectSlack"))
+    if on.held.length() != 2 { panic(way + ", asked for again: " + cw_words(t)) }
+    (on.held[1].1)(to_oauth("st-2"))
+    t.run_for(ui::move_most_ms)
+    if links.length() != 1 || on.kept.untracked() != "asked=st-2" { panic(way + ", asked for again: kept " + on.kept.untracked()) }
+  }
+  // (asked for again while the page before stands open, then left: that one is still waited for)
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([])
+  let links : Array[String] = []
+  let on = to_world()
+  let t = to_tester(1280.0, 800.0, rows, [], links, to_hub_turns(), on=on)
+  to_press(t, sf::t("web-main.onboarding.connectSlack"))
+  on.holds.v = [oauth]
+  team_onboarding_state("ws1").name_field.set("Nova")
+  t.frame()
+  to_press(t, sf::t("web-main.onboarding.reopen"))
+  t.back()
+  t.run_for(to_settled_ms)
+  (on.held[0].1)(to_oauth("st-2"))
+  rows.set([to_new_slack("hub-slack-1", state="st-1")])
+  t.run_for(to_settled_ms)
+  if links.length() != 1 || on.kept.untracked() != "asked:hub-slack-1" { panic("the page before gone through: " + links.join(",") + ", kept " + on.kept.untracked()) }
 
   // Slack's page asked for, and a bot of its own made meanwhile: that one is it.
   let links : Array[String] = []
@@ -1238,61 +1392,120 @@ test "team onboarding: an answer that comes once it was skipped, or another way 
   if collections::arr_map(st.channels.untracked(), fn(ch) { ch.id }) != ["C02"] { panic("those read again stand") }
 }
 
-test "team onboarding: done, another one is begun beside it and goes its whole way; left before anything is asked for, the one done with stands" {
-  for size in [(1280.0, 800.0), (390.0, 844.0)] {
-    let at = size.0.to_int().to_string() + ": "
-    let first = to_new_slack("hub-slack-1", state="st-0")
-    let rows : signals::Signal[Array[codec::Json]] = signals::signal([first])
+test "team onboarding: one that was there before runs as the colleague does, no run of Claude's left to pick, before its channels are read" {
+  let old = [("hub-slack-1", ToRunsOn::{ revision: 7.0, runtime: "agy", model: "gemini-3-pro", auto: true })]
+  let off = settings::obj([("auto", codec::Json::Null)])
+  let sets = fn(calls : Array[(String, codec::Json)]) { collections::arr_map(cw_calls(calls, "connect.hubUpsert"), fn(c) { (settings::text(Some(c), "id"), settings::field(settings::field(Some(c), "config"), "bind").unwrap_or(codec::Json::Null)) }) }
+  // On its page, and off it; its runs by a task's weight, or the one it is left with Claude's too.
+  for case in [
+    (true, old, off), (false, old, off), (true, [("hub-slack-1", ToRunsOn::{ revision: 7.0, runtime: "agy", model: "claude-opus-5-5", auto: true })], to_bind("agy", "gemini-3-pro")),
+    (false, [("hub-slack-1", ToRunsOn::{ revision: 7.0, runtime: "claude", model: "", auto: false })], to_bind("agy", "gemini-3-pro")),
+  ] {
+    let (opened, runs_on, bind) = case
+    let at = (if opened { "on its page, " } else { "off it, " }) + runs_on[0].1.runtime + " " + runs_on[0].1.model + ": "
     let calls : Array[(String, codec::Json)] = []
-    let links : Array[String] = []
-    let on = to_world(kept="done:hub-slack-1")
-    let t = to_tester(size.0, size.1, rows, calls, links, to_hub, on=on)
-    let another = fn() {
-      to_press(t, sf::t("web-main.onboarding.addAnother"))
-      t.run_for(to_settled_ms)
-      to_expect(t, "web-main.onboarding.title", at + "another one")
-    }
-    to_expect(t, "web-main.onboarding.handoffTitle", at + "done")
-    // What the first step always has, and that the same Slack again only renames the one there; nothing asked for yet.
-    another()
-    for key in ["leadAgain", "nameLabel", "connectSlack", "customBotQuiet", "skip"] { to_expect(t, "web-main.onboarding." + key, at + "another one") }
-    to_looked_at(t, at + "another one")
-    // Gone back, or skipped, with nothing asked for: the one done with is where it was.
-    for way in ["back", "skip"] {
-      if way == "back" { t.back() } else { to_press(t, sf::t("web-main.onboarding.skip")) }
-      t.run_for(to_settled_ms)
-      to_no_onboarding(t, at + way)
-      if on.kept.untracked() != "done:hub-slack-1" { panic(at + way + ", kept: " + on.kept.untracked()) }
-      sfbase::open_page(sfbase::onboarding_page)
-      t.run_for(to_settled_ms)
-      to_expect(t, "web-main.onboarding.handoffTitle", at + "opened again after " + way)
-      another()
-    }
-    if cw_calls(calls, "connect.hubSharedSlackOAuthStart").length() != 0 { panic(at + "asked for by itself") }
-
-    team_onboarding_state("ws1").name_field.set("Nova")
-    t.frame()
-    to_press(t, sf::t("web-main.onboarding.connectSlack"))
-    t.run_for(to_settled_ms)
-    to_expect(t, "web-main.onboarding.slackWaiting", at + "asked for")
-    if links.length() != 1 || on.kept.untracked() != "asked=st-1" { panic(at + "asked for: " + on.kept.untracked()) }
-    let read = to_read_of(calls)
-    rows.set([first, to_new_slack("hub-slack-2", name="Nova", state="st-1")])
-    t.run_for(to_settled_ms)
-    to_expect(t, "web-main.onboarding.channelsTitle", at + "its Slack come")
-    if to_read_of(calls) != collections::arr_concat(read, ["hub-slack-2"]) || t.all(.Button, checked=.On).length() != 0 { panic(at + "its own channels, none picked yet: " + to_read_of(calls).join(",")) }
+    let on = to_world(kept="asked=st-1", runs_on=runs_on)
+    on.holds.v = ["connect.hubUpsert"]
+    let t = to_tester(1280.0, 800.0, signals::signal([to_new_slack("hub-slack-1", state="st-1")]), calls, [], to_hub, on=on, opened=opened)
+    to_expect(t, "web-main.onboarding.channelsLoading", at + "being set")
+    if sets(calls) != [("hub-slack-1", bind)] || to_read_of(calls) != [] || on.kept.untracked() != "asked=st-1" { panic(at + "set first: kept " + on.kept.untracked() + ", " + codec::Json::Array(cw_calls(calls, "connect.hubUpsert")).stringify()) }
+    to_press(t, sf::t("web-main.onboarding.pickFirst"))
+    (on.held[0].1)(on.set_again(on.held[0].0))
+    t.run_for(ui::move_most_ms)
+    if to_read_of(calls) != ["hub-slack-1"] || on.kept.untracked() != "asked:hub-slack-1" || on.held.length() != 1 { panic(at + "set, then read: kept " + on.kept.untracked()) }
+    let now = signals::untracked(fn() { on.runs_on_of("hub-slack-1") })
+    if now != ToRunsOn::{ revision: 8.0, runtime: "agy", model: "gemini-3-pro", auto: false } { panic(at + "runs on " + now.runtime + " " + now.model) }
     to_press(t, "#random")
     to_press(t, sf::t("web-main.onboarding.joinAndStart"))
     t.run_for(to_settled_ms)
-    to_expect(t, "web-main.onboarding.handoffTitle", at + "done too")
-    let joins = hcc_calls(calls, "connect.hubAdmin", "joinChannels")
-    if joins.length() != 1 || settings::text(Some(joins[0]), "id") != "hub-slack-2" || on.kept.untracked() != "done:hub-slack-2" { panic(at + "done too: " + on.kept.untracked()) }
-    to_looked_at(t, at + "done too")
-    // Nothing was done to the first one.
-    for c in calls {
-      if c.0.starts_with("connect.") && c.0 != "connect.hubSharedSlackOAuthStart" && !(c.0 == "connect.hubAdmin" && settings::text(Some(c.1), "id") == "hub-slack-2") && !(c.0 == "connect.hubAdmin" && settings::text(Some(c.1), "action") == "channels") {
-        panic(at + "asked of the first one: " + c.0 + " " + c.1.stringify())
+    to_expect(t, "web-main.onboarding.handoffTitle", at + "joined")
+  }
+  // One already kept as its own is as the person has it since: what it runs on is theirs.
+  for kept in ["asked:hub-slack-1", "done:hub-slack-1"] {
+    let calls : Array[(String, codec::Json)] = []
+    to_tester(1280.0, 800.0, signals::signal([to_new_slack("hub-slack-1", state="st-1")]), calls, [], to_hub, on=to_world(kept=kept, runs_on=old)) |> ignore
+    if sets(calls) != [] { panic(kept + ": set again") }
+  }
+}
+
+test "team onboarding: what it runs on that cannot be set says why, joins none, and is set as it is pressed again, or is there by another window's" {
+  let rows = signals::signal([to_new_slack("hub-slack-1", state="st-1")])
+  let old = [("hub-slack-1", ToRunsOn::{ revision: 7.0, runtime: "agy", model: "gemini-3-pro", auto: true })]
+  // Refused: why is said, no channel is read; pressed again, it is set and they are.
+  for size in [(1280.0, 800.0), (390.0, 844.0)] {
+    let fails = [true]
+    let calls : Array[(String, codec::Json)] = []
+    let on = to_world(kept="asked=st-1", runs_on=old)
+    let t = to_tester(size.0, size.1, rows, calls, [], fn(name, params) {
+      if name == "connect.hubUpsert" && fails[0] {
+        fails[0] = false
+        return Some(to_refused("unavailable", "Try again later"))
       }
+      to_hub(name, params)
+    }, on=on)
+    if t.find("Try again later").is_none() || to_read_of(calls) != [] || on.kept.untracked() != "asked=st-1" { panic("refused: kept " + on.kept.untracked() + ": " + cw_words(t)) }
+    to_looked_at(t, "not set")
+    to_press(t, sf::t("web-main.onboarding.channelsReload"))
+    t.run_for(ui::move_most_ms)
+    if t.find("Try again later").is_some() || to_read_of(calls) != ["hub-slack-1"] || on.kept.untracked() != "asked:hub-slack-1" { panic("set as it is pressed again: kept " + on.kept.untracked()) }
+  }
+  // Another tab of the browser set it first: this one's is refused, as it was changed since, and what it is now is taken.
+  let calls : Array[(String, codec::Json)] = []
+  let on = to_world(kept="asked=st-1", runs_on=old)
+  on.holds.v = ["connect.hubUpsert"]
+  let t = to_tester(1280.0, 800.0, rows, calls, [], to_hub, on=on)
+  let mine = on.held[0]
+  if !(on.set_again(mine.0) is Ok(_)) { panic("the other's") }
+  t.run_for(ui::move_most_ms)
+  (mine.1)(on.set_again(mine.0))
+  t.run_for(ui::move_most_ms)
+  if t.find("connector record changed").is_some() || to_read_of(calls) != ["hub-slack-1"] || on.held.length() != 1 { panic("the other's taken: " + cw_words(t)) }
+  // Changed otherwise meanwhile, its runs by a task's weight still there: set once more, at the revision it is at now.
+  let on = to_world(kept="asked=st-1", runs_on=old)
+  on.holds.v = ["connect.hubUpsert"]
+  let t = to_tester(1280.0, 800.0, rows, [], [], to_hub, on=on)
+  on.runs_on.set([("hub-slack-1", ToRunsOn::{ revision: 9.0, runtime: "agy", model: "gemini-3-pro", auto: true })])
+  t.run_for(ui::move_most_ms)
+  (on.held[0].1)(on.set_again(on.held[0].0))
+  t.run_for(ui::move_most_ms)
+  if on.held.length() != 2 || settings::field(Some(on.held[1].0), "revision") != Some(codec::Json::Number(9.0, Option::None)) || t.find("connector record changed").is_some() { panic("set once more: " + on.held.length().to_string()) }
+  (on.held[1].1)(on.set_again(on.held[1].0))
+  t.run_for(ui::move_most_ms)
+  if on.kept.untracked() != "asked:hub-slack-1" { panic("set once more, kept: " + on.kept.untracked()) }
+  // Skipped while it is being set: it stays skipped as that is answered, there and off the page.
+  let on = to_world(kept="asked=st-1", runs_on=old)
+  on.holds.v = ["connect.hubUpsert"]
+  let t = to_tester(1280.0, 800.0, rows, [], [], to_hub, on=on)
+  to_press(t, sf::t("web-main.onboarding.skip"))
+  t.run_for(to_settled_ms)
+  (on.held[0].1)(on.set_again(on.held[0].0))
+  t.run_for(to_settled_ms)
+  to_no_onboarding(t, "skipped while it is set")
+  if on.kept.untracked() != "done" || on.held.length() != 1 || to_connect_open() != "hub hub-slack-1" { panic("skipped while it is set, kept: " + on.kept.untracked()) }
+}
+
+test "team onboarding: left, the app is on at its connector's own page, over what was under it; without one, at what was there" {
+  let connects = sfbase::Page::Setting(settings::Route::Connects(""))
+  let own = sfbase::Page::Setting(settings::Route::Connect("hub", "hub-slack-1"))
+  // (where it stands, how it is left, and whether that is on at its connector's page: the system's back is the last step's
+  // own way back to the app, and before that puts the page away)
+  for case in [("asked:hub-slack-1", "skip", true), ("", "skip", false), ("done:hub-slack-1", "back", true), ("asked:hub-slack-1", "back", false), ("", "back", false)] {
+    let (kept, way, at_its_own) = case
+    for under in [true, false] {
+      let on = to_world()
+      let t = to_tester(1280.0, 800.0, signals::signal(if kept == "" { [] } else { [to_new_slack("hub-slack-1")] }), [], [], to_hub, on=on, opened=false)
+      if under { sfbase::open_page(connects) }
+      sfbase::open_page(sfbase::onboarding_page)
+      on.kept.set(kept)
+      t.run_for(to_settled_ms)
+      if way == "skip" { to_press(t, sf::t("web-main.onboarding.skip")) } else { t.back() }
+      t.run_for(to_settled_ms)
+      to_no_onboarding(t, way)
+      let pages = signals::untracked(fn() { sfbase::app.nav.pages() })
+      let want = [sfbase::Page::Home]
+      if under { want.push(connects) }
+      if at_its_own { want.push(own) }
+      if pages != want { panic(way + " of `" + kept + "`: " + pages.length().to_string() + " pages, on at " + to_connect_open()) }
     }
   }
 }
@@ -1348,7 +1561,7 @@ test "team onboarding: many channels are looked through by name, Enter picking t
   to_expect(t, "web-main.onboarding.searchNone", "none of that name")
 }
 
-test "team onboarding: done, back to the conversation its bot began where its station has said it, and Slack opened there" {
+test "team onboarding: done, Slack is opened at the conversation its bot began, where its station has said it" {
   for case in [(1280.0, 800.0, "slack://channel?team=T01&id=D01"), (390.0, 844.0, "https://willow.example.com/archives/D01/p1")] {
     let on = to_world(kept="asked:hub-slack-1")
     let t = to_tester(case.0, case.1, signals::signal([to_new_slack("hub-slack-1")]), [], [], to_hub, on=on)
@@ -1362,11 +1575,8 @@ test "team onboarding: done, back to the conversation its bot began where its st
     ])
     t.run_for(ui::move_most_ms)
     to_press(t, sf::t("web-main.onboarding.openSlack"))
-    if t.opened() != [case.2] { panic("Slack opened at: " + t.opened().join(",")) }
-    to_press(t, tob_leave_words())
-    t.run_for(to_settled_ms)
-    if to_chat_open() != "ws1/st1 hub-slack-1@hub:s-0c" { panic("the chat opened: " + to_chat_open()) }
-    to_no_onboarding(t, "left")
+    if t.opened() != [case.2] || to_connect_open() != "hub hub-slack-1" { panic("Slack opened at: " + t.opened().join(",") + ", on at " + to_connect_open()) }
+    to_no_onboarding(t, "Slack opened")
   }
   let at = TobChat::{ connect: "k1", station: "st1", dm: "D01", ts: "1798.01" }
   for case in [

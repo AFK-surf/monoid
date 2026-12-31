@@ -1670,7 +1670,6 @@ let words_keys : String =
 "web-main.noel.recallOnly\u{1e}" +
 "web-main.noel.returnWork\u{1e}" +
 "web-main.noel.starLabel\u{1e}" +
-"web-main.onboarding.addAnother\u{1e}" +
 "web-main.onboarding.backTo\u{1e}" +
 "web-main.onboarding.channelsEmpty\u{1e}" +
 "web-main.onboarding.channelsLead\u{1e}" +
@@ -7614,7 +7613,6 @@ let zh_packed : String =
 "按 Esc 退出历史消息，再单独输入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "圣诞小星\u{1e}" +
-"再添加一位 AI 同事\u{1e}" +
 "返回 {app}\u{1e}" +
 "还没读到频道，在 Slack 里建一个再来。\u{1e}" +
 "最多选 {n} 个，没人接的事它才开口。\u{1e}" +
@@ -7653,7 +7651,7 @@ let zh_packed : String =
 "正在进频道…\u{1e}" +
 "先不等，继续\u{1e}" +
 "起个名字，连上就能开工。\u{1e}" +
-"同一个 Slack 再连一次只会给原来那位改名，想多一位请用配置码。\u{1e}" +
+"再连同一个 Slack，会沿用原来那位并更新名字、应答方式和模型。想多一位请用配置码。\u{1e}" +
 "AI 同事名字\u{1e}" +
 "请工作区的管理员打开「连接」来接入 Slack，连上后你直接在 Slack 里喊它就行。\u{1e}" +
 "接入 Slack\n要管理员来做。\u{1e}" +
@@ -13558,7 +13556,6 @@ let zh_tw_packed : String =
 "按 Esc 退出歷史訊息，再單獨輸入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "聖誕小星\u{1e}" +
-"再新增一位 AI 同事\u{1e}" +
 "返回 {app}\u{1e}" +
 "還沒讀到頻道，在 Slack 裡建一個再來。\u{1e}" +
 "最多選 {n} 個，沒人接的事它才開口。\u{1e}" +
@@ -13597,7 +13594,7 @@ let zh_tw_packed : String =
 "正在進頻道…\u{1e}" +
 "先不等，繼續\u{1e}" +
 "取個名字，連上就能開工。\u{1e}" +
-"同一個 Slack 再連一次只會給原來那位改名，想多一位請用設定碼。\u{1e}" +
+"再連同一個 Slack，會沿用原來那位並更新名稱、應答方式和模型。想多一位請用設定碼。\u{1e}" +
 "AI 同事名稱\u{1e}" +
 "請工作區的管理員開啟「連線」來接入 Slack，連上後你直接在 Slack 裡喊它就行。\u{1e}" +
 "接入 Slack\n要管理員來做。\u{1e}" +
@@ -19502,7 +19499,6 @@ let en_packed : String =
 "Press Esc to leave message history, then enter /noel alone.\u{1e}" +
 "Back to work  ↩\u{1e}" +
 "Christmas star\u{1e}" +
-"Add another AI colleague\u{1e}" +
 "Back to {app}\u{1e}" +
 "No channels yet. Create one in Slack, then read again.\u{1e}" +
 "Up to {n}. It speaks up when no one else does.\u{1e}" +
@@ -19541,7 +19537,7 @@ let en_packed : String =
 "Joining…\u{1e}" +
 "Continue for now\u{1e}" +
 "Name it, connect, and go.\u{1e}" +
-"Connecting the same Slack again only renames the AI already there. To add one, use a config token.\u{1e}" +
+"Connecting the same Slack again keeps the AI already there and updates its name, replies and model. To add one, use a config token.\u{1e}" +
 "AI colleague name\u{1e}" +
 "Ask a workspace admin to connect Slack under Connects. After that, just call it in Slack.\u{1e}" +
 "An admin has to\nconnect Slack.\u{1e}" +
@@ -25446,7 +25442,6 @@ let ja_packed : String =
 "Esc で履歴表示を終了してから /noel を単独で入力してください。\u{1e}" +
 "仕事に戻る  ↩\u{1e}" +
 "クリスマスの星\u{1e}" +
-"AI 同僚をもう一人追加\u{1e}" +
 "{app} に戻る\u{1e}" +
 "チャンネルがありません。Slack で作ってから再読み込みしてください。\u{1e}" +
 "{n} つまで。誰も答えないときだけ話します。\u{1e}" +
@@ -25485,7 +25480,7 @@ let ja_packed : String =
 "参加しています…\u{1e}" +
 "待たずに続ける\u{1e}" +
 "名前をつけて、つなぐだけ。\u{1e}" +
-"同じ Slack に再接続すると、今の同僚の名前が変わるだけです。増やすには設定トークンを使います。\u{1e}" +
+"同じ Slack に再接続すると、今の同僚のまま名前、応答方法、モデルが更新されます。増やすには設定トークンを使います。\u{1e}" +
 "AI 同僚の名前\u{1e}" +
 "ワークスペースの管理者に「接続」から Slack をつないでもらってください。つながれば Slack で呼ぶだけです。\u{1e}" +
 "Slack の接続は\n管理者が行います\u{1e}" +
@@ -31390,7 +31385,6 @@ let ko_packed : String =
 "Esc 를 눌러 메시지 기록에서 나온 뒤 /noel 을 단독으로 입력해 주세요.\u{1e}" +
 "작업으로 돌아가기  ↩\u{1e}" +
 "크리스마스 별\u{1e}" +
-"AI 동료 한 명 더 추가\u{1e}" +
 "{app}로 돌아가기\u{1e}" +
 "채널이 없습니다. Slack에서 만든 뒤 다시 읽어 주세요.\u{1e}" +
 "최대 {n}개. 아무도 답하지 않을 때만 말합니다.\u{1e}" +
@@ -31429,7 +31423,7 @@ let ko_packed : String =
 "참여하는 중…\u{1e}" +
 "기다리지 않고 계속\u{1e}" +
 "이름만 짓고 연결하세요.\u{1e}" +
-"같은 Slack을 다시 연결하면 기존 동료의 이름만 바뀝니다. 한 명 더 두려면 설정 토큰을 쓰세요.\u{1e}" +
+"같은 Slack을 다시 연결하면 기존 동료를 그대로 쓰고 이름, 응답 방식, 모델을 업데이트합니다. 한 명 더 두려면 설정 토큰을 쓰세요.\u{1e}" +
 "AI 동료 이름\u{1e}" +
 "워크스페이스 관리자에게 ‘연결’에서 Slack을 연결해 달라고 하세요. 연결되면 Slack에서 부르기만 하면 됩니다.\u{1e}" +
 "Slack 연결은\n관리자가 합니다\u{1e}" +

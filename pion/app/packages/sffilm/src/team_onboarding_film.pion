@@ -11,12 +11,12 @@ import "view"
 // it: a workspace with a station up, a Hub its viewer may add to, and no connect but the one asked for here. `-entry`: 连接
 // with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-again` the same
 // with one there already, `-waiting` for Slack's page, `-connected` as its connector comes (300 ms in, ticked till 1000 ms),
-// `-b` the channels, `-c` on in Slack.
+// `-b` the channels, `-more` where there are more to be read, `-c` on in Slack.
 
 /// The app of `src` in `root` as `fix` says.
 fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
   let stage = fix.slice("team-onboarding-".length(), fix.length())
-  let there = signals::signal(["again", "b", "c"].contains(stage))
+  let there = signals::signal(["again", "b", "more", "c"].contains(stage))
   let slack = settings::obj([
     ("station", settings::str("hub")),
     ("stationName", settings::str("Monoid Hub")),
