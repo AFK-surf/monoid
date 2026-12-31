@@ -888,7 +888,6 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
         sf::station_mark_node(m, fn() { collections::opt_map(workspace(), fn(w) { w.emoji }).unwrap_or("") }, fn() { collections::opt_map(workspace(), fn(w) { w.icon }).unwrap_or("") }, mark_size, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace.pion@stillfail")
       }, loc="src/sfpages/workspace.pion@stillfail")
       // (a row, its name cut short along it: what the bar keeps of it, four of its size, above)
-      let name = fn() { collections::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }
       if desktop {
         sf::words_node(s, name, fn() { ws_pill_desktop_words }, loc="src/sfpages/workspace.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")

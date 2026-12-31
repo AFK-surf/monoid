@@ -13,21 +13,18 @@ fn parse_badge_kinds(prefs_opt : Option[base_codec::Json]) -> core_bus::TypedBad
   match prefs_opt {
     None => core_bus::TypedBadgeKinds::all()
     Some(p) => {
-      let legacy_on = match j_opt_bool(p, "badge") {
-        Some(b) => b
-        None => true
-      }
+      let legacy_on = j_opt_bool(p, "badge").unwrap_or(true)
       let by = j_opt_str(p, "badge").unwrap_or("")
       let def_unread = by != "decisions" && by != "attention"
       let def_failed = by != "decisions"
       match base_codec::json_get(p, "badgeKinds") {
         Some(bk) => core_bus::TypedBadgeKinds::{
-          on: match j_opt_bool(bk, "on") { Some(b) => b; None => legacy_on },
-          wait: match j_opt_bool(bk, "wait") { Some(b) => b; None => true },
-          failed: match j_opt_bool(bk, "failed") { Some(b) => b; None => def_failed },
-          done: match j_opt_bool(bk, "done") { Some(b) => b; None => def_unread },
-          message: match j_opt_bool(bk, "message") { Some(b) => b; None => def_unread },
-          services: match j_opt_bool(bk, "services") { Some(b) => b; None => true },
+          on: j_opt_bool(bk, "on").unwrap_or(legacy_on),
+          wait: j_opt_bool(bk, "wait").unwrap_or(true),
+          failed: j_opt_bool(bk, "failed").unwrap_or(def_failed),
+          done: j_opt_bool(bk, "done").unwrap_or(def_unread),
+          message: j_opt_bool(bk, "message").unwrap_or(def_unread),
+          services: j_opt_bool(bk, "services").unwrap_or(true),
         }
         None => core_bus::TypedBadgeKinds::{ on: legacy_on, wait: true, failed: def_failed, done: def_unread, message: def_unread, services: true }
       }
@@ -76,18 +73,10 @@ fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> Strin
 
 fn marks_said_by_person(row : base_codec::Json) -> Bool {
   match base_codec::json_get(row, "last") {
-    Some(base_codec::Json::Obj(_)) => {
-      let lo = match base_codec::json_get(row, "last") {
-        Some(x) => x
-        None => base_codec::json_null()
-      }
-      let ak = match j_opt_str(lo, "authorKind") {
-        Some(k) => k
-        None => "person"
-      }
-      ak == "person"
+    Some(lo) => {
+      if lo is base_codec::Json::Obj(_) { j_opt_str(lo, "authorKind").unwrap_or("person") == "person" } else { false }
     }
-    _ => false
+    None => false
   }
 }
 
@@ -160,12 +149,16 @@ fn marks_others(o_alert : Int, o_wait : Int, o_unread : Int, lang : String) -> (
   }
 }
 
-fn marks_strings_eq(a : Array[String], b : Array[String]) -> Bool {
+fn marks_arr_eq[T : Eq](a : Array[T], b : Array[T]) -> Bool {
   if a.length() != b.length() { return false }
   for i in 0..<a.length() {
     if a[i] != b[i] { return false }
   }
   true
+}
+
+fn marks_strings_eq(a : Array[String], b : Array[String]) -> Bool {
+  marks_arr_eq(a, b)
 }
 
 fn marks_logins_eq(a : Array[(String, String, Option[Int64])], b : Array[(String, String, Option[Int64])]) -> Bool {
@@ -230,44 +223,16 @@ pub fn sort_marks_items(items : Array[(Int, Int64, core_bus::TypedMarkItem)]) ->
 }
 
 fn marks_merge_item_tone(cur : Option[String], kind : String) -> Option[String] {
-  if kind == "alert" {
-    Some("alert")
-  } else if kind == "wait" {
-    match cur {
-      Some("alert") => cur
-      _ => Some("wait")
-    }
-  } else {
-    match cur {
-      Some(_) => cur
-      None => Some("done")
-    }
-  }
-}
-
-fn marks_same_revs(a : Array[Int], b : Array[Int]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i] != b[i] { return false }
-  }
-  true
+  let k = if kind == "alert" || kind == "wait" { kind } else { "done" }
+  let cur_u = match cur { Some(c) => marks_item_urgency(c); None => 9 }
+  if marks_item_urgency(k) < cur_u { Some(k) } else { cur }
 }
 
 /// 待处理's count and most urgent kind of a station: every failure, card and unread, whatever the badge counts (what
 /// the badge counts is the app icon's number alone, `marks.ts` `computeStationMark`).
 fn marks_item_summary(c : MarksStationBase) -> (Int, Option[String]) {
   let done_items = c.item_done_msg + c.item_done_agent
-  let item_count = c.item_alert + c.item_wait + done_items
-  let item_tone : Option[String] = if c.item_alert > 0 {
-    Some("alert")
-  } else if c.item_wait > 0 {
-    Some("wait")
-  } else if done_items > 0 {
-    Some("done")
-  } else {
-    None
-  }
-  (item_count, item_tone)
+  (c.item_alert + c.item_wait + done_items, marks_counts_tone(c.item_alert, c.item_wait, done_items))
 }
 
 /// O(1) summary slice built from `st.base` plus cached per-station outbox/unsent scalar delta and sparse deltas
@@ -756,12 +721,12 @@ pub fn project_workspace_marks(
     active.set(ws_id, true)
     let ws_key = if ws_summary { ws_id + "\u{1}s" } else { ws_id }
     match kept.workspaces.get(ws_key) {
-      Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
+      Some(was) => if marks_arr_eq(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) {
         if !ws_muted { total_badge += was.badge.to_int64() }
         ws_built.push((ws_id, was))
         continue
       }
-      _ => ()
+      None => ()
     }
 
     let mut alert_n = 0
@@ -800,7 +765,7 @@ pub fn project_workspace_marks(
       let prev_slice = kept.slices.get(slice_key)
       let slice = match prev_slice {
         Some(prev) if prev.ask_settled_rev == kept.ask_settled_rev && prev.station_rev == st_state.rev && prev.station_name == sname &&
-        prev.bk == bk && marks_strings_eq(prev.fails_gone, st_fg) &&
+        prev.bk == bk && marks_arr_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
         (ws_summary || marks_logins_eq(prev.logins, st_logins)) &&
         prev.changing_rev == st_changing.rev && prev.unsent_rev == unsent_rev => prev

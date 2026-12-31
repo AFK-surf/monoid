@@ -21,7 +21,7 @@ import "view"
 
 ///|
 fn history_params(station : String, key : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })
+  sfpages::agent_card_ask(station, key).1
 }
 
 ///|
@@ -35,7 +35,7 @@ fn history_left(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit
     }
     Option::None => r.station
   }
-  (src.leave)("history", history_params(st, key), sfbase::TopicLeave::Legacy)
+  (src.leave)("history", sfpages::agent_card_ask(st, key).1, sfbase::TopicLeave::Legacy)
   // the station's figures its details read
   sfbase::let_go(src, sfbase::history_scope(st, key))
   // (what 详情 pressed handed its details and they did not read: let go)
@@ -141,7 +141,8 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     })
     facts(held, 12.0, fn(b) {
       sf::fact_row_node(b, labels[0], said(fn() { match a() { Some(x) => x.session.runtime_text; _ => "" } }), loc="src/sfapp/history.pion@stillfail")
-      sf::fact_row_node(b, labels[1], said(fn() { match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" } }), show=fn() { match a() { Some(x) => x.session.process_text.unwrap_or("") != ""; _ => false } }, loc="src/sfapp/history.pion@stillfail")
+      let proc_text = fn() { match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" } }
+      sf::fact_row_node(b, labels[1], said(proc_text), show=fn() { proc_text() != "" }, loc="src/sfapp/history.pion@stillfail")
       // (and after it what it has going in the background and its checklist, a mark that opens them from the foot:
       // the first to give way)
       sf::fact_row_node(b, labels[2], fn(w) {
@@ -226,16 +227,12 @@ fn agent_notes_node(v : view::View, card : () -> core_bus::TypedAgentCardView, t
       let k = i.untracked()
       let n = fn() { collections::arr_get(notes(), k) }
       x.pick(at_once=true, fn() { (match n() { Some(x) => x.kind == Some("compaction"); _ => false }) && on_compaction() is Some(_) }, fn(p, clickable) {
-        if clickable {
-          sfpages::agent_note_node(p, n, Some(fn() {
-            match signals::untracked(on_compaction) {
-              Some(f) => f()
-              Option::None => ()
-            }
-          }), true)
+        let press : Option[() -> Unit] = if clickable {
+          Some(fn() { if signals::untracked(on_compaction) is Some(f) { f() } })
         } else {
-          sfpages::agent_note_node(p, n, Option::None, false)
+          Option::None
         }
+        sfpages::agent_note_node(p, n, press, clickable)
       }, loc="src/sfapp/history.pion@stillfail")
     }, loc="src/sfapp/history.pion@stillfail")
   }, loc="src/sfapp/history.pion@stillfail")
