@@ -281,3 +281,33 @@ test "client metrics drop NaN and Infinity numbers and cut multi-byte UTF-8 at e
   let want_str = "{\"nf_parts\":\"" + want_128 + "\",\"ts_site\":\"" + want_128 + "\",\"nf_kind\":\"" + want_64 + "\"}"
   uft_must(out_str == want_str, "UTF-8 truncation mismatch: " + out_str)
 }
+
+///|
+test "worst_parts passes allowlist and caps at 128 code points" {
+  let parts_90 = "shape/raster=14.5,text/layout=12.25,paint/glass=11.1,tree/update=9.8,gpu/upload=7.4,misc=1.2"
+  uft_must(parts_90.length() > 64 && parts_90.length() < 128, "parts_90 len=" + parts_90.length().to_string())
+  let kept = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(parts_90)),
+    ("worst_parts_secret", base_codec::json_str("drop")),
+  ])))
+  uft_must(kept == "{\"worst_parts\":\"" + parts_90 + "\"}", "worst_parts allowlist/>64 mismatch: " + kept)
+
+  let long_140 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m123456789n123456789"
+  let first_128 = "a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789j123456789k123456789l123456789m1234567"
+  let cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(long_140)),
+  ])))
+  uft_must(cut == "{\"worst_parts\":\"" + first_128 + "\"}", "worst_parts 128 ASCII cap mismatch: " + cut)
+
+  let unit = "aé中🚀"
+  let sb = StringBuilder::new()
+  let mut want_128 = ""
+  for i in 0..<33 {
+    sb.write_string(unit)
+    if i == 31 { want_128 = sb.to_string() }
+  }
+  let utf8_cut = base_codec::json_stringify(client_metric_attrs(base_codec::json_obj([
+    ("worst_parts", base_codec::json_str(sb.to_string())),
+  ])))
+  uft_must(utf8_cut == "{\"worst_parts\":\"" + want_128 + "\"}", "worst_parts 128 UTF-8 cap mismatch: " + utf8_cut)
+}
