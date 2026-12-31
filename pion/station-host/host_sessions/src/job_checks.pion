@@ -1,18 +1,13 @@
 // When a schedule's run should have said what came of it (`job_checks.deadline`, written as it fires: job_runs
 // `schedule_fire_in_tx`). The cloud is told the earliest of them with the next run due (`set_schedule_due`), so it can
 // tell a workspace's admins of a station that went silent. A result, a wake's end or a stop clears it. One that
-// passes here says nothing in a chat: a run that failed wakes its agent (job_schedules.pion).
-//
-// A command may say itself that it failed (`stillfail-job report`), and its agent is told that too, whatever it was told
-// before: a report names no run, so one that comes late reads as a new failure's. Said by a command under way it is told
-// in one word with how that ends, or after a minute (FAILURE_SAID_WAITS_MS) where the command goes on; else at once.
-// Till then a notice stands in for it (notices_kept.pion `call_kept`), told by a station that starts meanwhile.
+// passes here says nothing in a chat: a run that failed wakes its agent as its command ends (job_schedules.pion), and as
+// that says so itself (jobs.pion `job_report_at`).
 
 import "base_codec"
 import "host_shim"
 import "job_runs"
 import "sql_db"
-import "station_jobs"
 import "station_store"
 
 fn job_check_due_sql(indexed : Bool) -> String {
@@ -85,75 +80,4 @@ fn next_job_check_due(db : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError
     }
     None => Ok(None)
   }
-}
-
-// What a schedule's command under way said of a failure (InboxNotices `failures`, by its job), and since when it waits.
-struct FailureSaid {
-  key : String
-  name : String
-  log : String
-  mut words : String
-  since : Int64
-  kept : Option[KeptNotice]
-}
-
-let FAILURE_SAID_WAITS_MS : Int64 = 60000L
-
-// Those of a job at most: more is told in a word of its own, so that none is cut off (KEPT_NOTICE_BYTES).
-let FAILURE_SAID_BYTES : Int = 32768
-
-fn failure_said_text(name : String, id : String, words : String, log : String, goes_on~ : Bool = false) -> String {
-  job_runs::schedule_failed_text(name, id, 0L, words + "\n" + read_job_log_tail_ro(log, 8).unwrap_or(""), goes_on~)
-}
-
-// Schedule `id` (`name`, its output in `log`) of session `key` says at `now` that it failed: `words`.
-fn failure_said(jobs : station_jobs::JobManager, notices : InboxNotices, key : String, id : String, name : String, log : String, words : String, now : Int64) -> Unit {
-  if !jobs.once_end_awaited(id) { schedule_tell(jobs, notices, key, failure_said_text(name, id, words, log), ""); return }
-  match notices.failures.get(id) {
-    Some(f) if f.words.length() + words.length() < FAILURE_SAID_BYTES => {
-      f.words = f.words + "\n" + words
-      if f.kept is Some(k) { notices.owe_save(key, InboxNotice::{ id: 0L, at: f.since, text: failure_said_text(name, id, f.words, log), run: "", owes: None, kept: Some(k) }) }
-      notices.save_kept()
-    }
-    had => {
-      if had is Some(f) { failure_said_told(jobs, notices, id, f) }
-      notices.failures.set(id, FailureSaid::{ key, name, log, words, since: now, kept: notices.call_kept(key, failure_said_text(name, id, words, log), now) })
-    }
-  }
-}
-
-// `f`, said by schedule `id`'s command, told before that ends.
-fn failure_said_told(jobs : station_jobs::JobManager, notices : InboxNotices, id : String, f : FailureSaid) -> Unit {
-  let _ = notices.failures.remove(id)
-  let text = failure_said_text(f.name, id, f.words, f.log, goes_on=true)
-  notices.call_answered(f.key, text, f.kept)
-  schedule_tell(jobs, notices, f.key, text, "")
-}
-
-// What schedule `id`'s command said waits no more: told with its end, or never (its job stopped or gone).
-fn InboxNotices::failure_over(self : InboxNotices, id : String) -> Unit {
-  let f = match self.failures.get(id) { Some(f) => f; None => return }
-  let _ = self.failures.remove(id)
-  if f.kept is Some(k) { self.drop_kept(k); self.save_kept() }
-}
-
-// Those that waited long enough by `now` told; the wait till the next (-1: none does).
-fn failures_said_due(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, now : Int64) -> Int64 {
-  let mut wait = -1L
-  for id in notices.failures.keys() {
-    let f = match notices.failures.get(id) { Some(f) => f; None => continue }
-    // (a clock set back never makes it wait longer)
-    let waited = if now < f.since { FAILURE_SAID_WAITS_MS } else { now - f.since }
-    let left = if waited < FAILURE_SAID_WAITS_MS { FAILURE_SAID_WAITS_MS - waited } else {
-      match job_store_state_res(db, id) {
-        Err(_) => SCHEDULE_RETRY_MS
-        Ok(state) => {
-          match state { Some(st) if st != "stopped" => failure_said_told(jobs, notices, id, f); _ => notices.failure_over(id) }
-          continue
-        }
-      }
-    }
-    if wait < 0L || left < wait { wait = left }
-  }
-  wait
 }

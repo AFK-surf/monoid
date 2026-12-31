@@ -370,11 +370,10 @@ pub fn schedule_wake_text(name : String, job_id : String, prompt : String, manua
   "Job \"" + name + "\" (" + job_id + ")" + (if manual { " was run by hand: " } else { " is due: " }) + prompt
 }
 
-/// What a schedule's agent is told as its command failed, with what it said of it and its output's end (`tail`): `<job>
-/// failed (exit <code>): <tail>`, or where it said so itself, having ended 0 or as it goes on, `<job> reported that it
-/// failed: <tail>`.
-pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String, goes_on~ : Bool = false) -> String {
-  let how = if exit_code != 0L { "failed (exit " + exit_code.to_string() + ")" } else if goes_on { "reported that it failed, and goes on" } else { "reported that it failed" }
+/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`, or, code 0, as
+/// it says so itself, `<job> reported that it failed: <what it said>`.
+pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String) -> String {
+  let how = if exit_code == 0L { "reported that it failed" } else { "failed (exit " + exit_code.to_string() + ")" }
   "Job \"" + name + "\" (" + job_id + ") " + how + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })
 }
 
