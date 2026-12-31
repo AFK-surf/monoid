@@ -1151,8 +1151,10 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let fx = sdk::effects()
         match sdk::failure(results, eid) {
           Some((code, msg)) => {
-            if code == "rate_limited" {
+            if code == "rate_limited" || code == "delivery_dropped" {
               commit_seq(has_next, next_seq)
+              ST.redial_attempts = 0L
+              clear_delivery_retry()
             }
             let _ = fx.connect_event(status_event("degraded", "interaction delivery failed (" + code + "): " + utf8_prefix(msg, 120)))
             send_ix_callback(fx, ix_id, ix_tok, "✗ Delivery failed (" + code + "); please retry.")

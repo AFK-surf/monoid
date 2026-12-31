@@ -1305,6 +1305,33 @@ test "connect v2 (C3b-2): message.edited requires externalUid, within_rate count
   ck(!d_rate.within_rate("plugin:" + CV2_ID + ":u-after"), "named author also blocked once empty author filled MAX_EMITS_PER_CONNECT")
   ck(!d_rate.recent.contains(""), "empty author does not pollute per-user recent map")
 
+  // (3b) P2-1: can_emit_rate never inserts new keys; recent stays bounded by EMIT_USERS_MOST across 1,500 authors,
+  //      and on_event returning Err does not burn emit quota.
+  let d_bound = ConnectDriver::new(PluginTools::new(temp_data("cv2-p2-1-bound"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () })
+  for i in 0..<1500 {
+    c.now = c.now + 1000L
+    let ev_i = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-b-" + i.to_string())), ("messageId", proto::js("mb-" + i.to_string())), ("text", proto::js("hi"))])
+    ck(d_bound.perform_connect_event(i.to_int64() + 1L, ev_i) is proto::AsyncResult::Ack(_), "bound ev ack")
+  }
+  ck(d_bound.recent.length() <= EMIT_USERS_MOST, "recent map bounded by EMIT_USERS_MOST, got " + d_bound.recent.length().to_string())
+  let mut fail_phase = true
+  let d_quota = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-p2-1-quota"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), c, host_runtime::CancelToken::new()), fn(_m) { () },
+    on_event=Some(fn(_ev) { if fail_phase { Err(("delivery_failed", "boom")) } else { Ok(()) } }),
+  )
+  for i in 0..<MAX_EMITS_PER_USER {
+    let ev_f = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mf-" + i.to_string())), ("text", proto::js("x"))])
+    ck(d_quota.perform_connect_event(i.to_int64() + 1L, ev_f) is proto::AsyncResult::Failed(_, "delivery_failed", _), "failed on_event")
+  }
+  ck(!d_quota.recent.contains("plugin:" + CV2_ID + ":u-q"), "failed on_event did not insert into recent")
+  fail_phase = false
+  for i in 0..<MAX_EMITS_PER_USER {
+    let ev_ok = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mo-" + i.to_string())), ("text", proto::js("x"))])
+    ck(d_quota.perform_connect_event(100L + i.to_int64(), ev_ok) is proto::AsyncResult::Ack(_), "full quota still available after failed deliveries")
+  }
+  let ev_rl = proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("externalUid", proto::js("u-q")), ("messageId", proto::js("mo-rl")), ("text", proto::js("x"))])
+  ck(d_quota.perform_connect_event(999L, ev_rl) is proto::AsyncResult::Failed(_, "rate_limited", _), "quota exhausted only after MAX_EMITS_PER_USER successes")
+
   // (4) edit/delete emit threadId iff thread_id != "" (both direct and via ConnectInbox)
   ck(d.edit("ch-parent", "m-1", "hi", thread_id="th-disc-99") is Ok(_), "edit with thread_id")
   ck(d.edit("ch-parent", "m-2", "no-th") is Ok(_), "edit without thread_id")

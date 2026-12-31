@@ -319,15 +319,32 @@ fn PeerConnectRouteJob::followed(self : PeerConnectRouteJob, db : sql_db::Db, at
   Ok(PeerConnectRouteJob::{ ..self, existing_target: now, unconfirmed: false, been: been.to_imm() })
 }
 
+// Releases a plugin driver before posting any route notice so an offline/refused station never blocks healthy users or deadlocks.
+fn PeerConnectRouteJob::finish_plugin_undelivered(self : PeerConnectRouteJob, w : World, notice : String, refused : Bool) -> Unit {
+  let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
+  if self.ev.kind == "plugin-card" {
+    plugin_event_mark_dropped(self.ev)
+  }
+  self.told(true, false)
+  if (self.is_message || self.ev.kind == "plugin-card") && (workspace_channel(self.ev) || away_told_should_post(akey, false)) {
+    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused~, surface=self.ev.surface)
+  }
+}
+
 // Nobody takes the message: its thread went on from every station its route names. It comes again where its platform gives it again.
 // Elsewhere whoever said it is told to say it again.
 fn PeerConnectRouteJob::not_followed(self : PeerConnectRouteJob, w : World) -> Unit {
   io_eprintln(w, "connect.event: a thread of " + self.connect_id + " went on from " + self.been.to_array().join(", ") + ", and its route does not say where to")
-  if self.is_message && self.ev.ack.is_none() && (workspace_channel(self.ev) || away_told_should_post(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts), self.is_mention)) {
+  if self.kind == "plugin" {
     let notice = refused_error_notice(host_upkeep::config_lang(w, self.data), THREAD_WENT)
-    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+    self.finish_plugin_undelivered(w, notice, true)
+  } else {
+    if self.is_message && self.ev.ack.is_none() && (workspace_channel(self.ev) || away_told_should_post(away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts), self.is_mention)) {
+      let notice = refused_error_notice(host_upkeep::config_lang(w, self.data), THREAD_WENT)
+      post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+    }
+    self.told(false, false)
   }
-  self.told(false, false)
   self.settle(None, None, None)
 }
 
@@ -361,18 +378,14 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
     return
   }
   if !ok && self.kind == "plugin" {
-    // Release the plugin driver thread before enqueueing the notice so an offline station never blocks healthy users or deadlocks.
-    self.told(true, false)
-    if self.is_message && (workspace_channel(self.ev) || away_told_should_post(akey, false)) {
-      let words = host_upkeep::config_lang(w, self.data)
-      let notice = if refused_reason != "" {
-        refused_error_notice(words, refused_reason)
-      } else {
-        let st_name = station_display_name(self.plane, self.ws, dest)
-        "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
-      }
-      post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=refused_reason != "", surface=self.ev.surface)
+    let words = host_upkeep::config_lang(w, self.data)
+    let notice = if refused_reason != "" {
+      refused_error_notice(words, refused_reason)
+    } else {
+      let st_name = station_display_name(self.plane, self.ws, dest)
+      "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
     }
+    self.finish_plugin_undelivered(w, notice, refused_reason != "")
   } else {
     if ok {
       away_told_clear(akey)
@@ -490,7 +503,8 @@ fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : 
     return
   }
   let words = host_upkeep::config_lang(w, self.data)
-  let notice = if lacked_runtime || refused_error != "" {
+  let refused = lacked_runtime || refused_error != ""
+  let notice = if refused {
     let reason = if refused_error != "" { refused_error } else { "no profile to run on" }
     refused_error_notice(words, reason)
   } else {
@@ -498,8 +512,12 @@ fn PeerConnectRouteJob::rank_on(self : PeerConnectRouteJob, w : World, ranked : 
     for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
     "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
   }
-  post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=lacked_runtime || refused_error != "")
-  self.told(false, false)
+  if self.kind == "plugin" {
+    self.finish_plugin_undelivered(w, notice, refused)
+  } else {
+    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused~)
+    self.told(false, false)
+  }
   self.settle(None, self.drop_of(), None)
 }
 
@@ -531,8 +549,12 @@ fn PeerConnectRouteJob::handed(self : PeerConnectRouteJob, w : World, rep : host
         io_eprintln(w, "connect.event fresh hand-off to " + station + " refused; refusing local fallback: " + reason)
         let words = host_upkeep::config_lang(w, self.data)
         let notice = refused_error_notice(words, reason)
-        post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=true)
-        self.told(false, false)
+        if self.kind == "plugin" {
+          self.finish_plugin_undelivered(w, notice, true)
+        } else {
+          post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=true)
+          self.told(false, false)
+        }
         self.settle(None, self.drop_of(), None)
       } else {
         io_eprintln(w, "connect.event fresh hand-off to " + station + " failed; falling back locally: " + e)

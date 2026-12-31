@@ -328,6 +328,37 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 
 let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
 let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
+let PLUGIN_EVENT_DROPPED_MAX : Int = 256
+let PLUGIN_EVENT_DROPPED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+fn plugin_event_dropped_key(ws : String, connect_id : String, message_ts : String) -> String {
+  ws + "\n" + connect_id + "\n" + message_ts
+}
+
+fn plugin_event_mark_dropped(ev : host_connects::ConnectInboundEvent) -> Unit {
+  if ev.ack.is_none() || ev.message_ts == "" { return }
+  let key = plugin_event_dropped_key(ev.workspace, ev.connect_id, ev.message_ts)
+  PLUGIN_EVENT_DROPPED.with_lock(fn(m) {
+    if !m.contains(key) && m.length() >= PLUGIN_EVENT_DROPPED_MAX {
+      let keys = m.keys()
+      if keys.length() > 0 { let _ = m.remove(keys[0]) }
+    }
+    m.set(key, true)
+  })
+}
+
+fn plugin_event_take_dropped(ws : String, connect_id : String, message_ts : String) -> Bool {
+  if message_ts == "" { return false }
+  let key = plugin_event_dropped_key(ws, connect_id, message_ts)
+  PLUGIN_EVENT_DROPPED.with_lock(fn(m) {
+    if m.contains(key) {
+      let _ = m.remove(key)
+      true
+    } else {
+      false
+    }
+  })
+}
 
 /// Delivers one `v1alpha2` connect event to `inbound` and waits for the actor's persistence `ack` before returning `Ok(())`.
 /// Any closed queue, refusal, timeout, or stop returns `Err(("delivery_failed", ...))` so the plugin holds its cursor.
@@ -358,7 +389,7 @@ fn plugin_v2_deliver_event(
         }
         let wait = if left > PLUGIN_EVENT_ACK_SLICE_MS { PLUGIN_EVENT_ACK_SLICE_MS } else { left }
         match ack.recv_timeout(wait) {
-          Ok(Some(true)) => return Ok(())
+          Ok(Some(true)) => return if plugin_event_take_dropped(iev.workspace, connect_id, iev.message_ts) { Err(("delivery_dropped", "target station unavailable")) } else { Ok(()) }
           Ok(Some(false)) => return Err(("delivery_failed", "session persistence refused event"))
           Ok(None) => return Err(("delivery_failed", "session persistence ack closed"))
           Err(_) => ()
@@ -465,7 +496,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   }
 }
 
-fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit, secret_ref~ : String = "", vault_get~ : Option[(String, String) -> Result[host_plugins::Secret, proto::PolicyError]] = None) -> (host_plugins::Wire, host_plugins::CallEnv) {
+fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit, secret_ref~ : String, vault_get~ : Option[(String, String) -> Result[host_plugins::Secret, proto::PolicyError]] = None) -> (host_plugins::Wire, host_plugins::CallEnv) {
   let net = match host_plugins::system_net(wake, plugin_way_out) {
     Ok(n) => n
     Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }

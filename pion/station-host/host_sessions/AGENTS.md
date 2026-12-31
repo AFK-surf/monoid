@@ -123,8 +123,10 @@
   ago, no error is the station's (`tg_failure_transient`), <5 messages of the connect passed in the hour, and a 64 KiB
   write probe succeeds with no wait (counts in memory, `telegram_passed.pion`; button presses marked for the reader).
 - Plugin `v1alpha2` inbound events hold their cursor by `ev.ack` using the same refusal/hold/`telegram_pass_settled`
-  rules; on permanent refusal, pass, or offline station, send `ev.ack(true)` before enqueueing a non-blocking notice to
-  `run.inbox` so the driver never deadlocks on itself.
+  rules at the `connects_live.pion` entry; on permanent refusal or pass there, or when
+  `PeerConnectRouteJob::finish_plugin_undelivered` finds no reachable/accepting station, release `ev.ack(true)` first
+  (marking `plugin-card` events for `delivery_dropped`) before enqueueing the deduplicated notice to `run.inbox` so the
+  driver never deadlocks on itself.
 - A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
   (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
   `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown

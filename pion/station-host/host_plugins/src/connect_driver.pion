@@ -496,7 +496,7 @@ fn ConnectDriver::can_emit_rate(self : ConnectDriver, author : String, now : Int
   if all.length() >= MAX_EMITS_PER_CONNECT {
     return false
   }
-  if author == "" {
+  if author == "" || !self.recent.contains(author) {
     return true
   }
   let kept : Array[Int64] = []
@@ -505,7 +505,11 @@ fn ConnectDriver::can_emit_rate(self : ConnectDriver, author : String, now : Int
       kept.push(at)
     }
   }
-  self.recent.set(author, kept)
+  if kept.length() == 0 {
+    let _ = self.recent.remove(author)
+  } else {
+    self.recent.set(author, kept)
+  }
   kept.length() < MAX_EMITS_PER_USER
 }
 
