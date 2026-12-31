@@ -62,6 +62,10 @@ fn esu_split_catalog(plain_cloud : CloudArchive, rig : CaRig, t : station_replic
       b_buckets[bp].set(k, orig_page[k])
     }
   }
+  match seed_cat.pages.get("") {
+    Some(id) => seed_cat.retired.set(seed_cat.path(id), true)
+    None => ()
+  }
   seed_cat.remove_page("")
   let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
   seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
