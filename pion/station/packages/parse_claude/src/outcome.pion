@@ -135,10 +135,6 @@ fn any_contains(haystack : String, needles : Array[String]) -> Bool {
   false
 }
 
-pub fn is_request_body_too_large(text : String) -> Bool {
-  account_rules::is_request_body_too_large(text)
-}
-
 /// runtime.ts `failureRest`: the network, the conversation's size, else the model.
 fn failure_rest(text : String, lower : String) -> String {
   if account_rules::is_request_body_too_large(text) {

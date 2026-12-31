@@ -428,7 +428,9 @@ fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner
         owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
-        let _ = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w), w_opt=Some(w))
+        if let Err(err) = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w)) {
+          io_eprintln(w, "finish_runner_launch commit_staged_afresh " + dl.key + ": " + err)
+        }
         return Ok(())
       }
       _ => ()
@@ -444,7 +446,9 @@ fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner
     owner.active_put(dl.key,dl.run)
     sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
-    let _ = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w), w_opt=Some(w))
+    if let Err(err) = commit_staged_afresh_if_any(db, owner, dl.key, owner.wall_ms(w)) {
+      io_eprintln(w, "finish_runner_launch commit_staged_afresh " + dl.key + ": " + err)
+    }
     return Ok(())
   }
   if dl.spec.runtime is Mar { dl.steer.release(w); return Err("MAR needs the station runner") }
@@ -464,7 +468,9 @@ fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner
   owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
-  let _ = commit_staged_afresh_if_any(db, owner, key, owner.wall_ms(w), w_opt=Some(w))
+  if let Err(err) = commit_staged_afresh_if_any(db, owner, key, owner.wall_ms(w)) {
+    io_eprintln(w, "finish_runner_launch commit_staged_afresh " + key + ": " + err)
+  }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
       spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "turn_bridge", fn(s : Scope) -> Unit {
