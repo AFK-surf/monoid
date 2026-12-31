@@ -1,0 +1,166 @@
+// Regression guard for Rule 29 (`CROSS JOIN` on `json_each`):
+// - Steps 1-3 and `kept_profiles_empty` run on 50 rows with `ANALYZE`, verifying BOTH that the
+//   production `CROSS JOIN` query is outer-driven AND that reverting `CROSS JOIN` back to bare
+//   `JOIN` actually flips the query plan to a full scan (non-vacuous on SQLite 3.46.1 & 3.55.0).
+// - Step 4 (`sql_chat_window_groups_folder_tag`) runs on 200 rows with `ANALYZE`, verifying `g`
+//   drives `chat` rowid PK lookup.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn je_plan_lines(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for r in mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, params) {
+    out.push(sql::col_text(r, 3))
+  }
+  out
+}
+
+fn je_index_of(lines : Array[String], needle : String) -> Int {
+  for i in 0..<lines.length() {
+    if lines[i].contains(needle) { return i }
+  }
+  -1
+}
+
+fn je_seed(db : sql::Sql, n : Int) -> Unit {
+  for i in 0..<n {
+    let st = "ws/s" + (i % 5).to_string()
+    let id = "c-" + i.to_string()
+    let sess = "sess-" + i.to_string()
+    let payload = "{\"id\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"session\":\"" + sess + "\",\"project\":\"p" + (i % 4).to_string() + "\",\"lastActiveAt\":" + (1000 + i).to_string() + "}"
+    let _ = db.run("INSERT INTO chat (station, archived, id, thread, session, project, last_active, ord, mine, hidden, led, watched, unread, created_at, json) VALUES (?, 0, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, 0, ?, ?)", params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(i), base_codec::json_str(sess),
+      base_codec::json_str("p" + (i % 4).to_string()), base_codec::json_int(1000 + i), base_codec::json_int(i),
+      base_codec::json_int(1000 + i), base_codec::json_str(payload),
+    ])
+    let _ = db.run("INSERT INTO thread (station, id, last, read, unread, json, listed) VALUES (?, ?, 5, 5, 0, ?, 1)", params=[
+      base_codec::json_str(st), base_codec::json_int(i), base_codec::json_str("{\"title\":\"T-" + i.to_string() + "\"}"),
+    ])
+    let _ = db.run("INSERT INTO pc_share_allow (address, pid, station) VALUES (?, ?, ?)", params=[
+      base_codec::json_str("ws/s" + (i / 10).to_string()), base_codec::json_str("pid-" + (i % 10).to_string()), base_codec::json_str("ws/allow-" + (i % 3).to_string()),
+    ])
+    let _ = db.run("INSERT INTO station (address, kind, confirmed, json, made) VALUES (?, 'overview', 1, '{}', 2)", params=[
+      base_codec::json_str("ws/s" + i.to_string()),
+    ])
+  }
+  let _ = db.run("ANALYZE")
+}
+
+test "json_each CROSS JOIN plans stay outer-driven under ANALYZE with non-vacuous JOIN counter-examples" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core50 = ctu_core(rt, sh, "je-cross-eqp-50")
+  let db = core50.db
+  je_seed(db, 50)
+
+  // 1. `sql_chat_overlaid` & `sql_chat_overlaid_scoped`: verify CROSS JOIN drives from `t` AND bare JOIN inverts to `SCAN k`.
+  let ov_all = store::sql_chat_overlaid()
+  let ov_all_ps = [
+    base_codec::json_str("[\"ws/s1\u{1}1\"]"),
+    base_codec::json_str("[\"ws/s2\u{1}sess-2\"]"),
+    base_codec::json_str("[\"ws/s0\",\"ws/s1\",\"ws/s2\"]"),
+    base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0),
+  ]
+  let ov_all_plan = je_plan_lines(db, ov_all, ov_all_ps)
+  let joined_all = ov_all_plan.join(" | ")
+  csh_must(!joined_all.contains("SCAN k USING"), "sql_chat_overlaid must not scan chat: " + joined_all)
+  csh_must(joined_all.contains("SCAN t VIRTUAL TABLE") && joined_all.contains("SEARCH k USING"), "sql_chat_overlaid must drive from t: " + joined_all)
+  let ov_all_bad = ov_all.replace("CROSS JOIN chat AS k", "JOIN chat AS k")
+  csh_must(ov_all_bad != ov_all, "sql_chat_overlaid counter-example diff")
+  csh_must(je_plan_lines(db, ov_all_bad, ov_all_ps).join(" | ").contains("SCAN k USING"), "sql_chat_overlaid bare JOIN counter-example must invert to SCAN k")
+  let ov_rows = mt_rows_p(db, ov_all, ov_all_ps)
+  csh_must(ov_rows.length() == 2, "sql_chat_overlaid expected 2 rows, got " + ov_rows.length().to_string())
+
+  let ov_sc = store::sql_chat_overlaid_scoped(true, true)
+  let ov_sc_ps = [
+    base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0),
+    base_codec::json_str("[\"ws/s1\u{1}1\"]"),
+    base_codec::json_str("[\"ws/s2\u{1}sess-2\"]"),
+  ]
+  let ov_sc_plan = je_plan_lines(db, ov_sc, ov_sc_ps)
+  let joined_sc = ov_sc_plan.join(" | ")
+  csh_must(!joined_sc.contains("SCAN k USING"), "sql_chat_overlaid_scoped must not scan chat: " + joined_sc)
+  csh_must(joined_sc.contains("SCAN t VIRTUAL TABLE") && joined_sc.contains("SEARCH k USING"), "sql_chat_overlaid_scoped must drive from t: " + joined_sc)
+  let ov_sc_bad = ov_sc.replace("CROSS JOIN chat AS k", "JOIN chat AS k")
+  csh_must(je_plan_lines(db, ov_sc_bad, ov_sc_ps).join(" | ").contains("SCAN k USING"), "sql_chat_overlaid_scoped bare JOIN counter-example must invert to SCAN k")
+
+  // 2. `store::cache_titles`: real SQL captured via read trace, `k` drives `thread` PK; bare JOIN inverts to `SCAN t`.
+  let cu_reads : Array[String] = []
+  let chats = [store::CacheChat::{ station: "ws/s1", thread: 1L, view: None, sessions: [], bytes: 0L }]
+  db.with_read_trace(fn(q : String) -> Unit { cu_reads.push(q) }, fn() -> Unit {
+    store::cache_titles(db, chats, 0, 1)
+  })
+  csh_must(cu_reads.length() == 1 && cu_reads[0].contains("CROSS JOIN thread AS t"), "cache_titles SQL must use CROSS JOIN")
+  let cu_ps = [base_codec::json_str("[[\"ws/s1\",1]]")]
+  let cu_plan = je_plan_lines(db, cu_reads[0], cu_ps)
+  let cu_k = je_index_of(cu_plan, "SCAN k VIRTUAL TABLE")
+  let cu_t = je_index_of(cu_plan, "SEARCH t USING")
+  csh_must(cu_k >= 0 && cu_t > cu_k, "cache_titles must drive thread PK from k: " + cu_plan.join(" | "))
+  let cu_bad = cu_reads[0].replace("CROSS JOIN thread AS t", "JOIN thread AS t")
+  let cu_bad_plan = je_plan_lines(db, cu_bad, cu_ps).join(" | ")
+  csh_must(cu_bad_plan.contains("SCAN t"), "cache_titles bare JOIN counter-example must invert to SCAN t: " + cu_bad_plan)
+  match chats[0].view {
+    Some(v) => csh_must(base_codec::json_get(v, "title") is Some(base_codec::Json::Str("T-1")), "cache_titles returned wrong title")
+    None => panic("cache_titles returned None")
+  }
+
+  // 3. `pc_allowed_of_pairs`: real SQL captured via read trace, `json_each` drives `pc_share_allow` PK; bare JOIN inverts to `SCAN a`.
+  let pa_reads : Array[String] = []
+  let pa_res = db.with_read_trace(fn(q : String) -> Unit { pa_reads.push(q) }, fn() -> sql::SqlResult[Map[String, Array[String]]] {
+    pc_allowed_of_pairs(db, [("ws/s0", "pid-0"), ("ws/s0", "pid-999")])
+  })
+  csh_must(pa_reads.length() == 1 && pa_reads[0].contains("CROSS JOIN pc_share_allow"), "pc_allowed_of_pairs SQL must use CROSS JOIN")
+  let pa_ps = [base_codec::json_str("[[\"ws/s0\",\"pid-0\"]]")]
+  let pa_plan = je_plan_lines(db, pa_reads[0], pa_ps)
+  let pa_k = je_index_of(pa_plan, "SCAN json_each VIRTUAL TABLE")
+  let pa_a = je_index_of(pa_plan, "SEARCH a USING PRIMARY KEY")
+  csh_must(pa_k >= 0 && pa_a > pa_k, "pc_allowed_of_pairs must drive pc_share_allow PK from json_each: " + pa_plan.join(" | "))
+  let pa_bad = pa_reads[0].replace("CROSS JOIN pc_share_allow", "JOIN pc_share_allow")
+  let pa_bad_plan = je_plan_lines(db, pa_bad, pa_ps).join(" | ")
+  csh_must(pa_bad_plan.contains("SCAN a"), "pc_allowed_of_pairs bare JOIN counter-example must invert to SCAN a: " + pa_bad_plan)
+  match pa_res {
+    sql::SqlResult::Ok(m) => {
+      csh_must(m.get(pc_row_key("ws/s0", "pid-0")) == Some(["ws/allow-0"]), "pc_allowed_of_pairs exact hit mismatch")
+      csh_must(m.get(pc_row_key("ws/s0", "pid-999")) == Some([]), "pc_allowed_of_pairs missing key mismatch")
+    }
+    sql::SqlResult::Err(e) => panic("pc_allowed_of_pairs failed: " + e.message)
+  }
+
+  // 4. `kept_profiles_empty.pion:304` (SQL inline inside function, not exported by `views`): `j` drives `station` PK; bare JOIN inverts `s` before `j`.
+  let kp_q = "SELECT s.address FROM json_each(?1) j CROSS JOIN station s ON s.address = j.value AND s.kind = 'overview' LEFT JOIN station_part_profiles p ON p.address = j.value LEFT JOIN profile_row pr ON pr.address = j.value AND pr.key = ?2"
+  let kp_ps = [base_codec::json_str("[\"ws/s0\"]"), base_codec::json_str("k")]
+  let kp_plan = je_plan_lines(db, kp_q, kp_ps)
+  let kp_j = je_index_of(kp_plan, "SCAN j VIRTUAL TABLE")
+  let kp_s = je_index_of(kp_plan, "SEARCH s USING")
+  csh_must(kp_j >= 0 && kp_s > kp_j, "kept_profiles_empty must drive station PK from j: " + kp_plan.join(" | "))
+  let kp_bad = kp_q.replace("CROSS JOIN station s", "JOIN station s")
+  let kp_bad_lines = je_plan_lines(db, kp_bad, kp_ps)
+  let kp_bad_j = je_index_of(kp_bad_lines, "SCAN j VIRTUAL TABLE")
+  let mut kp_bad_s = -1
+  for i in 0..<kp_bad_lines.length() {
+    let l = kp_bad_lines[i]
+    if l == "SCAN s" || l.starts_with("SCAN s ") || l.contains(" s USING ") {
+      kp_bad_s = i
+      break
+    }
+  }
+  csh_must(kp_bad_s >= 0 && kp_bad_j > kp_bad_s, "kept_profiles_empty bare JOIN counter-example must invert s before j: " + kp_bad_lines.join(" | "))
+
+  // 5. `sql_chat_window_groups_folder_tag` on 200 rows with `ANALYZE`: `g` drives `chat` rowid PK.
+  let core200 = ctu_core(rt, sh, "je-cross-eqp-200")
+  let db200 = core200.db
+  je_seed(db200, 200)
+  let fg_plan = je_plan_lines(db200, store::sql_chat_window_groups_folder_tag(), [
+    base_codec::json_str("t"), base_codec::json_str("[\"p0\"]"), base_codec::json_str("\u{1}ws/s0\u{1}"),
+    base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0),
+    base_codec::json_str(""), base_codec::json_str(""), base_codec::json_int(20),
+  ])
+  let fg_g = je_index_of(fg_plan, "SCAN g VIRTUAL TABLE")
+  let fg_c = je_index_of(fg_plan, "SEARCH c USING INTEGER PRIMARY KEY")
+  csh_must(fg_g >= 0 && fg_c > fg_g, "folder_tag must drive chat rowid from g: " + fg_plan.join(" | "))
+
+  sh.dispose()
+}
