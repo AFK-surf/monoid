@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.weixin",
+  "version": "0.1.0",
+  "name": "Weixin connect",
+  "summary": "Bridges chats to Weixin iLink bots over HTTPS JSON long polling.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "2cc76e6d4a5bce4b6489dc5667441f8c0fd0ada4014cc83d76f202599bc53695", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "weixin",
+      "identityMode": "claimed",
+      "label": "Weixin",
+      "transports": ["http_poll"],
+      "capabilities": ["cards.options", "cards.text", "attachments_in", "attachments_out", "typing"]
+    }
+  },
+  "capabilities": {
+    "http": {
+      "outbound": [
+        "https://ilinkai.weixin.qq.com/*",
+        "https://*.ilinkai.weixin.qq.com/*",
+        "https://ilink.weixin.qq.com/*",
+        "https://*.ilink.weixin.qq.com/*",
+        "https://*.weixin.qq.com/*",
+        "https://*.cdn.weixin.qq.com/*",
+        "https://qpic.cn/*",
+        "https://*.qpic.cn/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "kv": { "scope": "workspace", "maxBytes": 65536 },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "bot_token",
+        "label": "Weixin bot token",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["ilinkai.weixin.qq.com", "ilink.weixin.qq.com"],
+          "header": "Authorization",
+          "prefix": "Bearer "
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
+}

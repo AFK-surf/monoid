@@ -419,6 +419,7 @@ pub struct ConnectFx {
   perform : (proto::Effect) -> proto::AsyncResult
   conns : () -> Array[Int64]
   kv_hook : Option[(proto::Effect) -> proto::AsyncResult]
+  media_hook : Option[(Int64, proto::ConnectHttpReq, Int64, Int64, host_runtime::CancelToken) -> Option[proto::AsyncResult]]
 }
 
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
@@ -642,8 +643,33 @@ fn Run::perform_single(self : Run, e : proto::Effect, secret : (String, String) 
     }
   }
   match e {
-    proto::Effect::ConnectHttp(_, creq) =>
-    connect_http_fetch(self.m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=self.max_media_bytes)
+    proto::Effect::ConnectHttp(_, creq) => {
+      if creq.response_mode == "stage_media" || creq.body_file.is_some() {
+        match self.fx {
+          Some(fx) =>
+          match fx.media_hook {
+            Some(mh) => {
+              let mono_deadline = if self.deadline > 0L {
+                let rem = self.deadline - (self.env.clock)()
+                if rem <= 0L {
+                  return proto::AsyncResult::Failed(id, "timeout", "media hook deadline exceeded")
+                }
+                clock_monotonic_us() / 1000L + rem
+              } else {
+                0L
+              }
+              match mh(id, creq, self.max_media_bytes, mono_deadline, self.env.stop) {
+                Some(res) => return res
+                None => ()
+              }
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      connect_http_fetch(self.m, id, creq, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=self.max_media_bytes)
+    }
     proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc) =>
     match begin_fetch(self.m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc) {
       Ok(f) =>

@@ -27,14 +27,13 @@ pub fn weixin_resolve_base_url(raw_base_url : String) -> Result[String, String] 
 }
 
 pub fn weixin_resolve_cdn_url(raw_cdn_url : String) -> Result[String, String] {
-  match station_sys::env_get("STILLFAIL_WEIXIN_CDN_BASE_URL") {
-    Some(v) if v.trim() != "" => {
-      let s = v.trim()
+  match wx_standin_cdn_override() {
+    Some(s) => {
       let mut end = s.length()
       while end > 0 && s.slice(end - 1, end) == "/" { end = end - 1 }
       return Ok(s.slice(0, end))
     }
-    _ => ()
+    None => ()
   }
   let candidate = if raw_cdn_url.trim() != "" { raw_cdn_url.trim() } else { station_connects::WEIXIN_DEFAULT_CDN_BASE_URL }
   station_connects::validate_trusted_weixin_cdn_url(candidate)

@@ -235,7 +235,7 @@ fn check_connect_attachment(a : Json) -> Result[Unit, PolicyError] {
     _ => return Err(policy_err("connect_event", "attachment `name` must be a safe non-empty file name"))
   }
   match jstr(a, "ref") {
-    Some(r) if is_safe_connect_str(r, 1024, false) => ()
+    Some(r) if is_safe_connect_str(r, 4096, false) => ()
     _ => return Err(policy_err("connect_event", "attachment `ref` must be a safe non-empty string"))
   }
   match jget(a, "size") {

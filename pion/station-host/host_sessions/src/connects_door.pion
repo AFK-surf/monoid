@@ -482,12 +482,14 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         host_connects::connect_run_cancel(self.data,id)
         if is_token { request_builtin_telegram_reconnect(id) }
       }
+      let wx_id = weixin_resave_id(call)
+      if wx_id != "" { request_builtin_weixin_reconnect(wx_id) }
     }
     _ => ()
   }
   if done.changed || done.reconnect != "" {
     let _ = connects_reload.send(if done.reconnect != "" { host_connects::ConnectsCtl::Reconnect(done.reconnect) } else { host_connects::ConnectsCtl::Reload })
-    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect) }
+    if done.reconnect != "" { owner.comma_bridge.clear_auth_failed(done.reconnect); owner.group_bridge.clear_auth_failed(done.reconnect); let _ = owner.group_bridge.begin_disconnect(done.reconnect); request_builtin_telegram_reconnect(done.reconnect); request_builtin_weixin_reconnect(done.reconnect) }
     owner.comma_bridge.reconcile_connects()
     owner.group_bridge.reconcile_connects()
     host_plugins::connects_changed()
@@ -778,11 +780,9 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
   rr_pool.start(w,s,self.stop)
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "weixin_polls", fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(wx_stop) { sleep_watch_ms(w,wx_stop,60000) }
-    wx_regs.cancel_all_polls()
-    rr_pool.close()
+    wx_regs.cancel_all_polls(); rr_pool.close()
   }) })
 }
-
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {

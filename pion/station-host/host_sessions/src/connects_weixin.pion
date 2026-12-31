@@ -541,7 +541,15 @@ fn weixin_download_inbound_files(
         (uploads_dir + "/" + upload_name, sz)
       }
       Err(_) => {
-        let plain = match host_connects::weixin_download_media(cfg, url) {
+        let dl = if host_connects::weixin_plugin_enabled() {
+          match builtin_wx_download_media(connect_id, url, station_connects::WEIXIN_MAX_MEDIA_BYTES) {
+            Some(r) => r
+            None => host_connects::weixin_download_media(cfg, url)
+          }
+        } else {
+          host_connects::weixin_download_media(cfg, url)
+        }
+        let plain = match dl {
           Ok(b) => b
           Err(e) => { wdb.close(); return Err(e) }
         }

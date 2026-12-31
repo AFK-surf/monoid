@@ -20,6 +20,7 @@ on:
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
       - "pion/station-host/host_plugins/testdata/connect_telegram.wasm"
       - "pion/station-host/host_connects/src/builtin_telegram_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_weixin_wasm.pion"
       - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
@@ -44,6 +45,7 @@ on:
       - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
       - "pion/station-host/host_plugins/testdata/connect_telegram.wasm"
       - "pion/station-host/host_connects/src/builtin_telegram_wasm.pion"
+      - "pion/station-host/host_connects/src/builtin_weixin_wasm.pion"
       - "station/test/fixtures/telegram-vectors.json"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
@@ -80,6 +82,7 @@ jobs:
             pion/wasm_vm/tests/plugin_examples
             pion/station-host/host_plugins/testdata
             pion/station-host/host_connects/src/builtin_telegram_wasm.pion
+            pion/station-host/host_connects/src/builtin_weixin_wasm.pion
             station/test/fixtures
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh

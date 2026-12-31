@@ -166,7 +166,7 @@ fn ConnectDriver::release_instance(self : ConnectDriver) -> Unit {
 
 fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ : proto::OpClass = proto::OpClass::Connect, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Run {
   let seat = match self.chat { Some(c) => Some(c.seat); None => None }
-  let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() }, kv_hook: self.kv_hook }
+  let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() }, kv_hook: self.kv_hook, media_hook: self.media_hook }
   let live_cfg = match self.refresh_config {
     Some(f) => f()
     None => self.config

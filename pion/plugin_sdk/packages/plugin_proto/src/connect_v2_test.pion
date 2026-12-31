@@ -444,6 +444,14 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr(too_many_att))])).is_err(), "too many attachments rejected")
   ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr([obj([("id", js("../x")), ("name", js("f")), ("ref", js("r")), ("size", ji(1L))])]))])).is_err(), "traversal attachment id rejected")
   ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr([obj([("id", js("a")), ("name", js("f")), ("ref", js("r")), ("size", ji(-1L))])]))])).is_err(), "negative attachment size rejected")
+  let ref_2300 = StringBuilder::new()
+  for _ in 0..<2300 { ref_2300.write_string("a") }
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-ref-2300")), ("attachments", Json::Arr([obj([("id", js("a1")), ("name", js("img.jpg")), ("ref", js(ref_2300.to_string())), ("size", ji(42L))])]))])).is_ok(), "real-length 2300B attachment ref accepted")
+  let ref_4096 = StringBuilder::new()
+  for _ in 0..<4096 { ref_4096.write_string("b") }
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-ref-4096")), ("attachments", Json::Arr([obj([("id", js("a2")), ("name", js("img.jpg")), ("ref", js(ref_4096.to_string())), ("size", ji(42L))])]))])).is_ok(), "max 4096B attachment ref accepted")
+  let ref_4097 = ref_4096.to_string() + "c"
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-ref-4097")), ("attachments", Json::Arr([obj([("id", js("a3")), ("name", js("img.jpg")), ("ref", js(ref_4097)), ("size", ji(42L))])]))])).is_err(), "4097B attachment ref rejected")
 
   // MediaStaged secret echo blocking
   let clean = AsyncResult::MediaStaged(1L, 200, [Header::{ name: "Content-Type", value: "image/png" }], "handle-ok", 10L, "deadbeef", "image/png")
