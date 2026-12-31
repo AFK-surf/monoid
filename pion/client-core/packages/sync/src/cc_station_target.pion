@@ -464,7 +464,6 @@ fn push_place_target_fields(fields : Array[(String, base_codec::Json)], target :
     present::StationTarget::Labels(ls) if ls.length() > 0 => {
       fields.push(("require", base_codec::json_obj([("labels", views::station_labels_to_json(ls))])))
     }
-    present::StationTarget::Stations(ids) if ids.length() == 0 => ([], true)
     present::StationTarget::Stations(ids) if ids.length() >= 2 => {
       fields.push(("stations", present::ch_str_arr(ids)))
     }
@@ -592,6 +591,17 @@ fn ClientCore::choose_assert_create_station(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws), online_override=Some(online))
   }
+  let sid = present::choose_station_id(station)
+  // Fixed non-empty single station target (including a narrowed `[A, B]` shrunk to `[A]`) rejects other stations.
+  match target {
+    present::StationTarget::Stations(ids) if ids.length() == 1 && ids[0].length() > 0 => {
+      if sid != ids[0] {
+        return Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
+      }
+      return Ok(())
+    }
+    _ => ()
+  }
   let (pool, is_pool) = self.choose_target_pool(scope_ws, target, online)
   let must_match_pool = match placed {
     Some(p) if p.has_snapshot => p.auto_mode
@@ -600,7 +610,6 @@ fn ClientCore::choose_assert_create_station(
   if !must_match_pool {
     return Ok(())
   }
-  let sid = present::choose_station_id(station)
   for i in 0..<pool.length() {
     if cj_string(pool[i], "station") == Some(station) || cj_string(pool[i], "id") == Some(sid) {
       return Ok(())

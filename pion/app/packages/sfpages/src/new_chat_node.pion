@@ -942,9 +942,9 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
 /// chevron; pressed, the workspace's stations through the presenters (station_rows_node), or where a preset holds it,
 /// said so with the ways to change it.
 fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Option[codec::Json], view : () -> Option[codec::Json], floating : Bool) -> Unit {
-  // (a preset that binds a single station has nothing else to pick)
+  // (a preset that binds a single station has nothing else to pick unless it was narrowed from a broader preset)
   let fixed = fn() {
-    settings::flag(view(), "presetStations") && sp_view_mode(view()) == "station" && settings::items(view(), "stations").length() <= 1
+    settings::flag(view(), "presetStations") && sp_view_mode(view()) == "station" && settings::items(view(), "stations").length() <= 1 && !settings::flag(view(), "presetNarrowed")
   }
   let open = fn(b : view::View) {
     let v = signals::untracked(view)

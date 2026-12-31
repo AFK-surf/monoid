@@ -244,6 +244,11 @@ test "station target: narrowed subset under label preset intersects strictly and
   ov("st2", "{}")
   let v1 = ch_new_chat(core, 4)
   ch_must(ch_s(v1, "stationMode") == "station" && ch_text(v1, ["station", "id"]) == "st1", "narrowed stays on st1, never widens to st3: " + base_codec::json_stringify(v1))
+  // Requesting create on out-of-scope st3 must be refused with zero requests sent to st3
+  let st3_sock = ChStation::new()
+  core.attach_station_transport(ch_st("st3"), st3_sock.transport(), workspace=CH_WS)
+  let _ = ch_refused(core, 41, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:reject-st3\"}")
+  ch_must(st3_sock.count("POST", "/sessions") == 0 && st3_sock.count("POST", "/scheduling/place") == 0, "refused st3 gets zero requests")
   // st1 also loses gpu label -> empty intersection fails with stations_empty, never widens to st3
   ov("st1", "{}")
   let v2 = ch_new_chat(core, 5)
@@ -321,4 +326,63 @@ test "station target: full projection chain preserves empty labels on modern sta
   }
   let row = present::station_row_view(present::StationRowIn::{ page: page_in, row: Some(raw_ov), overview_unreadable: false, updatable: false }, present::PresentClock::{ now: 1000L, offset_min: 0, lang: "zh", origin: "" })
   ch_must(!present::station_labels_match_row(present::whitelist_labels(), row), "projected modern row with empty labels must NOT match whitelist")
+}
+
+test "station target: pick.save model change does not lock preset_override" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let ov = fn(st : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}")
+  }
+  ov("st1")
+  ov("st2")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"SingleA\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\"]}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  // Open panel & save model change -> must NOT record preset_override
+  let _ = ch_ok(core, 3, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+  let _ = ch_ok(core, 4, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  ch_must(!core.choose.preset_override.contains(CH_WS), "pick.save under preset must not write preset_override")
+  // Edit preset in place st1 -> [st1, st2] -> newChat follows immediately
+  let _ = ch_ok(core, 5, "preset.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"" + pid + "\",\"name\":\"SingleA\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}")
+  let v1 = ch_new_chat(core, 6)
+  ch_must(ch_s(v1, "stationMode") == "stations", "edited preset switches immediately to stations: " + base_codec::json_stringify(v1))
+  // Edit preset [st1, st2] -> All -> newChat follows immediately
+  let _ = ch_ok(core, 7, "preset.put", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"" + pid + "\",\"name\":\"SingleA\",\"instructions\":\"\",\"dirs\":[]}")
+  let v2 = ch_new_chat(core, 8)
+  ch_must(ch_s(v2, "stationMode") == "all", "edited preset switches immediately to all: " + base_codec::json_stringify(v2))
+}
+
+test "station target: shareSelector without scheduling survives store row projection" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"shareSelector\":true,\"autoChats\":{\"enabled\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  // Verify through store row projection -> choose_rows -> newChat
+  let v = ch_new_chat(core, 1)
+  let rows = present::cj_arr(v, "stations")
+  ch_must(rows.length() > 0, "has station rows")
+  let st1_row = rows[0]
+  ch_must(!present::station_labels_match_row(present::whitelist_labels(), st1_row), "shareSelector station with autoChats must NOT synthesize whitelist: " + base_codec::json_stringify(st1_row))
+}
+
+test "station target: async placement re-intersects frozen subset with latest online labels" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let ov = fn(st : String, labels_json : String) {
+    ch_overview(core, st, "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}")
+  }
+  ov("st1", "{\"gpu\":\"true\"}")
+  ov("st2", "{\"gpu\":\"true\"}")
+  ov("st3", "{\"gpu\":\"true\"}")
+  let pid = ch_s(ch_ok(core, 1, "preset.add", "{\"station\":\"" + ch_st("st1") + "\",\"name\":\"Gpu3\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}"), "id")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"" + pid + "\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  // Capture pending placement snapshot for [st1, st2] under GPU preset, then st2 loses gpu label before reply/dispatch
+  let _ = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"new:reint\",\"place\":true}")
+  let _ = rt.run_ready()
+  ov("st2", "{}")
+  st1.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  let _ = rt.run_ready()
+  let body = st1.body_of("POST", "/sessions")
+  ch_must(!body.contains("\"st2\""), "shrunk subset must NOT keep st2 in POST /sessions: " + body)
 }

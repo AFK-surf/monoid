@@ -485,6 +485,9 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         let p : Array[(String, base_codec::Json)] = []
         if !keep_auto {
           p.push(("station", base_codec::json_str(present::choose_station_id(station))))
+          if self.choose_picked_one(scope_ws).is_some() {
+            p.push(("targetForModel", base_codec::json_bool(true)))
+          }
         }
         p.push(("model", present::cj_at(next, "model")))
         p.push(("runtime", present::cj_at(next, "runtime")))

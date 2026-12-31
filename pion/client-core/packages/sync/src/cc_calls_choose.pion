@@ -316,7 +316,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     Some(base_codec::Json::Str(_)) => true
     _ => false
   }
-  if !has_preset_param {
+  let target_for_model = present::cj_true(params, "targetForModel")
+  if !has_preset_param && !target_for_model {
     match req_target {
       Some(t) => {
         if self.choose_picked_one(scope_ws).is_some() {
