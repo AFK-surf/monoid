@@ -32,9 +32,10 @@ fn hsb_first(tag : String, ended : String) -> LrStation {
 
 /// The chat goes from `from` to `to` at `now`, for `reason`, which cut its turn `cut` off. `to` goes on with it as it is asked to,
 /// or (`hears`) as it finds out that the chat is its own. `before`: `from` is a station from before, which says less. `resume`: a
-/// person moves it, to go on there with what was said last. `meanwhile`: what is said here while it is on its way.
-fn hsb_goes(w : World, from : LrStation, to : LrStation, now : Int64, cut~ : String = "", reason~ : String = "manual", hears~ : Bool = false, before~ : Bool = false, resume~ : Bool = false, meanwhile~ : Option[() -> Unit] = None) -> Unit {
-  let out = NativeChatHandoffOutcome::{ ..lr_stage(w, from, to, now, reason~, resume~), token: 7L, turn: cut }
+/// person moves it, to go on there with what was said last. `meanwhile`: what is said here while it is on its way. `leave`: its
+/// jobs stay here.
+fn hsb_goes(w : World, from : LrStation, to : LrStation, now : Int64, cut~ : String = "", reason~ : String = "manual", hears~ : Bool = false, before~ : Bool = false, resume~ : Bool = false, meanwhile~ : Option[() -> Unit] = None, leave~ : Bool = false) -> Unit {
+  let out = NativeChatHandoffOutcome::{ ..lr_stage(w, from, to, now, reason~, resume~), token: 7L, turn: cut, allow_active_jobs_leave: leave }
   match meanwhile { Some(f) => f(); None => () }
   from.owner.failover.handoff_in_flight.set(LR_KEY, 7L)
   from.owner.failover.handoff_active_jobs.set(LR_KEY, true)

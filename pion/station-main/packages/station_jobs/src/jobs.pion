@@ -510,25 +510,14 @@ pub fn JobManager::take_once_exited(self : JobManager) -> Array[OnceRun] {
   out
 }
 
-/// Whether the end of job `id`'s command run once is still to be taken (`take_once_exited`): it runs, or ended since.
-pub fn JobManager::once_end_awaited(self : JobManager, id : String) -> Bool {
-  for r in self.once_exited { if r.job_id == id { return true } }
-  self.once_under_way(id)
-}
-
-fn JobManager::once_under_way(self : JobManager, id : String) -> Bool {
+/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
+pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
   for e in self.once_runs.keys() {
     match self.once_runs.get(e) { Some(r) if r.job_id == id => return true; _ => () }
   }
   for g in self.draining_once.keys() {
     match self.draining_once.get(g) { Some(d) if d.job_id == id => return true; _ => () }
   }
-  false
-}
-
-/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
-pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
-  if self.once_under_way(id) { return true }
   let mut ending = false
   for g in self.once_ending.keys() {
     if !self.ending_groups.contains(g) {

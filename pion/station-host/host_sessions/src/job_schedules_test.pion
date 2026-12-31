@@ -307,7 +307,7 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
   js_must(run == "ok 0", "its run ok, not " + run)
 }
 
-test "a schedule's command that says for real that it failed has its agent told once, however its script goes about it" (w : World) {
+test "a schedule's command that says for real that it failed has its agent told so once, and how it ended, however its script goes about it" (w : World) {
   if station_sys::os_name() == "win32" { return }
   let say = "stillfail-job report --outcome failed disk full"
   // (its token and the station's address are all it needs, and that address may be made of the one it is given)
@@ -315,16 +315,16 @@ test "a schedule's command that says for real that it failed has its agent told 
   let itself = alone + "\"$STILLFAIL_JOB_NOTIFY\" " + say
   let beside = alone + "\"${STILLFAIL_JOB_NOTIFY%/notify}/report\" " + say
   let said = "Job \"notifier\" (notifier) reported that it failed:\ndisk full"
-  let left = "Job \"notifier\" (notifier) failed (exit 1):\ndisk full"
-  for c in [(say, "0", "", said), (say, "1", "", left), (itself, "1", "", left), (beside, "0", "", said), (beside, "0", "Say what changed.", said)] {
+  let failed = "Job \"notifier\" (notifier) failed (exit 1)."
+  for c in [(say, "0", "", [said]), (say, "1", "", [said, failed]), (itself, "1", "", [said, failed]), (beside, "0", "", [said]), (beside, "0", "Say what changed.", [said])] {
     let (how, code, prompt, words) = c
     let (run, told) = js_ran(w, how + "; exit " + code, prompt, says=1)
-    js_must(told == [words], how + ": told " + told.join("\n--\n"))
+    js_must(told == words, how + "; exit " + code + ": told " + told.join("\n--\n"))
     js_must(run.starts_with("failed "), how + ": its run is " + run)
   }
-  // What it left behind says so once its end was taken: a word of its own, whatever its end was.
+  // What it left behind says so once its end was taken.
   let after = "{ trap '' TERM; stillfail-job notify '" + JS_OVER + "' && " + say + "; } & exit "
-  for c in [("0", [said], "ok 0"), ("1", ["Job \"notifier\" (notifier) failed (exit 1).", said], "failed 1")] {
+  for c in [("0", [said], "ok 0"), ("1", [failed, said], "failed 1")] {
     let (code, words, came) = c
     let (run, told) = js_ran(w, after + code, "", says=1)
     js_must(told == words && run == came, "left behind by exit " + code + ": its run is " + run + ", told " + told.join("\n--\n"))

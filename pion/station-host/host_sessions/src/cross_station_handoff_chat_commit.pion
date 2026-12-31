@@ -224,6 +224,7 @@ fn handoff_chat_commit_source_db_deltas(
   jobs~ : Option[station_jobs::JobManager] = None,
   stands~ : base_codec::Json = base_codec::json_null(),
   allow_active_jobs_leave~ : Bool = false,
+  home_ws~ : String = "",
 ) -> Result[base_codec::Json, String] {
   if handoff_id != "" && handoff_is_abandoned(data, handoff_id)? { return Err("handoff was already abandoned") }
   handoff_step(db, fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
@@ -267,6 +268,7 @@ fn handoff_chat_commit_source_db_deltas(
     }
     if allow_active_jobs_leave {
       ix(mark_left_jobs_session_in_tx(t, key, now_ms))?
+      ix(failures_go_in_tx(t, home_ws, key))?
     }
     ix(station_store::handed_in_left(t, key))?
     // (among the rows that go with it, and only if it goes)
@@ -476,12 +478,13 @@ fn handle_native_chat_handoff_prepared(
   }
   // (asked before: of one that went, the store says no more what goes on by itself)
   let committed = match handoff_stands_by(db, owner, outcome.key, outcome.thread_a, outcome.turn, outcome.reason, now_ms) {
-    Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~, allow_active_jobs_leave=outcome.allow_active_jobs_leave)
+    Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~, allow_active_jobs_leave=outcome.allow_active_jobs_leave, home_ws=outcome.home_ws)
     Err(e) => Err(e)
   }
   let deltas = match committed { Ok(d) => d; Err(e) => { fail_cleanup(s, e); return } }
   link_left(owner, outcome.key, "moved", now_ms)
   plugin_chat_gone(db, owner, outcome.key)
+  owner.notices.clear(outcome.key)
   if outcome.turn != "" {
     engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(TURN_HANDED_OFF), now_ms)
   }

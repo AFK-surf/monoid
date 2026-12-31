@@ -44,21 +44,19 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   exited(0, 30L, "")
   over("one that went well again", "")
 
-  // Its command says itself how the run went, and ends 0: a failure is told as it ends, with a prompt or without, and what
-  // it said else wakes nobody.
-  let reports = fn(outcome : String, at : Int64, prompt : String) -> Unit {
+  // Its command says itself how the run went, and ends 0: a failure is told at once, with a prompt or without, and what it
+  // said else, or its end, wakes nobody.
+  let reports = fn(outcome : String, at : Int64, prompt : String, said : String) -> Unit {
     let run = open(at)
     jch_under_way(jobs, "nightly", run, prompt)
     js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", at, notices=Some(notices)).status == 200, "its report is kept")
-    js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "a report is waited for no more")
-    js_must(notices.pending.get("live").unwrap_or([]).length() == told[0], "nothing is told before it ends")
+    over("its command reported " + outcome, said)
     js_must(jch_ends(db, jobs, notices, 0), "its exit is kept")
+    over("its command ended, having reported " + outcome, "")
   }
   for prompt in ["", "Say what changed."] {
-    reports("failed", 40L, prompt)
-    over("a failure its command reported", "Job \"nightly\" (nightly) reported that it failed:\ndisk full")
-    reports("ok", 50L, prompt)
-    over("a run its command reported ok", "")
+    reports("failed", 40L, prompt, "Job \"nightly\" (nightly) reported that it failed:\ndisk full")
+    reports("ok", 50L, prompt, "")
   }
   let woken = open(60L)
   js_must(db.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(woken)]).is_ok(), "a turn took it")
@@ -66,12 +64,11 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome='failed' AND summary='no answer'", [base_codec::json_str(woken)]).unwrap_or(None).is_some(), "its agent reports it itself")
   over("a failure its agent reported", "")
 
-  // One stopped wakes nobody, whatever its command said and however it ended.
+  // One stopped wakes nobody, whatever its command says from then on and however it ends.
   for i, end in [(true, 0), (true, 143), (false, 143)] {
     let stopped = open(70L + i.to_int64())
     jch_under_way(jobs, "nightly", stopped, "")
     let says = fn() -> Unit { js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 75L, notices=Some(notices)).status == 200, "its report is kept") }
-    if end.0 { says() }
     js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='nightly'", []).is_ok(), "stopped")
     if end.0 { says() }
     js_must(jch_ends(db, jobs, notices, end.1), "its exit is kept")
@@ -167,8 +164,8 @@ fn jch_fire(db : sql_db::Db, jobs : station_jobs::JobManager, at : Int64, prompt
 }
 
 // The command of `job`'s run `run` under way.
-fn jch_under_way(jobs : station_jobs::JobManager, job : String, run : String, prompt : String, event~ : Int64 = 1L) -> Unit {
-  jobs.once_runs.set(event, station_jobs::OnceRun::{ job_id: job, child: station_sys::ChildProcess::{ handle: 0L, pid: 0 }, pgid: 0, run_id: run, prompt, manual: false, code: 0, stop_deadline_at: None, kill_failed: false })
+fn jch_under_way(jobs : station_jobs::JobManager, job : String, run : String, prompt : String) -> Unit {
+  jobs.once_runs.set(1L, station_jobs::OnceRun::{ job_id: job, child: station_sys::ChildProcess::{ handle: 0L, pid: 0 }, pgid: 0, run_id: run, prompt, manual: false, code: 0, stop_deadline_at: None, kill_failed: false })
 }
 
 // The command under way ends `code`, taken as the station takes it: false where the store does not, and it comes again.
@@ -203,13 +200,12 @@ fn jch_run(db : sql_db::Db, run : String) -> String {
 }
 
 // `night`'s command says that what it did failed, or else (`outcome`), as its `stillfail-job report` does.
-fn jch_report(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, said : String, outcome~ : String = "failed", status~ : Int = 200, at~ : Int64 = 60001L, job~ : String = "night") -> Unit {
+fn jch_report(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, said : String, outcome~ : String = "failed", status~ : Int = 200, at~ : Int64 = 60001L) -> Unit {
   let body = "{\"outcome\":\"" + outcome + "\",\"summary\":\"" + said + "\"}"
-  js_must(job_report_at(db, jobs, "Bearer " + job, body, at, notices=Some(notices)).status == status, said + ": answered")
+  js_must(job_report_at(db, jobs, "Bearer night", body, at, notices=Some(notices), here="st-a", home_ws="ws-1").status == status, said + ": answered")
 }
 
 let JCH_SAID : String = "Job \"night\" (night) reported that it failed:\n"
-let JCH_GOES_ON : String = "Job \"night\" (night) reported that it failed, and goes on:\n"
 let JCH_EXIT : String = "Job \"night\" (night) failed (exit 1)"
 let JCH_PROMPT : String = "Say what changed."
 
@@ -223,30 +219,42 @@ fn jch_night(prompt : String) -> (sql_db::Db, station_jobs::JobManager, InboxNot
   (db, jobs, notices)
 }
 
-// Its agent is told `want` more since it was told `before`, and what is kept for a restart is what it waits for, beside
-// `stands`: what its command said that it is yet to be told.
-fn jch_must_tell(db : sql_db::Db, notices : InboxNotices, before : Int, want : Array[String], why : String, stands~ : Array[String] = []) -> Unit {
+// The station that starts on what this one left.
+fn jch_starts(db : sql_db::Db, jobs : station_jobs::JobManager) -> (station_jobs::JobManager, InboxNotices) {
+  let (again, fresh) = jsz_jobs_and_notices(db, jobs.data_dir)
+  js_must(fresh.keep_in(db).is_ok(), "what waited is read")
+  schedule_runs_cut_off(db, again, 130000L)
+  schedule_wakes_retold(db, again, fresh)
+  (again, fresh)
+}
+
+// Its agent is told `want` more since it was told `before`, and all it waits for is what is kept for a restart.
+fn jch_must_tell(db : sql_db::Db, notices : InboxNotices, before : Int, want : Array[String], why : String) -> Unit {
   let all = jch_told(notices)
   let more : Array[String] = []
   for i in before..<all.length() { more.push(all[i]) }
   js_must(more == want, why + "told " + more.join("\n--\n"))
-  js_must(jch_kept(db, 0) == all, why + "kept " + jch_kept(db, 0).join("\n--\n"))
-  js_must(jch_kept(db, 1) == stands, why + "stands for what it is yet to be told: " + jch_kept(db, 1).join("\n--\n"))
+  let kept = jch_rows(db, ["SELECT text FROM station_notices ORDER BY id"])
+  js_must(kept == all, why + "kept " + kept.join("\n--\n"))
 }
 
-// What is kept for a restart: what the agent waits for (0), or what stands in for a word it is yet to be told (1).
-fn jch_kept(db : sql_db::Db, stands : Int) -> Array[String] {
-  let kept : Array[String] = []
-  for r in db.all("SELECT text FROM station_notices WHERE pending_call=?1 ORDER BY id", [base_codec::json_int(stands)]).unwrap_or([]) { kept.push(text_column(r, "text")) }
-  kept
+// The one column of each row that `reads` give.
+fn jch_rows(db : sql_db::Db, reads : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for sql in reads {
+    match db.all(sql, []) {
+      Ok(rows) => { for r in rows { for k in r.keys() { out.push(text_column(r, k)) } } }
+      Err(e) => panic(e.message)
+    }
+  }
+  out
 }
 
-test "a schedule's command that says it failed has its agent told once, with how it ended, whatever run its agent has yet" (w : World) {
+test "each time a schedule's command says that it failed its agent is told once, at once, and once how it ended, whatever run its agent has yet" (w : World) {
   station_sys::set_world(w)
   for had in ["nothing", "a run that waits for its turn", "a run its turn took", "words of the command"] {
-    for said in [(["failed"], "0"), (["failed", "failed"], "0\n1"), (["failed", "ok"], "0"), (["ok", "failed"], "1"), (["ok"], "")] {
+    for reports in [["failed"], ["failed", "failed"], ["failed", "ok"], ["ok", "failed"], ["ok"]] {
       for code in [0, 1] {
-        let (reports, words) = said
         let why = had + ", then " + reports.join(" and ") + " and exit " + code.to_string() + ": "
         let (db, jobs, notices) = jch_night(JCH_PROMPT)
         if had == "a run that waits for its turn" || had == "a run its turn took" {
@@ -259,261 +267,248 @@ test "a schedule's command that says it failed has its agent told once, with how
         let run = jch_fire(db, jobs, 120000L, JCH_PROMPT)
         if had == "words of the command" { js_must(job_notice_at(db, jobs, "Bearer night", "half way", 120001L, notices=Some(notices)).status == 200, why + "it says something first") }
         let before = jch_told(notices).length()
-        for i, outcome in reports { jch_report(db, jobs, notices, i.to_string(), outcome~, at=120001L) }
-        // (its next time comes, and what waits is looked at: both find it at work yet)
-        match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_fire_in_tx(t, "night", 180000L, "180000", Some(240000L), 180000L) }) {
-          Ok(Some(f)) => schedule_run_fired(db, jobs, notices, f)
-          _ => panic(why + "its next time does not come")
+        let want : Array[String] = []
+        for outcome in reports {
+          jch_report(db, jobs, notices, "disk full", outcome~, at=120001L)
+          // (nothing says of which failure it is: the same words over again are one more)
+          if outcome == "failed" { want.push(JCH_SAID + "disk full") }
+          jch_must_tell(db, notices, before, want, why + "at once, ")
         }
-        js_must(failures_said_due(db, jobs, notices, 180000L) == (if words == "" { -1L } else { 1L }), why + "it waits")
-        jch_must_tell(db, notices, before, [], why + "before it ends, ", stands=if words == "" { [] } else { [JCH_SAID + words] })
         let open = jch_run(db, run) == "running: "
         js_must(jch_ends(db, jobs, notices, code), why + "its exit is kept")
-        let want : Array[String] = []
-        if code != 0 { want.push(JCH_EXIT + (if words == "" { "." } else { ":\n" + words })) } else if words != "" { want.push(JCH_SAID + words) }
+        if code != 0 { want.push(JCH_EXIT + ".") }
         // (no report was its run's: its agent is woken for it too)
         if code == 0 && open { want.push(job_runs::schedule_wake_text("night", "night", JCH_PROMPT, false)) }
         jch_must_tell(db, notices, before, want, why)
-        js_must(failures_said_due(db, jobs, notices, 9000000L) == -1L, why + "it waits no more")
-        jch_must_tell(db, notices, before, want, why + "looked at later, ")
+        js_must(entries_count(db) == 0, why + "nothing said in the chat")
         db.close()
       }
     }
   }
 }
 
-test "what a schedule's command says of a failure only after it ended is told at once, or with the end of its run under way by then" (w : World) {
+test "what a schedule's command says of a failure only after it ended is told at once, whatever became of its run and whatever runs by then" (w : World) {
   station_sys::set_world(w)
   for was in ["went well", "failed", "was cut off by a restart", "waits for its turn", "its turn took it", "its turn is over"] {
     for next in ["", "by its time", "by hand"] {
-      for code in [0, 1] {
-        if next == "" && code != 0 { continue }
-        let why = was + (if next == "" { "" } else { ", the next " + next + " ends " + code.to_string() }) + ": "
-        let turn = was.contains("turn")
-        let (db, jobs, notices) = jch_night(if turn { JCH_PROMPT } else { "" })
-        let run = jch_fire(db, jobs, 60000L, if turn { JCH_PROMPT } else { "" })
-        if was == "was cut off by a restart" {
-          let _ = jobs.once_runs.remove(1L)
-          schedule_runs_cut_off(db, jobs, 60000L)
-        } else {
-          js_must(jch_ends(db, jobs, notices, if was == "failed" { 1 } else { 0 }), why + "it ended")
-        }
-        if turn && was != "waits for its turn" {
-          js_must(job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), [run], "t1", 60001L).is_ok(), why + "a turn took it")
-          if was == "its turn is over" { js_must(job_runs::job_runs_turn_ended(job_runs::RunsDb::of(db), "t1", "completed", None, Some("all_done"), 60002L).unwrap_or([]) == ["night"], why + "its turn is over") }
-        }
-        let before = jch_told(notices).length()
-        if next == "by its time" { let _ = jch_fire(db, jobs, 120000L, "") }
-        if next == "by hand" {
-          match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, "night", 100000L) }) {
-            Ok(Some(f)) => jch_under_way(jobs, "night", f.run_id, "")
-            _ => panic(why + "not run")
-          }
-        }
-        jch_report(db, jobs, notices, "well", outcome="ok")
-        jch_must_tell(db, notices, before, [], why + "it said it went well, ")
-        // (nothing says of which run it is: each is one more failure, whatever its agent was told before)
-        let now : Array[String] = []
-        for i, words in ["0", "0\n1"] {
-          jch_report(db, jobs, notices, i.to_string())
-          if next == "" { now.push(JCH_SAID + i.to_string()) }
-          jch_must_tell(db, notices, before, now, why, stands=if next == "" { [] } else { [JCH_SAID + words] })
-        }
-        if next != "" {
-          js_must(jch_ends(db, jobs, notices, code), why + "the next ends")
-          jch_must_tell(db, notices, before, [(if code == 0 { JCH_SAID } else { JCH_EXIT + ":\n" }) + "0\n1"], why)
-        }
-        db.close()
+      let why = was + (if next == "" { "" } else { ", the next runs " + next }) + ": "
+      let turn = was.contains("turn")
+      let (db, jobs, notices) = jch_night(if turn { JCH_PROMPT } else { "" })
+      let run = jch_fire(db, jobs, 60000L, if turn { JCH_PROMPT } else { "" })
+      if was == "was cut off by a restart" {
+        let _ = jobs.once_runs.remove(1L)
+        schedule_runs_cut_off(db, jobs, 60000L)
+      } else {
+        js_must(jch_ends(db, jobs, notices, if was == "failed" { 1 } else { 0 }), why + "it ended")
       }
-    }
-  }
-}
-
-test "what a schedule's command under way says of a failure waits for its end a minute at most" (w : World) {
-  station_sys::set_world(w)
-  for again in [false, true] {
-    for code in [0, 1] {
-      let why = (if again { "said again, " } else { "" }) + "exit " + code.to_string() + ": "
-      let (db, jobs, notices) = jch_night("")
-      js_must(failures_said_due(db, jobs, notices, 60000L) == -1L, why + "nothing waits")
-      let _ = jch_fire(db, jobs, 60000L, "")
-      for i in 0..<2 { jch_report(db, jobs, notices, i.to_string(), at=60001L + 30000L * i.to_int64()) }
-      js_must(failures_said_due(db, jobs, notices, 60001L) == 60000L && failures_said_due(db, jobs, notices, 120000L) == 1L, why + "a minute since it first said so")
-      jch_must_tell(db, notices, 0, [], why, stands=[JCH_SAID + "0\n1"])
-      js_must(failures_said_due(db, jobs, notices, 120001L) == -1L, why + "its time is up")
-      let told = [JCH_GOES_ON + "0\n1"]
-      jch_must_tell(db, notices, 0, told, why)
-      if again {
-        jch_report(db, jobs, notices, "2", at=130000L)
-        js_must(failures_said_due(db, jobs, notices, 189999L) == 1L, why + "it waits anew")
-        jch_must_tell(db, notices, 0, told, why, stands=[JCH_SAID + "2"])
+      if turn && was != "waits for its turn" {
+        js_must(job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), [run], "t1", 60001L).is_ok(), why + "a turn took it")
+        if was == "its turn is over" { js_must(job_runs::job_runs_turn_ended(job_runs::RunsDb::of(db), "t1", "completed", None, Some("all_done"), 60002L).unwrap_or([]) == ["night"], why + "its turn is over") }
       }
-      js_must(jch_ends(db, jobs, notices, code), why + "it ends")
-      // (none of its words twice: where it said no more, and ends 0, its agent hears no more)
-      if code != 0 { told.push(JCH_EXIT + (if again { ":\n2" } else { "." })) } else if again { told.push(JCH_SAID + "2") }
-      jch_must_tell(db, notices, 0, told, why)
+      let before = jch_told(notices).length()
+      if next == "by its time" { let _ = jch_fire(db, jobs, 120000L, "") }
+      if next == "by hand" {
+        match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, "night", 100000L) }) {
+          Ok(Some(f)) => jch_under_way(jobs, "night", f.run_id, "")
+          _ => panic(why + "not run")
+        }
+      }
+      jch_report(db, jobs, notices, "well", outcome="ok")
+      jch_must_tell(db, notices, before, [], why + "it said it went well, ")
+      let want : Array[String] = []
+      for i in 0..<2 {
+        jch_report(db, jobs, notices, i.to_string())
+        want.push(JCH_SAID + i.to_string())
+        jch_must_tell(db, notices, before, want, why)
+      }
+      if next != "" {
+        js_must(jch_ends(db, jobs, notices, 1), why + "the next ends")
+        want.push(JCH_EXIT + ".")
+        jch_must_tell(db, notices, before, want, why + "the next ended, ")
+      }
       db.close()
     }
   }
-  for then in ["the clock was set back", "its schedule was stopped", "its schedule is gone", "its schedule cannot be read"] {
-    let why = then + ": "
-    let (db, jobs, notices) = jch_night("")
-    let _ = jch_fire(db, jobs, 60000L, "")
-    jch_report(db, jobs, notices, "0")
-    if then == "its schedule was stopped" { js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='night'", []).is_ok(), why) }
-    if then == "its schedule is gone" { js_must(db.run("DELETE FROM jobs WHERE id='night'", []).is_ok(), why) }
-    if then == "its schedule cannot be read" {
-      let bare = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-      js_must(failures_said_due(bare, jobs, notices, 120001L) == SCHEDULE_RETRY_MS, why + "looked at again soon")
-      bare.close()
-      jch_must_tell(db, notices, 0, [], why, stands=[JCH_SAID + "0"])
-    }
-    js_must(failures_said_due(db, jobs, notices, if then == "the clock was set back" { 60000L } else { 121001L }) == -1L, why + "it waits no more")
-    jch_must_tell(db, notices, 0, if then == "its schedule was stopped" || then == "its schedule is gone" { [] } else { [JCH_GOES_ON + "0"] }, why)
-    db.close()
-  }
-  // Whatever else the schedules wait for, the station looks at it in time.
-  let (db, jobs, notices) = jch_night("")
-  let _ = jch_fire(db, jobs, 60000L, "")
-  jch_report(db, jobs, notices, "0")
-  js_must(schedules_wait(db, jobs, notices, 60002L) == 59998L, "its next time comes first")
-  js_must(db.run("UPDATE jobs SET next_run_at=900000 WHERE id='night'", []).is_ok() && schedules_wait(db, jobs, notices, 60002L) == 59999L, "its next time comes later")
-  js_must(db.run("UPDATE jobs SET next_run_at=NULL WHERE id='night'", []).is_ok() && schedules_wait(db, jobs, notices, 60002L) == 59999L, "no next time")
-  jch_must_tell(db, notices, 0, [], "in time: ", stands=[JCH_SAID + "0"])
-  js_must(schedules_wait(db, jobs, notices, 120001L) == -1L, "nothing to wait for")
-  jch_must_tell(db, notices, 0, [JCH_GOES_ON + "0"], "in time: ")
-  db.close()
-  // Two at work, each with words of its own: it looks for the one whose time is up first.
-  let (db, jobs, notices) = jch_night("")
-  jsz_seed_sched(db, "dawn", "live", "{\"type\":\"interval\",\"everyMs\":60000}", None, command="true", prompt="")
-  js_must(db.run("UPDATE jobs SET log=?1 WHERE id='dawn'", [base_codec::json_str(jobs.data_dir + "/dawn.log")]).is_ok(), "a log of its own")
-  let _ = jch_fire(db, jobs, 60000L, "")
-  jch_under_way(jobs, "dawn", "", "", event=2L)
-  jch_report(db, jobs, notices, "0", at=65000L, job="dawn")
-  jch_report(db, jobs, notices, "1", at=70000L)
-  js_must(failures_said_due(db, jobs, notices, 70000L) == 55000L && failures_said_due(db, jobs, notices, 125000L) == 5000L, "one of two, then the other")
-  let told = ["Job \"dawn\" (dawn) reported that it failed, and goes on:\n0"]
-  jch_must_tell(db, notices, 0, told, "one of two: ", stands=[JCH_SAID + "1"])
-  js_must(jch_ends(db, jobs, notices, 0), "the other ends")
-  told.push(JCH_SAID + "1")
-  jch_must_tell(db, notices, 0, told, "the other of two: ")
-  db.close()
 }
 
-test "a restart loses nothing a schedule's command said of a failure, and tells none twice" (w : World) {
+test "a restart loses nothing a schedule's agent was told of a failure, and tells none twice" (w : World) {
   station_sys::set_world(w)
-  for then in ["it was under way", "its chat is on its way here", "it was told as it went on", "it had ended", "its schedule was stopped"] {
+  for then in ["it was under way", "it had ended", "it had failed", "its schedule was stopped since", "its schedule was stopped before"] {
     let why = then + ": "
     let (db, jobs, notices) = jch_night("")
     let _ = jch_fire(db, jobs, 60000L, "")
-    for i in 0..<2 { jch_report(db, jobs, notices, i.to_string()) }
-    jch_must_tell(db, notices, 0, [], why, stands=[JCH_SAID + "0\n1"])
-    let stopped = then == "its schedule was stopped"
-    if stopped { js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='night'", []).is_ok(), why) }
-    // (its end is kept and what stood in for it goes in one write: cut off after it, none is told twice)
-    js_must(db.exec("CREATE TRIGGER both AFTER INSERT ON station_notices WHEN (SELECT COUNT(*) FROM station_notices)>1 BEGIN SELECT RAISE(ABORT,'both'); END").is_ok(), why + "never both")
-    if stopped || then == "it had ended" { js_must(jch_ends(db, jobs, notices, 0), why + "its end is kept") }
-    js_must(db.exec("DROP TRIGGER both").is_ok(), why)
-    if then == "it was told as it went on" { js_must(failures_said_due(db, jobs, notices, 120001L) == -1L, why) }
-    if then == "its chat is on its way here" { js_must(db.run("UPDATE sessions SET ws='coming:ws-alpha' WHERE key='live'", []).is_ok(), why) }
-    let starts = fn() -> (station_jobs::JobManager, InboxNotices) {
-      let (again, fresh) = jsz_jobs_and_notices(db, jobs.data_dir)
-      js_must(fresh.keep_in(db).is_ok(), why + "what waited is read")
-      schedule_runs_cut_off(db, again, 130000L)
-      schedule_wakes_retold(db, again, fresh)
-      (again, fresh)
+    let stop = fn() -> Unit { js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='night'", []).is_ok(), why + "stopped") }
+    if then == "its schedule was stopped before" { stop() }
+    jch_report(db, jobs, notices, "0")
+    let want = if then == "its schedule was stopped before" { [] } else { [JCH_SAID + "0"] }
+    if then == "its schedule was stopped since" { stop() }
+    if then == "it had ended" || then.contains("stopped") { js_must(jch_ends(db, jobs, notices, 0), why + "its end is kept") }
+    if then == "it had failed" {
+      js_must(jch_ends(db, jobs, notices, 1), why + "its end is kept")
+      want.push(JCH_EXIT + ".")
     }
-    let (again, fresh) = starts()
-    let want = if stopped { [] } else { [(if then == "it was told as it went on" { JCH_GOES_ON } else { JCH_SAID }) + "0\n1"] }
-    jch_must_tell(db, fresh, 0, want, why)
-    // (one its agent never had is no word it "may have read already")
-    if then == "it was under way" { for n in fresh.pending.get("live").unwrap_or([]) { js_must(n.said() == n.text, why + n.said()) } }
-    // (one its command left behind says so once more, its chat here by then: a failure of its own, and none of a schedule stopped)
-    if then == "its chat is on its way here" { js_must(db.run("UPDATE sessions SET ws='ws-alpha' WHERE key='live'", []).is_ok(), why + "here") }
-    jch_report(db, again, fresh, "2")
-    if !stopped { want.push(JCH_SAID + "2") }
-    jch_must_tell(db, fresh, 0, want, why + "said later, ")
-    let (_, last) = starts()
+    jch_must_tell(db, notices, 0, want, why)
+    let (again, fresh) = jch_starts(db, jobs)
+    jch_must_tell(db, fresh, 0, want, why + "started again, ")
+    // (one its command left behind says so once more)
+    jch_report(db, again, fresh, "1")
+    if !then.contains("stopped") { want.push(JCH_SAID + "1") }
+    jch_must_tell(db, fresh, 0, want, why + "said since, ")
+    let (_, last) = jch_starts(db, again)
     jch_must_tell(db, last, 0, want, why + "started once more, ")
     db.close()
   }
 }
 
-test "what a schedule's command said of a failure is told once though the store refuses it for a while" (w : World) {
+test "a failure a schedule's command says that the station cannot both keep and tell of is refused, and nothing is left of it" (w : World) {
   station_sys::set_world(w)
-  // What the store refuses, by the write it cannot commit; what its agent is told all the same, and what once the store
-  // takes it, its command ended 1 by then.
-  for c in [
-    ("what it says", "UPDATE ON job_runs", "", JCH_EXIT + "."),
-    ("what stands in for it", "INSERT ON station_notices", "", JCH_EXIT + ":\n0"),
-    ("its end", "INSERT ON station_notices", "", JCH_EXIT + ":\n0"),
-    ("its end, its prompt next", "INSERT ON station_notices", "", JCH_SAID + "0"),
-    ("what it says late", "INSERT ON station_notices", JCH_SAID + "0", ""),
-    ("what it said as it goes on", "UPDATE ON station_notices", JCH_GOES_ON + "0", JCH_EXIT + "."),
-  ] {
-    let (refused, write, at_once, words) = c
-    let why = refused + ": "
-    let (prompt, code) = if refused == "its end, its prompt next" { (JCH_PROMPT, 0) } else { ("", 1) }
-    let (db, jobs, notices) = jch_night(prompt)
-    let _ = jch_fire(db, jobs, 60000L, prompt)
-    if refused == "what it says late" { js_must(jch_ends(db, jobs, notices, 0), why + "it ended") }
-    let first = refused.starts_with("its end") || refused == "what it said as it goes on"
-    if first { jch_report(db, jobs, notices, "0") }
-    // (the store finds that it cannot only as it commits)
-    js_must(db.exec("PRAGMA foreign_keys = ON; CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER " + write + " BEGIN INSERT INTO late VALUES(1); END").is_ok(), why + "a store that cannot commit it")
-    if !first { jch_report(db, jobs, notices, "0", status=if refused == "what it says" { 409 } else { 200 }) }
-    if at_once == JCH_GOES_ON + "0" { js_must(failures_said_due(db, jobs, notices, 120001L) == -1L, why + "its time is up") }
-    if words != "" { js_must(refused == "what it said as it goes on" || !jch_ends(db, jobs, notices, code), why + "its end comes again") }
-    let want = if at_once == "" { [] } else { [at_once] }
-    js_must(notices.ahead is None && jch_told(notices) == want, why + "told meanwhile " + jch_told(notices).join("\n--\n"))
-    js_must(jch_kept(db, 0).length() == 0, why + "none of it is kept yet")
-    js_must(db.exec("DROP TRIGGER no_way").is_ok() && notices.push(db, "live", "something else", 60002L).unwrap_or(false), why + "told after it")
-    want.push("something else")
-    if words != "" {
-      js_must(jch_ends(db, jobs, notices, code), why + "its end is kept")
-      want.push(words)
+  let all = [
+    "SELECT json_array(id,trigger_kind,started_at,ended_at,outcome,summary,turn_id,bound_at,exit_code) FROM job_runs ORDER BY id",
+    "SELECT json_array(job_id,failures,reported_at,deadline) FROM job_checks", "SELECT json_array(state,run_count,next_run_at,ended_at,exit_code) FROM jobs",
+    "SELECT text FROM station_notices", "SELECT text FROM left_job_notices",
+  ]
+  // (`late`: the store finds that it cannot only as it commits)
+  let late = "PRAGMA foreign_keys = ON; CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER "
+  let no_more = " BEGIN INSERT INTO late VALUES(1); END"
+  for left in [false, true] {
+    for c in [
+      ("its run is not kept", late + "UPDATE ON job_runs" + no_more, "DROP TRIGGER no_way"),
+      ("its words are not kept", late + "INSERT ON " + (if left { "left_job_notices" } else { "station_notices" }) + no_more, "DROP TRIGGER no_way"),
+      ("nothing says where its chat is", "ALTER TABLE handed_over RENAME TO not_here", "ALTER TABLE not_here RENAME TO handed_over"),
+    ] {
+      let (refused, how, over) = c
+      let why = refused + (if left { ", its chat gone: " } else { ": " })
+      let (db, jobs, notices) = jch_night("")
+      js_must(ensure_left_job_tables(db).is_ok(), why)
+      if left { js_must(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('live','st-b','ws-1',2)", []).is_ok(), why + "gone") }
+      let _ = jch_fire(db, jobs, 60000L, "")
+      let before = jch_rows(db, all)
+      js_must(db.exec(how).is_ok(), why + "made so")
+      for _ in 0..<2 { jch_report(db, jobs, notices, "0", status=409) }
+      js_must(notices.ahead is None && jch_told(notices).length() == 0, why + "told " + jch_told(notices).join("\n--\n"))
+      js_must(db.exec(over).is_ok() && jch_rows(db, all) == before, why + "left " + jch_rows(db, all).join("\n--\n"))
+      // Another's words are told as ever, and the failure, said again once it can be kept, is told once.
+      js_must(notices.push(db, "live", "something else", 60002L) is Ok(live) && live == !left, why + "another's words")
+      jch_report(db, jobs, notices, "0")
+      if left {
+        js_must(jch_rows(db, ["SELECT text FROM left_job_notices"]) == [JCH_SAID + "0"] && jch_told(notices).length() == 0, why + "it goes after its chat")
+      } else {
+        jch_must_tell(db, notices, 0, ["something else", JCH_SAID + "0"], why)
+        // (its end is kept with what is told of it as well, or comes again)
+        let then = jch_rows(db, all)
+        js_must(db.exec("CREATE TRIGGER no_way BEFORE INSERT ON station_notices BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), why + "full")
+        js_must(!jch_ends(db, jobs, notices, 1) && jch_rows(db, all) == then, why + "its end is kept alone")
+        js_must(db.exec("DROP TRIGGER no_way").is_ok() && jch_ends(db, jobs, notices, 1), why + "its end")
+        jch_must_tell(db, notices, 0, ["something else", JCH_SAID + "0", JCH_EXIT + "."], why)
+      }
+      db.close()
     }
-    jch_must_tell(db, notices, 0, want, why)
-    db.close()
   }
 }
 
-test "all that a schedule's command said of its failure is told its agent, with the end of its output" (w : World) {
+test "a failure a schedule's command says is told in full beside the end of its output, after a restart too" (w : World) {
   station_sys::set_world(w)
-  let mut long = ""
-  for _ in 0..<300 { long = long + "disk full " }
-  // (so much that no one word holds it: what was said first is told then)
-  for c in [(3, false, 1), (3, true, 3), (24, false, 3)] {
-    let (times, late, notes) = c
-    let why = times.to_string() + (if late { " times late: " } else { " times: " })
-    let (db, jobs, notices) = jch_night("")
-    js_must(station_sys::write_file_mode(jobs.data_dir + "/night.log", "first line\nlast line\n".to_bytes(), 420, false), "its output")
-    let _ = jch_fire(db, jobs, 60000L, "")
-    if late { js_must(jch_ends(db, jobs, notices, 0), "it ended") }
-    for i in 0..<times { jch_report(db, jobs, notices, "no. " + i.to_string() + ": " + long) }
-    if !late { js_must(jch_ends(db, jobs, notices, 0), "it ended") }
-    let told = jch_told(notices)
-    js_must(told.length() == notes, why + "told " + told.length().to_string())
-    let mut heard = 0
-    for i, text in told {
-      js_must(text.starts_with(if late || i == notes - 1 { JCH_SAID } else { JCH_GOES_ON }) && text.ends_with("\nfirst line\nlast line"), why + text)
-      while text.contains("no. " + heard.to_string() + ": " + long.trim()) { heard += 1 }
-    }
-    js_must(heard == times, why + "its agent heard " + heard.to_string())
-    jch_must_tell(db, notices, 0, told, why)
-    db.close()
-  }
-  // Said of the run before, which its turn took: the one that ends is kept as gone well, with none of its output.
-  let (db, jobs, notices) = jch_night(JCH_PROMPT)
-  js_must(station_sys::write_file_mode(jobs.data_dir + "/night.log", "last line\n".to_bytes(), 420, false), "its output")
-  let taken = jch_fire(db, jobs, 60000L, JCH_PROMPT)
-  js_must(jch_ends(db, jobs, notices, 0) && job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), [taken], "t1", 60001L).is_ok(), "a turn took it")
-  let before = jch_told(notices).length()
-  let run = jch_fire(db, jobs, 120000L, "")
-  jch_report(db, jobs, notices, "0", at=120001L)
-  js_must(jch_ends(db, jobs, notices, 0) && jch_run(db, taken) == "failed: 0" && jch_run(db, run) == "ok: ", "its runs: " + jch_run(db, taken) + ", " + jch_run(db, run))
-  jch_must_tell(db, notices, before, [JCH_SAID + "0\nlast line"], "a run its turn took: ")
+  let mut said = ""
+  for _ in 0..<390 { said = said + "disk full " }
+  let mut line = ""
+  for _ in 0..<6300 { line = line + "no space! " }
+  let (db, jobs, notices) = jch_night("")
+  js_must(station_sys::write_file_mode(jobs.data_dir + "/night.log", (line + "the last word\n").to_bytes(), 420, false), "its output")
+  let _ = jch_fire(db, jobs, 60000L, "")
+  jch_report(db, jobs, notices, said + "is why")
+  js_must(jch_ends(db, jobs, notices, 1), "it ends")
+  let want = [JCH_SAID + said + "is why", JCH_EXIT + ":\n" + line + "the last word"]
+  jch_must_tell(db, notices, 0, want, "")
+  let (_, fresh) = jch_starts(db, jobs)
+  jch_must_tell(db, fresh, 0, want, "after a restart: ")
   db.close()
+}
+
+test "a failure a schedule's command says goes after its chat to another station, once each time it is said" (w : World) {
+  station_sys::set_world(w)
+  let (db, jobs, notices) = jch_night("")
+  let _ = jch_fire(db, jobs, 60000L, "")
+  js_must(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('live','st-b','ws-1',2)", []).is_ok(), "gone")
+  let here : Array[String] = []
+  jobs.on_notify = fn(_ : String, text : String) -> Unit { here.push(text) }
+  for i in 0..<2 {
+    jch_report(db, jobs, notices, "0", at=60001L + i.to_int64())
+    let went = jch_rows(db, ["SELECT session||' '||ws||' '||job_id||' '||kind||' '||text FROM left_job_notices ORDER BY at"])
+    js_must(went.length() == i + 1 && went[i] == "live ws-1 night job " + JCH_SAID + "0", "sent " + went.join("\n--\n"))
+  }
+  // (words of its own go after it too, and name the run that they opened)
+  js_must(job_notice_at(db, jobs, "Bearer night", "half way", 60003L, notices=Some(notices), here="st-a", home_ws="ws-1").status == 200, "heard")
+  let named = jch_rows(db, ["SELECT id||' '||run_id||' '||kind FROM left_job_notices WHERE text LIKE '%half way'"])
+  js_must(named.length() == 1 && named == jch_rows(db, ["SELECT 'st-a:run:'||id||' '||id||' job' FROM job_runs WHERE trigger_kind='notify'"]), "named " + named.join("\n--\n"))
+  js_must(here.length() == 0, "told here too: " + here.join("\n--\n"))
+  // (archived: nobody is there to tell)
+  js_must(db.run("DELETE FROM handed_over", []).is_ok() && db.run("UPDATE sessions SET archived_at=3 WHERE key='live'", []).is_ok(), "archived")
+  jch_report(db, jobs, notices, "1")
+  js_must(jch_rows(db, ["SELECT text FROM left_job_notices", "SELECT text FROM station_notices"]).length() == 3, "sent nowhere")
+  db.close()
+}
+
+// What of the words that `a` keeps for the chat, gone from there, goes to `b`, each asked twice: as its pump does it.
+fn jch_forward(a : LrStation, b : LrStation) -> Unit {
+  let rows = match a.db.all("SELECT id, job_id, run_id, kind, text FROM left_job_notices WHERE session=?1 ORDER BY next_at, at", [base_codec::json_str(LR_KEY)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  for r in rows {
+    let ask = base_codec::json_obj([
+      ("noticeId", base_codec::json_str(text_column(r, "id"))), ("session", base_codec::json_str(LR_KEY)), ("sourceStation", base_codec::json_str(a.id)),
+      ("jobId", base_codec::json_str(text_column(r, "job_id"))), ("runId", base_codec::json_str(text_column(r, "run_id"))), ("kind", base_codec::json_str(text_column(r, "kind"))),
+      ("text", base_codec::json_str(text_column(r, "text"))),
+    ])
+    for told in [true, false] {
+      js_must(peer_job_notice_at(b.db, b.owner.notices, "ws-1", "ws-1", a.id, ask, 11000L) is Ok((_, now)) && now == told, "asked: " + text_column(r, "text"))
+    }
+  }
+}
+
+test "a failure a schedule's command says while its chat goes to another station and leaves it is told where the chat is then, once each time it is said" (w : World) {
+  station_sys::set_world(w)
+  for then in ["it goes", "no station takes it", "the store does not let it go"] { for ws in ["ws-1", ""] {
+    let why = then + (if ws == "" { ", of the home workspace: " } else { ": " })
+    let a = hsb_first("leaves", "outcome='completed', declared='all_done'")
+    let b = hsb_other("leaves", 9000L)
+    if ws == "" { lr_run(a, "UPDATE sessions SET ws=NULL WHERE key=?1") }
+    let notices = a.owner.notices
+    let jobs = station_jobs::JobManager::new(a.dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(a.db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+    for id in ["night", "day"] { jsz_seed_sched(a.db, id, LR_KEY, "{\"type\":\"interval\",\"everyMs\":60000}", Some(8000L), command="true", prompt="") }
+    js_must(a.db.run("UPDATE jobs SET log=?1 WHERE id='night'", [base_codec::json_str(a.dir + "/night.log")]).is_ok() && station_store::ensure_job_runs(a.db).is_ok() && ensure_left_job_tables(a.db).is_ok(), why + "a log of its own")
+    let _ = jch_fire(a.db, jobs, 8000L, "")
+    // (a turn has this one: it is told of no more)
+    jch_report(a.db, jobs, notices, "0", at=9001L)
+    notices.handed(LR_KEY, notices.snapshot_through(LR_KEY, 1000L), "t-1", "", 9002L, saved=false)
+    notices.ack(LR_KEY, 1000L)
+    let meanwhile = fn() -> Unit {
+      for words in ["1", "1", "2"] { jch_report(a.db, jobs, notices, words, at=9003L) }
+      js_must(notices.push(a.db, LR_KEY, "something else", 9003L) is Ok(true), why + "another's words")
+      js_must(jch_ends(a.db, jobs, notices, 1), why + "it ends")
+    }
+    let said = [JCH_SAID + "1", JCH_SAID + "1", JCH_SAID + "2", JCH_EXIT + "."]
+    if then != "it goes" {
+      let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L), token: 6L, ok: then != "no station takes it", allow_active_jobs_leave: true }
+      a.owner.failover.handoff_in_flight.set(LR_KEY, 6L)
+      meanwhile()
+      js_must(a.db.exec("CREATE TRIGGER no_way BEFORE INSERT ON left_job_notices BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), why + "full")
+      let engine = r2_test_engine(a.dir, a.owner.events)
+      scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, engine, a.db, a.owner, a.dir, None, out) })
+      engine.close()
+      js_must(a.db.exec("DROP TRIGGER no_way").is_ok() && !a.owner.failover.handoff_in_flight.contains(LR_KEY), why + "it stays")
+      js_must(hco_asked_back(a.owner).starts_with("station-b "), why + "the other station lets go of it")
+      js_must(hsb_told(a) == [said[0], said[1], said[2], "something else", said[3]].join(" | "), why + "told here " + hsb_told(a))
+      js_must(jch_rows(a.db, ["SELECT text FROM left_job_notices"]).length() == 0, why + "sent after it all the same")
+    }
+    // (whichever way the first ended, it goes then)
+    hsb_goes(w, a, b, 10000L, leave=true, meanwhile=if then == "it goes" { Some(meanwhile) } else { None })
+    js_must(!notices.waits_for(LR_KEY) && jch_rows(a.db, ["SELECT text FROM station_notices WHERE turn IS NULL"]).length() == 0, why + "it waits here too")
+    // (later than the end of its command, which has the time of the day)
+    jch_report(a.db, jobs, notices, "3", at=4102444800000L)
+    said.push(JCH_SAID + "3")
+    jch_forward(a, b)
+    js_must(hsb_told(b) == said.join(" | "), why + "told there " + hsb_told(b))
+    a.db.close()
+    b.db.close()
+  } }
 }
 
 test "a check notice from before is not its chat's last words, nor found by a search" (w : World) {
