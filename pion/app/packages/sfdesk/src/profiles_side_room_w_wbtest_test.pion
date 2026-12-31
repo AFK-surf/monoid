@@ -661,3 +661,144 @@ test "profiles_side_node shows Monoid pool origin (with state tag when troubled)
   }
   sf::set_comma_look(false)
 }
+
+///|
+test "stations_side_node shows account-scoped cloud station switch, starting cancel switch, and failed delete button" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let stage : signals::Signal[Int] = signals::signal(0)
+  let calls : Array[(String, codec::Json)] = []
+  let mk_st = fn() -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String("ws1/st1")),
+      ("id", codec::Json::String("st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", codec::Json::True),
+      ("summary", codec::Json::String("主机")),
+    ]))
+  }
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("loaded", codec::Json::True),
+        ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com"))]))),
+        ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))])),
+      ]))]))
+      "prefs" => Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])))
+      "stations" => Some(codec::Json::Array([mk_st()]))
+      "workspace" => {
+        let s = stage.get()
+        let quota = codec::Json::Object(collections::ordered_map_from_array([
+          ("limit", codec::Json::Number(1.0, Option::None)),
+          ("used", codec::Json::Number(if s == 0 { 0.0 } else { 1.0 }, Option::None)),
+          ("size", codec::Json::String("standard")),
+          ("scope", codec::Json::String("account")),
+        ]))
+        let managed = match s {
+          1 => [codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("cloud-1")), ("name", codec::Json::String("云端 Station")),
+            ("station", codec::Json::String("")), ("provider", codec::Json::String("l4es")),
+            ("pool", codec::Json::String("platform")), ("size", codec::Json::String("standard")),
+          ]))]
+          2 => [codec::Json::Object(collections::ordered_map_from_array([
+            ("id", codec::Json::String("cloud-1")), ("name", codec::Json::String("云端 Station")),
+            ("station", codec::Json::String("")), ("provider", codec::Json::String("l4es")),
+            ("pool", codec::Json::String("platform")), ("size", codec::Json::String("standard")),
+            ("failed", codec::Json::True), ("failed_code", codec::Json::String("ended")),
+          ]))]
+          _ => []
+        }
+        Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("role", codec::Json::String("owner")),
+          ("cloud_station", quota),
+          ("managed", codec::Json::Array(managed)),
+        ])))
+      }
+      "rigs" => Some(codec::Json::Object(collections::ordered_map_from_array([("rigs", codec::Json::Array([]))])))
+      "devices" => Some(codec::Json::Object(collections::ordered_map_from_array([("devices", codec::Json::Array([]))])))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    calls.push((name, params))
+    if name == "workspace.addServerless" {
+      stage.set(1)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "workspace.deleteServerless" {
+      stage.set(0)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }
+  })
+  let laid_w = signals::signal(280.0)
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, platform=0, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    sf::presented_nodes(root)
+    root.box(fn(s) {
+      s.width(.By(fn() { Some(laid_w.get()) })).height(.Is(Some(700.0))) |> ignore
+      stations_side_node(s, src, tips, fn() { test_side_at(laid_w.get(), false) })
+    }) |> ignore
+  })
+  t.draw()
+  // Stage 0: unopened slot visible alongside Willow, audit clean at 280pt, 180pt, and 1.3x
+  if t.find("云端 Station") is None || t.find("2 核 4 GB Linux，未开启") is None {
+    sf::set_comma_look(false)
+    panic("sidebar missing unopened cloud station switch row")
+  }
+  for check in [(280.0, 1.0), (180.0, 1.0), (280.0, 1.3)] {
+    laid_w.set(check.0)
+    t.set_font_scale(check.1)
+    t.draw()
+    let issues = t.audit()
+    issues.extend(t.squeeze_faults())
+    if !issues.is_empty() {
+      sf::set_comma_look(false)
+      panic("sidebar cloud slot audit failed at \{check.0} \{check.1}: " + issues.join("; "))
+    }
+  }
+  laid_w.set(280.0)
+  t.set_font_scale(1.0)
+  t.draw()
+  // Toggle ON -> addServerless -> transitions to starting row (Stage 1)
+  t.click(.Switch, label="云端 Station")
+  t.run_for(ui::move_most_ms)
+  let added = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
+  if added.length() != 1 || settings::text(Some(added[0].1), "pool") != "platform" {
+    sf::set_comma_look(false)
+    panic("sidebar switch toggle ON did not call addServerless platform")
+  }
+  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None {
+    sf::set_comma_look(false)
+    panic("sidebar missing starting state after toggle ON")
+  }
+  // Stage 1: toggle OFF on starting row -> opens confirmation -> sends deleteServerless
+  t.click(.Switch, label="云端 Station")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="删除云端 Station")
+  t.run_for(ui::move_most_ms)
+  let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+  if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" {
+    sf::set_comma_look(false)
+    panic("sidebar starting switch cancel did not call deleteServerless")
+  }
+  // Stage 2: failed row shows reason + delete button
+  stage.set(2)
+  t.draw()
+  if t.find("沙箱在加入工作区前停止了") is None || t.find("删除") is None {
+    sf::set_comma_look(false)
+    panic("sidebar failed cloud row missing reason or delete button")
+  }
+  let issues_failed = t.audit()
+  issues_failed.extend(t.squeeze_faults())
+  sf::presenters_reset()
+  sf::set_comma_look(false)
+  if !issues_failed.is_empty() {
+    panic("sidebar failed cloud row audit failed: " + issues_failed.join("; "))
+  }
+}

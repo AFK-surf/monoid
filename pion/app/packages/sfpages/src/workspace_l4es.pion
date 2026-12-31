@@ -81,7 +81,7 @@ fn cloud_account_quota(w : Option[codec::Json]) -> Option[codec::Json] {
   }
 }
 
-fn cloud_account_slots(core : settings::Core, here : settings::Here) -> Array[Int] {
+pub fn cloud_account_slots(core : settings::Core, here : settings::Here) -> Array[Int] {
   guard l4es_manager(core, here) else { return [] }
   guard cloud_account_quota(settings::workspace_view(core, here).value) is Some(q) else { return [] }
   let limit = settings::number(Some(q), "limit").to_int()
@@ -92,7 +92,10 @@ fn cloud_account_slots(core : settings::Core, here : settings::Here) -> Array[In
   collections::arr_makei(rem, fn(i) { start + i })
 }
 
-fn cloud_account_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+pub fn cloud_account_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+  if cloud_workspace_quota(settings::workspace_view(core, here).value) is Some(_) {
+    return []
+  }
   collections::arr_filter(managed_of(core, here), fn(m) {
     settings::text(Some(m), "station") == "" && settings::text(Some(m), "pool") == "platform"
   })
@@ -120,7 +123,7 @@ fn cloud_slot_enable(core : settings::Core, here : settings::Here, q : Option[co
     ("pool", settings::str("platform")),
     ("sleep_mode", settings::str("auto")),
   ]
-  settings::act(core, sf::t("web-pages.settings.cloud.title"), "workspace.addServerless", l4es_params(here, fields), done=sf::t("web-pages.settings.cloud.added"))
+  settings::act(core, sf::t("web-pages.settings.cloud.create"), "workspace.addServerless", l4es_params(here, fields), done=sf::t("web-pages.settings.cloud.added"))
 }
 
 fn cloud_available(q : Option[codec::Json]) -> Bool {
@@ -168,9 +171,10 @@ fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[cod
   collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })
 }
 
-fn serverless_non_platform_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+fn serverless_legacy_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
+  let ws_grant = cloud_workspace_quota(settings::workspace_view(core, here).value) is Some(_)
   collections::arr_filter(managed_of(core, here), fn(m) {
-    settings::text(Some(m), "station") == "" && settings::text(Some(m), "pool") != "platform"
+    settings::text(Some(m), "station") == "" && (ws_grant || settings::text(Some(m), "pool") != "platform")
   })
 }
 
@@ -520,6 +524,11 @@ pub fn serverless_listed(core : settings::Core, here : settings::Here) -> Bool {
 fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   let active_slot : signals::Signal[Option[Int]] = signals::signal(Option::None)
   let creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
+  g.reacts(creating, fn(busy) {
+    if !busy && active_slot.untracked() is Some(_) {
+      active_slot.set(Option::None)
+    }
+  })
   g.each_of(fn() { cloud_account_pending(core, here()) }, fn(row, m) {
     let failed = settings::flag(Some(m), "failed")
     let deleting = fn() { serverless_deleting(core, here(), m) }
@@ -533,7 +542,7 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
         sf::icon_node(ic, "exclamation-triangle", 16.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }), control=fn(c) {
         c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
-          sf::row_end_button_node(btn, fn() { sf::t("common.close") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
+          sf::row_end_button_node(btn, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, busy=deleting, disabled=deleting) |> ignore
         }) |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     } else {
@@ -543,7 +552,7 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
         c.show(fn() { l4es_manager(core, here()) }, fn(sw) {
           sf::switch_node(sw, fn() { true }, fn(next) {
             if !next { serverless_delete_ask(core, signals::untracked(here), m) }
-          }, title, busy=fn() { true }, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
         }) |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }
@@ -551,9 +560,7 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
   g.each_of(fn() { cloud_account_slots(core, here()) }, fn(row, slot) {
     let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
     let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
-    let busy_this = fn() {
-      creating() && (active_slot.get() == Some(slot) || active_slot.get() is Option::None)
-    }
+    let busy_this = fn() { creating() && active_slot.get() == Some(slot) }
     sf::link_row_node(row, title, fn() { }, note=fn() { sf::t("web-pages.settings.cloud.slotOff", args=[("spec", cloud_spec(q()))]) }, goes=false, chevron=false, lead=.LeadLine(fn(ic) {
       sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }), control=fn(c) {
@@ -565,6 +572,95 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
       }, title, busy=busy_this, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }, loc="src/sfpages/workspace_l4es.pion@stillfail")
   }) |> ignore
+}
+
+///|
+/// Compact sidebar row for a pending (starting or failed) platform cloud station in desktop `stations_side_node`.
+pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, m : codec::Json, more : () -> Bool) -> Unit {
+  let failed = settings::flag(Some(m), "failed")
+  let deleting = fn() { serverless_deleting(core, here(), m) }
+  let title = fn() { settings::text(Some(m), "name") }
+  let note = fn() {
+    if failed {
+      let why = serverless_why(m)
+      if why != "" { why } else { sf::t("web-pages.settings.serverless.failedTitle") }
+    } else {
+      sf::t("web-pages.settings.cloud.startingNote", args=[("spec", cloud_spec(Some(m)))])
+    }
+  }
+  sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  line.padding(.By(fn() {
+    let base = sf::band_pad_in(list_at)
+    (base, 8.0, base, if more() { 8.0 } else { 8.0 })
+  }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.box(fn(head) {
+    head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.box(fn(ic) {
+      ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      if failed {
+        sf::icon_node(ic, "exclamation-triangle", 15.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      } else {
+        sf::spinner_node(ic, size=13.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.box(fn(t) {
+      t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.show(fn() { l4es_manager(core, here()) }, fn(end) {
+      end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      if failed {
+        sf::button_node(end, fn() { sf::t("common.delete") }, fn() { serverless_delete_ask(core, signals::untracked(here), m) }, tone=.GhostDanger, compact=true, pad_x=6.0, min_width=0.0, wrap=false, busy=deleting, disabled=deleting, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      } else {
+        sf::switch_node(end, fn() { true }, fn(next) {
+          if !next { serverless_delete_ask(core, signals::untracked(here), m) }
+        }, title, busy=deleting, disabled=deleting, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.box(fn(sub) {
+    sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((sf::nav_mark_side + 8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    sf::nav_meta_node(sub, note, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+}
+
+///|
+/// Compact sidebar row for an unopened account-scoped cloud station slot in desktop `stations_side_node`.
+pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, slot : Int, active_slot : signals::Signal[Option[Int]], creating : () -> Bool, more : () -> Bool) -> Unit {
+  let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
+  let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
+  let busy_this = fn() { creating() && active_slot.get() == Some(slot) }
+  sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  line.padding(.By(fn() {
+    let base = sf::band_pad_in(list_at)
+    (base, 8.0, base, if more() { 8.0 } else { 8.0 })
+  }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.box(fn(head) {
+    head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.box(fn(ic) {
+      ic.width(.Is(Some(sf::nav_mark_side)), loc="src/sfpages/workspace_l4es.pion@stillfail").height(.Is(Some(20.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::station_mark_node(ic, fn() { "" }, fn() { "glyph:cloud" }, 16.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.box(fn(t) {
+      t.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::nav_title_node(t, title, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    head.box(fn(end) {
+      end.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::switch_node(end, fn() { false }, fn(next) {
+        if next && !signals::untracked(creating) {
+          active_slot.set(Some(slot))
+          cloud_slot_enable(core, signals::untracked(here), signals::untracked(q))
+        }
+      }, title, busy=busy_this, disabled=creating, controlled=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+  line.box(fn(sub) {
+    sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((sf::nav_mark_side + 8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    sf::nav_meta_node(sub, fn() { sf::t("web-pages.settings.cloud.slotOff", args=[("spec", cloud_spec(q()))]) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
 
 ///|
@@ -580,7 +676,7 @@ pub fn cloud_account_group_node(b : view::View, core : settings::Core, here : ()
 fn serverless_block_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   sf::group_node(b, fn(g) {
     cloud_account_rows_node(g, core, here)
-    g.each_of(fn() { serverless_non_platform_pending(core, here()) }, fn(row, m) {
+    g.each_of(fn() { serverless_legacy_pending(core, here()) }, fn(row, m) {
       let deleting = fn() { serverless_deleting(core, here(), m) }
       sf::link_row_node(row, fn() { settings::text(Some(m), "name") }, fn() { }, value=fn() { serverless_state(m) }, trouble=fn() { serverless_why(m) }, goes=false, chevron=false, control=fn(c) {
         c.show(fn() { l4es_manager(core, here()) }, fn(btn) {
@@ -775,7 +871,7 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
   let include_platform = include_platform.unwrap_or(true)
   let ready = fn() { serverless_ready(core, here()) }
   let manager = fn() { l4es_manager(core, here()) }
-  let pending = fn() { if include_platform { serverless_pending(core, here()) } else { serverless_non_platform_pending(core, here()) } }
+  let pending = fn() { if include_platform { serverless_pending(core, here()) } else { serverless_legacy_pending(core, here()) } }
   let mode = fn() {
     let items = pending()
     if !items.is_empty() {

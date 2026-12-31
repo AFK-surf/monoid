@@ -51,6 +51,13 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     q.on_menu(fn(m) {
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.remote.folders.newTitle") + "…", icon="folder-plus", fn() { sfpages::station_folder_sheet(src, w.id) }))], from=sf::at_point(m.wx, m.wy))
     }) |> ignore
+    let cloud_active_slot : signals::Signal[Option[Int]] = signals::signal(Option::None)
+    let cloud_creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
+    q.reacts(cloud_creating, fn(busy) {
+      if !busy && cloud_active_slot.untracked() is Some(_) {
+        cloud_active_slot.set(Option::None)
+      }
+    })
     let lines_for = fn(folded_of : (String, String) -> Bool) -> Array[PlaceLine[codec::Json]] {
       let out = []
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
@@ -113,6 +120,12 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       for r in loose_rigs {
         out.push(PlaceLine::{ key: (if groups.is_some() { "fu/r/" } else { "r/" }) + w.id + "/" + settings::text(Some(r), "id"), data: Some(r) })
       }
+      for m in sfpages::cloud_account_pending(core, here()) {
+        out.push(PlaceLine::{ key: "cp/" + settings::text(Some(m), "id"), data: Some(m) })
+      }
+      for slot in sfpages::cloud_account_slots(core, here()) {
+        out.push(PlaceLine::{ key: "cs/" + slot.to_string(), data: Option::None })
+      }
       let devices = settings::devices_listed(core, here())
       if devices.length() > 0 {
         out.push(PlaceLine::{ key: "dh", data: Option::None })
@@ -162,11 +175,25 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       Some(first.unwrap_or(addr))
     })
     // Section rules keep their full width as the folder and station rows move into place.
-    let moves = fn(key : String) { key != "folders" && key != "loose" }
+    let moves = fn(key : String) { key != "folders" && key != "loose" && !key.starts_with("cp/") && !key.starts_with("cs/") }
     place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, place=list_place, reorders=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
+      if shape == -1 {
+        if signals::untracked(data) is Some(m) {
+          sfpages::cloud_pending_side_item_node(line, core, here, list_at, m, more)
+        }
+        return
+      }
+      if shape == -2 {
+        let slot = match utf16::parse_int(utf16::exact_view(signals::untracked(key), start=3)) {
+          Ok(n) => n
+          Err(_) => 1
+        }
+        sfpages::cloud_slot_side_item_node(line, core, here, list_at, slot, cloud_active_slot, cloud_creating, more)
+        return
+      }
       if shape == 11 || shape == 12 {
         sfpages::station_rule_node(line, list_at)
         sfpages::station_section_node(line, src, w.id, list_at, tips, shape == 12)
@@ -780,6 +807,8 @@ fn profile_heading_node(line : view::View, at : sf::ListAt, title : () -> String
 /// Which block of the stations' sidebar a line takes as it comes to show (place_list_node's `shape`, by its key): the
 /// devices' heading, a station, a rig, a device, each its own make.
 fn stations_line_shape(key : String) -> Int {
+  if key.starts_with("cp/") { return -1 }
+  if key.starts_with("cs/") { return -2 }
   if key == "folders" { return 11 }
   if key == "loose" { return 12 }
   if key.starts_with("fh/") { return 13 }

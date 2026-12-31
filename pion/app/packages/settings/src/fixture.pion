@@ -2173,7 +2173,7 @@ pub fn fixture_page(mode : String) -> String {
   match m {
     "settings" => "home"
     "settings-first-station-cloud" => "stations"
-    "settings-stations-cloud-slot" => "stations"
+    "settings-stations-cloud-slot" | "place-stations-cloud-slot" => "stations"
     "settings-station-cloud" => "station:ws1/st1"
     "settings-cloud-manage" | "settings-cloud-new" => "workspace"
     "settings-backup-cloud" | "settings-backup-cloud-on" | "settings-backup-cloud-full" | "settings-backup-cloud-recover" => "backup"
@@ -4356,15 +4356,16 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-first-station-cloud" || mode == "settings-stations-cloud-slot" || mode == "settings-station-cloud" || mode == "settings-cloud-manage" || mode == "settings-cloud-new" {
+        } else if mode == "settings-first-station-cloud" || mode == "settings-stations-cloud-slot" || mode == "place-stations-cloud-slot" || mode == "settings-station-cloud" || mode == "settings-cloud-manage" || mode == "settings-cloud-new" {
           let joined = mode == "settings-station-cloud" || mode == "settings-cloud-manage" || mode == "settings-cloud-new"
           let quota_scope = if mode == "settings-cloud-manage" || mode == "settings-cloud-new" { "workspace" } else { "account" }
-          let limit = if mode == "settings-stations-cloud-slot" { 1.0 } else { 2.0 }
+          let slot_mode = mode == "settings-stations-cloud-slot" || mode == "place-stations-cloud-slot"
+          let limit = if slot_mode { 1.0 } else { 2.0 }
           let quota = obj([("limit", codec::Json::Number(limit, None)), ("used", codec::Json::Number(if joined || fx_cloud_starting.v { 1.0 } else { 0.0 }, None)), ("size", str("standard")), ("scope", str(quota_scope))])
           let view = set_field(view, "cloud_station", quota)
-          let view = if mode == "settings-first-station-cloud" { set_field(view, "stations", codec::Json::Array([])) } else if mode == "settings-stations-cloud-slot" { set_field(view, "stations", codec::Json::Array([str("st1")])) } else { view }
+          let view = if mode == "settings-first-station-cloud" { set_field(view, "stations", codec::Json::Array([])) } else if slot_mode { set_field(view, "stations", codec::Json::Array([str("st1")])) } else { view }
           if joined || fx_cloud_starting.v {
-            let name = if mode == "settings-stations-cloud-slot" { "云端 Station" } else { "Willow" }
+            let name = if slot_mode { "云端 Station" } else { "Willow" }
             let item = obj([("id", str("cloud-1")), ("name", str(name)), ("station", str(if joined { "st1" } else { "" })), ("provider", str("l4es")), ("pool", str("platform")), ("size", str("standard"))])
             Some(set_field(view, "managed", codec::Json::Array([item])))
           } else { Some(view) }
@@ -4506,7 +4507,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     } else {
       // (settings-stations-motion: 3 comes, then Maple goes)
       // (place-remote-ws-one: Willow the only machine)
-      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" || mode == "settings-stations-cloud-slot" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
+      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" || mode == "settings-stations-cloud-slot" || mode == "place-stations-cloud-slot" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
       if mode == "settings-station-cloud" || mode == "settings-cloud-manage" || mode == "settings-cloud-new" {
         let hardware = str("Linux · 2 vCPU · 4 GB")
         let cloud = set_field(all[0], "line", hardware)
@@ -5187,7 +5188,7 @@ fn fx_cloud_target(sample : codec::Json, id : String) -> codec::Json {
 /// Film and Tester use the same synthetic stations. Only the first station
 /// returns a recovery key. Like a real read, the next snapshot omits secrets.
 pub fn fixture_cloud_call(mode : String, name : String, params : codec::Json) -> Option[codec::Json] {
-  if (mode == "settings-first-station-cloud" || mode == "settings-stations-cloud-slot") && name == "workspace.addServerless" {
+  if (mode == "settings-first-station-cloud" || mode == "settings-stations-cloud-slot" || mode == "place-stations-cloud-slot") && name == "workspace.addServerless" {
     fx_cloud_starting.v = true
     fx_changed()
     return Some(obj([]))

@@ -61,7 +61,7 @@ fn replica_storage_full(status : Option[codec::Json], state : ReplicaCoverage) -
   let remaining = quota - settings::number(status, "used_bytes")
   // A rejected upload never adds its bytes. The largest replica object is 64 MiB.
   remaining <= 0.0 || (remaining < 67108864.0 && !replica_puts_full(status) &&
-    collections::arr_iter(state.failures).any(fn(f) { f.1 == .Http429 || f.1 == .RateLimited }))
+    collections::arr_iter(state.failures).any(fn(f) { f.1 == .Http429 }))
 }
 
 fn replica_puts_full(status : Option[codec::Json]) -> Bool {
@@ -366,7 +366,7 @@ fn replica_failure(message : String) -> ReplicaFailure {
   let has_live_429 = error.contains("live_publish") &&
   error.contains("429") &&
   collections::arr_iter(error.replace(":", " ").replace("(", " ").replace(")", " ").replace("=", " ").split(" ")).any(fn(w) { w == "429" })
-  if error.contains("rate_limit") || error.contains("rate limit") || error.contains("too many requests") ||
+  if error.contains("rate_limit") || error.contains("rate limit") || error.contains("too many requests") || error.contains("toomanyrequests") ||
   has_live_429 { return .RateLimited }
   if replica_http_code(error, "429") { return .Http429 }
   if error.contains("not reached") || error.contains("timed out") || error.contains("timeout") ||

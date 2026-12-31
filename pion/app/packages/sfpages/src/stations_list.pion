@@ -484,9 +484,9 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
               acct.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               cloud_account_group_node(acct, core, here)
             }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-            slot.show(fn() { ws_l4es_offered(ws().value) || !serverless_non_platform_pending(core, here()).is_empty() }, fn(l4es) {
+            slot.show(fn() { ws_l4es_offered(ws().value) || !serverless_legacy_pending(core, here()).is_empty() }, fn(l4es) {
               l4es.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-              first_station_l4es_node(l4es, core, here, connect_ink=connect_ink, include_platform=false)
+              first_station_l4es_node(l4es, core, here, connect_ink=connect_ink, include_platform=cloud_workspace_quota(ws().value) is Some(_))
             }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           },
           cloud_bound=fn() { if quota() is Some(_) { cloud_available(quota()) } else { l4es_bound(core, here()) } },
