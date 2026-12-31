@@ -372,7 +372,8 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
   rig3.db.close()
   ca_cleanup(rig3.root)
 
-  // Part 4a: persistent concurrent sweep bumps retry bounded attempts 0/1 and reject all prewritten leaves on attempt 2.
+  // Part 4a: persistent concurrent sweep bumps trigger plan_miss_bounded -> force_full_warm on attempt 0,
+  // then fail-closed reject all prewritten leaves on subsequent full-warm attempts under lock.
   let rig4 = CaRig::new()
   let (t4, _, _, _, _, _, _) = dcu_seed_split_fixture(rig4, true, false)
   let r4 = ca_receipt(rig4, "s1")
@@ -402,7 +403,8 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
   ca_round_must(live_ok(cloud_del_s.drain_delete_queue(rig4.db)) == 1 && sweep_bumps >= 3,
     "swept delete_batch succeeded after persistent bumps, got sweep_bumps=" + sweep_bumps.to_string())
   ca_round_must(sweep_pw_puts.length() >= 1, "expected prewritten leaves before sweep bump")
-  // All prewritten leaves must be rejected on final attempt (locked /idx/ PUTs > 1) and deleted outside lock.
+  // All prewritten leaves must be rejected after retry exhaustion (locked /idx/ PUTs > 1) and deleted outside lock.
+  // (`sweep_bumps >= 3` counts unlocked prewrite uploads across attempts.)
   ca_round_must(sweep_locked_idx_puts > 1,
     "expected fallback P1 PUTs after persistent concurrent sweep, got " + sweep_locked_idx_puts.to_string())
   let verify_s = live_ok(rig4.cloud().catalog(rig4.db, t4, "ws", CA_ORIGIN))

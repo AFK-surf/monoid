@@ -143,11 +143,15 @@ test "T-R2DeleteRewriteFallback: archive_prewrite_skip falls back to unlocked fu
   }, fn() {})
   let stats = dbpr_new_stats()
   live_ok(spy.delete_batch(rig.db, jobs, Map::new(), stats_out=Some(stats)))
-  debug_assert(base_leaf_gets > 0, "expected unbounded rewrite baseline to also touch B* leaves under lock")
-  debug_assert(locked_leaf_gets <= base_leaf_gets,
-    "rewrite fallback locked leaf_gets must not exceed unbounded baseline (" + base_leaf_gets.to_string() + "), got " + locked_leaf_gets.to_string())
+  debug_assert(base_leaf_gets > 0 && base_leaf_gets <= 8,
+    "expected unbounded rewrite baseline to touch 1..8 B* leaves under lock, got " + base_leaf_gets.to_string())
+  debug_assert(locked_leaf_gets <= 8,
+    "rewrite fallback must touch at most 8 B* leaves under lock, got " + locked_leaf_gets.to_string())
+  let seen_pfx : Map[String, Bool] = Map::new()
   for pfx in got_prefixes {
     debug_assert(pfx.starts_with("B"), "rewrite fallback must only touch B* leaves under lock (not a:/m:/root), got " + pfx)
+    debug_assert(!seen_pfx.contains(pfx), "rewrite fallback must not evict and reread the same B* leaf under lock: " + pfx)
+    seen_pfx.set(pfx, true)
   }
   rig.db.close()
   ca_cleanup(rig.root)
