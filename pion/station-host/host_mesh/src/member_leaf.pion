@@ -305,7 +305,7 @@ fn Plane::leaf_events_open(self : Plane, door : Door, sid : Int64, viewer : View
   ]))
   self.members.streams.set(token, MemberStream::{
     conn: door.conn, sid: sid, key: viewer_key(viewer),
-    queue: [], queued: 0, writing: false, ending: false, want: false,
+    queue: [], queued: 0, writing: false, ending: false, want: false, passive: true,
     zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
     zstd_head: None, raw_queue: [], raw_queued: 0,
   })

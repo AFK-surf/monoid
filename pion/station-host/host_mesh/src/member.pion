@@ -416,6 +416,8 @@ struct MemberAsked {
   is_preview : Bool
   // Whether the client asked for transport-only zstd on `/preview/` (`x-stillfail-wire-encoding: zstd`).
   wire_zstd : Bool
+  // Passive subscription stream open (`GET /events`, `/mesh/leaf/events`, `/drive/watch`, `/resources` SSE).
+  passive : Bool
   cancel : host_runtime::CancelToken
   gone : AtomicInt
 }
@@ -547,7 +549,6 @@ fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : 
     let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "station_sleeping"))
     return
   }
-  self.inbox.busy.note_activity()
   if self.inbox.is_dark_wake() {
     self.said.push("INFO mesh: member connection refused during macOS dark wake device=" + short_device_id(device))
     self.release_accepted_conn(handle)
@@ -1158,6 +1159,22 @@ fn member_path_allowed(path : String) -> Bool {
   true
 }
 
+// Whether a member request only opens a passive event subscription stream that stays open while the App is idle
+// and must not reset the standalone idle-sleep timer or hold the station awake once open.
+fn is_passive_member_stream(method : String, api : String, head_headers : base_codec::Json) -> Bool {
+  if station_common::ascii_lower(method) != "get" { return false }
+  let q = api.index_of("?")
+  let pathname = if q >= 0 { api.slice(0, q) } else { api }
+  if pathname == "/events" || pathname == "/mesh/leaf/events" || pathname == "/drive/watch" { return true }
+  if pathname == "/resources" {
+    return match head_headers {
+      Obj(fs) => station_common::ascii_lower(headers_get_str_ci(fs, "accept")).contains("text/event-stream")
+      _ => false
+    }
+  }
+  false
+}
+
 fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {
   self.drop_frame(sid)
   let head = match frame.head { Some(h) => h; None => { self.member_reply(door,sid,400,"application/json","{\"error\":\"no request head\"}"); return } }
@@ -1191,43 +1208,51 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     let (fs, fk, fb) = apply_s1a_get_tag(viewer, method, api, headers, status, "application/json", answer)
     self.member_reply(door, sid, fs, fk, fb, zstd=zstd)
   }
+  let passive = is_passive_member_stream(method, api, head_headers)
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {
+    self.inbox.busy.note_activity()
     let at = api.index_of("?")
     let (status,answer) = self.lock_route(viewer,method,if at >= 0 { api.slice(at+1,api.length()) } else { "" },frame.body().to_string(),now,secs)
     reply_s1a(status, answer, want_zstd)
     return
   }
   if api == "/lock/person" {
+    self.inbox.busy.note_activity()
     let (status,answer) = self.lock_person_route(viewer,method,frame.body().to_string(),secs)
     let (fs, fk, fb) = if method == "GET" { apply_body_tagged(headers, status, "application/json", answer) } else { (status, "application/json", answer) }
     self.member_reply(door,sid,fs,fk,fb,zstd=want_zstd)
     return
   }
   if api == "/lock/bodies" {
+    self.inbox.busy.note_activity()
     let (status,answer) = self.lock_bodies_route(viewer,method,frame.body().to_string(),secs)
     reply_s1a(status, answer, want_zstd)
     return
   }
-  if api == "/lock/devices" { let (st,ans) = self.lock_devices_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
-  if api == "/lock/logs" { let (st,ans) = self.lock_logs_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
-  if api == "/lock/heads" { let (st,ans) = self.lock_heads_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
-  if api == "/lock/given" { let (st,ans) = self.lock_given_route(viewer,method,frame.body().to_string(),secs); reply_s1a(st, ans, want_zstd); return }
-  if api == "/lock/device-keys" { let (st,ans) = self.lock_device_keys_route(viewer,method,frame.body().to_string(),secs); reply_s1a(st, ans, want_zstd); return }
+  if api == "/lock/devices" { self.inbox.busy.note_activity(); let (st,ans) = self.lock_devices_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
+  if api == "/lock/logs" { self.inbox.busy.note_activity(); let (st,ans) = self.lock_logs_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
+  if api == "/lock/heads" { self.inbox.busy.note_activity(); let (st,ans) = self.lock_heads_route(viewer,method,secs); reply_s1a(st, ans, want_zstd); return }
+  if api == "/lock/given" { self.inbox.busy.note_activity(); let (st,ans) = self.lock_given_route(viewer,method,frame.body().to_string(),secs); reply_s1a(st, ans, want_zstd); return }
+  if api == "/lock/device-keys" { self.inbox.busy.note_activity(); let (st,ans) = self.lock_device_keys_route(viewer,method,frame.body().to_string(),secs); reply_s1a(st, ans, want_zstd); return }
   if api == "/workspaces" || api.starts_with("/workspaces/") {
+    self.inbox.busy.note_activity()
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => reply_s1a(status, answer, want_zstd); None => () }
     return
   }
   if is_records_route(api) {
+    self.inbox.busy.note_activity()
     let (status,answer) = self.ws_records_route(viewer,method,api,frame.body().to_string())
     reply_s1a(status, answer, want_zstd)
     return
   }
   if api == "/station-marks" || api == "/station-mark" {
+    self.inbox.busy.note_activity()
     let (status,answer) = self.hub_marks_route(viewer,method,api,frame.body().to_string())
     reply_s1a(status, answer, false)
     return
   }
   if api == "/ways" {
+    self.inbox.busy.note_activity()
     let (status,answer) = self.ways_route(viewer,method,frame.body().to_string(),now,secs,clock_now_ms_host())
     reply_s1a(status, answer, want_zstd)
     return
@@ -1237,8 +1262,9 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     return
   }
   if api == "/mesh/leaf" {
+    self.inbox.busy.note_activity()
     self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
-  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,is_preview,want_wire_zstd,now)
+  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,is_preview,want_wire_zstd,now,passive=passive)
 }

@@ -778,6 +778,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   // (whether it opened, read where it ended: `link.ts` `opened`)
   let opened_box : Array[Bool] = [false]
+  let sleeping_uid_before = self.woke.sleeping_link_uid
   let opened_at : Array[Int64] = [-1L]
   let snapshotted : Array[Bool] = [false]
   let since_before = self.cursor.since()
@@ -983,7 +984,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_watched_last = hub_watched[0]
         self.woke.missed_in_stream = false
         emit_open_span(1, false, None)
-        self.woke.hub_sleeping = false
+        self.woke.hub_sleeping = false; self.woke.sleeping_link_uid = 0
         self.attempts = 0
         self.stream_numbered(handover=self.handing_over)
         self.live_rates.clear()
@@ -1338,7 +1339,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded(should_reconnect) => {
-        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_uid_before, ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
@@ -1439,7 +1440,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
-        self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
+        ended_err[0] = self.resolve_sleeping_end(opened_box[0], stream_link_uid_box[0], sleeping_uid_before, ended_err[0])
         self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1

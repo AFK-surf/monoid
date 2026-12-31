@@ -75,3 +75,60 @@ test "d292: only an exact sleeping error suppresses a recent wake's immediate re
   d284_must(other.streams.length() == 2 && !other.ev.woke.hub_sleeping, "ordinary wake retry")
   d284_must(is_station_sleeping_error(mesh::MeshError::new("station_sleeping", "asleep").to_effect_error()), "mesh code")
 }
+
+test "d292: an open stream closed with station_sleeping goes offline without hot retry and ignores passive wakes" {
+  let env = d284_env(true)
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (42, 1L) })
+  let receive = env.chunks[0]
+  receive(": ping\n\n".to_bytes())
+  let _ = env.rt.run_ready()
+  env.ev.note_station_sleeping(42)
+  let finish = env.streams[0]
+  finish(effect::Exit::Failed(mesh::MeshError::new("mesh", "cut", cause="connection closed: station_sleeping", kind="cut").to_effect_error()))
+  let _ = env.rt.run_ready()
+  d284_must(env.ev.link.state == "offline", "open stream went offline: " + env.ev.link.state)
+  d284_must(d284_wait(env) == OFFLINE_RETRY_MS, "open stream waits OFFLINE_RETRY_MS")
+  d284_must(env.ev.woke.hub_sleeping, "hub_sleeping stays set")
+  d284_plain_wake(env, 1)
+  d284_must(!env.ev.note_network_back(), "network recovery ignored while sleeping")
+  env.ev.note_cloud_reconnected()
+  env.ev.note_link_admitted(env.rt.now())
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == 1 && env.ev.attempts == 0, "no background redial while sleeping")
+  env.ev.note_wake(env.rt, 2, true, wake_offline=true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == 2, "explicit user wake retries immediately")
+}
+
+test "d292: a late station_sleeping close upgrades a short reconnect wait to OFFLINE_RETRY_MS" {
+  for via_cloud in [false, true] {
+    let env = d284_env(true)
+    d284_fail_last(env)
+    let short_delay = d284_wait(env)
+    d284_must(short_delay > 0 && short_delay < OFFLINE_RETRY_MS, "initial short wait: " + short_delay.to_string())
+    d284_must(!env.ev.woke.waiting_offline, "not yet offline")
+    env.ev.note_station_sleeping(42)
+    d284_must(env.ev.link.state == "offline" && env.ev.woke.waiting_offline, "late close flips link offline")
+    d284_plain_wake(env, 1)
+    d284_must(env.streams.length() == 1, "plain wake leaves late sleeping wait alone")
+    if via_cloud {
+      env.ev.note_cloud_reconnected()
+      let _ = env.rt.run_ready()
+      d284_must(env.streams.length() == 1, "cloud reconnect does not dial while sleeping")
+    }
+    env.rt.advance(short_delay)
+    d284_must(env.streams.length() == 1, "upgraded without dialing")
+    d284_must(d284_wait(env) == OFFLINE_RETRY_MS, "upgraded wait is OFFLINE_RETRY_MS")
+  }
+}
+
+test "d292: a non-sleeping close keeps short backoff and stale sleeping close from an old link is ignored" {
+  let env = d284_env(true)
+  env.ev.serving_link_getter = Some(fn() -> (Int, Int64) { (99, 1L) })
+  env.ev.note_station_sleeping(42)
+  d284_must(!env.ev.woke.hub_sleeping && env.ev.woke.sleeping_link_uid == 0 && env.ev.link.state == "online", "stale link close ignored")
+  d284_fail_last(env)
+  d284_must(env.ev.link.state == "reconnecting", "ordinary close stays reconnecting")
+  let delay = d284_wait(env)
+  d284_must(delay > 0 && delay < OFFLINE_RETRY_MS && !env.ev.woke.hub_sleeping, "ordinary close keeps short backoff")
+}

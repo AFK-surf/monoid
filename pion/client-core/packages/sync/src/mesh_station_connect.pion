@@ -228,6 +228,25 @@ fn is_non_refused_mesh_loss(e : effect::EffectError) -> Bool {
   }
 }
 
+fn is_sleeping_close_error(e : effect::EffectError) -> Bool {
+  match mesh::mesh_error_of(e) {
+    Some(me) => me.cause == "connection closed: station_sleeping"
+    None => false
+  }
+}
+
+fn MeshStationTransport::note_sleeping_close(self : MeshStationTransport, link_uid : Int) -> Unit {
+  if self.closed || self.sleeping_notified_uid == link_uid {
+    return
+  }
+  let cb = match self.config.on_station_sleeping {
+    Some(cb) => cb
+    None => return
+  }
+  self.sleeping_notified_uid = link_uid
+  cb(link_uid)
+}
+
 fn retired_mesh_error() -> effect::EffectError {
   mesh::MeshError::new("mesh", mesh::say("closed"), cause="retired", kind="closed").to_effect_error()
 }
@@ -337,6 +356,13 @@ fn MeshStationTransport::dial_attempt_k(
                 done(effect::Exit::Failed(retired_mesh_error()))
               }
               effect::Exit::Failed(e) => {
+                if !p.cancelled && !self.closed && is_sleeping_close_error(e) {
+                  self.note_sleeping_close(link.uid)
+                  link.close(reason="admission_refused")
+                  self.record_failed_admission(e)
+                  done(effect::Exit::Failed(e))
+                  return
+                }
                 if !p.cancelled && !self.closed && retire_hops < STATION_LOST_TRIES && is_non_refused_mesh_loss(e) && !m.is_current(link) {
                   self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, allow_fresh_retry, done, retire_hops=retire_hops + 1)
                   return
@@ -391,12 +417,11 @@ fn MeshStationTransport::dial_attempt_k(
   )
 }
 
-/// Watch a link once so a remote `station_removed` close (for example after a station switches to tasks-only)
-/// notifies the runtime even if `admitted_k` fails before admission or `/v1/events` missed the roster update.
+/// Watch a link once so remote `station_removed` or `station_sleeping` closes notify the runtime even if
+/// `admitted_k` fails before admission or `/v1/events` missed the close reason.
 fn MeshStationTransport::watch_station_removed(self : MeshStationTransport, link : mesh::Link) -> Unit {
-  let cb = match self.config.on_station_removed {
-    Some(cb) => cb
-    None => return
+  if self.config.on_station_removed.is_none() && self.config.on_station_sleeping.is_none() {
+    return
   }
   if self.removed_watch_uid == link.uid {
     return
@@ -412,7 +437,12 @@ fn MeshStationTransport::watch_station_removed(self : MeshStationTransport, link
         effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
         effect::Exit::Succeeded(closed) => {
           if closed.kind == "application" && closed.reason == "station_removed" {
-            cb()
+            match self.config.on_station_removed {
+              Some(cb) => cb()
+              None => ()
+            }
+          } else if closed.kind == "application" && closed.reason == "station_sleeping" {
+            self.note_sleeping_close(link.uid)
           }
           fk(effect::Exit::Succeeded(()))
         }

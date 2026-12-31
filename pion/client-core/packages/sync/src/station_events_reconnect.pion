@@ -147,6 +147,7 @@ fn woke_wake_back_wait(w : StreamWoke) -> Unit {
 
 fn woke_note_answered(w : StreamWoke, now_ms : Int64) -> Unit {
   w.hub_sleeping = false
+  w.sleeping_link_uid = 0
   w.answered_at = Some(now_ms)
   woke_wake_back_wait(w)
 }
@@ -204,7 +205,9 @@ pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
 
 /// Notify that the cloud `/v1/events` socket reconnected (`link.ts` `noteCloudBack`).
 pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
-  self.wake_back_wait()
+  if !self.woke.hub_sleeping {
+    self.wake_back_wait()
+  }
 }
 
 /// The Hub serves this station again (its life back online, or its socket back with it on the roster:
@@ -212,7 +215,49 @@ pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
 /// waiting to be tried again tries now, unless `costly > 1`.
 pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
   self.woke.hub_sleeping = false
+  self.woke.sleeping_link_uid = 0
   self.wake_back_wait()
+}
+
+/// Record that a station P2P link closed with application reason `station_sleeping` so an open or
+/// reconnecting `/events` stream backs off to `OFFLINE_RETRY_MS` instead of immediately redialing.
+pub fn StationEvents::note_station_sleeping(self : StationEvents, link_uid : Int) -> Unit {
+  let cur = self.current_serving_link_uid()
+  if self.link.state == "online" && cur != 0 && link_uid != 0 && cur != link_uid {
+    return
+  }
+  self.woke.hub_sleeping = true
+  self.woke.sleeping_link_uid = link_uid
+  if self.woke.waiting.is_some() {
+    self.woke.waiting_offline = true
+  }
+  if self.link.said && !self.link.lock && self.link.state != "online" {
+    self.link.put("offline", LinkWhy::Failed(effect::EffectError::Custom("station_sleeping")), false)
+    self.note_back_state()
+  }
+}
+
+fn StationEvents::resolve_sleeping_end(
+  self : StationEvents,
+  opened : Bool,
+  stream_link_uid : Int,
+  sleeping_uid_before : Int,
+  err : Option[effect::EffectError],
+) -> Option[effect::EffectError] {
+  let closed_asleep = self.woke.sleeping_link_uid != 0 && (
+    (stream_link_uid != 0 && self.woke.sleeping_link_uid == stream_link_uid) ||
+    ((!opened || stream_link_uid == 0) && self.woke.sleeping_link_uid != sleeping_uid_before)
+  )
+  let sleeping = closed_asleep || (!opened && station_sleeping(err))
+  self.woke.hub_sleeping = sleeping
+  if !sleeping {
+    self.woke.sleeping_link_uid = 0
+  }
+  if closed_asleep && !station_sleeping(err) {
+    Some(effect::EffectError::Custom("station_sleeping"))
+  } else {
+    err
+  }
 }
 
 /// Register a connection performance recorder (`record.ts` `Recorder`: `on` + `line`).
@@ -956,6 +1001,10 @@ fn StationEvents::schedule_reconnect_k(
         k(effect::Exit::Interrupted)
       }
       effect::Exit::Succeeded((ui_woken, back_woken)) => {
+        if !ui_woken && !offline && self.woke.hub_sleeping && self.waits_offline(tried_at) {
+          self.schedule_reconnect_k(rt, tried_at, k)
+          return
+        }
         if self.is_recording() {
           let elapsed_s = (rt.now() - wait_from + 500L) / 1000L
           let by_what = if ui_woken {

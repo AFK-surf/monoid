@@ -309,3 +309,45 @@ test "on_station_removed fires once when a link closes with application station_
   net.settle()
   lf_must(fired[0] == 1, "local close does not re-fire station_removed")
 }
+
+test "on_station_sleeping fires once on application station_sleeping without on_station_removed" {
+  let relay = "https://sleeping.example.test/"
+  let net = lf_net(relays=[relay])
+  let seen : Array[Int] = []
+  let cfg = MeshStationConfig::new(
+    LF_WS,
+    LF_B,
+    [relay],
+    fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded("member"))
+    },
+    on_station_sleeping=Some(fn(uid : Int) -> Unit { seen.push(uid) }),
+    link_scope=LF_WS,
+    off=Some(["direct"]),
+    relay_only=true,
+  )
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let link = match lf_connect(net, ctrl) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("sleeping fixture did not connect")
+  }
+  let cid = match link.conn {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => panic("expected numeric conn handle")
+  }
+  let wait_id = match net.closing.get(cid) {
+    Some(id) => id
+    None => panic("missing conn.closed waiter")
+  }
+  net.closing.remove(cid)
+  net.sh.answer(wait_id, base_codec::json_obj([("kind", base_codec::json_str("application")), ("reason", base_codec::json_str("station_sleeping"))]))
+  net.settle()
+  lf_must(seen.length() == 1 && seen[0] == link.uid, "station_sleeping callback fired once with link uid")
+  ctrl.note_sleeping_close(link.uid)
+  lf_must(seen.length() == 1, "duplicate sleeping close for same link is ignored")
+  lf_must(is_sleeping_close_error(mesh::MeshError::new("mesh", "cut", cause="connection closed: station_sleeping", kind="cut").to_effect_error()), "matches mesh sleeping cut error")
+  lf_must(!is_sleeping_close_error(mesh::MeshError::new("mesh", "cut", cause="connection closed: station_removed", kind="cut").to_effect_error()), "ignores other close reasons")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+  lf_must(seen.length() == 1, "local close does not re-fire station_sleeping")
+}

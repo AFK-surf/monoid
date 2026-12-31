@@ -105,7 +105,7 @@ test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan
     // writing=true holds pushes in st.queue so we can inspect exact per-stream byte order without shell I/O.
     p.members.streams.set(id, MemberStream::{
       conn: 1L, sid: id, key: "v:" + id.to_string(),
-      queue: [], queued: 0, writing: true, ending: false, want: false,
+      queue: [], queued: 0, writing: true, ending: false, want: false, passive: false,
       zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
       zstd_head: None, raw_queue: [], raw_queued: 0,
     })

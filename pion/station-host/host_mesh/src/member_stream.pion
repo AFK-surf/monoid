@@ -22,6 +22,8 @@ struct MemberStream {
   mut writing : Bool
   mut ending : Bool
   mut want : Bool
+  // Passive subscription stream (/events, /mesh/leaf/events, /drive/watch, /resources SSE).
+  passive : Bool
   // Optional streaming zstd compression (`zstd.stream` -> `zstd.push` -> `zstd.close`).
   mut zstd_opening : Bool
   mut zstd_id : Int64
@@ -187,7 +189,7 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
     let raw_q : Array[Bytes] = if first_bytes.length() > 0 { [first_bytes] } else { [] }
     let st = MemberStream::{
       conn: asked.conn, sid: asked.stream, key: asked.key,
-      queue: [], queued: 0, writing: false, ending: false, want: false,
+      queue: [], queued: 0, writing: false, ending: false, want: false, passive: asked.passive,
       zstd_opening: true, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
       zstd_head: Some(head), raw_queue: raw_q, raw_queued: first_bytes.length(),
     }
@@ -205,7 +207,7 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
   ]))
   self.members.streams.set(token, MemberStream::{
     conn: asked.conn, sid: asked.stream, key: asked.key,
-    queue: [], queued: 0, writing: false, ending: false, want: false,
+    queue: [], queued: 0, writing: false, ending: false, want: false, passive: asked.passive,
     zstd_opening: false, zstd_id: -1L, zstd_pushing: false, zstd_finished: false,
     zstd_head: None, raw_queue: [], raw_queued: 0,
   })

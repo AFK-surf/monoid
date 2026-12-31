@@ -141,11 +141,25 @@ fn Plane::hub_sync_sleep_policy(self : Plane, now : Int64) -> Unit {
   self.inbox.busy.hub_sleep_enabled.store(if h.standalone_sleep.is_some() { 1 } else { 0 })
 }
 
-fn Plane::standalone_non_peer_busy(self : Plane) -> Bool {
+fn Plane::standalone_non_peer_busy(self : Plane, include_passive_asked : Bool = true) -> Bool {
   if self.inbox.busy.any() || self.inbox.input.has_pending() { return true }
   match self.front { Some(f) if f.ready.length() > 0 => return true; _ => () }
   if self.hub.pending_work_replies > 0 || self.hub.sending_work_reply { return true }
-  if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return true }
+  // Idle member doors and passive subscription streams (/events, /mesh/leaf/events, /drive/watch, /resources SSE)
+  // stay open while a user leaves the App open and must not keep a standalone serverless/platform station awake.
+  if self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return true }
+  for token in self.members.asked.keys() {
+    match self.members.asked.get(token) {
+      Some(a) if include_passive_asked || !a.passive => return true
+      _ => ()
+    }
+  }
+  for token in self.members.streams.keys() {
+    match self.members.streams.get(token) {
+      Some(st) if !st.passive => return true
+      _ => ()
+    }
+  }
   if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 || self.mesh_ops.enroll.is_busy() { return true }
   if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return true }
   if self.rescue.dials.length() > 0 { return true }
@@ -154,8 +168,9 @@ fn Plane::standalone_non_peer_busy(self : Plane) -> Bool {
 }
 
 // Whether nothing runs here now for a Hub-less serverless/platform station: no turn, job, working session,
-// update, open terminal, queued plane/front input, live tool request/process, active member door/request/stream/
-// duplex/local/tool ask, active forward, or in-flight peer exchange/pooled connection.
+// update, open terminal, queued plane/front input, live tool request/process, active member request/non-passive
+// stream/duplex/local/tool ask, active forward, or in-flight peer exchange/pooled connection.
+// Idle member doors and passive subscription streams do not block sleep.
 fn Plane::standalone_idle(self : Plane) -> Bool {
   if self.standalone_non_peer_busy() { return false }
   for id in self.net.active.keys() {
@@ -172,10 +187,10 @@ fn Plane::standalone_idle(self : Plane) -> Bool {
   true
 }
 
-// Whether any non-background work is active (used on sample ticks so an in-flight background probe
-// defers sleeping without erasing already-accumulated `idle_since`).
+// Whether any non-background work is active (used on sample ticks so an in-flight background probe or passive
+// member stream open defers sleeping without erasing already-accumulated `idle_since`).
 fn Plane::standalone_foreground_busy(self : Plane) -> Bool {
-  if self.standalone_non_peer_busy() { return true }
+  if self.standalone_non_peer_busy(include_passive_asked=false) { return true }
   let pool = self.net.pool
   let bg_by_conn : Map[Int64, Int] = Map::new()
   for id in self.net.active.keys() {
@@ -231,6 +246,12 @@ fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
     s.idle_seq = self.inbox.busy.activity_seq.load()
     self.said.push("could not request standalone station shutdown; staying awake")
     return
+  }
+  for id in self.members.doors.keys() {
+    match self.members.doors.get(id) {
+      Some(door) => self.member_close(door, 0, "station_sleeping")
+      None => ()
+    }
   }
   h.standalone_sleep = None
   self.inbox.busy.hub_sleep_enabled.store(0)

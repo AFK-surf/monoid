@@ -459,6 +459,14 @@ fn station_mesh_config(
     on_station_removed=Some(fn() -> Unit {
       if current() { note_station_removed(sess, target_ws, station) }
     }),
+    on_station_sleeping=Some(fn(link_uid : Int) -> Unit {
+      if current() {
+        match core_ref.station_events(target_st) {
+          Some(ev) => ev.note_station_sleeping(link_uid)
+          None => ()
+        }
+      }
+    }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
       if current() { sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws, station=target_st) } else { sync::MeshLockCarry::new() }
     }),

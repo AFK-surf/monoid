@@ -24,6 +24,7 @@ pub struct MeshStationConfig {
   pub get_presented_k : Option[(String, Bool, EndpointClaim, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit]
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub on_station_removed : Option[() -> Unit]
+  pub on_station_sleeping : Option[(Int) -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
   // where the mesh keeps this device's key and what it learnt (`mesh::shell_store` where none is given): the host's
@@ -52,6 +53,7 @@ pub fn MeshStationConfig::new(
   off : Option[Array[String]] = None,
   on_admission : Option[(MeshAdmission) -> Unit] = None,
   on_station_removed : Option[() -> Unit] = None,
+  on_station_sleeping : Option[(Int) -> Unit] = None,
   get_cred_epoch : Option[() -> Int64] = None,
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
   store : Option[mesh::Store] = None,
@@ -76,6 +78,7 @@ pub fn MeshStationConfig::new(
     get_presented_k: get_presented_k,
     on_admission: on_admission,
     on_station_removed: on_station_removed,
+    on_station_sleeping: on_station_sleeping,
     get_cred_epoch: get_cred_epoch,
     on_admitted_epoch: on_admitted_epoch,
     store: store,
@@ -146,6 +149,7 @@ pub struct MeshStationTransport {
   mut mesh_inst : Option[mesh::Mesh]
   mut active_link : Option[mesh::Link]
   mut removed_watch_uid : Int
+  mut sleeping_notified_uid : Int
   mut last_admission : Option[MeshAdmission]
   mut admitted_cred_epoch : Int64
   mut live_link_admitted_epoch : Int64
@@ -195,6 +199,7 @@ pub fn MeshStationTransport::new(
     mesh_inst: None,
     active_link: None,
     removed_watch_uid: -1,
+    sleeping_notified_uid: -1,
     last_admission: None,
     admitted_cred_epoch: 0L,
     live_link_admitted_epoch: 0L,
