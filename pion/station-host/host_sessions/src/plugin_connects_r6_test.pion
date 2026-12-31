@@ -55,7 +55,8 @@ test "R6 #2: dual explicit instances resolve plugin_id via surface for workspace
     channel: "room-a", thread_ts: "room-a", message_ts: "m-a1", author: "plugin:acme.chat:u-alice",
     text: "hi from a", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-    from_bot: false, open_thread_id: "", message_position: "", card_choices: ["opt1"],
+    from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "", card_choices: ["opt1"],
   }
   let ev_b = host_connects::ConnectInboundEvent::{ ..ev_a, connect_id: "bot-b", channel: "room-b", thread_ts: station_store::WORKSPACE_THREAD, message_ts: "m-b1" }
   // Claimed user resolves pid via surface (not bare `bot-a`) and preserves `card_choices`
@@ -82,7 +83,8 @@ test "R6 #3: keep_for_awaited and arrived_awaited preserve card_choices (multi, 
     channel: "room-1", thread_ts: "th-1", message_ts: "m-1", author: "plugin:acme.chat:u1",
     text: "A, B", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-    from_bot: false, open_thread_id: "", message_position: "", card_choices: ["A", "B"],
+    from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "", card_choices: ["A", "B"],
   }
   let ack1 : Channel[host_connects::InboundAck] = Channel::new(1)
   r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, ack: Some(ack1) }), "keep multi")
@@ -258,7 +260,8 @@ test "R6 #8 & #9: authored edit routing, pluginThreadId route export, and fallba
     kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "room-1", message_ts: "m-claimed-1", author: "plugin:acme.chat:u1", text: "edited",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "", card_choices: [],
   }
   r6_ck(plugin_thread_station(db, "ws_1", "acme.chat", ev_edit) == ("st-a", "@u1/a@example.com"), "authored edit routes to claimed user's st-a (not st-c)")
   let ev_no_author = host_connects::ConnectInboundEvent::{ ..ev_edit, author: "" }

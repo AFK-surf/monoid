@@ -196,7 +196,8 @@ test "R5 P1-06: explicit card_choices prevents bracket sniffing, scopes to card 
     kind: "plugin-card", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "m-txt", author: "plugin:acme.chat:u1", text: "[\"Paris\",\"London\"]",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   let wire_txt = chat_event_of(ev_txt)
@@ -262,7 +263,8 @@ test "R5 P1-08 & P1-09: authorless edit coexisting threads, bidirectional plugin
     kind: "plugin-edit", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room", thread_ts: "room", message_ts: "uniq-m", author: "", text: "updated",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
-    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    ext_shared: false, open_thread_id: "", message_position: "",
     card_choices: [],
   }
   r5_ck(edit_inbound_in_db(db, now + 1L, edit_ev, "ws_1", "ws_1") == Ok(true), "fallback finds claimed thread 1 even when plain thread 2 exists")

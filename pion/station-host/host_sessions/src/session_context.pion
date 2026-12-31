@@ -605,6 +605,7 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
   }) {
     Ok(true) => {
       if !read_back {
+        owner.failover.turn_ends.bump_stop_gen(key)
         if stopped { wait_stopped(owner,key,held=theirs) }
         let waited = waits_let_go(owner,key,way~) || stopped
         let tools = owner.failover.tools.cancel_retry(key)

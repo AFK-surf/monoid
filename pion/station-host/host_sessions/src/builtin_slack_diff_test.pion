@@ -55,6 +55,7 @@ fn sldiff_cfg(id : String) -> host_connects::LiveConnectConfig {
     hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: false,
+    ambient_triage: false,
     bind_runtime: "claude",
     bind_profile: "",
     bind_json: base_codec::json_obj([]),

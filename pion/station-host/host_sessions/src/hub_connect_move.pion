@@ -490,6 +490,7 @@ fn hub_move_description(entry : base_codec::Json, ws : String, kind : String) ->
     ("cards",base_codec::json_bool(kind == "slack")), ("loginCards",base_codec::json_bool(kind == "slack")),
     ("link",base_codec::json_null()), ("mention",mention), ("has",base_codec::json_arr([]))]
   if kind == "slack" && bot_name != "" { fs.push(("botNameSaid",base_codec::json_str(bot_name))) }
+  if mode == "single-session" && prop(entry,"ambientTriage") is Bool(true) { fs.push(("ambientTriage",base_codec::json_bool(true))) }
   base_codec::json_obj(fs)
 }
 
@@ -524,10 +525,12 @@ fn hub_move_export(entry : base_codec::Json, here : String, kind : String) -> ba
     (base_codec::json_obj([("appId",base_codec::json_str(hub_raw_nonempty(own,"appId"))),("appSecret",base_codec::json_str(hub_raw_nonempty(own,"appSecret")))]), base_codec::json_obj(sf))
   }
   let allow = base_codec::json_arr(hub_normalize_allowlist(prop(entry,"stations"),field(entry,"station"),here))
-  base_codec::json_obj([("kind",base_codec::json_str(if is_lark { "lark" } else { kind })),
+  let export_fields : Array[(String, base_codec::Json)] = [("kind",base_codec::json_str(if is_lark { "lark" } else { kind })),
     ("enabled",base_codec::json_bool(false)), ("credentials",credentials), ("settings",settings), ("bind",hub_normalize_bind(prop(entry,"bind"))),
     ("mode",base_codec::json_str(mode)), ("allowlist",allow),
-    ("autoStation",base_codec::json_bool(prop(entry,"autoStation") is Bool(true))), ("requireMention",base_codec::json_bool(require_mention))])
+    ("autoStation",base_codec::json_bool(prop(entry,"autoStation") is Bool(true))), ("requireMention",base_codec::json_bool(require_mention))]
+  if mode == "single-session" && prop(entry,"ambientTriage") is Bool(true) { export_fields.push(("ambientTriage",base_codec::json_bool(true))) }
+  base_codec::json_obj(export_fields)
 }
 
 fn hub_import_own(kind : String, platform : String, raw_cred : base_codec::Json, settings : base_codec::Json) -> base_codec::Json {
@@ -614,6 +617,7 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
         ("mode",base_codec::json_str(mode)), ("requireMention",base_codec::json_bool(require_mention)),
         ("bind",base_codec::json_obj(bind_fields)),
       ]
+      if mode == "single-session" && prop(raw,"ambientTriage") is Bool(true) { entry_fields.push(("ambientTriage",base_codec::json_bool(true))) }
       if auto_station { entry_fields.push(("autoStation",base_codec::json_bool(true))) }
       else if allow.length() > 0 { entry_fields.push(("stations",base_codec::json_arr(allow))) }
       hub_move_update(w,job.data,local,None,Some(base_codec::json_obj(entry_fields)))?

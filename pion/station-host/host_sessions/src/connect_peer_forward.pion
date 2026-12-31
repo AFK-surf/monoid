@@ -291,6 +291,9 @@ fn build_connect_described(
   if entry.kind == "feishu" && entry.feishu_shared {
     described_fields.push(("shared", base_codec::json_bool(true)))
   }
+  if entry.mode == "single-session" && entry.ambient_triage {
+    described_fields.push(("ambientTriage", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(described_fields)
 }
 

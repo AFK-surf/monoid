@@ -114,6 +114,7 @@ fn apply_slack_stop_coords(
       }
       _ => ()
     }
+    owner.failover.turn_ends.bump_stop_gen(sk)
     let target_turn : Option[String] = match owner.active.get(sk) {
       Some(run) if run.thread_id == tid_v => {
         let first_ts = slack_stop_parse_ts(run.trigger_ts)

@@ -1,0 +1,536 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn atr_hub_msg_req(
+  connect_wire : String,
+  ws : String,
+  team : String,
+  channel : String,
+  thread_ts : String,
+  ts : String,
+  user : String,
+  text : String,
+  addressed : Bool,
+  ambient_triage~ : Bool = false,
+  from_bot~ : Bool = false,
+  extra_msg~ : Array[(String, base_codec::Json)] = [],
+) -> base_codec::Json {
+  let desc_fs : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("mode", base_codec::json_str("single-session")),
+    ("requireMention", base_codec::json_bool(false)),
+    ("team", base_codec::json_str(team)),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("profile", base_codec::json_str("p_agy"))])),
+  ]
+  if ambient_triage { desc_fs.push(("ambientTriage", base_codec::json_bool(true))) }
+  let msg_fs : Array[(String, base_codec::Json)] = [
+    ("channel", base_codec::json_str(channel)),
+    ("threadTs", base_codec::json_str(thread_ts)),
+    ("ts", base_codec::json_str(ts)),
+    ("user", base_codec::json_str(user)),
+    ("text", base_codec::json_str(text)),
+    ("addressed", base_codec::json_bool(addressed)),
+  ]
+  if from_bot { msg_fs.push(("fromBot", base_codec::json_bool(true))) }
+  for kv in extra_msg { msg_fs.push(kv) }
+  base_codec::json_obj([
+    ("connect", base_codec::json_str(connect_wire)),
+    ("described", base_codec::json_obj(desc_fs)),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj(msg_fs)),
+    ])),
+  ])
+}
+
+test "ambient triage P1-1: legacy single-session Hub connect auto-restores after manual archive/hide on unmentioned message" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("p1-legacy-restore")
+  let db = at_open_db(dir)
+  let cfg_text = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+
+  // 1) Legacy single-session requireMention=false Hub connect (NO ambientTriage):
+  let req1 = atr_hub_msg_req("sl_leg@hub", "ws_team", "T_LEG", "C_LEG", "1701.001", "1701.001", "u_lin", "开个头", false)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701001000000L, station_mesh::HUB_PEER, "ws_team", req1, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "legacy Hub connect opens session on unmentioned message",
+  )
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 1L, "initial legacy delivery")
+
+  // Manually archive the legacy session.
+  let leg_key = match db.first("SELECT key FROM sessions WHERE connect LIKE 'sl_leg%' LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "key")
+    _ => panic("missing legacy session")
+  }
+  debug_assert(
+    db.run("UPDATE sessions SET archived_at=1701002000000, archived_by='manual' WHERE key=?1", [base_codec::json_str(leg_key)]).is_ok(),
+    "manually archive legacy session",
+  )
+
+  // Unmentioned human message AFTER manual archive MUST auto-restore (100% origin/main parity).
+  let req2 = atr_hub_msg_req("sl_leg@hub", "ws_team", "T_LEG", "C_LEG", "1701.001", "1701.002", "u_lin", "归档后再说一句", false)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701003000000L, station_mesh::HUB_PEER, "ws_team", req2, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "legacy Hub connect auto-restores manually archived session on unmentioned message",
+  )
+  debug_assert(
+    at_count(db, "SELECT COUNT(*) AS c FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(leg_key)]) == 1L,
+    "legacy session archived_at cleared after restore",
+  )
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 2L, "restored legacy delivery")
+
+  // Manually hide the legacy thread -> unmentioned human message MUST unhide and deliver.
+  debug_assert(
+    db.run("UPDATE threads SET hidden_at=1701004000000, hidden_by='manual' WHERE channel='C_LEG'", []).is_ok(),
+    "manually hide legacy thread",
+  )
+  let req3 = atr_hub_msg_req("sl_leg@hub", "ws_team", "T_LEG", "C_LEG", "1701.001", "1701.003", "u_lin", "隐藏后再说一句", false)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701005000000L, station_mesh::HUB_PEER, "ws_team", req3, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "legacy Hub connect unhides manually hidden thread on unmentioned message",
+  )
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM threads WHERE channel='C_LEG' AND hidden_at IS NULL", []) == 1L, "legacy thread unhidden")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 3L, "unhidden legacy delivery")
+
+  // Brand-new thread on legacy connect -> opens and delivers immediately.
+  let req4 = atr_hub_msg_req("sl_leg@hub", "ws_team", "T_LEG", "C_LEG", "1701.004", "1701.004", "u_lin", "新话题", false)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701006000000L, station_mesh::HUB_PEER, "ws_team", req4, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "legacy Hub connect delivers new thread immediately",
+  )
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 4L, "new thread legacy delivery")
+
+  // 2) Contrast: opted-in `ambientTriage: true` Hub connect does NOT auto-restore manual archive on unmentioned msg.
+  let req_a1 = atr_hub_msg_req("sl_amb@hub", "ws_team", "T_AMB", "C_AMB", "1701.101", "1701.101", "u_lin", "hi", true, ambient_triage=true)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701010000000L, station_mesh::HUB_PEER, "ws_team", req_a1, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "ambient connect @mention opens session",
+  )
+  let amb_key = match db.first("SELECT key FROM sessions WHERE connect LIKE 'sl_amb%' LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "key")
+    _ => panic("missing ambient session")
+  }
+  debug_assert(
+    db.run("UPDATE sessions SET archived_at=1701011000000, archived_by='manual' WHERE key=?1", [base_codec::json_str(amb_key)]).is_ok(),
+    "manually archive ambient session",
+  )
+  let amb_out : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+  let req_a2 = atr_hub_msg_req("sl_amb@hub", "ws_team", "T_AMB", "C_AMB", "1701.101", "1701.102", "u_lin", "随便聊聊", false, ambient_triage=true)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701012000000L, station_mesh::HUB_PEER, "ws_team", req_a2, cfg_json=cfg, ambient_triage=true, ambient_out=amb_out) == Ok(false),
+    "ambientTriage connect stays record_only when manually archived and unmentioned",
+  )
+  debug_assert(amb_out.length() == 0, "manually archived ambient session does not invoke triage")
+  debug_assert(
+    at_count(db, "SELECT COUNT(*) AS c FROM sessions WHERE key=?1 AND archived_at IS NOT NULL", [base_codec::json_str(amb_key)]) == 1L,
+    "ambient session stays archived on unmentioned msg",
+  )
+  // Explicit @mention restores the manually archived ambientTriage session.
+  let req_a3 = atr_hub_msg_req("sl_amb@hub", "ws_team", "T_AMB", "C_AMB", "1701.101", "1701.103", "u_lin", "回来帮我看下", true, ambient_triage=true)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1701013000000L, station_mesh::HUB_PEER, "ws_team", req_a3, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "explicit @mention restores manually archived ambientTriage session",
+  )
+  debug_assert(
+    at_count(db, "SELECT COUNT(*) AS c FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(amb_key)]) == 1L,
+    "ambient session restored on explicit @mention",
+  )
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "ambient triage P1-2: connect_put, connect_config, peer_forward, and hub_connect_move persist and activate ambientTriage" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("p1-config-persist")
+  let db = at_open_db(dir)
+  let cfg_fields = match jp("{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}],\"connects\":[]}") {
+    Obj(fs) => fs
+    _ => panic("cfg obj")
+  }
+  let owner_asker = asker_as("owner", "ws_team", "ws_team")
+
+  // 1) put_new_connect rejects non-bool ambientTriage with 400.
+  let bad_in = jp("{\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":\"yes\",\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"},\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}")
+  match put_new_connect(cfg_fields, owner_asker, "sl_bad", bad_in) {
+    Err(r) => debug_assert(r.status == 400, "non-bool ambientTriage refused with 400")
+    Ok(_) => panic("expected 400 for non-bool ambientTriage")
+  }
+
+  // 2) put_new_connect with ambientTriage=true persists it; without/false omits key.
+  let amb_in = jp("{\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}},\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}")
+  debug_assert(put_new_connect(cfg_fields, owner_asker, "sl_amb", amb_in).is_ok(), "put_new_connect with ambientTriage=true")
+  let leg_in = jp("{\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":false,\"slack\":{\"appToken\":\"xapp-2\",\"botToken\":\"xoxb-2\"},\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}")
+  debug_assert(put_new_connect(cfg_fields, owner_asker, "sl_leg", leg_in).is_ok(), "put_new_connect with ambientTriage=false")
+
+  let parsed_cfgs = host_connects::connects_of_config(base_codec::json_obj(cfg_fields))
+  debug_assert(parsed_cfgs.length() == 2, "2 connects parsed")
+  debug_assert(parsed_cfgs[0].id == "sl_amb" && parsed_cfgs[0].ambient_triage, "connects_of_config parses ambient_triage=true")
+  debug_assert(parsed_cfgs[1].id == "sl_leg" && !parsed_cfgs[1].ambient_triage, "connects_of_config parses ambient_triage=false")
+  // Verify false omits the key from JSON snapshot.
+  let connects_arr = connects_of(base_codec::json_obj(cfg_fields))
+  debug_assert(prop(connects_arr[0], "ambientTriage") is Bool(true), "sl_amb writes ambientTriage:true")
+  debug_assert(base_codec::json_get(connects_arr[1], "ambientTriage").is_none(), "sl_leg omits ambientTriage key when false")
+
+  // 3) build_connect_described + hub_move_description + hub_move_export propagate ambientTriage.
+  let peer_desc = build_connect_described(parsed_cfgs[0], "ws_team", "U_BOT", "T1")
+  debug_assert(prop(peer_desc, "ambientTriage") is Bool(true), "build_connect_described includes ambientTriage:true")
+  let peer_desc_leg = build_connect_described(parsed_cfgs[1], "ws_team", "U_BOT", "T1")
+  debug_assert(base_codec::json_get(peer_desc_leg, "ambientTriage").is_none(), "build_connect_described omits ambientTriage when false")
+
+  let hub_desc = hub_move_description(connects_arr[0], "ws_team", "slack")
+  debug_assert(prop(hub_desc, "ambientTriage") is Bool(true), "hub_move_description includes ambientTriage:true")
+  let hub_exp = hub_move_export(connects_arr[0], "st_here", "slack")
+  debug_assert(prop(hub_exp, "ambientTriage") is Bool(true), "hub_move_export includes ambientTriage:true")
+  let hub_exp_leg = hub_move_export(connects_arr[1], "st_here", "slack")
+  debug_assert(base_codec::json_get(hub_exp_leg, "ambientTriage").is_none(), "hub_move_export omits ambientTriage when false")
+
+  // 3b) hub_move_import round-trips ambientTriage=true into persisted Station config.json.
+  let imp_dir = at_scratch("p1-hub-import")
+  debug_assert(station_sys::write_file_atomic(imp_dir + "/config.json", "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}],\"connects\":[]}".to_bytes()), "write imp config")
+  let imp_owner = wt_test_owner(imp_dir)
+  let imp_door = ConnectsDoor::new(imp_dir, host_runtime::CancelToken::new(), imp_owner.box, WaitPool::new(1, 1), None, imp_owner.group_bridge)
+  let imp_res = hub_move_import(w, imp_door.registrar_job(), owner_asker, "sl_hub_imp", "ws_team", base_codec::json_obj([("config", hub_exp)]), base_codec::json_null(), false)
+  debug_assert(imp_res.is_ok(), "hub_move_import succeeds for exported ambientTriage connect")
+  let imp_parsed = host_connects::connects_of_config(base_codec::json_obj(read_config_obj(w, imp_dir)))
+  debug_assert(imp_parsed.length() == 1 && imp_parsed[0].id == "sl_hub_imp" && imp_parsed[0].ambient_triage, "hub_move_import persists ambientTriage=true")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(imp_dir)
+
+  // 4) Persist the config written by put_new_connect to disk and verify handle_connect_inbound activates ambientTriage.
+  let saved_cfg = base_codec::json_stringify(base_codec::json_obj(cfg_fields))
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", saved_cfg.to_bytes()), "write put_new_connect config")
+  let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), box: mb }
+  let ev_amb = at_make_event("slack", "sl_amb", "slack:T1", "C_PROD", "1702.001", "1702.001", "u_lin", "午饭吃啥")
+  debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_amb), "connect created via put_new_connect activates ambientTriage fail-safe record_only")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries on ambientTriage connect created by put_new_connect")
+
+  // 5) put_connect_entry preserves ambientTriage on unrelated edit, removes on false, rejects non-bool.
+  debug_assert(put_connect_entry(cfg_fields, owner_asker, "sl_amb", jp("{\"enabled\":true}")).is_ok(), "unrelated edit keeps ambientTriage")
+  debug_assert(prop(connects_of(base_codec::json_obj(cfg_fields))[0], "ambientTriage") is Bool(true), "ambientTriage preserved across unrelated PUT")
+  match put_connect_entry(cfg_fields, owner_asker, "sl_amb", jp("{\"ambientTriage\":123}")) {
+    Err(r) => debug_assert(r.status == 400, "PUT non-bool ambientTriage rejected with 400")
+    Ok(_) => panic("expected 400 on PUT non-bool ambientTriage")
+  }
+  debug_assert(put_connect_entry(cfg_fields, owner_asker, "sl_amb", jp("{\"ambientTriage\":false}")).is_ok(), "PUT ambientTriage=false succeeds")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[0], "ambientTriage").is_none(), "PUT ambientTriage=false removes key")
+
+  // 6) apply_connect_config_patch toggles ambientTriage true/false/null and rejects non-bool.
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fields, "sl_amb", jp("{\"ambientTriage\":\"bad\"}")).is_err(), "patch rejects non-bool")
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fields, "sl_amb", jp("{\"ambientTriage\":true}")) == Ok(true), "patch sets true")
+  debug_assert(prop(connects_of(base_codec::json_obj(cfg_fields))[0], "ambientTriage") is Bool(true), "patch persisted true")
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fields, "sl_amb", jp("{\"ambientTriage\":null}")) == Ok(true), "patch clears on null")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[0], "ambientTriage").is_none(), "patch removed ambientTriage key")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "ambient triage P1-3 & P1-4: ext_shared survives chat_event replay and blocks other bots' ordinary messages" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock decision server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { at_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("p1-ext-bot")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "],\"connects\":[{\"id\":\"sl_ext2\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let owner = TurnOwner::{ ..wt_test_owner(dir), box: mb }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+
+    // P1-3: chat_event_of -> JSON -> chat_event_inbound round-trip preserves ext_shared=true
+    // even when the in-memory channel cache is empty (simulating process restart replay).
+    let live_c = host_connects::connects_of_config(cfg)[0]
+    let orig_ev = host_connects::ConnectInboundEvent::{
+      ..at_make_event("slack", "sl_ext2", "slack:T_INT", "C_REPLAY_EXT", "1703.001", "1703.001", "u_partner", "HELP_NOW: replayed external msg"),
+      ext_shared: true,
+      card_choices: [],
+    }
+    let wire_json = chat_event_of(orig_ev)
+    debug_assert(prop(prop(wire_json, "message"), "extShared") is Bool(true), "chat_event_of serializes extShared:true")
+    debug_assert(host_connects::slack_channel_ext_shared_state("sl_ext2", "C_REPLAY_EXT").is_none(), "in-memory cache starts cold for C_REPLAY_EXT")
+    let replayed = match chat_event_inbound(db, live_c, wire_json) {
+      Ok(ev) => ev
+      Err(e) => panic("chat_event_inbound: " + e)
+    }
+    debug_assert(replayed.ext_shared, "chat_event_inbound restores ext_shared=true from persisted JSON")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, replayed), "replayed ext_shared event stays record_only")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM entries", []) == 1L, "replayed ext_shared recorded in entries")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "replayed ext_shared has 0 deliveries")
+
+    // Cold/unknown local Slack channel (`None` in cache, even with ext_shared=false) fails closed as record_only (0 Jev calls).
+    let ev_cold_unknown = at_make_event("slack", "sl_ext2", "slack:T_INT", "C_COLD_UNKNOWN", "1703.099", "1703.099", "u_lin", "HELP_NOW: cold cache msg")
+    debug_assert(host_connects::slack_channel_ext_shared_state("sl_ext2", "C_COLD_UNKNOWN").is_none(), "C_COLD_UNKNOWN cache is cold")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_cold_unknown), "cold-cache local Slack channel fails closed as record_only")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "cold-cache local Slack channel has 0 deliveries")
+
+    // P1-4a: Local path — another bot's ordinary message (`from_bot=true`, !is_mention) in external shared channel
+    // MUST stay record_only (0 deliveries, 0 Jev calls).
+    let ev_other_bot = host_connects::ConnectInboundEvent::{
+      ..at_make_event("slack", "sl_ext2", "slack:T_INT", "C_REPLAY_EXT", "1703.001", "1703.002", "B_ALERT_BOT", "HELP_NOW: PagerDuty alert from another bot"),
+      from_bot: true,
+      ext_shared: true,
+      card_choices: [],
+    }
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_other_bot), "local other-bot msg in ext_shared channel stays record_only")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM entries", []) == 3L, "local other-bot msg recorded in entries")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "local other-bot msg has 0 deliveries")
+
+    // P1-4b: Hub path — another bot's ordinary message (`fromBot: true`, `addressed: false`) in external shared channel
+    // MUST stay record_only (0 deliveries, 0 Jev calls), while explicit @mention still delivers.
+    let hub_bot_ext = atr_hub_msg_req(
+      "sl_hub_ext2@hub", "ws_team", "T_INT", "C_HUB_EXT2", "1703.101", "1703.101",
+      "B_OTHER", "HELP_NOW: hub bot alert", false,
+      ambient_triage=true, from_bot=true,
+      extra_msg=[("is_ext_shared", base_codec::json_bool(true))],
+    )
+    let amb_h : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    let skip_h : Array[(AmbientTriageCandidate, String)] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1703101000000L, station_mesh::HUB_PEER, "ws_team", hub_bot_ext, cfg_json=cfg, ambient_triage=true, ambient_out=amb_h, ambient_skip_out=skip_h) == Ok(false),
+      "Hub other-bot msg in ext_shared channel stays record_only",
+    )
+    debug_assert(amb_h.length() == 0 && skip_h.length() == 1, "Hub other-bot ext_shared recorded skip and 0 triage jobs")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "Hub other-bot ext_shared has 0 deliveries")
+
+    // Explicit @mention from other bot in external shared channel still delivers immediately.
+    let hub_bot_at = atr_hub_msg_req(
+      "sl_hub_ext2@hub", "ws_team", "T_INT", "C_HUB_EXT2", "1703.101", "1703.102",
+      "B_OTHER", "please check", true,
+      ambient_triage=true, from_bot=true,
+      extra_msg=[("is_ext_shared", base_codec::json_bool(true))],
+    )
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1703102000000L, station_mesh::HUB_PEER, "ws_team", hub_bot_at, cfg_json=cfg, ambient_triage=true) == Ok(true),
+      "explicit @mention in ext_shared channel delivers immediately",
+    )
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 1L, "only explicit @mention delivered")
+    debug_assert(bodies_seen.with_lock(fn(xs) { xs.length() }) == 0, "0 Jev calls across all ext_shared / bot-blocked cases")
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}
+
+test "ambient triage P1-5: late verdict rejected on deadline expiry, -stop command, stop_gen bump, and archive/hide" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock decision server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { at_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("p1-stop-deadline")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "],\"connects\":[{\"id\":\"sl_stop\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let clock = ActorClock::new(1704000000000L, 100_000L)
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let owner = TurnOwner::{
+      ..wt_test_owner(dir),
+      box: mb,
+      hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }),
+    }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+
+    // Case A: message waiting triage -> `-stop` command arrives in same thread -> `intervene` returns -> MUST NOT wake!
+    host_connects::slack_note_ext_shared_channel("sl_stop", "C_ST", shared=false)
+    let ev_help1 = at_make_event("slack", "sl_stop", "slack:T_ST", "C_ST", "1704.001", "1704.001", "u_chen", "HELP_NOW: 帮我查日志")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_help1), "help1 enters triage")
+    let d1 = at_wait_triage(mb)
+    debug_assert(d1.intervene, "model returned intervene for help1")
+    // Now user executes `-stop` before the actor applies d1.
+    let ev_stop_cmd = at_make_event("slack", "sl_stop", "slack:T_ST", "C_ST", "1704.001", "1704.002", "u_chen", "-stop")
+    debug_assert(handle_connect_inbound(Some(w), db, owner, ev_stop_cmd), "-stop command recorded and delivered immediately")
+    let deliv_after_stop = at_count(db, "SELECT COUNT(*) AS c FROM deliveries", [])
+    debug_assert(deliv_after_stop == 1L, "only -stop has a delivery")
+    debug_assert(!ambient_triage_decided(w, db, owner, d1), "intervene verdict after -stop MUST NOT deliver")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == deliv_after_stop, "deliveries unchanged after -stop")
+
+    // Case B: deadline expired at actor (`owner.mono_ms() > d.deadline_ms`) -> MUST drop `intervene`!
+    let ev_help2 = at_make_event("slack", "sl_stop", "slack:T_ST", "C_ST", "1704.003", "1704.003", "u_chen", "HELP_NOW: 线上超时")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_help2), "help2 enters triage")
+    let d2 = at_wait_triage(mb)
+    debug_assert(d2.intervene, "model returned intervene for help2")
+    clock.advance(AMBIENT_TRIAGE_MS.to_int64() + 1L)
+    debug_assert(!ambient_triage_decided(w, db, owner, d2), "expired intervene verdict MUST be dropped")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == deliv_after_stop, "expired verdict adds 0 deliveries")
+
+    // Case C: `stop_gen` bumped (e.g. stop_session_at / stop_in_store / slack-stop) while triage in flight -> MUST drop!
+    let ev_help3 = at_make_event("slack", "sl_stop", "slack:T_ST", "C_ST", "1704.004", "1704.004", "u_chen", "HELP_NOW: 帮我看单测")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_help3), "help3 enters triage")
+    let d3 = at_wait_triage(mb)
+    debug_assert(d3.intervene, "model returned intervene for help3")
+    let _ = owner.failover.turn_ends.bump_stop_gen(d3.session_key)
+    debug_assert(!ambient_triage_decided(w, db, owner, d3), "intervene verdict after stop_gen bump MUST be dropped")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == deliv_after_stop, "stop_gen bump adds 0 deliveries")
+
+    // Case D: session archived while triage in flight -> MUST drop!
+    let ev_help4 = at_make_event("slack", "sl_stop", "slack:T_ST", "C_ST", "1704.005", "1704.005", "u_chen", "HELP_NOW: 帮我看告警")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_help4), "help4 enters triage")
+    let d4 = at_wait_triage(mb)
+    debug_assert(d4.intervene, "model returned intervene for help4")
+    debug_assert(
+      db.run("UPDATE sessions SET archived_at=1704000009000, archived_by='manual' WHERE key=?1", [base_codec::json_str(d4.session_key)]).is_ok(),
+      "archive session while triage in flight",
+    )
+    debug_assert(!ambient_triage_decided(w, db, owner, d4), "intervene verdict after session archive MUST be dropped")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == deliv_after_stop, "archived session adds 0 deliveries")
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}
+
+test "ambient triage P1-6: recentMessages strictly isolates session_key and workspace on shared surface+channel" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock decision server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { at_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("p1-ws-isolation")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let owner = TurnOwner::{ ..wt_test_owner(dir), box: mb }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+
+    // Workspace Alpha posts confidential message on surface `slack:T_SHARED`, channel `C_SHARED`, root `1705.001`.
+    let req_alpha = atr_hub_msg_req(
+      "sl_alpha@hub", "ws_alpha", "T_SHARED", "C_SHARED", "1705.001", "1705.001",
+      "u_alpha", "ALPHA_CONFIDENTIAL_SECRET_999", true, ambient_triage=true,
+    )
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_alpha"), 1705001000000L, station_mesh::HUB_PEER, "ws_alpha", req_alpha, cfg_json=cfg, ambient_triage=true) == Ok(true),
+      "ws_alpha message recorded",
+    )
+
+    // Workspace Beta posts its own prior message on the SAME `slack:T_SHARED` + `C_SHARED`, root `1705.002`.
+    let req_beta1 = atr_hub_msg_req(
+      "sl_beta@hub", "ws_beta", "T_SHARED", "C_SHARED", "1705.002", "1705.002",
+      "u_beta", "BETA_OWN_CONTEXT_111", false, ambient_triage=true,
+      extra_msg=[("extShared", base_codec::json_bool(false))],
+    )
+    let amb_b1 : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_alpha"), 1705002000000L, station_mesh::HUB_PEER, "ws_beta", req_beta1, cfg_json=cfg, ambient_triage=true, ambient_out=amb_b1) == Ok(false),
+      "ws_beta first msg enters triage",
+    )
+
+    // Workspace Beta posts a second top-level thread `1705.003` on the SAME `slack:T_SHARED` + `C_SHARED`.
+    let req_beta2 = atr_hub_msg_req(
+      "sl_beta@hub", "ws_beta", "T_SHARED", "C_SHARED", "1705.003", "1705.003",
+      "u_beta", "HELP_NOW: BETA_QUESTION_222", false, ambient_triage=true,
+      extra_msg=[("extShared", base_codec::json_bool(false))],
+    )
+    let amb_b2 : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_alpha"), 1705003000000L, station_mesh::HUB_PEER, "ws_beta", req_beta2, cfg_json=cfg, ambient_triage=true, ambient_out=amb_b2) == Ok(false),
+      "ws_beta second msg enters triage",
+    )
+    debug_assert(amb_b2.length() == 1, "ws_beta second msg emitted 1 candidate")
+    debug_assert(submit_ambient_triage(w, db, owner, amb_b2[0].1, amb_b2[0].0), "submit ws_beta triage")
+    let d_b2 = at_wait_triage(mb)
+    debug_assert(d_b2.intervene, "ws_beta question returns intervene")
+
+    // Verify model request body contains ws_beta's own context and NEVER contains ws_alpha's secret!
+    let mut saw_beta_ctx = false
+    let mut leaked_alpha = false
+    bodies_seen.with_lock(fn(xs) {
+      for b in xs {
+        if b.contains("BETA_QUESTION_222") {
+          if b.contains("BETA_OWN_CONTEXT_111") { saw_beta_ctx = true }
+          if b.contains("ALPHA_CONFIDENTIAL_SECRET_999") { leaked_alpha = true }
+        }
+      }
+    })
+    debug_assert(saw_beta_ctx, "ws_beta triage prompt must include ws_beta's own prior channel message")
+    debug_assert(!leaked_alpha, "ws_beta triage prompt MUST NOT leak ws_alpha's message from shared surface+channel")
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}

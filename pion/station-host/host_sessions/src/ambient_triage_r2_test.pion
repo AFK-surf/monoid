@@ -1,0 +1,597 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn r2_serve_mock_decisions(w : World, lfd : Int, stop_flag : AtomicInt, bodies_seen : Mutex[Array[String]]) -> Unit {
+  while stop_flag.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop_flag.load() != 0 {
+      let _ = tcp_close(w, cfd)
+      break
+    }
+    let (req_line, body) = at_read_http_request(w, cfd)
+    if req_line == "" {
+      let _ = tcp_close(w, cfd)
+      continue
+    }
+    bodies_seen.with_lock(fn(xs) { xs.push(body) })
+    if body.contains("\"tier\"") || body.contains("\"listed\"") {
+      let ans = "{\"model\":\"jev-latest\",\"answers\":{\"tier\":{\"type\":\"choice\",\"probabilities\":{\"low\":0.05,\"medium\":0.90,\"high\":0.05}},\"listed\":{\"type\":\"choice\",\"probabilities\":{\"show\":0.95,\"hide\":0.05}}}}"
+      at_write_http_json(w, cfd, 200, ans)
+    } else {
+      let (p_int, p_skip) = if body.contains("HELP_NOW") { ("0.96", "0.04") } else { ("0.03", "0.97") }
+      let ans = "{\"model\":\"jev-latest\",\"answers\":{\"decision\":{\"type\":\"choice\",\"probabilities\":{\"intervene\":" + p_int + ",\"skip\":" + p_skip + "}}}}"
+      at_write_http_json(w, cfd, 200, ans)
+    }
+    let _ = tcp_close(w, cfd)
+  }
+}
+
+fn r2_wait_tier(mb : host_runtime::Mailbox[Request]) -> TierDecided {
+  for _ in 0..<16 {
+    match mb.recv_timeout(5000L) {
+      Ok(Some(Request::TierDecided(d))) => return d
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  panic("timed out waiting for TierDecided")
+}
+
+test "ambient triage R2 P1-3: first record_only message never triggers ask_new bind.auto or defaultVisibility:auto until approved" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { r2_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("r2-p1-3-ask-new")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let auto_bind = "{\"runtime\":\"agy\",\"profile\":\"p_agy\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"},\"medium\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"},\"high\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}}}"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "],\"connects\":[" +
+    "{\"id\":\"sl_auto_ext\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"defaultVisibility\":\"auto\",\"bind\":" + auto_bind + "}," +
+    "{\"id\":\"sl_auto_tri\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"defaultVisibility\":\"auto\",\"bind\":" + auto_bind + "}," +
+    "{\"id\":\"sl_auto_at\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"defaultVisibility\":\"auto\",\"bind\":" + auto_bind + "}" +
+    "]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let owner = TurnOwner::{ ..wt_test_owner(dir), box: mb }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+
+    // 1) External-shared (or cold-cache unknown) first record_only message on bind.auto + defaultVisibility:auto:
+    //    MUST make strictly 0 model calls (0 triage, 0 tier, 0 visibility).
+    let ev_ext = host_connects::ConnectInboundEvent::{
+      ..at_make_event("slack", "sl_auto_ext", "slack:T_A3", "C_EXT_A3", "1801.001", "1801.001", "u_ext", "HELP_NOW: external msg"),
+      ext_shared: true,
+      card_choices: [],
+    }
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_ext), "ext_shared first msg stays record_only")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries for ext_shared")
+    debug_assert(owner.tiers.held.length() == 0, "session not held for tier on record_only")
+    debug_assert(bodies_seen.with_lock(fn(xs) { xs.length() }) == 0, "strictly 0 model calls on blocked record_only message")
+
+    // 2) Eligible unmentioned banter on bind.auto + defaultVisibility:auto:
+    //    MUST make strictly 1 model call (ambient triage ONLY; 0 ask_new tier/visibility calls).
+    host_connects::slack_note_ext_shared_channel("sl_auto_tri", "C_INT_A3", shared=false)
+    let ev_banter = at_make_event("slack", "sl_auto_tri", "slack:T_A3", "C_INT_A3", "1801.002", "1801.002", "u_lin", "午饭吃啥")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_banter), "banter enters triage as record_only")
+    let d_skip = at_wait_triage(mb)
+    debug_assert(!d_skip.intervene && !ambient_triage_decided(w, db, owner, d_skip), "banter skipped")
+    debug_assert(owner.tiers.held.length() == 0, "skipped banter does not hold session for tier")
+    let mut tier_or_vis_calls = 0
+    bodies_seen.with_lock(fn(xs) {
+      debug_assert(xs.length() == 1, "strictly 1 model call (triage only) for skipped record_only message")
+      for b in xs {
+        if b.contains("\"tier\"") || b.contains("\"listed\"") { tier_or_vis_calls += 1 }
+      }
+    })
+    debug_assert(tier_or_vis_calls == 0, "0 ask_new tier/visibility model calls while record_only")
+
+    // 3) Next unmentioned message on sl_auto_tri gets triage=intervene -> ambient_triage_decided delivers
+    //    AND triggers deferred ask_new (tier + visibility) ONLY now!
+    let ev_help = at_make_event("slack", "sl_auto_tri", "slack:T_A3", "C_INT_A3", "1801.002", "1801.003", "u_lin", "HELP_NOW: 部署失败")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_help), "help enters triage first")
+    let d_int = at_wait_triage(mb)
+    debug_assert(d_int.intervene, "help triage returns intervene")
+    debug_assert(bodies_seen.with_lock(fn(xs) { xs.length() }) == 2, "still 0 ask_new calls before ambient_triage_decided delivers")
+    debug_assert(ambient_triage_decided(w, db, owner, d_int), "intervene delivers entry")
+    debug_assert(owner.tiers.holds(d_int.session_key), "deferred ask_new holds session for tier on first delivery")
+    let td = r2_wait_tier(mb)
+    debug_assert(td.key == d_int.session_key && td.decided, "deferred ask_new completed tier decision after approval")
+    bodies_seen.with_lock(fn(xs) {
+      debug_assert(xs.length() == 3, "3rd model call is deferred ask_new")
+      debug_assert(xs[2].contains("\"tier\"") && xs[2].contains("\"listed\""), "deferred ask_new carries both tier and visibility questions")
+    })
+
+    // 4) Subsequent explicit @mention after a blocked record_only first message triggers deferred ask_new on delivery.
+    let before_at = bodies_seen.with_lock(fn(xs) { xs.length() })
+    let ev_at_blocked = host_connects::ConnectInboundEvent::{
+      ..at_make_event("slack", "sl_auto_at", "slack:T_A3", "C_AT_A3", "1801.004", "1801.004", "u_ext", "ignored"),
+      ext_shared: true,
+      card_choices: [],
+    }
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev_at_blocked), "first blocked msg stays record_only")
+    debug_assert(bodies_seen.with_lock(fn(xs) { xs.length() }) == before_at, "0 model calls on blocked first msg")
+    let ev_at_wake = at_make_event("slack", "sl_auto_at", "slack:T_A3", "C_AT_A3", "1801.004", "1801.005", "u_lin", "hi please help", is_mention=true)
+    debug_assert(handle_connect_inbound(Some(w), db, owner, ev_at_wake), "explicit @mention delivers immediately")
+    let td2 = r2_wait_tier(mb)
+    debug_assert(td2.decided, "deferred ask_new fires when explicit @mention delivers first message")
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}
+
+test "ambient triage R2 P1-4: recentMessages filters by target session joined_at and excludes cross-team entries" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("r2-p1-4-ctx")
+  let db = at_open_db(dir)
+  let cfg_text = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+
+  // Bot A opens thread (slack:T_CTX, C_CTX, 1802.001) at t=1000 with a pre-join secret.
+  let req_a1 = atr_hub_msg_req("sl_bot_a@hub", "ws_team", "T_CTX", "C_CTX", "1802.001", "1802.001", "u_alice", "BOT_A_PREJOIN_SECRET_XYZ", true, ambient_triage=true)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1802001000000L, station_mesh::HUB_PEER, "ws_team", req_a1, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "Bot A opens shared thread",
+  )
+
+  // Bot B (same workspace, same thread!) joins later at t=2000.
+  let req_b1 = atr_hub_msg_req("sl_bot_b@hub", "ws_team", "T_CTX", "C_CTX", "1802.001", "1802.002", "u_bob", "BOT_B_OWN_FIRST_MSG", true, ambient_triage=true)
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1802002000000L, station_mesh::HUB_PEER, "ws_team", req_b1, cfg_json=cfg, ambient_triage=true) == Ok(true),
+    "Bot B joins existing same-workspace thread at t=2000",
+  )
+
+  // Cross-team member (user_team != T_CTX) posts a message in the same thread at t=3000 -> recorded & marked unmodelable!
+  let req_xt = atr_hub_msg_req(
+    "sl_bot_b@hub", "ws_team", "T_CTX", "C_CTX", "1802.001", "1802.003", "u_partner",
+    "CROSS_TEAM_LEAK_SECRET_777", false, ambient_triage=true,
+    extra_msg=[("user_team", base_codec::json_str("T_EXTERNAL_ORG"))],
+  )
+  let skip_xt : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1802003000000L, station_mesh::HUB_PEER, "ws_team", req_xt, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_xt) == Ok(false),
+    "cross-team message stays record_only",
+  )
+  debug_assert(skip_xt.length() == 1 && skip_xt[0].1 == "external shared channel/member", "cross-team skip reason recorded")
+
+  // Internal teammate posts a new message at t=4000 for Bot B -> check ambient_triage_recent_messages.
+  let req_b2 = atr_hub_msg_req(
+    "sl_bot_b@hub", "ws_team", "T_CTX", "C_CTX", "1802.001", "1802.004", "u_bob",
+    "HELP_NOW: BOT_B_QUESTION", false, ambient_triage=true,
+    extra_msg=[("extShared", base_codec::json_bool(false))],
+  )
+  let skip_b2 : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1802004000000L, station_mesh::HUB_PEER, "ws_team", req_b2, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_b2) == Ok(false),
+    "Bot B unmentioned msg recorded",
+  )
+  debug_assert(skip_b2.length() == 1, "Bot B emitted 1 candidate")
+  let cand_b = skip_b2[0].0
+  let recent = ambient_triage_recent_messages(db, cand_b.thread, cand_b.entry_n, cand_b.session_key)
+  let recent_json = base_codec::json_stringify(base_codec::json_arr(recent))
+  debug_assert(recent_json.contains("BOT_B_OWN_FIRST_MSG"), "recentMessages includes Bot B post-join internal message")
+  debug_assert(!recent_json.contains("BOT_A_PREJOIN_SECRET_XYZ"), "recentMessages MUST exclude messages before Bot B joined_at")
+  debug_assert(!recent_json.contains("CROSS_TEAM_LEAK_SECRET_777"), "recentMessages MUST exclude cross-team unmodelable entries")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "ambient triage R2 P1-5 & P2-7: idle -clear, Hub transactional/relayed stop, active move/handoff, and exact deadline >= reject verdict" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { r2_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("r2-p1-5-p2-7")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "],\"connects\":[{\"id\":\"sl_r2\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let clock = ActorClock::new(1803000000000L, 200_000L)
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let shown = MovingOut::new()
+    let moves = MoveHandle::{ ..MoveHandle::new_inert(dir), shown }
+    let owner = TurnOwner::{
+      ..wt_test_owner(dir),
+      box: mb,
+      moves: Some(moves),
+      hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }),
+    }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+    let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+
+    host_connects::slack_note_ext_shared_channel("sl_r2", "C_R2", shared=false)
+
+    // 1) P2-7 exact deadline boundary (`owner.mono_ms() == d.deadline_ms`) MUST be rejected (`>=`).
+    let ev1 = at_make_event("slack", "sl_r2", "slack:T_R2", "C_R2", "1803.001", "1803.001", "u_lin", "HELP_NOW: exact deadline")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev1), "ev1 enters triage")
+    let d1 = at_wait_triage(mb)
+    debug_assert(d1.intervene, "ev1 triage returned intervene")
+    clock.advance(AMBIENT_TRIAGE_MS.to_int64())
+    debug_assert(owner.mono_ms() == d1.deadline_ms, "clock is exactly at deadline_ms")
+    debug_assert(!ambient_triage_decided(w, db, owner, d1), "exact deadline boundary (>=) MUST reject intervene")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries at exact deadline")
+
+    // 2) P1-5a: idle `-clear` (`clear_now_at` with read_back=false) bumps stop_gen and invalidates in-flight triage.
+    let ev2 = at_make_event("slack", "sl_r2", "slack:T_R2", "C_R2", "1803.001", "1803.002", "u_lin", "HELP_NOW: cleared while waiting")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev2), "ev2 enters triage")
+    let d2 = at_wait_triage(mb)
+    debug_assert(d2.intervene, "ev2 triage returned intervene")
+    debug_assert(
+      db.run("UPDATE sessions SET runtime_session_id='rt-idle-1' WHERE key=?1", [base_codec::json_str(d2.session_key)]).is_ok(),
+      "seed runtime_session_id for idle clear",
+    )
+    debug_assert(
+      clear_now_at(db, owner, d2.session_key, "rt-idle-1", false, "cleared", "empty", 1803000010000L).is_ok(),
+      "idle clear_now_at succeeds",
+    )
+    debug_assert(!ambient_triage_decided(w, db, owner, d2), "idle -clear MUST invalidate in-flight triage verdict")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries after idle -clear")
+
+    // 3) P1-5b: Hub transactional stop (`hub_inbox_key`) AND relayed stop (`hub_relay_key`) bump stop_gen.
+    let ev3 = at_make_event("slack", "sl_r2", "slack:T_R2", "C_R2", "1803.001", "1803.003", "u_lin", "HELP_NOW: hub tx stop")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev3), "ev3 enters triage")
+    let d3 = at_wait_triage(mb)
+    debug_assert(d3.intervene, "ev3 triage returned intervene")
+    let inbox_scope = station_store::HubInboxScope::{ hub_id: "hub", station_id: "here-st", workspace_id: "ws_team", seq: 1L, msg_id: "stop-1" }
+    let dup1 : Array[Bool] = []
+    debug_assert(
+      stop_remote_connect_sessions(
+        db, owner, jobs, "sl_r2", "C_R2", "1803.001", "ws_team", 1803000020000L,
+        fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) },
+        hub_inbox_key=Some(inbox_scope), hub_dup=dup1, notice_text="stopped",
+      ).is_ok(),
+      "Hub transactional stop succeeds",
+    )
+    debug_assert(!ambient_triage_decided(w, db, owner, d3), "Hub transactional stop MUST invalidate in-flight triage verdict")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries after Hub tx stop")
+
+    let ev4 = at_make_event("slack", "sl_r2", "slack:T_R2", "C_R2", "1803.001", "1803.004", "u_lin", "HELP_NOW: hub relay stop")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev4), "ev4 enters triage")
+    let d4 = at_wait_triage(mb)
+    debug_assert(d4.intervene, "ev4 triage returned intervene")
+    let relay_key = station_store::HubRelayDedupKey::{ source_peer: "st-origin", workspace_id: "ws_team", method: "connect.event", target: d4.session_key, relay_key: "relay-stop-1" }
+    let dup2 : Array[Bool] = []
+    debug_assert(
+      stop_remote_connect_sessions(
+        db, owner, jobs, "sl_r2", "C_R2", "1803.001", "ws_team", 1803000030000L,
+        fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) },
+        hub_relay_key=Some(relay_key), hub_dup=dup2, notice_text="stopped",
+      ).is_ok(),
+      "Hub relayed stop succeeds",
+    )
+    debug_assert(!ambient_triage_decided(w, db, owner, d4), "Hub relayed stop MUST invalidate in-flight triage verdict")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries after Hub relayed stop")
+
+    // 4) P1-5c: active move (`MovingOut` or `handoff_in_flight`) BEFORE DB ws transitions to `handed:` MUST reject delivery.
+    let ev5 = at_make_event("slack", "sl_r2", "slack:T_R2", "C_R2", "1803.001", "1803.005", "u_lin", "HELP_NOW: move started")
+    debug_assert(!handle_connect_inbound(Some(w), db, owner, ev5), "ev5 enters triage")
+    let d5 = at_wait_triage(mb)
+    debug_assert(d5.intervene, "ev5 triage returned intervene")
+    shown.begin("mv-active-1", "ws_team", "st-dest", "dest", [d5.session_key])
+    debug_assert(!ambient_triage_decided(w, db, owner, d5), "active MovingOut move MUST reject delivery before DB ws changes")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries while MovingOut active")
+    shown.end("mv-active-1", keep_show=false)
+
+    owner.failover.handoff_in_flight.set(d5.session_key, 1L)
+    debug_assert(!ambient_triage_decided(w, db, owner, d5), "handoff_in_flight MUST reject delivery before DB ws changes")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 deliveries while handoff_in_flight")
+    let _ = owner.failover.handoff_in_flight.remove(d5.session_key)
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}
+
+test "ambient triage R2 P1-6 & P2-10: unified effective config on imported/hubRelay and multi-session clears ambientTriage" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("r2-p1-6-p2-10")
+  let db = at_open_db(dir)
+  let owner_asker = asker_as("owner", "ws_team", "ws_team")
+
+  // P2-10: multi-session forces ambientTriage=false across PUT create, PUT mode switch, patch, export, import.
+  let cfg_fields = match jp("{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}],\"connects\":[]}") {
+    Obj(fs) => fs
+    _ => panic("cfg obj")
+  }
+  let multi_in = jp("{\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":false,\"ambientTriage\":true,\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"},\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}")
+  debug_assert(put_new_connect(cfg_fields, owner_asker, "sl_multi", multi_in).is_ok(), "create multi-session connect")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[0], "ambientTriage").is_none(), "multi-session create strips ambientTriage")
+
+  let single_in = jp("{\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"slack\":{\"appToken\":\"xapp-2\",\"botToken\":\"xoxb-2\"},\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}")
+  debug_assert(put_new_connect(cfg_fields, owner_asker, "sl_sw", single_in).is_ok(), "create single-session connect with ambientTriage=true")
+  debug_assert(prop(connects_of(base_codec::json_obj(cfg_fields))[1], "ambientTriage") is Bool(true), "single-session has ambientTriage:true")
+  // Switch mode to multi-session -> clears ambientTriage; switch back to single-session -> stays false!
+  debug_assert(put_connect_entry(cfg_fields, owner_asker, "sl_sw", jp("{\"mode\":\"multi-session\"}")).is_ok(), "switch to multi-session")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[1], "ambientTriage").is_none(), "switching to multi-session clears ambientTriage")
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fields, "sl_sw", jp("{\"ambientTriage\":true}")) == Ok(true), "patch ambientTriage on multi-session")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[1], "ambientTriage").is_none(), "patch cannot enable ambientTriage on multi-session")
+  debug_assert(put_connect_entry(cfg_fields, owner_asker, "sl_sw", jp("{\"mode\":\"single-session\"}")).is_ok(), "switch back to single-session")
+  debug_assert(base_codec::json_get(connects_of(base_codec::json_obj(cfg_fields))[1], "ambientTriage").is_none(), "switching back does not silently resurrect ambientTriage")
+
+  // P1-6a: Imported connect has local ambientTriage=true, while backlogged Hub event has stale described WITHOUT ambientTriage.
+  let imp_cfg =
+  "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]," +
+  "\"connects\":[{\"id\":\"sl_imp\",\"kind\":\"slack\",\"workspace\":\"ws_team\",\"enabled\":true,\"hubImported\":\"sl_hub_old\",\"mode\":\"single-session\",\"requireMention\":false,\"ambientTriage\":true,\"bind\":{\"runtime\":\"agy\",\"profile\":\"p_agy\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", imp_cfg.to_bytes()), "write imported connect config")
+  let cfg = match base_codec::json_parse(imp_cfg) { Ok(j) => j; Err(e) => panic(e) }
+  let stale_hub_req = atr_hub_msg_req(
+    "sl_hub_old@hub", "ws_team", "T_IMP", "C_IMP", "1804.001", "1804.001", "u_lin",
+    "backlogged casual chat", false, ambient_triage=false,
+    extra_msg=[("extShared", base_codec::json_bool(false))],
+  )
+  let skip_imp : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1804001000000L, station_mesh::HUB_PEER, "ws_team", stale_hub_req, imported=Some("sl_imp"), cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_imp) == Ok(false),
+    "imported connect with local ambientTriage=true MUST NOT leak stale Hub event straight to delivery",
+  )
+  debug_assert(skip_imp.length() == 1 && skip_imp[0].1 == "no ready decision model", "imported event entered triage gate using local effective config")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 immediate deliveries for imported stale event")
+
+  // P1-6b: hubRelay=true event carries updated described with ambientTriage=true while remote-connects.json has stale handover snapshot without ambientTriage.
+  let stale_remote_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws_team")),
+    ("mode", base_codec::json_str("single-session")),
+    ("requireMention", base_codec::json_bool(false)),
+    ("team", base_codec::json_str("T_RLY")),
+    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("profile", base_codec::json_str("p_agy"))])),
+  ])
+  debug_assert(remote_connect_learn(dir, "sl_rly@hub.ws_team", station_mesh::HUB_PEER, stale_remote_desc, wire_id="sl_rly").is_ok(), "seed stale remote-connects.json")
+  let fresh_relay_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("sl_rly@hub")),
+    ("hubRelay", base_codec::json_bool(true)),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("slack")),
+      ("workspace", base_codec::json_str("ws_team")),
+      ("mode", base_codec::json_str("single-session")),
+      ("requireMention", base_codec::json_bool(false)),
+      ("ambientTriage", base_codec::json_bool(true)),
+      ("team", base_codec::json_str("T_RLY")),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("profile", base_codec::json_str("p_agy"))])),
+    ])),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_RLY")),
+        ("threadTs", base_codec::json_str("1804.002")),
+        ("ts", base_codec::json_str("1804.002")),
+        ("user", base_codec::json_str("u_lin")),
+        ("text", base_codec::json_str("relayed casual chat")),
+        ("addressed", base_codec::json_bool(false)),
+        ("extShared", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  let skip_rly : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(
+    handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1804002000000L, station_mesh::HUB_PEER, "ws_team", fresh_relay_req, cfg_json=cfg, resolved_local=Some("sl_rly@hub.ws_team"), ambient_triage=true, ambient_skip_out=skip_rly) == Ok(false),
+    "hubRelay with fresh ambientTriage=true MUST enter triage instead of falling back to stale handover snapshot",
+  )
+  debug_assert(skip_rly.length() == 1 && skip_rly[0].1 == "no ready decision model", "hubRelay entered triage gate")
+  debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "0 immediate deliveries for hubRelay event")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "ambient triage R2 P2-8: shared-thread second session receives its own triage candidate while duplicate same-session ts is deduped" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("r2-p2-8-dedup")
+  let db = at_open_db(dir)
+  let cfg_text = "{\"profiles\":[{\"id\":\"p_agy\",\"runtime\":\"agy\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+
+  // Both Bot 1 and Bot 2 join the same thread (slack:T_DUP, C_DUP, 1805.001) in ws_team.
+  let open1 = atr_hub_msg_req("sl_d1@hub", "ws_team", "T_DUP", "C_DUP", "1805.001", "1805.001", "u_lin", "bot 1 join", true, ambient_triage=true)
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805001000000L, station_mesh::HUB_PEER, "ws_team", open1, cfg_json=cfg, ambient_triage=true) == Ok(true), "bot 1 joined")
+  let open2 = atr_hub_msg_req("sl_d2@hub", "ws_team", "T_DUP", "C_DUP", "1805.001", "1805.002", "u_lin", "bot 2 join", true, ambient_triage=true)
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805002000000L, station_mesh::HUB_PEER, "ws_team", open2, cfg_json=cfg, ambient_triage=true) == Ok(true), "bot 2 joined")
+
+  // Same message ts=1805.003 arrives for Bot 1 first, then duplicate for Bot 1, then for Bot 2, then duplicate for Bot 2.
+  let m1 = atr_hub_msg_req(
+    "sl_d1@hub", "ws_team", "T_DUP", "C_DUP", "1805.001", "1805.003", "u_lin",
+    "shared unmentioned question", false, ambient_triage=true,
+    extra_msg=[("extShared", base_codec::json_bool(false))],
+  )
+  let skip_1a : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805003000000L, station_mesh::HUB_PEER, "ws_team", m1, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_1a) == Ok(false), "bot 1 record_only")
+  debug_assert(skip_1a.length() == 1 && skip_1a[0].1 == "no ready decision model", "bot 1 received 1 triage candidate")
+
+  let skip_1b : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805003000001L, station_mesh::HUB_PEER, "ws_team", m1, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_1b) == Ok(false), "bot 1 dup record_only")
+  debug_assert(skip_1b.length() == 0, "duplicate ts for bot 1 is deduped")
+
+  let m2 = atr_hub_msg_req(
+    "sl_d2@hub", "ws_team", "T_DUP", "C_DUP", "1805.001", "1805.003", "u_lin",
+    "shared unmentioned question", false, ambient_triage=true,
+    extra_msg=[("extShared", base_codec::json_bool(false))],
+  )
+  let skip_2a : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805003000002L, station_mesh::HUB_PEER, "ws_team", m2, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_2a) == Ok(false), "bot 2 record_only")
+  debug_assert(skip_2a.length() == 1 && skip_2a[0].1 == "no ready decision model", "second session on shared thread MUST receive its own triage candidate")
+  debug_assert(skip_2a[0].0.session_key != skip_1a[0].0.session_key && skip_2a[0].0.entry_n == skip_1a[0].0.entry_n, "candidate targets bot 2 on the shared entry_n")
+
+  let skip_2b : Array[(AmbientTriageCandidate, String)] = []
+  debug_assert(handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1805003000003L, station_mesh::HUB_PEER, "ws_team", m2, cfg_json=cfg, ambient_triage=true, ambient_skip_out=skip_2b) == Ok(false), "bot 2 dup record_only")
+  debug_assert(skip_2b.length() == 0, "duplicate ts for bot 2 is deduped")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "ambient triage R3 P1-1: Hub/Peer unknown extShared fails closed and cross-team overrides extShared:false" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen mock server")
+  let port = tcp_local_port(w, lfd)
+  let stop_srv = AtomicInt::new(0)
+  let bodies_seen : Mutex[Array[String]] = Mutex::new([])
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { r2_serve_mock_decisions(w, lfd, stop_srv, bodies_seen) })
+
+    let dir = at_scratch("r3-p1-1-hub-fail-closed")
+    let db = at_open_db(dir)
+    let base_url = "http://127.0.0.1:" + port.to_string() + "/v1"
+    let cfg_text =
+    "{\"profiles\":[" +
+    "{\"id\":\"p_agy\",\"runtime\":\"agy\",\"home\":\"homes/p_agy\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"{\\\"type\\\":\\\"service_account\\\"}\"}}," +
+    "{\"id\":\"p_jev\",\"runtime\":\"agy\",\"home\":\"homes/p_jev\",\"enabled\":true,\"env\":{\"JEV_API_KEY\":\"test-jev-key\",\"TYPESAFE_BASE_URL\":\"" + base_url + "\"}}" +
+    "]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes()), "write config")
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let jev_prof = match prop(cfg, "profiles") { Arr(xs) => xs[1]; _ => panic("jev prof") }
+    at_seed_decision_status(db, dir, jev_prof, "jev", "jev-latest")
+
+    let mb_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let owner = TurnOwner::{ ..wt_test_owner(dir), box: mb }
+    let pool = WaitPool::new(2, 16)
+    pool.start(w, s, None)
+    owner.tiers.pool = Some(pool)
+
+    // 1) Hub Slack unmentioned group message WITHOUT `extShared` (unknown state) -> fail-closed:
+    //    record_only, 0 triage candidates, 0 deliveries, AND marked in ambient_triage_blocked_entries.
+    let req_unknown = atr_hub_msg_req(
+      "sl_r3@hub", "ws_team", "T_HUB", "C_R3_CH", "1806.001", "1806.001",
+      "u_maybe_ext", "HELP_NOW: UNKNOWN_EXT_SECRET_111", false, ambient_triage=true,
+    )
+    let amb_u : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    let skip_u : Array[(AmbientTriageCandidate, String)] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1806001000000L, station_mesh::HUB_PEER, "ws_team", req_unknown, cfg_json=cfg, ambient_triage=true, ambient_out=amb_u, ambient_skip_out=skip_u) == Ok(false),
+      "unknown extShared Hub msg must stay record_only",
+    )
+    debug_assert(amb_u.length() == 0 && skip_u.length() == 1 && skip_u[0].1 == "external shared channel/member", "unknown extShared emits 0 triage candidates and logs external shared fail-closed")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "unknown extShared creates 0 deliveries")
+
+    // 2) Hub Slack unmentioned group message WITH `"extShared": false` BUT cross-team `"userTeam": "T_EXT"` != `"T_HUB"`:
+    //    cross-team MUST override `extShared: false` -> record_only, 0 triage candidates, 0 deliveries, marked blocked!
+    let req_xteam = atr_hub_msg_req(
+      "sl_r3@hub", "ws_team", "T_HUB", "C_R3_CH", "1806.001", "1806.002",
+      "u_ext_guest", "HELP_NOW: XTEAM_OVERRIDE_SECRET_222", false, ambient_triage=true,
+      extra_msg=[("extShared", base_codec::json_bool(false)), ("userTeam", base_codec::json_str("T_EXT"))],
+    )
+    let amb_x : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    let skip_x : Array[(AmbientTriageCandidate, String)] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1806002000000L, station_mesh::HUB_PEER, "ws_team", req_xteam, cfg_json=cfg, ambient_triage=true, ambient_out=amb_x, ambient_skip_out=skip_x) == Ok(false),
+      "cross-team with extShared:false must stay record_only",
+    )
+    debug_assert(amb_x.length() == 0 && skip_x.length() == 1 && skip_x[0].1 == "external shared channel/member", "cross-team overrides extShared:false")
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 0L, "cross-team creates 0 deliveries")
+    debug_assert(bodies_seen.with_lock(fn(xs) { xs.length() }) == 0, "0 model calls for unknown or cross-team messages")
+
+    // 3) Subsequent confirmed-internal (`extShared: false`, same team) message triggers triage:
+    //    neither UNKNOWN_EXT_SECRET_111 nor XTEAM_OVERRIDE_SECRET_222 may leak into recentMessages!
+    let req_ok = atr_hub_msg_req(
+      "sl_r3@hub", "ws_team", "T_HUB", "C_R3_CH", "1806.001", "1806.003",
+      "u_lin", "HELP_NOW: INTERNAL_QUESTION_333", false, ambient_triage=true,
+      extra_msg=[("extShared", base_codec::json_bool(false)), ("userTeam", base_codec::json_str("T_HUB"))],
+    )
+    let amb_ok : Array[(AmbientTriageCandidate, (String, DecisionConfig))] = []
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1806003000000L, station_mesh::HUB_PEER, "ws_team", req_ok, cfg_json=cfg, ambient_triage=true, ambient_out=amb_ok) == Ok(false),
+      "confirmed-internal msg enters triage",
+    )
+    debug_assert(amb_ok.length() == 1, "confirmed-internal msg emits 1 triage candidate")
+    debug_assert(submit_ambient_triage(w, db, owner, amb_ok[0].1, amb_ok[0].0), "submit confirmed-internal triage")
+    let d_ok = at_wait_triage(mb)
+    debug_assert(d_ok.intervene, "confirmed-internal question returns intervene")
+    bodies_seen.with_lock(fn(xs) {
+      debug_assert(xs.length() == 1, "exactly 1 Jev call for confirmed-internal message")
+      debug_assert(xs[0].contains("INTERNAL_QUESTION_333"), "prompt contains internal question")
+      debug_assert(!xs[0].contains("UNKNOWN_EXT_SECRET_111"), "unknown-extShared message MUST NOT leak into recentMessages")
+      debug_assert(!xs[0].contains("XTEAM_OVERRIDE_SECRET_222"), "cross-team message MUST NOT leak into recentMessages")
+    })
+
+    // 4) Explicit @mention (`addressed: true`) with extShared:false + cross-team userTeam still delivers immediately!
+    let req_at = atr_hub_msg_req(
+      "sl_r3@hub", "ws_team", "T_HUB", "C_R3_CH", "1806.001", "1806.004",
+      "u_ext_guest", "please help directly", true, ambient_triage=true,
+      extra_msg=[("extShared", base_codec::json_bool(false)), ("userTeam", base_codec::json_str("T_EXT"))],
+    )
+    debug_assert(
+      handle_connect_event_db(db, dir, "here-st", Some("ws_team"), 1806004000000L, station_mesh::HUB_PEER, "ws_team", req_at, cfg_json=cfg, ambient_triage=true) == Ok(true),
+      "explicit @mention delivers immediately regardless of cross-team",
+    )
+    debug_assert(at_count(db, "SELECT COUNT(*) AS c FROM deliveries", []) == 1L, "explicit @mention created 1 delivery")
+
+    // 5) chat_event_of (peer forwarding) preserves confirmed-internal `extShared: false` and omits when unknown.
+    host_connects::slack_note_ext_shared_channel("sl_peer_r3", "C_CONFIRMED_INT", shared=false)
+    let ev_int = at_make_event("slack", "sl_peer_r3", "slack:T_HUB", "C_CONFIRMED_INT", "1806.010", "1806.010", "u_lin", "internal")
+    let wire_int = chat_event_of(ev_int)
+    debug_assert(prop(prop(wire_int, "message"), "extShared") is Bool(false), "chat_event_of serializes extShared:false when locally confirmed internal")
+    let ev_unk = at_make_event("slack", "sl_peer_r3", "slack:T_HUB", "C_UNCONFIRMED_PEER", "1806.011", "1806.011", "u_lin", "unknown")
+    let wire_unk = chat_event_of(ev_unk)
+    debug_assert(base_codec::json_get(prop(wire_unk, "message"), "extShared").is_none(), "chat_event_of omits extShared when local state is unknown")
+
+    pool.stop()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+
+    stop_srv.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+  })
+  let _ = tcp_close(w, lfd)
+}

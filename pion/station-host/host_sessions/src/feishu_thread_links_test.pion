@@ -36,7 +36,8 @@ fn ftl_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
 fn ftl_cfg(id : String) -> host_connects::LiveConnectConfig {
   host_connects::LiveConnectConfig::{
     id, name: "Feishu", bot_name: "Bot", kind: "feishu", workspace: "ws-1", enabled: true,
-    hub_transfer_pending: false, mode: "routed", require_mention: true, bind_json: base_codec::json_obj([]),
+    hub_transfer_pending: false, mode: "routed", require_mention: true,
+    ambient_triage: false, bind_json: base_codec::json_obj([]),
     bind_runtime: "claude", bind_profile: "cc", slack_app_token: "", slack_bot_token: "",
     feishu_app_id: "cli_demo", feishu_app_secret: "sec_demo", feishu_domain: "feishu", feishu_threads: true,
     feishu_direct_threads: false, feishu_shared: false, feishu_bot_open_id: "ou_bot", comma_server: "", comma_token: "",

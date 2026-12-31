@@ -141,6 +141,7 @@ fn dev_inject(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, own
     bind_runtime: field(prop(entry,"bind"),"runtime"), bind_profile: field(prop(entry,"bind"),"profile"), attachments: None, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    ext_shared: false,
     open_thread_id: "",
     message_position: "",
     card_choices: [],

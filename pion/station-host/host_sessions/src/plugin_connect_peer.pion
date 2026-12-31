@@ -560,7 +560,8 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
       channel, thread_ts, message_ts: ts, author: "", text: field(ev_json, "text"),
       attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
       explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-      from_bot: false, open_thread_id: "", message_position: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: [],
     })
   }
@@ -592,7 +593,8 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
       channel, thread_ts, message_ts: ts, author, text: field(ev_json, "text"),
       attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
       explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
-      from_bot: false, open_thread_id: "", message_position: "",
+      from_bot: false,
+      ext_shared: false, open_thread_id: "", message_position: "",
       card_choices: picked.to_imm(),
     })
   }

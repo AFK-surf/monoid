@@ -40,6 +40,7 @@ fn fsdiff_cfg(ws : String, id : String, secret : String) -> host_connects::LiveC
     hub_transfer_pending: false,
     mode: "multi-session",
     require_mention: true,
+    ambient_triage: false,
     bind_runtime: "claude",
     bind_profile: "",
     bind_json: base_codec::json_obj([]),

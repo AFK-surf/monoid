@@ -275,6 +275,7 @@ pub fn run_builtin_feishu_driver(
       files_json: builtin_fs_files_json_from_event(ev.payload),
       quoted: parent_id,
       from_bot,
+      ext_shared: false,
       open_thread_id: if is_topic_session { msg_thread_id } else { "" },
       message_position: if is_topic_session { msg_pos } else { "" },
       card_choices: [],
