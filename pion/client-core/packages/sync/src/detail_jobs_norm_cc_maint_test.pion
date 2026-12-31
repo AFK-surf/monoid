@@ -75,3 +75,52 @@ test "cc_maint schedules session.detailJobsNorm after session.detailMeta and ski
 
   s.dispose()
 }
+
+test "cc_maint wires DetailJobsNormState to defer oversized single key and complete later keys" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let acct = "acct-djn-defer"
+  seed_empty_account(s, acct)
+  let h = match store::open_account_db(s.sh, acct) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("djn defer open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  let db = core.db
+  let st = "ws/a"
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<120 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"id\":\"big-" + i.to_string() + "\",\"cmd\":\"")
+    for _ in 0..<320 { sb.write_string("x") }
+    sb.write_string("\"}")
+  }
+  sb.write_string("]")
+  mt_run(db, "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'a1-big', 1, 0, '{}', NULL)", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail (station, key, detail) VALUES (?, 'a1-big', '{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 'a1-big', ?)", params=[base_codec::json_str(st), base_codec::json_str(sb.to_string())])
+  mt_run(db, "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, 'a2-small', 1, 1, '{}', NULL)", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail (station, key, detail) VALUES (?, 'a2-small', '{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail_jobs (station, key, jobs) VALUES (?, 'a2-small', '[{\"id\":\"s1\"}]')", params=[base_codec::json_str(st)])
+
+  // Drive through store::maint_detail_jobs_norm using core.maint.detail_jobs_norm under a tight step budget.
+  let tight = Some(sql::budget(steps=Some(400L)))
+  let mut steps = 0
+  let mut done = false
+  while steps < 20 && !done {
+    steps += 1
+    match store::maint_detail_jobs_norm(db, tight, 1, state=Some(core.maint.detail_jobs_norm)) {
+      store::MaintStepped::Out => ()
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      _ => panic("djn defer unexpected outcome")
+    }
+  }
+  mt_must(done, "converged via core.maint.detail_jobs_norm")
+  mt_must(sql::col_text(mt_rows(db, "SELECT jobs FROM session_detail_jobs WHERE station='ws/a' AND key='a2-small'")[0], 0) == "s", "small row normalized")
+  mt_must(sql::col_text(mt_rows(db, "SELECT value FROM meta WHERE key='session_detail_jobs_norm_deferred'")[0], 0) == "[[\"a\",\"ws/a\",\"a1-big\"]]", "big row deferred")
+  mt_must(sql::col_text(mt_rows(db, "SELECT value FROM meta WHERE key='session_detail_jobs_norm_done'")[0], 0) == "1", "done set")
+  s.dispose()
+}

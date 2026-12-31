@@ -70,16 +70,24 @@ fn djn_large_jobs(items : Int, pad : Int) -> String {
   sb.to_string()
 }
 
-fn djn_eqp_check(db : sql::Sql, q : String, params : Array[base_codec::Json], label : String) -> Unit {
+fn djn_deferred(db : sql::Sql) -> Option[String] {
+  let rows = sar_ok(db.all("SELECT value FROM meta WHERE key = 'session_detail_jobs_norm_deferred'"))
+  if rows.length() == 1 { Some(sql::col_text(rows[0], 0)) } else { None }
+}
+
+fn djn_eqp_check(db : sql::Sql, q : String, params : Array[base_codec::Json], label : String, want_pk : String) -> Unit {
   let rows = sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params))
   djn_must(rows.length() > 0, label + " produced EQP")
+  let mut saw_pk = false
   for r in rows {
     let detail = sql::col_text(r, 3)
+    if detail.contains(want_pk) { saw_pk = true }
     djn_must(!detail.contains("TEMP B-TREE"), label + " must not use TEMP B-TREE: " + detail)
     if detail.starts_with("SCAN ") && !detail.starts_with("SCAN (subquery-") && !detail.starts_with("SCAN json_each VIRTUAL TABLE") {
       panic("detail_jobs_norm_maint_test failed: " + label + " must not SCAN table: " + detail)
     }
   }
+  djn_must(saw_pk, label + " must hit " + want_pk)
 }
 
 fn djn_run_all(db : sql::Sql, n : Int, max_steps : Int) -> Int {
@@ -318,7 +326,7 @@ test "bad rows skip safely, multi-batch resume converges, reopen does 0 rescan, 
     if s.ran[i].contains("FROM session_detail_jobs WHERE station >=") { p1_first = s.ran[i] }
   }
   djn_must(p1_first != "", "captured phase 1 first SQL")
-  djn_eqp_check(db, p1_first, [base_codec::json_int(2)], "phase1_first")
+  djn_eqp_check(db, p1_first, [base_codec::json_int(2)], "phase1_first", "SEARCH session_detail_jobs USING PRIMARY KEY")
   db.close()
 
   let db2 = sar_ok(store::open_account_db(s.sh, name)).db
@@ -346,9 +354,9 @@ test "bad rows skip safely, multi-batch resume converges, reopen does 0 rescan, 
     if q.contains("FROM session_detail_meta m WHERE (m.station, m.key) >") { p2_next = q }
   }
   djn_must(p1_next != "" && p2_first != "" && p2_next != "", "captured all remaining cursor SQLs")
-  djn_eqp_check(db2, p1_next, [base_codec::json_str(st), base_codec::json_str("a02-obj"), base_codec::json_int(2)], "phase1_next")
-  djn_eqp_check(db2, p2_first, [base_codec::json_int(2)], "phase2_first")
-  djn_eqp_check(db2, p2_next, [base_codec::json_str(st), base_codec::json_str("m02-deep"), base_codec::json_int(2)], "phase2_next")
+  djn_eqp_check(db2, p1_next, [base_codec::json_str(st), base_codec::json_str("a02-obj"), base_codec::json_int(2)], "phase1_next", "SEARCH session_detail_jobs USING PRIMARY KEY")
+  djn_eqp_check(db2, p2_first, [base_codec::json_int(2)], "phase2_first", "SEARCH m USING PRIMARY KEY")
+  djn_eqp_check(db2, p2_next, [base_codec::json_str(st), base_codec::json_str("m02-deep"), base_codec::json_int(2)], "phase2_next", "SEARCH m USING PRIMARY KEY")
 
   // Bad rows left untouched; good rows normalized/restored.
   djn_must(djn_sdj(db2, st, "a01-bad") == Some("{bad"), "malformed untouched")
@@ -467,5 +475,201 @@ test "read-only handles and legacy DBs without session_job skip without writing 
   djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "no session_job skipped")
   djn_must(djn_done(db).is_none() && djn_cursor(db).is_none() && djn_sdj(db, st, "g1") == Some("[{\"id\":\"g\"}]"), "no session_job wrote nothing")
   db.close()
+  s.dispose()
+}
+
+test "detail_jobs_norm P1: oversized phase a and phase m rows defer after two real budget overruns without blocking later keys" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let name = "djn-p1-defer"
+  let seed = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  let big_jobs = djn_large_jobs(120, 320)
+  let small_jobs = "[{\"id\":\"sm1\"}]"
+  // Phase a: big row first, small row second.
+  sar_session(seed, st, "a1-big", 1, Some("{}"), None, Some("{}"))
+  sdm_overlay(seed, st, "a1-big", big_jobs)
+  sar_session(seed, st, "a2-small", 2, Some("{}"), None, Some("{}"))
+  sdm_overlay(seed, st, "a2-small", small_jobs)
+  // Phase m: `\u0041` plus many top-level keys forces json_each inside SDM_ARRAY to blow steps inside query_each (>400 VM steps).
+  let det_sb = StringBuilder::new()
+  det_sb.write_string("{\"session\":{\"connect\":\"slack\"},\"note\":\"\\u0041\",\"jobs\":[{\"id\":\"mb\"}]")
+  for i in 0..<240 {
+    det_sb.write_string(",\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  det_sb.write_string("}")
+  sar_session(seed, st, "m1-big", 3, Some("{}"), None, Some(det_sb.to_string()))
+  sar_session(seed, st, "m2-small", 4, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"ms\"}]}"))
+  sdm_run(seed, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm1-big', '14\u{1e}slack')", [sql::SqlParam::Text(st)])
+  sdm_run(seed, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm2-small', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  seed.close()
+
+  // Wrapper lets us inject `by: "yield"` and zero-step `steps: 0` preemptions on demand and observe PK probes.
+  let inject_kind = [""]
+  let saw_p2_pk_probe = [false]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == "SELECT station, key FROM session_detail_meta WHERE station >= '' ORDER BY station, key LIMIT 1" {
+        saw_p2_pk_probe[0] = true
+      }
+      if inject_kind[0] != "" && op == "sql.begin" {
+        let k = inject_kind[0]
+        inject_kind[0] = ""
+        let payload = if k == "yield" {
+          "{\"by\":\"yield\",\"steps\":50,\"ms\":1}"
+        } else {
+          "{\"by\":\"steps\",\"steps\":0,\"ms\":0}"
+        }
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + payload })
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = sar_ok(store::open_account_db(wrapped, name)).db
+  let djn_state = store::DetailJobsNormState::new()
+
+  // Tight step budget: PK probe/defer fits (<200 steps), while write_slots on 120 jobs (~1000+ steps)
+  // and SDM_ARRAY on 130 KB sd.detail (>2000 steps) hit real `by: "steps", steps > 0`.
+  let tight = Some(sql::budget(steps=Some(400L)))
+
+  // 1. Phase a first real overrun -> 0 partial commit, strike 1 recorded.
+  let r1 = store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state))
+  djn_must(r1 is store::MaintStepped::Out, "phase a strike 1 out")
+  djn_must(djn_sdj(db, st, "a1-big") == Some(big_jobs), "phase a row untouched on strike 1")
+  djn_must(djn_sj_count(db, st, "a1-big") == 0, "phase a 0 partial session_job")
+  djn_must(sql::col_int(sar_ok(db.all("SELECT count(*) FROM session_job_meta WHERE station=? AND key='a1-big'", params=[base_codec::json_str(st)]))[0], 0) == 0, "phase a 0 partial session_job_meta")
+  djn_must(djn_cursor(db).is_none() && djn_deferred(db).is_none(), "phase a cursor and deferred untouched on strike 1")
+
+  // 2. Yield and zero-step preemptions must NEVER skip a1-big (and reset strikes).
+  for kind in ["yield", "zero", "yield"] {
+    inject_kind[0] = kind
+    djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, kind + " returns Out")
+    djn_must(djn_cursor(db).is_none() && djn_deferred(db).is_none(), kind + " must not skip")
+  }
+
+  // 3. Re-arm strike 1, then concurrently mutate a1-big before strike 2 -> must NOT defer!
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "re-arm strike 1")
+  let big_jobs2 = djn_large_jobs(121, 320)
+  sdm_run(db, "UPDATE session_detail_jobs SET jobs = ? WHERE station = ? AND key = 'a1-big'", [sql::SqlParam::Text(big_jobs2), sql::SqlParam::Text(st)])
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "changed payload resets strike 1")
+  djn_must(djn_cursor(db).is_none() && djn_deferred(db).is_none(), "changed payload must not defer on first hit")
+
+  // 4. Consecutive strike 2 on unchanged big_jobs2 -> defers a1-big and advances cursor past it!
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(true), "phase a strike 2 defers")
+  djn_must(djn_sdj(db, st, "a1-big") == Some(big_jobs2) && djn_sj_count(db, st, "a1-big") == 0, "a1-big kept intact")
+  djn_must(djn_cursor(db) == Some("[\"a\",\"ws/a\",\"a1-big\"]"), "phase a cursor advanced: " + djn_cursor(db).unwrap_or("none"))
+  djn_must(djn_deferred(db) == Some("[[\"a\",\"ws/a\",\"a1-big\"]]"), "a1-big recorded in deferred: " + djn_deferred(db).unwrap_or("none"))
+
+  // 5. Small row a2-small migrates cleanly, then Phase a transitions to ["m"].
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(true), "a2-small migrates")
+  djn_must(djn_sdj(db, st, "a2-small") == Some("s") && djn_sj_count(db, st, "a2-small") == 1, "a2-small normalized")
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(true), "phase a -> m")
+  djn_must(djn_cursor(db) == Some("[\"m\"]"), "entered phase m")
+
+  // 6. Phase m: m1-big blows steps inside query_each -> PK probe path; yield/zero never skip; 2nd real overrun defers!
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "phase m strike 1 out")
+  djn_must(djn_sdj(db, st, "m1-big").is_none() && djn_cursor(db) == Some("[\"m\"]"), "phase m 0 partial commit")
+  inject_kind[0] = "yield"
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "phase m yield")
+  djn_must(djn_cursor(db) == Some("[\"m\"]"), "phase m yield must not skip")
+  inject_kind[0] = "zero"
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "phase m zero steps")
+  djn_must(djn_cursor(db) == Some("[\"m\"]"), "phase m zero steps must not skip")
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::Out, "phase m re-arm strike 1")
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(true), "phase m strike 2 defers")
+  djn_must(saw_p2_pk_probe[0], "phase m query_each overrun used PK-only probe")
+  djn_must(djn_sdj(db, st, "m1-big").is_none() && djn_sj_count(db, st, "m1-big") == 0, "m1-big kept intact")
+  djn_must(djn_cursor(db) == Some("[\"m\",\"ws/a\",\"m1-big\"]"), "phase m cursor advanced")
+  djn_must(djn_deferred(db) == Some("[[\"a\",\"ws/a\",\"a1-big\"],[\"m\",\"ws/a\",\"m1-big\"]]"), "both deferred recorded: " + djn_deferred(db).unwrap_or("none"))
+
+  // 7. Small row m2-small restores cleanly and finishes with done='1'; reopen does 0 rescan.
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(true), "m2-small restored")
+  djn_must(djn_sdj(db, st, "m2-small") == Some("s") && djn_sj_count(db, st, "m2-small") == 1, "m2-small slot s")
+  djn_must(store::maint_detail_jobs_norm(db, tight, 1, state=Some(djn_state)) is store::MaintStepped::More(false), "finished")
+  djn_must(djn_done(db) == Some("1") && djn_cursor(db).is_none(), "done='1' and cursor cleared")
+  djn_must(djn_deferred(db) == Some("[[\"a\",\"ws/a\",\"a1-big\"],[\"m\",\"ws/a\",\"m1-big\"]]"), "deferred preserved after done")
+  db.close()
+
+  let db2 = sar_ok(store::open_account_db(s.sh, name)).db
+  djn_must(!store::maint_detail_jobs_norm_pending(db2), "0 rescan after done with deferred rows")
+  db2.close()
+  s.dispose()
+}
+
+test "detail_jobs_norm P2-1: missing session_detail_meta preserves ['m'] cursor without writing done until restored" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let name = "djn-p2-1"
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  sar_session(db, st, "a1", 1, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"j1\"}]}"))
+  sdm_overlay(db, st, "a1", "[{\"id\":\"j1\"}]")
+  sar_session(db, st, "m1", 2, Some("{}"), None, Some("{\"jobs\":[{\"id\":\"jm\"}]}"))
+  sdm_run(db, "INSERT OR REPLACE INTO session_detail_meta VALUES (?, 'm1', '14\u{1e}')", [sql::SqlParam::Text(st)])
+  // Temporarily make session_detail_meta unavailable (missing trigger).
+  sar_ok(db.exec("DROP TRIGGER session_detail_meta_det_upd"))
+  db.verified_tables.remove("session_detail_meta")
+  djn_must(store::maint_detail_jobs_norm_pending(db), "still pending for phase a")
+  djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "stops after phase a without meta")
+  djn_must(djn_sdj(db, st, "a1") == Some("s"), "phase a completed")
+  djn_must(djn_cursor(db) == Some("[\"m\"]") && djn_done(db).is_none(), "kept ['m'] without writing done")
+  djn_must(!store::maint_detail_jobs_norm_pending(db), "pending false while meta unavailable")
+  // Calling directly while meta is unavailable still keeps ['m'] and never writes done.
+  djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "direct call pauses at m")
+  djn_must(djn_cursor(db) == Some("[\"m\"]") && djn_done(db).is_none(), "still no done")
+
+  // Restore exact trigger (simulating reopen recovery). Note: avoid re-clearing m1 in test by restoring exact DDL.
+  sar_ok(db.exec("CREATE TRIGGER session_detail_meta_det_upd AFTER UPDATE OF detail ON session_detail BEGIN DELETE FROM session_detail_meta WHERE station = new.station AND key = new.key; END"))
+  db.verified_tables.remove("session_detail_meta")
+  djn_must(store::maint_detail_jobs_norm_pending(db), "pending again once meta restored")
+  djn_must(store::maint_detail_jobs_norm(db, None, 16) is store::MaintStepped::More(false), "phase m completed")
+  djn_must(djn_sdj(db, st, "m1") == Some("s") && djn_sj_count(db, st, "m1") == 1, "m1 restored")
+  djn_must(djn_done(db) == Some("1") && djn_cursor(db).is_none(), "done written after recovery")
+  db.close()
+  s.dispose()
+}
+
+test "detail_jobs_norm P2-2: invalid cursor shapes reset to phase a and done read errors never write done" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let name = "djn-p2-2"
+  let db = sar_ok(store::open_account_db(s.sh, name)).db
+  let st = "ws/a"
+  sar_session(db, st, "a1", 1, Some("{}"), None, Some("{}"))
+  for bad_cur in ["[\"m\",42]", "[\"m\",\"ws/a\"]", "[\"m\",1,2]", "[\"a\",\"ws/a\",\"k\",\"x\"]", "[]", "[\"x\"]", "{not-json"] {
+    sdm_run(db, "DELETE FROM meta WHERE key IN ('session_detail_jobs_norm_done','session_detail_jobs_norm_cursor')", [])
+    sdm_run(db, "INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, 'a1', '[{\"id\":\"j\"}]')", [sql::SqlParam::Text(st)])
+    sdm_run(db, "INSERT INTO meta (key, value) VALUES ('session_detail_jobs_norm_cursor', ?)", [sql::SqlParam::Text(bad_cur)])
+    djn_must(store::maint_detail_jobs_norm_pending(db), "pending for bad cursor " + bad_cur)
+    let _ = djn_run_all(db, 16, 10)
+    djn_must(djn_sdj(db, st, "a1") == Some("s"), "bad cursor " + bad_cur + " reset to phase a")
+  }
+  db.close()
+
+  // Inject read failure on the done query: pending -> false, direct call -> Failed("other"), cursor/done untouched.
+  let fail_done_read = [true]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if fail_done_read[0] && op == "sql.all" && q.contains("SELECT 1 FROM meta WHERE key = ?1 AND value = ?2 LIMIT 1") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected meta read failure" })
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db2 = sar_ok(store::open_account_db(wrapped, name)).db
+  sdm_run(db2, "DELETE FROM meta WHERE key = 'session_detail_jobs_norm_done'", [])
+  sdm_run(db2, "INSERT OR REPLACE INTO meta (key, value) VALUES ('session_detail_jobs_norm_cursor', '[\"a\",\"ws/a\",\"keep\"]')", [])
+  djn_must(!store::maint_detail_jobs_norm_pending(db2), "read error makes pending false")
+  djn_must(store::maint_detail_jobs_norm(db2, None, 16) is store::MaintStepped::Failed("other"), "read error surfaces Failed")
+  fail_done_read[0] = false
+  djn_must(djn_done(db2).is_none() && djn_cursor(db2) == Some("[\"a\",\"ws/a\",\"keep\"]"), "read error wrote no done and kept cursor")
+  db2.close()
   s.dispose()
 }
