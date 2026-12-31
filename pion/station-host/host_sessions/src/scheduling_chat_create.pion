@@ -181,13 +181,14 @@ fn sched_chat_resolve_target(
   let explicit_mod = match base_codec::json_get(args, "model") { Some(Str(s)) => optional(s.trim()); _ => None }
   // Do not constrain placement with a model guessed from this station's `chosen_here` or caller session.
   // Only an explicitly requested model (or a preset's bound model above) enters the placement request.
-  let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && values(prop(cfg, "profiles")).length() > 0 {
+  let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && (values(prop(cfg, "profiles")).length() > 0 || is_cloud_station_env()) {
     match chosen_here(db, cfg, statuses, requester, optional(text_column(src, "ws")), optional(home), explicit_rt, now_ms) {
       Ok(chosen) => {
         let fm = chosen.model.unwrap_or("").trim()
         let frt = if fm != "" { chosen.runtime.trim() } else { "" }
         (chosen.runtime, frt, fm)
       }
+      Err(e) if is_cloud_model_stub_error(e.message) => ("", "", "")
       Err(_) => (explicit_rt.unwrap_or(caller_runtime), "", "")
     }
   } else {
@@ -690,6 +691,14 @@ fn Remoting::chat_auto(
         }
         let now_ms = owner.wall_ms(w)
         let statuses = statuses_kept(self.db)
+        if is_cloud_station_env() && field(args, "preset").trim() == "" && field(args, "model").trim() == "" {
+          let exp_rt = optional(field(args, "runtime").trim())
+          let req_email = resolve_chat_opener(self.db, session, sql_db::row_val(src, "created_by")).unwrap_or("")
+          match chosen_here(self.db, cfg, statuses, req_email, optional(text_column(src, "ws")), optional(home), exp_rt, now_ms) {
+            Err(e) if is_cloud_model_stub_error(e.message) => { finish_err(e.message); return }
+            _ => ()
+          }
+        }
         let (requester, rt, model, speed, preset_id, fallback_rt, fallback_model) = sched_chat_resolve_target(
           self.db,
           cfg,

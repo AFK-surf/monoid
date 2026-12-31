@@ -610,8 +610,16 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
   if connect is Null { return Err("unknown connect " + id) }
   if field(connect,"mode") != "single-session" { return Err("connect " + id + " is not single-session") }
   let bind = prop(connect,"bind")
-  let runtime = if field(bind,"runtime") == "" { "claude" } else { field(bind,"runtime") }
   let ws = host_connects::connect_workspace(connect)
+  let explicit_bind_rt = field(bind,"runtime").trim()
+  let runtime = if explicit_bind_rt != "" {
+    explicit_bind_rt
+  } else {
+    match chosen_here(db, cfg, statuses_kept(db), by, optional(ws), optional(home), None, now_ms) {
+      Ok(chosen) => chosen.runtime
+      Err(e) => return Err(e.message)
+    }
+  }
   if target == "" {
     let key = id + ":s-" + host_upkeep::random_hex(4)
     if key.ends_with(":s-") { return Err("no randomness for a session key") }

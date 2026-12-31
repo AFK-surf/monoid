@@ -14,7 +14,7 @@ import "host_upkeep"
 // Uses `copy_serves(entry, ws, home)` directly on the parsed `config.json` entry (zero per-entry disk reads).
 
 fn profile_entry_supports_runtime(entry : base_codec::Json, mode : String) -> Bool {
-  resolved_profile_runtimes(entry).contains(mode)
+  effective_profile_runtimes(entry).contains(mode)
 }
 
 fn profile_entry_label(entry : base_codec::Json, id : String) -> String {

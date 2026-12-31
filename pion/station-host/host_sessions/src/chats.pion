@@ -289,7 +289,7 @@ fn create_chat_in_db(
         use_prof = base_codec::json_str(profile.id)
         use_model = nullable_text(explicit_mod.unwrap_or(""))
         use_effort = nullable_text(field(args,"effort"))
-      } else if explicit_mod.is_none() && has_cfg_profiles && selected == "" {
+      } else if explicit_mod.is_none() && (has_cfg_profiles || is_cloud_station_env()) && selected == "" {
         let chosen = chosen_here(t,cfg,statuses,opener_str,optional(text_column(src,"ws")),optional(field(cloud,"workspace")),explicit_rt,now)?
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)

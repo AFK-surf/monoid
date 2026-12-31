@@ -332,10 +332,34 @@ fn usual_effort(
   if rows.length() > 0 { Ok(Some(rows[0].effort)) } else { Ok(None) }
 }
 
+fn model_stub_has_claude_alias(raw : String) -> Bool {
+  let low = station_common::ascii_lower(raw.trim())
+  low.contains("claude") || low.contains("opus") || low.contains("sonnet") || low.contains("haiku")
+}
+
+fn is_cloud_station_env() -> Bool {
+  station_sys::env_get("STILLFAIL_CLOUD_STATION").unwrap_or("").trim() == "1"
+}
+
+fn is_cloud_model_stub_error(msg : String) -> Bool {
+  msg.starts_with("cloud station model stub ")
+}
+
+fn candidate_is_claude(c : ModelCandidate) -> Bool {
+  if model_stub_has_claude_alias(c.runtime) { return true }
+  match c.model {
+    Some(m) => model_stub_has_claude_alias(m)
+    None => false
+  }
+}
+
 /// Resolves the platform cloud station model stub (`STILLFAIL_CLOUD_STATION=1`) from
 /// `STILLFAIL_CLOUD_MODEL_RUNTIME` and `STILLFAIL_CLOUD_MODEL_ID`.
-/// Returns `None` on non-cloud stations; on cloud stations, explicitly rejects any Claude
-/// runtime/model and fails closed when unconfigured or when no matching profile exists.
+/// - Non-cloud stations return `None` (unchanged behavior).
+/// - Cloud stations with BOTH stub env vars unset (`None`) return `None` so `chosen_here`
+///   continues with normal non-Claude auto-selection.
+/// - Cloud stations with partial, blank/whitespace, Claude-family (claude/opus/sonnet/haiku),
+///   or unmatched stub values fail closed with an actionable message.
 fn cloud_model_stub_choice(
   cands : Array[ModelCandidate],
   runtime_filter : Option[String],
@@ -346,42 +370,54 @@ fn cloud_model_stub_choice(
   if !is_cloud_station {
     return None
   }
-  let rt = station_common::ascii_lower(stub_runtime.unwrap_or("").trim())
-  let mid = stub_model.unwrap_or("").trim()
-  if rt == "" || mid == "" {
-    return Some(Err(reject("cloud station model stub is not configured; refusing silent fallback to claude")))
+  if stub_runtime is None && stub_model is None {
+    return None
   }
-  if rt.contains("claude") || station_common::ascii_lower(mid).contains("claude") {
-    return Some(Err(reject("cloud station model stub forbids claude runtime/model")))
+  let rt_raw = stub_runtime.unwrap_or("").trim()
+  let mid_raw = stub_model.unwrap_or("").trim()
+  if rt_raw == "" || mid_raw == "" {
+    return Some(Err(reject("cloud station model stub is incomplete or blank; set both STILLFAIL_CLOUD_MODEL_RUNTIME and STILLFAIL_CLOUD_MODEL_ID to a non-Claude model, or unset both")))
+  }
+  let rt = station_common::ascii_lower(rt_raw)
+  if model_stub_has_claude_alias(rt) || model_stub_has_claude_alias(mid_raw) {
+    return Some(Err(reject("cloud station model stub forbids Claude family runtime/model; configure a non-Claude STILLFAIL_CLOUD_MODEL_RUNTIME and STILLFAIL_CLOUD_MODEL_ID")))
   }
   match runtime_filter {
     Some(want) if want.trim() != "" && station_common::ascii_lower(want.trim()) != rt => {
-      return Some(Err(reject("cloud station model stub runtime " + rt + " does not match requested runtime " + want.trim())))
+      return Some(Err(reject("cloud station model stub runtime " + rt + " does not match requested runtime " + want.trim() + "; omit runtime or request " + rt)))
     }
     _ => ()
   }
-  let want_key = station_sessions::model_key(mid)
+  let want_has_provider = mid_raw.contains("/")
+  let want_low = station_common::ascii_lower(mid_raw)
+  let want_key = station_sessions::model_key(mid_raw)
   let mut default_match : Option[ModelCandidate] = None
   for c in cands {
-    if station_common::ascii_lower(c.runtime) != rt {
+    if station_common::ascii_lower(c.runtime.trim()) != rt || model_stub_has_claude_alias(c.runtime) {
       continue
     }
     match c.model {
       Some(m) => {
-        if station_sessions::model_key(m) == want_key {
+        if model_stub_has_claude_alias(m) { continue }
+        let matched = if want_has_provider {
+          station_common::ascii_lower(m.trim()) == want_low
+        } else {
+          station_sessions::model_key(m) == want_key
+        }
+        if matched {
           return Some(Ok(c))
         }
       }
       None => {
         if default_match is None {
-          default_match = Some(ModelCandidate::{ runtime: c.runtime, model: Some(mid) })
+          default_match = Some(ModelCandidate::{ runtime: c.runtime, model: Some(mid_raw) })
         }
       }
     }
   }
   match default_match {
     Some(c) => Some(Ok(c))
-    None => Some(Err(reject("cloud station model stub " + rt + "/" + mid + " has no matching profile on this station")))
+    None => Some(Err(reject("cloud station model stub " + rt + "/" + mid_raw + " has no matching enabled profile on this station; enable a matching profile or update STILLFAIL_CLOUD_MODEL_RUNTIME/STILLFAIL_CLOUD_MODEL_ID")))
   }
 }
 
@@ -396,13 +432,13 @@ fn chosen_here(
   runtime : Option[String],
   now : Int64,
 ) -> Result[ModelCandidate, sql_db::SqlError] {
-  let cands : Array[ModelCandidate] = []
+  let raw_cands : Array[ModelCandidate] = []
   for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false) {
-    if candidate.runtime != "acp" || runtime == Some("acp") { cands.push(candidate) }
+    if candidate.runtime != "acp" || runtime == Some("acp") { raw_cands.push(candidate) }
   }
-  let is_cloud = station_sys::env_get("STILLFAIL_CLOUD_STATION").unwrap_or("") == "1"
+  let is_cloud = is_cloud_station_env()
   match cloud_model_stub_choice(
-    cands,
+    raw_cands,
     runtime,
     is_cloud,
     station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME"),
@@ -411,17 +447,29 @@ fn chosen_here(
     Some(res) => return res
     None => ()
   }
+  let cands : Array[ModelCandidate] = []
+  for candidate in raw_cands {
+    if is_cloud && candidate_is_claude(candidate) { continue }
+    cands.push(candidate)
+  }
   if cands.length() == 0 {
-    let msg = match runtime {
-      Some(r) if r != "" => "no " + r + " profile on the station it is opened on"
-      _ => "no profile on the station it is opened on"
+    let msg = if is_cloud {
+      "no non-Claude profile is configured on this cloud station; enable a non-Claude profile or set STILLFAIL_CLOUD_MODEL_RUNTIME and STILLFAIL_CLOUD_MODEL_ID"
+    } else {
+      match runtime {
+        Some(r) if r != "" => "no " + r + " profile on the station it is opened on"
+        _ => "no profile on the station it is opened on"
+      }
     }
     return Err(reject(msg))
   }
   let used = models_used_by(db, created_by, now - MODEL_CHOICE_USED_WITHIN_MS)?
   let leads : Array[ModelCandidate] = []
   for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=true) {
-    if candidate.runtime != "acp" || runtime == Some("acp") { leads.push(candidate) }
+    if candidate.runtime != "acp" || runtime == Some("acp") {
+      if is_cloud && candidate_is_claude(candidate) { continue }
+      leads.push(candidate)
+    }
   }
   match choose_model(cands, used, leads) {
     Pick(c) => Ok(c)

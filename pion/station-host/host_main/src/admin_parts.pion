@@ -748,18 +748,18 @@ fn register_admin_parts(
 
 fn parts_new_session_runtime(opts : base_codec::Json, prof : base_codec::Json) -> Option[String] {
   match station_common::json_str_field(opts, "runtime") {
-    Some(r) if r.length() > 0 => return Some(r)
+    Some(r) if r.trim().length() > 0 => return Some(r.trim())
     _ => ()
   }
   match station_common::json_str_field(prof, "runtime") {
-    Some(r) if r.length() > 0 => return Some(r)
+    Some(r) if r.trim().length() > 0 => return Some(r.trim())
     _ => ()
   }
   match base_codec::json_get(prof, "runtimes") {
     Some(Arr(rs)) => {
       for r in rs {
         match r {
-          Str(v) if v.length() > 0 => return Some(v)
+          Str(v) if v.trim().length() > 0 => return Some(v.trim())
           _ => ()
         }
       }

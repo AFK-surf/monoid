@@ -434,17 +434,34 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     let w2 = if lang != "" { words.in_lang(lang) } else { words }
     said_coded(w2, 400, "station.admin.badRuntime")
   }
-  let mode = match req.runtime {
-    Some(r) if r.trim() != "" => {
-      let rt = r.trim()
-      if station_drivers::runtime_kind_from_str(rt).is_none() { return bad_rt() }
-      rt
-    }
-    _ => return bad_rt()
-  }
   let asked = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let home_ws = home_workspace(w, owner.data)
   let ws_key = match ws { Some(v) if v != "" => v; _ => home_ws.unwrap_or("") }
+  let cfg = match open_local_config(w, owner.data) {
+    Ok(c) => c
+    Err(e) => return said(500, e)
+  }
+  let mut eff_model : Option[String] = match req.model { Some(m) if m.trim() != "" => Some(m.trim()); _ => None }
+  let mode = match req.runtime {
+    Some(r) => {
+      let rt = r.trim()
+      if rt == "" || station_drivers::runtime_kind_from_str(rt).is_none() { return bad_rt() }
+      rt
+    }
+    None => match eff_model {
+      Some(m) => match preferred_model_runtime_at(Some(w), db, owner.data, ws_key, home_ws.unwrap_or(""), m) {
+        Some(rt) if station_drivers::runtime_kind_from_str(rt).is_some() => rt
+        _ => return bad_rt()
+      }
+      None => match chosen_here(db, cfg, statuses_kept(db), creator, ws, home_ws, None, owner.wall_ms(w)) {
+        Ok(chosen) => {
+          if chosen.model.is_some() { eff_model = chosen.model }
+          chosen.runtime
+        }
+        Err(e) => return said(400, e.message)
+      }
+    }
+  }
   let presets_place = presets_at(w, owner.data, ws)
   let home_dir = match presets_place { Ok(at) => at.home; Err(_) => "" }
   let here_station = match presets_place { Ok(at) => at.me; Err(_) => "" }
@@ -487,7 +504,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
         Err(_) => None
       }
     },
-    req_model=req.model,
+    req_model=eff_model,
     choosing_profile=true,
     data=owner.data,
     here_station=here_station,
@@ -511,10 +528,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
   let lock_project = opener_locks_project(asked, initial_project)
   let cwd = match open_local_dir(asked, ws, words_lazy) { Ok(d) => d; Err(r) => return r }
-  let cfg = match open_local_config(w, owner.data) {
-    Ok(c) => c
-    Err(e) => return said(500, e)
-  }
+
   if opts.bound_accounts.length() > 0 {
     let canon = fn(id : String) -> String {
       match config_profile_named(cfg, id) { Ok(pid) => pid; Err(_) => id.trim() }
@@ -542,7 +556,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
   }
   if mode == "acp" {
-    let choices = acp_profile_choices(db,cfg,owner.data,ws,home_ws,req.model)
+    let choices = acp_profile_choices(db,cfg,owner.data,ws,home_ws,eff_model)
     if wanted.length() == 0 && choices.length() == 1 { wanted = [field(choices[0],"id")] }
     if wanted.length() != 1 || (req.profile.is_some() && req.profile != Some(wanted[0])) {
       return said_coded(words_lazy(),400,"station.profile.acpProfileRequired",args=[("profiles",acp_choice_names(choices))])
@@ -553,33 +567,33 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     None => ()
   }
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
-  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked,speed=Some(opts.speed)) { Ok(a) => a; Err(e) => return said(500,e) } }
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,eff_model,asked,speed=Some(opts.speed)) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let want_uf = opts.speed == "ultrafast"
   // (whatever their standing: a subscription out of quota is no reason to say MAR runs Fast on none)
   let fast_refused = fn() -> Bool {
     fast_alone_refused(mode,opts.speed,fn(sp : String) -> Result[station_drivers::Profile, String] {
-      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,uncapped=true,allow_unhealthy_fallback=true,speed=sp,failed_too=true,serving_first=true)
+      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,eff_model,ws,wanted,[],false,uncapped=true,allow_unhealthy_fallback=true,speed=sp,failed_too=true,serving_first=true)
     })
   }
-  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
+  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,eff_model,ws,wanted,[],false,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
     Ok(p) => p
     // (a chat for a room is made only on an account that runs it: link_open.pion)
-    Err(_) if link is Some(opening) => match link_pick(db,owner,cfg,home_ws,ws,mode,req.model,wanted,now_ms,opening,fn() -> Result[station_drivers::Profile, String] {
-      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,uncapped=true,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true)
+    Err(_) if link is Some(opening) => match link_pick(db,owner,cfg,home_ws,ws,mode,eff_model,wanted,now_ms,opening,fn() -> Result[station_drivers::Profile, String] {
+      select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,eff_model,ws,wanted,[],false,uncapped=true,new_chat=wanted.length() != 1,admit=admit,require_ultrafast=want_uf,speed=opts.speed,serving_first=true)
     }) {
       Ok(p) => p
       Err(rep) => return rep
     }
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else if fast_refused() { said_coded(words_lazy(), 400, "station.speed.fast_unavailable") } else { said(400,e) }
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,eff_model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,serving_first=true) {
       Ok(p) => p
       // (none for either: as `pool.ts` `pickProfile` makes it, still one that runs its model (asked strictly), a check
       // of it failed or its allowance blocked, so the chat is made and its first turn says why. A tier of its own,
       // asked only where the two before gave none: what they would take is never taken from them)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,failed_too=true,serving_first=true) {
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,eff_model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=opts.speed,failed_too=true,serving_first=true) {
         Ok(p) => p
         Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
           Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
@@ -596,11 +610,11 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       }
     }
   }
-  if want_uf && !profile_supports_ultrafast(db, profile, req.model) {
+  if want_uf && !profile_supports_ultrafast(db, profile, eff_model) {
     return said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable")
   }
-  let model = match req.model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
-  if req.model.is_none() && opts.context.is_some() {
+  let model = match eff_model { Some(m) => base_codec::json_str(m); None => if mode == "acp" { base_codec::json_null() } else { match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } } }
+  if eff_model.is_none() && opts.context.is_some() {
     let cap = match opts.context { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() }
     if context_problem(cap,mode,jtext(model),context_window(owner.data,jtext(model),cap)) is Some(e) { return open_err_reply(words_lazy(),e) }
   }

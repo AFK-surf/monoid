@@ -501,7 +501,6 @@ test "device local tools: session.status reads real SQLite turns and session.sta
   dt_assert_err(tools.handle(cloud, dt_req("session.start", base_codec::json_obj([("prompt", base_codec::json_str("hi"))]), user_email=""), inbox=Some(inbox), has_sessions=true, station_id="st-test"), "invalid_request", "session.start missing requester_email")
   dt_assert_err(tools.handle(cloud, dt_req("session.say", base_codec::json_obj([("thread", base_codec::json_str("7"))]), user_email="a@x"), inbox=Some(inbox), has_sessions=true, station_id="st-test"), "invalid_request", "session.say missing text")
   dt_assert_err(tools.handle(cloud, dt_req("session.say", base_codec::json_obj([("thread", base_codec::json_str("7")), ("text", base_codec::json_str("hi"))]), user_email=""), inbox=Some(inbox), has_sessions=true, station_id="st-test"), "invalid_request", "session.say missing requester_email")
-  debug_assert(pt_pick_default_runtime(data, None) == "claude", "default runtime picks configured claude profile")
 
   // P1-1: >256 sequential session.status calls (both found and not_found) must not exhaust 256 SQLite slots
   for i in 0..<300 {

@@ -1,52 +1,195 @@
 import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
 
-test "cloud model stub: non-cloud passthrough, non-Claude match, and fail-closed on missing/Claude/unmatched" {
+fn cms_env_set(k : String, v : String) -> Unit {
+  let _ = unsafe { setenv(k.as_cstr(), v.as_cstr(), 1) }
+}
+
+fn cms_env_unset(k : String) -> Unit {
+  let _ = unsafe { unsetenv(k.as_cstr()) }
+}
+
+fn cms_env_restore(k : String, prev : Option[String]) -> Unit {
+  match prev {
+    Some(v) => cms_env_set(k, v)
+    None => cms_env_unset(k)
+  }
+}
+
+test "cloud model stub: unset both preserves non-Claude auto-pick; blank/partial/Claude aliases/provider-swap fail closed" {
   let cands : Array[ModelCandidate] = [
     ModelCandidate::{ runtime: "claude", model: Some("claude-sonnet-5") },
     ModelCandidate::{ runtime: "codex", model: Some("gpt-6.3-astra") },
+    ModelCandidate::{ runtime: "codex", model: Some("claude/gpt-6.3-astra") },
+    ModelCandidate::{ runtime: "codex", model: Some("openai/gpt-6.3-astra") },
+    ModelCandidate::{ runtime: "codex", model: Some("azure/gpt-6.3-astra") },
     ModelCandidate::{ runtime: "agy", model: None },
   ]
 
-  // 1) Non-cloud station returns None (normal chosen_here behavior preserved).
   debug_assert(cloud_model_stub_choice(cands, None, false, None, None) is None, "non-cloud passthrough")
+  debug_assert(cloud_model_stub_choice(cands, None, true, None, None) is None, "both unset allows non-Claude auto-selection")
 
-  // 2) Cloud station with valid non-Claude stub picks exact matching candidate.
-  match cloud_model_stub_choice(cands, None, true, Some("Codex"), Some("gpt-6.3-astra")) {
-    Some(Ok(c)) => debug_assert(c.runtime == "codex" && c.model == Some("gpt-6.3-astra"), "picks configured codex candidate")
-    _ => panic("expected codex/gpt-6.3-astra match")
+  for pair in [
+    (Some(""), Some("gpt-6.3-astra")),
+    (Some("   "), Some("gpt-6.3-astra")),
+    (Some("codex"), Some("")),
+    (Some("codex"), Some("   ")),
+    (Some("codex"), None),
+    (None, Some("gpt-6.3-astra")),
+  ] {
+    match cloud_model_stub_choice(cands, None, true, pair.0, pair.1) {
+      Some(Err(e)) => debug_assert(is_cloud_model_stub_error(e.message) && e.message.contains("incomplete or blank"), "blank/partial: " + e.message)
+      _ => panic("expected fail-closed on blank/partial stub")
+    }
   }
 
-  // 3) Cloud station with valid non-Claude stub matches runtime-default profile (model=None).
+  for pair in [
+    (Some("claude"), Some("gpt-6.3-astra")),
+    (Some("codex"), Some("Claude-Sonnet-5")),
+    (Some("mar"), Some("opus")),
+    (Some("agy"), Some("sonnet")),
+    (Some("codex"), Some("haiku")),
+  ] {
+    match cloud_model_stub_choice(cands, None, true, pair.0, pair.1) {
+      Some(Err(e)) => debug_assert(is_cloud_model_stub_error(e.message) && e.message.contains("forbids Claude"), "claude alias rejected: " + e.message)
+      _ => panic("expected Claude family rejection")
+    }
+  }
+
+  match cloud_model_stub_choice(cands, None, true, Some("codex"), Some("azure/gpt-6.3-astra")) {
+    Some(Ok(c)) => debug_assert(c.runtime == "codex" && c.model == Some("azure/gpt-6.3-astra"), "exact provider match")
+    _ => panic("expected azure/gpt-6.3-astra match")
+  }
+  match cloud_model_stub_choice(cands, None, true, Some("codex"), Some("google/gpt-6.3-astra")) {
+    Some(Err(e)) => debug_assert(e.message.contains("no matching enabled profile"), "provider swap refused: " + e.message)
+    _ => panic("expected provider swap refusal")
+  }
+
+  let claude_prefixed_only : Array[ModelCandidate] = [
+    ModelCandidate::{ runtime: "codex", model: Some("claude/gpt-6.3-astra") },
+  ]
+  match cloud_model_stub_choice(claude_prefixed_only, None, true, Some("codex"), Some("gpt-6.3-astra")) {
+    Some(Err(e)) => debug_assert(e.message.contains("no matching enabled profile"), "claude/gpt-x skipped: " + e.message)
+    _ => panic("expected claude-prefixed candidate to be rejected")
+  }
+
   match cloud_model_stub_choice(cands, None, true, Some("agy"), Some("gemini-4-neon")) {
-    Some(Ok(c)) => debug_assert(c.runtime == "agy" && c.model == Some("gemini-4-neon"), "picks runtime-default agy with stub model")
+    Some(Ok(c)) => debug_assert(c.runtime == "agy" && c.model == Some("gemini-4-neon"), "runtime-default agy match")
     _ => panic("expected agy/gemini-4-neon match")
   }
+}
 
-  // 4) Cloud station with unset/empty stub fails closed (never falls back to claude).
-  match cloud_model_stub_choice(cands, None, true, None, None) {
-    Some(Err(e)) => debug_assert(e.message.contains("not configured"), "unset stub error: " + e.message)
-    _ => panic("expected fail-closed error when stub unconfigured")
+test "cloud model stub: chosen_here, open_local (POST /sessions), scheduling, and bind_single_in never fall back to Claude" (w : World) {
+  station_sys::set_world(w)
+  let prev_cloud = station_sys::env_get("STILLFAIL_CLOUD_STATION")
+  let prev_rt = station_sys::env_get("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  let prev_mid = station_sys::env_get("STILLFAIL_CLOUD_MODEL_ID")
+  cms_env_set("STILLFAIL_CLOUD_STATION", "1")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_ID")
+
+  let now = clock_now_ms(w)
+
+  let dir_a = fo_temp("cms-open-a")
+  let db_a = ccpp_setup(dir_a, "{\"profiles\":[" +
+    "{\"id\":\"cc-1\",\"name\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"homes/cc-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-5\"]}," +
+    "{\"id\":\"cx-1\",\"name\":\"cx-1\",\"runtimes\":[\"codex\"],\"home\":\"homes/cx-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\"]}]}")
+  fo_set_status(db_a, "cc-1", ccpp_check_ok(now, "[\"claude-sonnet-5\"]", "sub-cc"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db_a, "cx-1", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "sub-cx"), ccpp_quota_ok(now, 0, 0))
+  let owner_a = wt_test_owner(dir_a)
+
+  let rep_unset = open_local(w, db_a, owner_a, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_unset.status == 200, "open_local unset stub: " + rep_unset.status.to_string() + " " + rep_unset.body)
+  let key_unset = field(mc_json(rep_unset.body), "key")
+  match db_a.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_unset)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-astra", "unset stub picked codex/gpt-6.3-astra")
+    _ => panic("missing session row for unset stub")
   }
 
-  // 5) Cloud station explicitly rejects any claude runtime or model.
-  match cloud_model_stub_choice(cands, None, true, Some("claude"), Some("claude-sonnet-5")) {
-    Some(Err(e)) => debug_assert(e.message.contains("forbids claude"), "claude runtime rejected: " + e.message)
-    _ => panic("expected claude runtime rejection")
-  }
-  match cloud_model_stub_choice(cands, None, true, Some("codex"), Some("Claude-Sonnet-5")) {
-    Some(Err(e)) => debug_assert(e.message.contains("forbids claude"), "claude model rejected: " + e.message)
-    _ => panic("expected claude model rejection")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "codex")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "gpt-6.3-mini")
+  let dir_b = fo_temp("cms-open-b")
+  let db_b = ccpp_setup(dir_b, "{\"profiles\":[" +
+    "{\"id\":\"cc-1\",\"name\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"homes/cc-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-5\"]}," +
+    "{\"id\":\"cx-1\",\"name\":\"cx-1\",\"runtimes\":[\"codex\"],\"home\":\"homes/cx-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\",\"gpt-6.3-mini\"]}]}")
+  fo_set_status(db_b, "cc-1", ccpp_check_ok(now, "[\"claude-sonnet-5\"]", "sub-cc"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db_b, "cx-1", ccpp_check_ok(now, "[\"gpt-6.3-astra\",\"gpt-6.3-mini\"]", "sub-cx"), ccpp_quota_ok(now, 0, 0))
+  let owner_b = wt_test_owner(dir_b)
+  let rep_stub = open_local(w, db_b, owner_b, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_stub.status == 200, "open_local codex stub: " + rep_stub.status.to_string() + " " + rep_stub.body)
+  let key_stub = field(mc_json(rep_stub.body), "key")
+  match db_b.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_stub)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex" && text_column(r, "model") == "gpt-6.3-mini", "stub model overrides default: " + text_column(r, "runtime") + "/" + text_column(r, "model"))
+    _ => panic("missing session row for stub")
   }
 
-  // 6) Cloud station with valid non-Claude stub but no matching profile fails closed.
-  match cloud_model_stub_choice(cands, None, true, Some("grok"), Some("grok-4")) {
-    Some(Err(e)) => debug_assert(e.message.contains("no matching profile"), "unmatched profile error: " + e.message)
-    _ => panic("expected fail-closed error when no matching profile")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_RUNTIME")
+  cms_env_unset("STILLFAIL_CLOUD_MODEL_ID")
+  let dir_c = fo_temp("cms-open-c")
+  let db_c = ccpp_setup(dir_c, "{\"disabledRuntimes\":[\"codex\",\"mar\"],\"profiles\":[" +
+    "{\"id\":\"cx-1\",\"name\":\"cx-1\",\"runtime\":\"codex\",\"home\":\"homes/cx-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6.3-astra\"]}," +
+    "{\"id\":\"ag-1\",\"name\":\"ag-1\",\"runtimes\":[\"agy\"],\"home\":\"homes/ag-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gemini-4-neon\"]}]}")
+  fo_set_status(db_c, "cx-1", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "sub-cx"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db_c, "ag-1", ccpp_check_ok(now, "[\"gemini-4-neon\"]", "sub-ag"), ccpp_quota_ok(now, 0, 0))
+  let owner_c = wt_test_owner(dir_c)
+  let rep_legacy = open_local(w, db_c, owner_c, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_legacy.status == 200, "open_local legacy runtimes: " + rep_legacy.status.to_string() + " " + rep_legacy.body)
+  let key_legacy = field(mc_json(rep_legacy.body), "key")
+  match db_c.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key_legacy)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") == "agy" && text_column(r, "model") == "gemini-4-neon", "disabled codex skipped, legacy runtimes agy picked")
+    _ => panic("missing session row for legacy runtimes")
   }
 
-  // 7) Cloud station with conflicting explicit runtime filter fails closed.
-  match cloud_model_stub_choice(cands, Some("agy"), true, Some("codex"), Some("gpt-6.3-astra")) {
-    Some(Err(e)) => debug_assert(e.message.contains("does not match requested runtime"), "runtime mismatch error: " + e.message)
-    _ => panic("expected fail-closed error on runtime filter mismatch")
+  let dir_d = fo_temp("cms-open-d")
+  let db_d = ccpp_setup(dir_d, "{\"disabledRuntimes\":[\"mar\"],\"profiles\":[" +
+    "{\"id\":\"oa-1\",\"name\":\"oa-1\",\"provider\":\"openai\",\"home\":\"homes/oa-1\",\"access\":{\"kind\":\"openai-api\"},\"models\":[\"gpt-6.3-astra\"]}]}")
+  fo_set_status(db_d, "oa-1", ccpp_check_ok(now, "[\"gpt-6.3-astra\"]", "api-oa"), ccpp_quota_ok(now, 0, 0))
+  let owner_d = wt_test_owner(dir_d)
+  let rep_prov = open_local(w, db_d, owner_d, "{}", "lin@example.com", Some("ws1"))
+  ds_must(rep_prov.status == 200, "open_local provider-only profile: " + rep_prov.status.to_string() + " " + rep_prov.body)
+  let key_prov = field(mc_json(rep_prov.body), "key")
+  match db_d.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key_prov)]) {
+    Ok(Some(r)) => ds_must(text_column(r, "runtime") != "" && !model_stub_has_claude_alias(text_column(r, "runtime")), "provider-only derived non-Claude runtime: " + text_column(r, "runtime"))
+    _ => panic("missing session row for provider-only profile")
   }
+
+  let bind_cfg = mc_json("{\"profiles\":[{\"id\":\"cx-1\",\"runtimes\":[\"codex\"],\"home\":\"homes/cx-1\",\"models\":[\"gpt-6.3-astra\"]}],\"connects\":[{\"id\":\"one\",\"kind\":\"slack\",\"mode\":\"single-session\",\"bind\":{}}]}")
+  match bind_single_in(db_a, owner_a, dir_a, bind_cfg, "ws1", now, "one", "", "Room", "lin@example.com") {
+    Ok(bound_key) => match db_a.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(bound_key)]) {
+      Ok(Some(r)) => ds_must(text_column(r, "runtime") == "codex", "bind_single_in omitted runtime resolved to codex")
+      _ => panic("missing bound session row")
+    }
+    Err(e) => panic("bind_single_in omitted runtime failed: " + e)
+  }
+
+  cms_env_set("STILLFAIL_CLOUD_MODEL_RUNTIME", "claude")
+  cms_env_set("STILLFAIL_CLOUD_MODEL_ID", "opus")
+  let mixed_cfg = mc_json("{\"profiles\":[{\"id\":\"cc-1\",\"runtime\":\"claude\",\"home\":\"h1\",\"models\":[\"claude-sonnet-5\"]},{\"id\":\"cx-1\",\"runtime\":\"codex\",\"home\":\"h2\",\"models\":[\"gpt-6.3-astra\"]}]}")
+  let src_map : Map[String, base_codec::Json] = Map::new()
+  src_map.set("runtime", base_codec::json_str("claude"))
+  src_map.set("created_by", base_codec::json_str("lin@example.com"))
+  src_map.set("ws", base_codec::json_str("ws1"))
+  let (_, sched_rt, _, _, _, _, _) = sched_chat_resolve_target(
+    db_a, mixed_cfg, Map::new(), "ws1", "ws1", "chat:parent", src_map,
+    mc_json("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"hi\"}"),
+    fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None },
+    now,
+  )
+  ds_must(sched_rt == "", "sched_chat_resolve_target does not mask stub error with claude caller_runtime")
+
+  cms_env_restore("STILLFAIL_CLOUD_STATION", prev_cloud)
+  cms_env_restore("STILLFAIL_CLOUD_MODEL_RUNTIME", prev_rt)
+  cms_env_restore("STILLFAIL_CLOUD_MODEL_ID", prev_mid)
+  db_a.close()
+  db_b.close()
+  db_c.close()
+  db_d.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_d)
 }
