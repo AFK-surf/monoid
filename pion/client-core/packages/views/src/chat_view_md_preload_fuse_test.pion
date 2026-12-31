@@ -174,7 +174,7 @@ fn cmf_coded_notice(n : Int) -> (Int, base_codec::Json) {
     ("authorKind", base_codec::json_str("station")),
     ("author", base_codec::json_str("station")),
     ("text", base_codec::json_str("fallback notice text")),
-    ("code", code),
+    ("noticeCode", code),
     ("at", base_codec::json_int64(1000L + n.to_int64())),
   ]
   (n, base_codec::json_obj(fs))
@@ -388,6 +388,12 @@ fn cmf_verify_view_md(v : core_bus::TypedChatView, ref_db : sql::Sql, st : Strin
       }
     }
     if let Some(n) = m.notice {
+      if m.seq == 19L {
+        cmf_must(n.failed && n.words == "This turn failed", "coded notice failed/words mismatch: failed=" + n.failed.to_string() + " words=" + n.words)
+      }
+      if m.seq == 20L {
+        cmf_must(n.said == Some("Quoted **agent** line with [ref](https://example.com/ref)"), "quoted notice said mismatch")
+      }
       let want_w = base_codec::json_stringify(md_of_kept(ref_md, n.words, 7, 2000L).0)
       match n.md {
         Some(md) => cmf_must(md.raw == want_w, "notice md mismatch seq=" + m.seq.to_string())
@@ -537,6 +543,29 @@ test "chat:make fuses msg, notice, and card context md_preload into 1 sql_md_man
     }
   }
 
+  // 6. Pure-notice apart=Some(0L) page (no agent bodies, no cards) issues 0 md SQL and notes 0 keys.
+  let pure_notices : Array[(Int, base_codec::Json)] = [
+    cmf_coded_notice(30),
+    cmf_quoted_notice(31, "Apart quoted **line**"),
+  ]
+  let md_ap_only = store::MdStore::new(db, st, on_stale=cmf_stale_cb())
+  let mark_ap_only = s.ran.length()
+  let ap_only_view = cmf_ok(
+    project_chat(db, md_ap_only, st, 7, "lin@example.com", 2000L, page_entries=Some(pure_notices), lang="en", apart=Some(0L)),
+    "apart pure notices",
+  )
+  let cnt_ap_only = cmf_count_md_sql(s.ran, mark_ap_only)
+  cmf_must(
+    cnt_ap_only.many == 0 && cnt_ap_only.one == 0 && cnt_ap_only.prefixes == 0 && md_ap_only.keys_noted() == 0,
+    "apart pure notices expected 0 md sql and 0 noted keys, got many=" + cnt_ap_only.many.to_string() + " prefixes=" + cnt_ap_only.prefixes.to_string() + " noted=" + md_ap_only.keys_noted().to_string(),
+  )
+  cmf_must(ap_only_view.messages.items.length() == 2, "apart pure notices message count")
+  for m in ap_only_view.messages.items {
+    if let Some(n) = m.notice {
+      cmf_must(n.md is None && n.said_md is None, "apart pure notice must not render md")
+    }
+  }
+
   cmf_wal_close(s_ref, db_ref, dir_ref, path_ref)
   cmf_wal_close(s, db, dir, path)
 }
@@ -621,15 +650,363 @@ test "chat:make keeps 0 extra sql_md_many with no cards, empty/whitespace contex
     None => panic("missing huge dup card")
   }
 
-  // 5. Older reading present in md_kept with on_stale=Some: 1 current batch + 1 older batch = 2 (never 4-6).
+  // 5. Older reading present in md_kept with on_stale=Some: 1 current batch + 1 older batch = 2, 1 prefix scan,
+  // and `on_stale` receives exact `(station, thread, text, key, old_key)` with old AST rendered in view.
   let (rich, rich_seed) = cmf_build_rich_page()
-  cmf_seed_md(db, st, rich_seed, reading_override=Some(store::md_reading() - 1))
-  let md_old = store::MdStore::new(db, st, on_stale=cmf_stale_cb())
+  let old_reading = store::md_reading() - 1
+  cmf_seed_md(db, st, rich_seed, reading_override=Some(old_reading))
+  let stale_calls : Array[(String, Int, String, String, String)] = []
+  let md_old = store::MdStore::new(
+    db,
+    st,
+    on_stale=Some(fn(cst : String, cth : Int, ctext : String, ckey : String, cold : String) -> Unit {
+      stale_calls.push((cst, cth, ctext, ckey, cold))
+    }),
+  )
   let mark_old = s.ran.length()
   let old_view = cmf_ok(project_chat(db, md_old, st, 7, "lin@example.com", 2000L, page_entries=Some(rich), lang="en"), "older reading")
   let cnt_old = cmf_count_md_sql(s.ran, mark_old)
-  cmf_must(cnt_old.many == 2 && cnt_old.one == 0, "older reading expected many=2 one=0, got " + cnt_old.many.to_string())
+  cmf_must(
+    cnt_old.many == 2 && cnt_old.one == 0 && cnt_old.prefixes == 1,
+    "older reading expected many=2 one=0 prefixes=1, got many=" + cnt_old.many.to_string() + " one=" + cnt_old.one.to_string() + " prefixes=" + cnt_old.prefixes.to_string(),
+  )
   cmf_must(old_view.messages.items.length() == rich.length(), "older reading message count")
+  let refreshed_texts : Map[String, Bool] = Map::new()
+  for call in stale_calls {
+    let (cst, cth, ctext, ckey, cold) = call
+    let want_key = store::md_key(ctext)
+    let dot = want_key.index_of(".")
+    let want_old = old_reading.to_string() + want_key.slice(dot, want_key.length())
+    cmf_must(
+      cst == st && cth == 7 && ckey == want_key && cold == want_old,
+      "on_stale args mismatch for text=" + ctext + " got key=" + ckey + " old=" + cold,
+    )
+    refreshed_texts.set(ctext, true)
+  }
+  for t in rich_seed {
+    cmf_must(refreshed_texts.contains(t), "expected on_stale for seeded text=" + t)
+  }
+  for m in old_view.messages.items {
+    if m.author_kind == "agent" && m.text.length() > 0 {
+      let want = base_codec::json_stringify(parse_md_ast("older reading for " + m.text))
+      match m.md {
+        Some(md) => cmf_must(md.raw == want, "older msg AST mismatch seq=" + m.seq.to_string())
+        None => panic("missing older msg md seq=" + m.seq.to_string())
+      }
+    }
+    if let Some(c) = m.card {
+      if let Some(ctx) = c.context {
+        if ctx != "" {
+          let want = base_codec::json_stringify(parse_md_ast("older reading for " + ctx))
+          match c.context_md {
+            Some(md) => cmf_must(md.raw == want, "older card AST mismatch seq=" + m.seq.to_string())
+            None => panic("missing older card context_md seq=" + m.seq.to_string())
+          }
+        }
+      }
+      if let Some(qs) = c.questions {
+        for q in qs.items {
+          if let Some(qctx) = q.context {
+            if qctx != "" {
+              let want = base_codec::json_stringify(parse_md_ast("older reading for " + qctx))
+              match q.context_md {
+                Some(md) => cmf_must(md.raw == want, "older question AST mismatch seq=" + m.seq.to_string())
+                None => panic("missing older question context_md seq=" + m.seq.to_string())
+              }
+            }
+          }
+        }
+      }
+    }
+    if let Some(n) = m.notice {
+      if let Some(said) = n.said {
+        if said != "" {
+          let want = base_codec::json_stringify(parse_md_ast("older reading for " + said))
+          match n.said_md {
+            Some(md) => cmf_must(md.raw == want, "older notice said AST mismatch seq=" + m.seq.to_string())
+            None => panic("missing older notice said_md seq=" + m.seq.to_string())
+          }
+        }
+      }
+    }
+  }
+
+  cmf_wal_close(s, db, dir, path)
+}
+
+fn cmf_first_many_key_count(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  for i in from..<s.ran.length() {
+    if s.ran[i] == store::sql_md_many() {
+      if i >= s.ran_params.length() || s.ran_params[i].length() == 0 { panic("cmf: missing ran_params for sql_md_many") }
+      let raw = match s.ran_params[i][0] {
+        base_codec::Json::Str(str_v) => str_v
+        _ => panic("cmf: expected Str json list param")
+      }
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => return xs.length()
+        _ => panic("cmf: expected JSON array in sql_md_many param")
+      }
+    }
+  }
+  -1
+}
+
+test "chat:make does not preload notices or cards dropped by without_passed or blocked_under" {
+  let (s, db, dir, path, _) = cmf_wal_open("cmf-dropped")
+  let st = "ws/a"
+
+  let person_msg = fn(n : Int, text : String, waiting : Bool) -> (Int, base_codec::Json) {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("ts", base_codec::json_str("t" + n.to_string())),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str(text)),
+      ("at", base_codec::json_int64((n * 1000).to_int64())),
+    ]
+    if waiting { fs.push(("waiting", base_codec::json_bool(true))) }
+    (n, base_codec::json_obj(fs))
+  }
+  let cap_answer = fn(n : Int, card : Option[base_codec::Json]) -> (Int, base_codec::Json) {
+    let code = base_codec::json_obj([
+      ("key", base_codec::json_str("station.notice.accountCapChoiceUnavailable")),
+    ])
+    let fs : Array[(String, base_codec::Json)] = [
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("ts", base_codec::json_str("t" + n.to_string())),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("ember")),
+      ("author", base_codec::json_str("station")),
+      ("text", base_codec::json_str("none free")),
+      ("noticeCode", code),
+      ("at", base_codec::json_int64((n * 1000).to_int64())),
+    ]
+    match card {
+      Some(c) => fs.push(("card", c))
+      None => ()
+    }
+    (n, base_codec::json_obj(fs))
+  }
+  let install_notice = fn(n : Int, card : Option[base_codec::Json]) -> (Int, base_codec::Json) {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("ts", base_codec::json_str("t" + n.to_string())),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("ember")),
+      ("author", base_codec::json_str("station")),
+      ("runtime", base_codec::json_str("dsh")),
+      ("text", base_codec::json_str("runtime install notice")),
+      ("at", base_codec::json_int64((n * 1000).to_int64())),
+    ]
+    match card {
+      Some(c) => fs.push(("card", c))
+      None => ()
+    }
+    (n, base_codec::json_obj(fs))
+  }
+  let done_meta = base_codec::json_obj([
+    ("agents", base_codec::json_arr([
+      base_codec::json_obj([
+        ("key", base_codec::json_str("k0")),
+        ("lastTurn", base_codec::json_obj([
+          ("kind", base_codec::json_str("input")),
+          ("outcome", base_codec::json_str("completed")),
+          ("detail", base_codec::json_str("")),
+          ("about", base_codec::json_obj([
+            ("thread", base_codec::json_int(7)),
+            ("seq", base_codec::json_int(9)),
+            ("ts", base_codec::json_str("t9")),
+          ])),
+          ("startedAt", base_codec::json_int(6000)),
+          ("endedAt", base_codec::json_int(6100)),
+        ])),
+      ]),
+    ])),
+  ])
+  let installed_ov = base_codec::json_obj([
+    ("updates", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("dsh")),
+        ("installed", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  let missing_ov = base_codec::json_obj([
+    ("updates", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("dsh")),
+        ("installed", base_codec::json_bool(false)),
+        ("updatable", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+
+  for with_stale in [false, true] {
+    let stale = if with_stale { cmf_stale_cb() } else { None }
+    // 1. `without_passed`: `[answer(3), said(4)] + [done]` (plain and with a card context on seq 3).
+    for with_card in [false, true] {
+      let card = if with_card { Some(cmf_options_card("Dropped opt", "Dropped passing **card**")) } else { None }
+      let md = store::MdStore::new(db, st, on_stale=stale)
+      let mark = s.ran.length()
+      let v = cmf_ok(
+        project_chat(
+          db,
+          md,
+          st,
+          7,
+          "lin@example.com",
+          10000L,
+          page_entries=Some([cap_answer(3, card), person_msg(4, "follow up", false)]),
+          chat_meta=Some(done_meta),
+          notices=Some(NoticeContext::new(base_codec::json_obj([]), false, "still.fail")),
+          lang="en",
+        ),
+        "without_passed dropped",
+      )
+      let cnt = cmf_count_md_sql(s.ran, mark)
+      cmf_must(v.messages.items.length() == 1 && v.messages.items[0].seq == 4L, "without_passed must drop seq 3")
+      cmf_must(
+        cnt.many == 0 && cnt.one == 0 && cnt.prefixes == 0 && md.keys_noted() == 0,
+        "without_passed with_stale=" + with_stale.to_string() + " with_card=" + with_card.to_string() + " expected 0 md sql/keys, got many=" + cnt.many.to_string() + " one=" + cnt.one.to_string() + " prefixes=" + cnt.prefixes.to_string() + " noted=" + md.keys_noted().to_string(),
+      )
+    }
+    // 2. `blocked_under`: installed runtime notice (plus attached card context) is dropped.
+    let md_inst = store::MdStore::new(db, st, on_stale=stale)
+    let mark_inst = s.ran.length()
+    let v_inst = cmf_ok(
+      project_chat(
+        db,
+        md_inst,
+        st,
+        7,
+        "lin@example.com",
+        10000L,
+        page_entries=Some([person_msg(1, "hello", false), install_notice(2, Some(cmf_options_card("Inst card", "Dropped installed **card**")))]),
+        notices=Some(NoticeContext::new(installed_ov, true, "still.fail")),
+        lang="en",
+      ),
+      "blocked_under installed",
+    )
+    let cnt_inst = cmf_count_md_sql(s.ran, mark_inst)
+    cmf_must(v_inst.messages.items.length() == 1 && v_inst.messages.items[0].seq == 1L, "blocked_under must drop installed notice")
+    cmf_must(
+      cnt_inst.many == 0 && cnt_inst.one == 0 && cnt_inst.prefixes == 0 && md_inst.keys_noted() == 0,
+      "blocked_under installed expected 0 md sql/keys, got many=" + cnt_inst.many.to_string() + " prefixes=" + cnt_inst.prefixes.to_string() + " noted=" + md_inst.keys_noted().to_string(),
+    )
+    // 3. `blocked_under`: missing runtime notice under a `mine && waiting` message is dropped.
+    let md_miss = store::MdStore::new(db, st, on_stale=stale)
+    let mark_miss = s.ran.length()
+    let v_miss = cmf_ok(
+      project_chat(
+        db,
+        md_miss,
+        st,
+        7,
+        "lin@example.com",
+        10000L,
+        page_entries=Some([person_msg(1, "waiting", true), install_notice(2, Some(cmf_options_card("Miss card", "Dropped missing **card**")))]),
+        notices=Some(NoticeContext::new(missing_ov, true, "still.fail")),
+        lang="en",
+      ),
+      "blocked_under missing under waiting",
+    )
+    let cnt_miss = cmf_count_md_sql(s.ran, mark_miss)
+    cmf_must(v_miss.messages.items.length() == 1 && v_miss.messages.items[0].blocked is Some(_), "blocked_under must fold missing notice into waiting msg")
+    cmf_must(
+      cnt_miss.many == 0 && cnt_miss.one == 0 && cnt_miss.prefixes == 0 && md_miss.keys_noted() == 0,
+      "blocked_under missing expected 0 md sql/keys, got many=" + cnt_miss.many.to_string() + " prefixes=" + cnt_miss.prefixes.to_string() + " noted=" + md_miss.keys_noted().to_string(),
+    )
+  }
+
+  cmf_wal_close(s, db, dir, path)
+}
+
+test "chat:make stepped mode caps fused preload at PROJECT_CHAT_MD_PRELOAD_BATCH (200 keys)" {
+  let (s, db, dir, path, _) = cmf_wal_open("cmf-step-cap")
+  let st = "ws/a"
+  let always_yield = fn() -> Bool { true }
+
+  // Case A: 2 distinct agent message bodies + 401 distinct card contexts.
+  let page_a : Array[(Int, base_codec::Json)] = [
+    cmf_agent_msg(1, "Stepped body 0"),
+    cmf_agent_msg(2, "Stepped body 1"),
+  ]
+  for i in 0..<401 {
+    page_a.push(cmf_agent_msg(3 + i, "", card=Some(cmf_options_card("Cap " + i.to_string(), "Cap ctx " + i.to_string()))))
+  }
+  let md_a = store::MdStore::new(db, st)
+  let mark_a = s.ran.length()
+  let stepper_a = cmf_ok(
+    PublishProjectStepper::new(db, md_a, st, 7, "lin@example.com", 2000L, page_entries=Some(page_a), lang="en", md_batch=PROJECT_CHAT_MD_BATCH),
+    "step cap A new",
+  )
+  let mut checked_first_a = false
+  let mut view_a : Option[core_bus::TypedChatView] = None
+  while view_a.is_none() {
+    let step_mark = s.ran.length()
+    view_a = cmf_ok(stepper_a.step(always_yield), "step cap A step")
+    let step_cnt = cmf_count_md_sql(s.ran, step_mark)
+    if !checked_first_a && step_cnt.many > 0 {
+      let keys_n = cmf_first_many_key_count(s, step_mark)
+      cmf_must(
+        step_cnt.many == 1 && step_cnt.one == 0 && keys_n == PROJECT_CHAT_MD_PRELOAD_BATCH,
+        "step cap A first preload expected 1 SELECT / 200 keys, got many=" + step_cnt.many.to_string() + " keys=" + keys_n.to_string(),
+      )
+      checked_first_a = true
+    }
+  }
+  cmf_must(checked_first_a, "step cap A never executed sql_md_many")
+  let cnt_a = cmf_count_md_sql(s.ran, mark_a)
+  cmf_must(cnt_a.many == 3 && cnt_a.one == 0, "step cap A total expected many=3 one=0, got " + cnt_a.many.to_string())
+  match view_a {
+    Some(v) => {
+      cmf_must(v.messages.items.length() == 403, "step cap A message count")
+      for i in 0..<2 { cmf_must(v.messages.items[i].md is Some(_), "step cap A body md") }
+      for i in 2..<403 {
+        match v.messages.items[i].card {
+          Some(c) => cmf_must(c.context_md is Some(_), "step cap A card context_md")
+          None => panic("missing card")
+        }
+      }
+    }
+    None => panic("missing view_a")
+  }
+
+  // Case B: 0 agent message bodies (md_later empty) + 250 distinct card contexts.
+  let page_b : Array[(Int, base_codec::Json)] = []
+  for i in 0..<250 {
+    page_b.push(cmf_agent_msg(1 + i, "", card=Some(cmf_options_card("OnlyCard " + i.to_string(), "OnlyCard ctx " + i.to_string()))))
+  }
+  let md_b = store::MdStore::new(db, st)
+  let mark_b = s.ran.length()
+  let stepper_b = cmf_ok(
+    PublishProjectStepper::new(db, md_b, st, 7, "lin@example.com", 2000L, page_entries=Some(page_b), lang="en", md_batch=PROJECT_CHAT_MD_BATCH),
+    "step cap B new",
+  )
+  let mut view_b : Option[core_bus::TypedChatView] = None
+  while view_b.is_none() {
+    view_b = cmf_ok(stepper_b.step(always_yield), "step cap B step")
+  }
+  let first_keys_b = cmf_first_many_key_count(s, mark_b)
+  let cnt_b = cmf_count_md_sql(s.ran, mark_b)
+  cmf_must(first_keys_b == PROJECT_CHAT_MD_PRELOAD_BATCH, "step cap B first preload expected 200 keys, got " + first_keys_b.to_string())
+  cmf_must(cnt_b.many == 2 && cnt_b.one == 0, "step cap B total expected many=2 one=0, got " + cnt_b.many.to_string())
+  match view_b {
+    Some(v) => {
+      cmf_must(v.messages.items.length() == 250, "step cap B message count")
+      for m in v.messages.items {
+        match m.card {
+          Some(c) => cmf_must(c.context_md is Some(_), "step cap B card context_md")
+          None => panic("missing card")
+        }
+      }
+    }
+    None => panic("missing view_b")
+  }
 
   cmf_wal_close(s, db, dir, path)
 }

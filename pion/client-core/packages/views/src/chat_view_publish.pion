@@ -649,16 +649,6 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     Some(base_codec::Json::Obj(fs)) => {
       let (card_t, opts_opt) = project_card(base_codec::Json::Obj(fs), lang=self.lang)
       self.has_any_card = true
-      if let Some(ctx) = card_t.context {
-        if ctx != "" { self.extra_md_texts.push(ctx) }
-      }
-      if let Some(qs) = card_t.questions {
-        for q in qs.items {
-          if let Some(qctx) = q.context {
-            if qctx != "" { self.extra_md_texts.push(qctx) }
-          }
-        }
-      }
       (Some(card_t), opts_opt)
     }
     _ => (None, None)
@@ -669,6 +659,8 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let mut msg_install : Option[core_bus::TypedRuntimeInstall] = None
   let mut msg_notice : Option[core_bus::TypedNoticeShown] = None
   let mut msg_reportable : Option[Bool] = None
+  let mut may_drop = false
+  let mut foldable_fail = false
   if system_flag {
     let code = if text == fields.text { notice_code_for_reader(raw, self.now_ms, self.utc_offset_min, self.notice_ctx.offset_at) } else { None }
     let (nb, np, nr, nn, ni, nrep) = notice_fields_of(raw, text, self.notice_ctx, self.lang, code=code)
@@ -679,15 +671,18 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     msg_install = ni
     msg_reportable = nrep
     self.has_any_notice = true
-    if self.apart.is_none() {
-      self.extra_md_texts.push(nn.words)
-      if let Some(said) = nn.said { self.extra_md_texts.push(said) }
+    if msg_install.is_some() {
+      self.has_any_install = true
+      may_drop = true
     }
-    if msg_install.is_some() { self.has_any_install = true }
+    foldable_fail = nn.failed && nn.said.is_none() && nn.lines.is_none()
     match code {
       Some(c) if author_kind != "system" && fields.ts.is_some() &&
       (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(self.thread.to_int64())) => {
-        if notice_code_passes(c) { self.passing.push(n.to_int64()) }
+        if notice_code_passes(c) {
+          self.passing.push(n.to_int64())
+          may_drop = true
+        }
         if is_cap_choice(c) {
           self.cap_choices.push(n.to_int64())
         } else if is_borrow_retry_code(c) {
@@ -704,6 +699,30 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
         }
       }
       _ => ()
+    }
+  }
+  // Skip texts of messages that `finish()` may drop (`blocked_under`, `without_passed`, or a folded failure's card)
+  // so Stage 1 never issues wasted SQL or leaves unconsumed keys in `MdStore`; kept items still hit Stage 2 preload.
+  if !may_drop {
+    if let Some(nn) = msg_notice {
+      if self.apart.is_none() {
+        self.extra_md_texts.push(nn.words)
+        if let Some(said) = nn.said { self.extra_md_texts.push(said) }
+      }
+    }
+    if let Some(card_t) = card_val {
+      if !(system_flag && foldable_fail && self.apart.is_none()) {
+        if let Some(ctx) = card_t.context {
+          if ctx != "" { self.extra_md_texts.push(ctx) }
+        }
+        if let Some(qs) = card_t.questions {
+          for q in qs.items {
+            if let Some(qctx) = q.context {
+              if qctx != "" { self.extra_md_texts.push(qctx) }
+            }
+          }
+        }
+      }
     }
   }
   let value = core_bus::TypedChatMessage::{
@@ -1008,8 +1027,20 @@ pub fn PublishProjectStepper::step(self : PublishProjectStepper, yield_now : () 
         if self.md_batch <= 0 || !self.md_cache.contains(t) { texts.push(t) }
       }
       if preload_end == self.md_later.length() && self.extra_md_texts.length() > 0 {
-        for t in self.extra_md_texts {
-          if self.md_batch <= 0 || !self.md_cache.contains(t) { texts.push(t) }
+        if self.md_batch <= 0 {
+          for t in self.extra_md_texts {
+            texts.push(t)
+          }
+        } else {
+          let seen : Map[String, Bool] = Map::new()
+          for t in texts { seen.set(t, true) }
+          for t in self.extra_md_texts {
+            if seen.length() >= PROJECT_CHAT_MD_PRELOAD_BATCH { break }
+            if !self.md_cache.contains(t) && !self.md_store.trees().has(t) && !seen.contains(t) {
+              seen.set(t, true)
+              texts.push(t)
+            }
+          }
         }
         self.extra_md_texts.clear()
       }
