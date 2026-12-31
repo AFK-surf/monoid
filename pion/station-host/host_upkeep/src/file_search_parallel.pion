@@ -172,6 +172,7 @@ fn file_search_spawn_spot_only(
   open_pinned : ImmArray[String],
   name_q : String,
   said_q : Option[String],
+  writer_said_q : Option[String],
   eff_tok : host_runtime::CancelToken,
 ) -> (Array[String], Bool, Bool, Bool) {
   let raw_paths : Array[String] = []
@@ -181,10 +182,10 @@ fn file_search_spawn_spot_only(
   if writer {
     let ch_said : Channel[SpotOutcome] = Channel::new(1)
     let ch_apps : Channel[SpotOutcome] = Channel::new(1)
-    let has_said = said_q.is_some()
+    let has_said = writer_said_q.is_some()
     let mut name_res = spot_outcome_empty()
     scope(w, fn(s : Scope) -> Unit {
-      match said_q {
+      match writer_said_q {
         Some(sq) => {
           let dirs = ImmArray::from_array([home])
           spawn(s, fn() -> Unit {
@@ -262,6 +263,7 @@ fn file_search_run_spot_runner(
   }
   let name_q = spotlight_query(words, content=false).unwrap_or("")
   let said_q = spotlight_query(words, content=true)
+  let writer_said_q = spotlight_writer_said_query(words, said_q)
   let hq = said_q.unwrap_or(name_q)
   match world {
     Some(w) if in_time() => {
@@ -273,7 +275,7 @@ fn file_search_run_spot_runner(
       let mut helper_paths : Array[String] = []
       let mut helper_left = false
       let mut direct_name : Option[SpotOutcome] = None
-      let has_said = said_q.is_some()
+      let has_said = writer_said_q.is_some()
       let has_helper = helper.is_some()
       let has_open = !writer && open_pinned.length() > 0
       scope(w, fn(s : Scope) -> Unit {
@@ -284,7 +286,7 @@ fn file_search_run_spot_runner(
               let _ = ch_name.send(file_search_run_spot_one(runner, name_q, dirs_n, 1000, eff_tok))
             })
           }
-          match said_q {
+          match writer_said_q {
             Some(sq) => {
               let dirs_s = ImmArray::from_array([home])
               spawn(s, fn() -> Unit {
@@ -398,7 +400,7 @@ fn file_search_run_spot_runner(
           cut = true
           timed_out = true
         }
-        match said_q {
+        match writer_said_q {
           Some(sq) => if in_time() {
             let out = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
             if out.left { left = true }
@@ -630,6 +632,7 @@ fn file_search_preflight_with(
     }
     let name_q = spotlight_query(words, content=false).unwrap_or("")
     let said_q = spotlight_query(words, content=true)
+    let writer_said_q = spotlight_writer_said_query(words, said_q)
     if guarded.length() > 0 && walk_left() > 0L {
       let _ = helper_gate.send(Some(FileSearchHelperGate::{
         guarded: ImmArray::from_array(guarded),
@@ -645,7 +648,7 @@ fn file_search_preflight_with(
       None => SpotRunner::Native(w, deadline)
     }
     let st0 = clock_monotonic_us()
-    let (sp, sl, sc, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
+    let (sp, sl, sc, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, writer_said_q, eff_tok)
     let sms = (clock_monotonic_us() - st0) / 1000L
     spot_only_ms = if sms < 0L { 0L } else { sms }
     spot_timed_out = sto

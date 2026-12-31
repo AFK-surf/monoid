@@ -94,6 +94,19 @@ fn spotlight_query(words : Array[String], content : Bool = true) -> Option[Strin
   Some(parts.join(" && "))
 }
 
+fn spotlight_writer_said_query(words : Array[String], said_q : Option[String]) -> Option[String] {
+  match said_q {
+    None => None
+    Some(_) =>
+    if words.length() == 1 && words[0].length() >= FILE_SEARCH_SHORT {
+      let q = file_search_quote_spotlight(words[0])
+      Some("kMDItemTextContent == \"" + q + "*\"cdw")
+    } else {
+      said_q
+    }
+  }
+}
+
 fn file_search_is_noisy(path : String, home : String) -> Bool {
   let parts = path.split("/")
   for i in 0..<parts.length() {
@@ -1696,9 +1709,10 @@ fn file_search_query(
             let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
             let name_q = spotlight_query(words, content=false).unwrap_or("")
             let said_q = spotlight_query(words, content=true)
+            let writer_said_q = spotlight_writer_said_query(words, said_q)
             if writer {
               if in_time() { for p in run_spot(name_q, [home], 1000, eff_tok) { raw_paths.push(p) } }
-              match said_q {
+              match writer_said_q {
                 Some(sq) => if in_time() { for p in run_spot(sq, [home], 100, eff_tok) { raw_paths.push(p) } }
                 None => ()
               }
