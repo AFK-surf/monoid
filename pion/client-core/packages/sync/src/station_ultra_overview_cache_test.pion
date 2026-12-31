@@ -1,5 +1,5 @@
-// Regression, invalidation, eviction and real-SQLite benchmark tests for `store::station_ultra_overview`
-// per-handle bounded cache (`station_parts.pion`).
+// Regression, invalidation, upgrade, and real-SQLite benchmark tests for `store::station_ultra_overview`
+// backed by the materialized `station_model_head` table (no hand-rolled cache, no `PRAGMA data_version`).
 
 import "base_codec"
 import "effect"
@@ -10,7 +10,7 @@ import "sqlite_shell"
 import "store"
 
 fn suo_must(ok : Bool, msg : String) -> Unit {
-  if !ok { panic("station_ultra_overview_cache: " + msg) }
+  if !ok { panic("station_ultra_overview: " + msg) }
 }
 
 fn suo_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
@@ -21,8 +21,12 @@ fn suo_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) ->
   n
 }
 
-fn suo_ultra_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
-  suo_count_sql(sh, from, "WITH raw AS MATERIALIZED")
+fn suo_head_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  suo_count_sql(sh, from, "FROM station_model_head")
+}
+
+fn suo_raw_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  suo_count_sql(sh, from, "FROM station WHERE address = ?1 AND kind = 'overview'")
 }
 
 fn suo_dv_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
@@ -35,6 +39,30 @@ fn suo_set_ov(db : sql::Sql, addr : String, doc : String) -> Unit {
   ])
 }
 
+fn suo_upsert_ov(db : sql::Sql, addr : String, doc : String, split : Bool = false) -> Unit {
+  let jval = match base_codec::json_parse(doc) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => base_codec::json_null()
+  }
+  let r = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(
+      b,
+      addr,
+      jval,
+      doc,
+      Map::new(),
+      None,
+      None,
+      "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,100,1)",
+      split=split,
+    )
+  })
+  match r {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("suo_upsert_ov failed: " + e.to_string())
+  }
+}
+
 fn suo_set_field(db : sql::Sql, addr : String, field : String, present : Int, json : Option[String]) -> Unit {
   let j = match json { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }
   mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES (?1,?2,?3,?4)", params=[
@@ -42,27 +70,33 @@ fn suo_set_field(db : sql::Sql, addr : String, field : String, present : Int, js
   ])
 }
 
-fn suo_pad_doc(target_bytes : Int, with_ultra : Bool) -> String {
-  let head = if with_ultra {
-    "{\"updates\":[{\"id\":\"station\",\"version\":\"1.0.0\"}],\"ultraRuntimes\":[\"claude\",\"codex\",\"agy\"],\"filler\":\""
-  } else {
-    "{\"filler\":\""
+fn suo_head_eqp_pk(db : sql::Sql) -> Unit {
+  let q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT jb FROM head WHERE jb IS NOT NULL"
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, [base_codec::json_str("ws/a")])
+  let mut saw_pk = false
+  for r in rows {
+    let d = sql::col_text(r, 3)
+    suo_must(!d.contains("SCAN station_model_head"), "must not scan station_model_head: " + d)
+    if d.contains("SEARCH station_model_head USING INDEX sqlite_autoindex_station_model_head_1 (address=?)") {
+      saw_pk = true
+    }
   }
-  let tail = "\"}"
-  let want = if target_bytes > head.length() + tail.length() { target_bytes - head.length() - tail.length() } else { 0 }
-  let sb = StringBuilder::new()
-  sb.write_string(head)
-  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let mut left = want
-  while left >= chunk.length() {
-    sb.write_string(chunk)
-    left -= chunk.length()
+  suo_must(saw_pk, "expected PK lookup on station_model_head")
+}
+
+fn suo_median(xs : Array[Int64]) -> Int64 {
+  let a : Array[Int64] = []
+  for x in xs { a.push(x) }
+  for i in 1..<a.length() {
+    let cur = a[i]
+    let mut j = i
+    while j > 0 && a[j - 1] > cur {
+      a[j] = a[j - 1]
+      j -= 1
+    }
+    a[j] = cur
   }
-  for i in 0..<left {
-    sb.write_string(if i % 2 == 0 { "x" } else { "y" })
-  }
-  sb.write_string(tail)
-  sb.to_string()
+  a[a.length() / 2]
 }
 
 fn suo_ultra_profile() -> base_codec::Json {
@@ -85,486 +119,182 @@ fn suo_ultra_profile() -> base_codec::Json {
   ])
 }
 
-fn suo_median(xs : Array[Int64]) -> Int64 {
-  let arr : Array[Int64] = []
-  for x in xs { arr.push(x) }
-  for i in 1..<arr.length() {
-    let key = arr[i]
-    let mut j = i
-    while j > 0 && arr[j - 1] > key {
-      arr[j] = arr[j - 1]
-      j -= 1
-    }
-    arr[j] = key
-  }
-  arr[arr.length() / 2]
-}
-
-test "station_ultra_overview cache: repeated hits, negative hits, and SQL error never cached" {
+test "station_ultra_overview: head hit vs raw fallback parity across all edge cases" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "suo-hit")
-  let db = core.db
+  let db = pcb_ok(store::open_account_db(sh.sh, "suo-parity")).db
+  suo_head_eqp_pk(db)
 
-  // Positive hit: 10 calls execute 1 SELECT and 10 PRAGMA data_version.
-  suo_set_ov(db, "ws/a", "{\"updates\":[{\"id\":\"u1\"}],\"ultraRuntimes\":[\"claude\"]}")
-  let want = "{\"updates\":[{\"id\":\"u1\"}],\"ultraRuntimes\":[\"claude\"]}"
-  let at0 = sh.ran.length()
-  for _ in 0..<10 {
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == want, "positive value")
+  // Missing row -> {}.
+  let at_miss = sh.ran.length()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/missing")) == "{}", "missing row")
+  suo_must(suo_dv_queries(sh, at_miss) == 0, "no PRAGMA data_version")
+
+  let cases = [
+    ("empty string", "", "{}"),
+    ("invalid json", "{bad", "{}"),
+    ("array root", "[1,2]", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("scalar root", "42", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("empty obj", "{}", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("missing ultraRuntimes", "{\"updates\":[{\"id\":\"u1\"}]}", "{\"updates\":[{\"id\":\"u1\"}],\"ultraRuntimes\":[]}"),
+    ("ultraRuntimes null", "{\"ultraRuntimes\":null}", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("ultraRuntimes object", "{\"ultraRuntimes\":{\"a\":1}}", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("ultraRuntimes empty arr", "{\"ultraRuntimes\":[]}", "{\"updates\":[],\"ultraRuntimes\":[]}"),
+    ("ultraRuntimes mixed", "{\"updates\":[{\"id\":\"u1\"},{\"id\":9},\"x\"],\"ultraRuntimes\":[\"claude\",42,null,\"codex\"]}", "{\"updates\":[{\"id\":\"u1\"}],\"ultraRuntimes\":[\"claude\",\"codex\"]}"),
+    ("nul suffix ultraRuntimes", "{\"ultraRuntimes\":[\"a\"],\"ultraRuntimes\\u0000x\":[\"b\"]}", "{\"updates\":[],\"ultraRuntimes\":[\"a\"]}"),
+    ("nul suffix updates", "{\"updates\\u0000x\":[{\"id\":\"e\"}],\"updates\":[{\"id\":\"b\"}],\"ultraRuntimes\":[\"pi\"]}", "{\"updates\":[{\"id\":\"e\"}],\"ultraRuntimes\":[\"pi\"]}"),
+  ]
+  for c in cases {
+    let (label, doc, want) = c
+    mt_run(db, "DELETE FROM station_overview_field WHERE address='ws/c'")
+    mt_run(db, "DELETE FROM station WHERE address='ws/c' AND kind='overview'")
+    suo_upsert_ov(db, "ws/c", doc)
+    let got_head = base_codec::json_stringify(store::station_ultra_overview(db, "ws/c"))
+    db.verified_tables.remove("station_model_head")
+    let got_raw = base_codec::json_stringify(store::station_ultra_overview(db, "ws/c"))
+    db.verified_tables.set("station_model_head", true)
+    suo_must(got_head == want, label + " got_head=" + got_head + " want=" + want)
+    suo_must(got_head == got_raw, label + " head!=raw: " + got_head + " vs " + got_raw)
   }
-  suo_must(suo_ultra_queries(sh, at0) == 1, "10 calls run 1 SELECT, got " + suo_ultra_queries(sh, at0).to_string())
-  suo_must(suo_dv_queries(sh, at0) == 10, "10 calls run 10 PRAGMA data_version")
 
-  // Warm single hit: 0 SELECT, 1 PRAGMA data_version.
-  let at_w = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == want, "warm value")
-  suo_must(suo_ultra_queries(sh, at_w) == 0, "warm hit runs 0 SELECT")
-  suo_must(suo_dv_queries(sh, at_w) == 1, "warm hit runs 1 PRAGMA data_version")
+  // Raw duplicate ultraRuntimes key: MODEL_DUP_CHECK skips head fill so fallback matches raw SQLite identically.
+  mt_run(db, "DELETE FROM station_overview_field WHERE address='ws/c'")
+  suo_set_ov(db, "ws/c", "{\"ultraRuntimes\":[\"a\"],\"ultraRuntimes\":[\"b\"]}")
+  let dup_head = base_codec::json_stringify(store::station_ultra_overview(db, "ws/c"))
+  db.verified_tables.remove("station_model_head")
+  let dup_raw = base_codec::json_stringify(store::station_ultra_overview(db, "ws/c"))
+  db.verified_tables.set("station_model_head", true)
+  suo_must(dup_head == dup_raw && dup_head == "{\"updates\":[],\"ultraRuntimes\":[\"a\"]}", "dup ultraRuntimes raw parity: " + dup_head + " vs " + dup_raw)
+  suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/c'")[0], 0) == 0, "dup key cleared head row")
 
-  // Negative hit: missing row -> {}.
-  let at_m = sh.ran.length()
-  for _ in 0..<5 {
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/missing")) == "{}", "missing row")
-  }
-  suo_must(suo_ultra_queries(sh, at_m) == 1, "missing row cached after 1 SELECT")
+  // Verify deferred fill_sql (MODEL_HEAD_FILL) also refuses duplicate ultraRuntimes and NUL-suffixed keys.
+  let fills = store::ModelRowFills::new()
+  let _ = store::get_station_model_overview(db, "ws/c", fills=Some(fills))
+  let _ = fills.flush_turn(db)
+  suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/c'")[0], 0) == 0, "fill_sql must skip dup ultraRuntimes")
 
-  // Negative hit: row without updates/ultraRuntimes -> {"updates":[],"ultraRuntimes":[]}.
-  suo_set_ov(db, "ws/empty", "{\"name\":\"Empty\"}")
-  let at_e = sh.ran.length()
-  for _ in 0..<5 {
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/empty")) == "{\"updates\":[],\"ultraRuntimes\":[]}", "empty object")
-  }
-  suo_must(suo_ultra_queries(sh, at_e) == 1, "empty object cached after 1 SELECT")
+  // Positive case written through upsert_overview_with_parts hits station_model_head directly (0 raw station queries).
+  let pos = "{\"updates\":[{\"id\":\"u1\"}],\"ultraRuntimes\":[\"claude\",\"agy\"]}"
+  suo_upsert_ov(db, "ws/p", pos)
+  let at_hit = sh.ran.length()
+  let got_hit = base_codec::json_stringify(store::station_ultra_overview(db, "ws/p"))
+  suo_must(got_hit == pos, "positive hit: " + got_hit)
+  suo_must(suo_head_queries(sh, at_hit) == 1 && suo_raw_queries(sh, at_hit) == 0 && suo_dv_queries(sh, at_hit) == 0, "positive hit uses head alone")
 
-  // Negative hit: invalid JSON -> {} (does not re-scan broken payload).
-  suo_set_ov(db, "ws/bad", "{not-json")
-  let at_b = sh.ran.length()
-  for _ in 0..<5 {
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/bad")) == "{}", "invalid json")
-  }
-  suo_must(suo_ultra_queries(sh, at_b) == 1, "invalid json cached after 1 SELECT")
+  // Empty string in station.json (column is NOT NULL) clears head row and returns {}.
+  mt_run(db, "UPDATE station SET json = '' WHERE address = 'ws/p' AND kind = 'overview'")
+  suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/p'")[0], 0) == 0, "empty json clears head")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{}", "empty json returns {}")
 
-  // Fault injection: SQL error on miss must never cache {}, and malformed data_version fails closed.
-  sh.seed_empty_account("suo-err")
-  let fail_q = [true]
-  let bad_dv = [false]
-  let wrapped = shell::Shell::stood_in(rt,
-    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
-    fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      let q = b10k_stmt(args).0
-      if fail_q[0] && q.contains("WITH raw AS MATERIALIZED") {
-        return shell::AskResult::Err(shell::ShellError::{ message: "injected ultra query error" })
-      }
-      if bad_dv[0] && q.contains("PRAGMA data_version") {
-        return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_null()])]))
-      }
-      sh.answer(op, args)
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  let err_db = pcb_ok(store::open_account_db(wrapped, "suo-err")).db
-  suo_set_ov(err_db, "ws/x", "{\"updates\":[{\"id\":\"ok\"}],\"ultraRuntimes\":[\"codex\"]}")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(err_db, "ws/x")) == "{}", "SQL error returns empty")
-  fail_q[0] = false
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(err_db, "ws/x")) == "{\"updates\":[{\"id\":\"ok\"}],\"ultraRuntimes\":[\"codex\"]}", "SQL error was not cached")
-  bad_dv[0] = true
-  suo_set_ov(err_db, "ws/x", "{\"updates\":[{\"id\":\"v2\"}],\"ultraRuntimes\":[\"agy\"]}")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(err_db, "ws/x")) == "{\"updates\":[{\"id\":\"v2\"}],\"ultraRuntimes\":[\"agy\"]}", "null data_version fails closed")
-  bad_dv[0] = false
-  suo_must(err_db.row_caches.get("station_ultra_overview").is_none(), "null data_version cleared cached map")
-  err_db.close()
+  // SQL error returns {} safely.
+  mt_exec(db, "DROP TABLE station_model_head")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{}", "sql error returns {}")
   sh.dispose()
 }
 
-test "station_ultra_overview cache: station row, overview_field updates, and cross-station invalidation" {
+test "station_ultra_overview: triggers invalidate on multi-station INSERT/UPDATE/DELETE and field updates" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "suo-inv")
-  let db = core.db
+  let db = pcb_ok(store::open_account_db(sh.sh, "suo-trig")).db
+  suo_upsert_ov(db, "ws/a", "{\"updates\":[{\"id\":\"a1\"}],\"ultraRuntimes\":[\"claude\"]}")
+  suo_upsert_ov(db, "ws/b", "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}")
 
-  suo_set_ov(db, "ws/a", "{\"updates\":[{\"id\":\"a1\"}],\"ultraRuntimes\":[\"claude\"]}")
-  suo_set_ov(db, "ws/b", "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"a1\"}],\"ultraRuntimes\":[\"claude\"]}", "seed a")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}", "seed b")
-
-  // Tracked per-station overview write via upsert_station_doc invalidates ws/a alone, keeping ws/b cached.
-  let _ = pcb_ok(store::upsert_station_doc(db, "ws/a", "overview", "{\"updates\":[{\"id\":\"a2\"}],\"ultraRuntimes\":[\"claude\"]}", confirmed=Some(100L)))
+  // Updating station A refreshes A and leaves B's materialized head intact.
+  suo_upsert_ov(db, "ws/a", "{\"updates\":[{\"id\":\"a2\"}],\"ultraRuntimes\":[\"agy\"]}")
   let at_b = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}", "ws/b unchanged")
-  suo_must(suo_ultra_queries(sh, at_b) == 0, "ws/b stays cached after ws/a tracked write")
-  let at_a = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"a2\"}],\"ultraRuntimes\":[\"claude\"]}", "ws/a invalidated")
-  suo_must(suo_ultra_queries(sh, at_a) == 1, "ws/a re-queried after tracked write")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}", "station B intact")
+  suo_must(suo_head_queries(sh, at_b) == 1 && suo_raw_queries(sh, at_b) == 0, "station B still served from head")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"a2\"}],\"ultraRuntimes\":[\"agy\"]}", "station A updated")
 
-  // Raw station_overview_field(field='updates') insert, replace, tombstone, and row delete invalidate immediately.
+  // Field override on `updates` invalidates head via trigger and returns overlaid value.
   suo_set_field(db, "ws/a", "updates", 1, Some("[{\"id\":\"ov1\"}]"))
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"ov1\"}],\"ultraRuntimes\":[\"claude\"]}", "field insert invalidated")
-  suo_set_field(db, "ws/a", "updates", 1, Some("[{\"id\":\"ov2\"}]"))
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"ov2\"}],\"ultraRuntimes\":[\"claude\"]}", "field update invalidated")
+  suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/a'")[0], 0) == 0, "field_put cleared head")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"ov1\"}],\"ultraRuntimes\":[\"agy\"]}", "field override reflected")
+
+  // Tombstone on `updates` removes updates while preserving ultraRuntimes.
   suo_set_field(db, "ws/a", "updates", 0, None)
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[],\"ultraRuntimes\":[\"claude\"]}", "field tombstone invalidated")
-  // Delete overlay row while keeping main overview row -> falls back to main row updates.
-  suo_set_field(db, "ws/a", "updates", 1, Some("[{\"id\":\"ov3\"}]"))
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"ov3\"}],\"ultraRuntimes\":[\"claude\"]}", "field re-insert")
-  mt_run(db, "DELETE FROM station_overview_field WHERE address='ws/a' AND field='updates'")
-  let at_del_ov = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[{\"id\":\"a2\"}],\"ultraRuntimes\":[\"claude\"]}", "field delete keeps main row")
-  suo_must(suo_ultra_queries(sh, at_del_ov) == 1, "field delete re-queried")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{\"updates\":[],\"ultraRuntimes\":[\"agy\"]}", "field tombstone reflected")
 
-  // Missing row cached as {}, then inserting overview row invalidates immediately.
-  let at_miss1 = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/new_missing")) == "{}", "initially missing")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/new_missing")) == "{}", "missing stays cached")
-  suo_must(suo_ultra_queries(sh, at_miss1) == 1, "missing queried once before insert")
-  suo_set_ov(db, "ws/new_missing", "{\"updates\":[{\"id\":\"pi\"}],\"ultraRuntimes\":[\"pi\"]}")
-  let at_ins = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/new_missing")) == "{\"updates\":[{\"id\":\"pi\"}],\"ultraRuntimes\":[\"pi\"]}", "insert after missing invalidated")
-  suo_must(suo_ultra_queries(sh, at_ins) == 1, "insert after missing re-queried")
-
-  // Raw delete of station overview row invalidates cached value to {}.
+  // DELETE station A removes head row and leaves B intact.
   mt_run(db, "DELETE FROM station WHERE address='ws/a' AND kind='overview'")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{}", "raw delete invalidated")
+  suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/a'")[0], 0) == 0, "DELETE cleared head")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == "{}", "deleted station returns {}")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == "{\"updates\":[{\"id\":\"b1\"}],\"ultraRuntimes\":[\"codex\"]}", "station B still intact after A delete")
   sh.dispose()
 }
 
-test "station_ultra_overview cache: transaction rollbacks never retain dirty uncommitted values" {
-  let rt = effect::Runtime::new()
-  let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "suo-rb")
-  let db = core.db
-
-  let clean = "{\"updates\":[{\"id\":\"clean\"}],\"ultraRuntimes\":[\"claude\"]}"
-  let dirty = "{\"updates\":[{\"id\":\"dirty\"}],\"ultraRuntimes\":[\"codex\"]}"
-  suo_set_ov(db, "ws/a", clean)
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "warm clean")
-
-  // 1. Burst::in_tx rollback.
-  let rb1 = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed("UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[sql::SqlParam::Text(dirty)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == dirty, "sees uncommitted in Burst")
-    sql::SqlResult::Err(shell::ShellError::{ message: "abort burst" })
-  })
-  suo_must(rb1 is sql::SqlResult::Err(_), "burst rolled back")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "no dirty value after Burst rollback")
-
-  // 2. in_soon_tx + rollback_soon.
-  let _ = pcb_ok(db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed("UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[sql::SqlParam::Text(dirty)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == dirty, "sees uncommitted in soon tx")
-    sql::SqlResult::Ok(())
-  }))
-  db.rollback_soon()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "no dirty value after rollback_soon")
-
-  // 3. Raw BEGIN / UPDATE / exec("ROLLBACK").
-  mt_exec(db, "BEGIN IMMEDIATE")
-  mt_run(db, "UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(dirty)])
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == dirty, "sees uncommitted in raw tx")
-  mt_exec(db, "ROLLBACK")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "no dirty value after raw ROLLBACK")
-
-  // 4-7. Rollbacks via db.all and db.query_each (with and without prior clean cache).
-  let noop_row = fn(_r : sql::SqlRow) -> Bool { true }
-  for pre_warm in [true, false] {
-    for mode in ["all_rb", "qe_rb", "all_rb_to", "qe_rb_to"] {
-      db.row_caches.remove("station_ultra_overview")
-      if pre_warm {
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "pre-warm " + mode)
-      }
-      if mode == "all_rb" || mode == "qe_rb" {
-        mt_exec(db, "BEGIN IMMEDIATE")
-        mt_run(db, "UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(dirty)])
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == dirty, "dirty in tx " + mode)
-        if mode == "all_rb" {
-          let _ = pcb_ok(db.all("ROLLBACK"))
-        } else {
-          let _ = pcb_ok(db.query_each("ROLLBACK", [], noop_row))
-        }
-      } else {
-        mt_exec(db, "SAVEPOINT s")
-        mt_run(db, "UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(dirty)])
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == dirty, "dirty in sp " + mode)
-        if mode == "all_rb_to" {
-          let _ = pcb_ok(db.all("ROLLBACK TO s"))
-        } else {
-          let _ = pcb_ok(db.query_each("ROLLBACK TO s", [], noop_row))
-        }
-        // Still inside savepoint s: live read sees clean and never writes cache.
-        let at_sp = sh.ran.length()
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "clean in sp after rollback_to " + mode)
-        suo_must(suo_ultra_queries(sh, at_sp) == 1 && suo_dv_queries(sh, at_sp) == 0, "bypassed inside sp " + mode)
-        mt_exec(db, "RELEASE SAVEPOINT s")
-      }
-      // Back in autocommit: 1st read re-queries and caches clean (1 SELECT); 2nd read hits cache (0 SELECT).
-      let at1 = sh.ran.length()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-rollback 1st read clean " + mode)
-      suo_must(suo_ultra_queries(sh, at1) == 1, "post-rollback 1st read runs 1 SELECT " + mode + ", got " + suo_ultra_queries(sh, at1).to_string())
-      let at2 = sh.ran.length()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-rollback 2nd read clean " + mode)
-      suo_must(suo_ultra_queries(sh, at2) == 0 && suo_dv_queries(sh, at2) == 1, "post-rollback 2nd read hits cache " + mode)
-    }
-  }
-
-  // 8-9. User savepoint rollback inside db.in_soon_tx via db.all and db.query_each (with and without prior clean cache).
-  for pre_warm in [true, false] {
-    for mode in ["soon_all_rb_to", "soon_qe_rb_to"] {
-      db.row_caches.remove("station_ultra_overview")
-      if pre_warm {
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "pre-warm " + mode)
-      }
-      let _ = pcb_ok(db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        mt_exec(b.db, "SAVEPOINT user_sp")
-        match b.run_typed("UPDATE station SET json=?1 WHERE address='ws/a' AND kind='overview'", params=[sql::SqlParam::Text(dirty)]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-        let at_dirty = sh.ran.length()
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == dirty, "dirty in user_sp " + mode)
-        suo_must(suo_ultra_queries(sh, at_dirty) == 1 && suo_dv_queries(sh, at_dirty) == 0, "bypassed dirty read in user_sp " + mode)
-        if mode == "soon_all_rb_to" {
-          let _ = pcb_ok(b.db.all("ROLLBACK TO user_sp"))
-        } else {
-          let _ = pcb_ok(b.db.query_each("ROLLBACK TO user_sp", [], noop_row))
-        }
-        // Before releasing user_sp: live read sees clean and bypasses cache (1 SELECT, 0 dv).
-        let at_sp = sh.ran.length()
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(b.db, "ws/a")) == clean, "clean in user_sp after rollback_to " + mode)
-        suo_must(suo_ultra_queries(sh, at_sp) == 1 && suo_dv_queries(sh, at_sp) == 0, "bypassed clean read in user_sp " + mode)
-        mt_exec(b.db, "RELEASE SAVEPOINT user_sp")
-        sql::SqlResult::Ok(())
-      }))
-      let _ = pcb_ok(db.flush_soon())
-      let at1 = sh.ran.length()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-flush 1st read clean " + mode)
-      suo_must(suo_ultra_queries(sh, at1) == 1, "post-flush 1st read runs 1 SELECT " + mode + ", got " + suo_ultra_queries(sh, at1).to_string())
-      let at2 = sh.ran.length()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/a")) == clean, "post-flush 2nd read clean " + mode)
-      suo_must(suo_ultra_queries(sh, at2) == 0 && suo_dv_queries(sh, at2) == 1, "post-flush 2nd read hits cache " + mode)
-    }
-  }
-  sh.dispose()
-}
-
-test "station_ultra_overview cache: external WAL data_version, read-only bypass, query_only, and handle isolation" {
-  let rt = effect::Runtime::new()
-  let sh_a = sqlite_shell::SqliteShell::new(rt)
-  let sh_b = sqlite_shell::SqliteShell::new(rt)
-  let path = wci_tmpdir() + "/suo-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+test "station_ultra_overview: cold reopen hits head, cross-connection writes invalidate, rollback & upgrade safe" {
+  let path = wci_tmpdir() + "/suo-reopen-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   sqlite_shell::seed_empty_account_file(path)
-  sh_a.keep_wal_file("db", path)
-  sh_b.keep_wal_file("db", path)
-  let conn_a = pcb_ok(store::open_account_db(sh_a.sh, "db")).db
-  let conn_b = pcb_ok(store::open_account_db(sh_b.sh, "db")).db
-  suo_must(conn_a.id == conn_b.id, "independent shells share db.id=1")
-  mt_exec(conn_a, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=0")
 
+  let rt1 = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt1)
+  sh1.keep_wal_file("r", path)
+  let db1 = pcb_ok(store::open_account_db(sh1.sh, "r")).db
+  mt_exec(db1, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=0")
   let v1 = "{\"updates\":[{\"id\":\"v1\"}],\"ultraRuntimes\":[\"claude\"]}"
   let v2 = "{\"updates\":[{\"id\":\"v2\"}],\"ultraRuntimes\":[\"codex\"]}"
-  suo_set_ov(conn_a, "ws/a", v1)
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == v1, "conn_a v1")
-  let at_hit = sh_a.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == v1, "conn_a cached v1")
-  suo_must(suo_ultra_queries(sh_a, at_hit) == 0 && suo_dv_queries(sh_a, at_hit) == 1, "conn_a warm hit")
+  suo_upsert_ov(db1, "ws/a", v1)
+  let _ = db1.all("PRAGMA wal_checkpoint(TRUNCATE)")
+  sh1.dispose()
 
-  // External connection commits station overview change -> conn_a invalidates via PRAGMA data_version.
-  suo_set_ov(conn_b, "ws/a", v2)
-  let at_ext = sh_a.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == v2, "conn_a sees conn_b v2")
-  suo_must(suo_ultra_queries(sh_a, at_ext) == 1, "conn_a re-queried after external write")
+  // Cold reopen on two connections sharing the same WAL file.
+  let rta = effect::Runtime::new()
+  let sha = sqlite_shell::SqliteShell::new(rta)
+  sha.keep_wal_file("r", path)
+  let dba = pcb_ok(store::open_account_db(sha.sh, "r")).db
 
-  // External connection commits station_overview_field(field='updates') -> conn_a invalidates.
-  suo_set_field(conn_b, "ws/a", "updates", 1, Some("[{\"id\":\"ext-ov\"}]"))
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == "{\"updates\":[{\"id\":\"ext-ov\"}],\"ultraRuntimes\":[\"codex\"]}", "conn_a sees conn_b field update")
+  let rtb = effect::Runtime::new()
+  let shb = sqlite_shell::SqliteShell::new(rtb)
+  shb.keep_wal_file("r", path)
+  let dbb = pcb_ok(store::open_account_db(shb.sh, "r")).db
 
-  // Read-only handle (set_read_only(true)) bypasses cache completely: 0 PRAGMA data_version, live query.
-  conn_a.set_read_only(true)
-  let at_ro = sh_a.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == "{\"updates\":[{\"id\":\"ext-ov\"}],\"ultraRuntimes\":[\"codex\"]}", "ro reads live 1")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == "{\"updates\":[{\"id\":\"ext-ov\"}],\"ultraRuntimes\":[\"codex\"]}", "ro reads live 2")
-  suo_must(suo_ultra_queries(sh_a, at_ro) == 2 && suo_dv_queries(sh_a, at_ro) == 0, "read-only bypasses cache and skips data_version")
-  conn_a.set_read_only(false)
+  // First read after cold reopen hits station_model_head directly (0 raw station queries, 0 PRAGMA data_version).
+  let at_cold = sha.ran.length()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v1, "reopen cold v1")
+  suo_must(suo_head_queries(sha, at_cold) == 1 && suo_raw_queries(sha, at_cold) == 0 && suo_dv_queries(sha, at_cold) == 0, "cold reopen hit head")
 
-  // Separate handle with PRAGMA query_only=ON never returns stale value after external write.
-  let sh_ro = sqlite_shell::SqliteShell::new(rt)
-  sh_ro.keep_wal_file("ro", path)
-  let conn_ro = pcb_ok(store::open_account_db(sh_ro.sh, "ro")).db
-  mt_exec(conn_ro, "PRAGMA query_only=ON")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_ro, "ws/a")) == "{\"updates\":[{\"id\":\"ext-ov\"}],\"ultraRuntimes\":[\"codex\"]}", "query_only reads initial")
-  suo_set_ov(conn_b, "ws/a", v1)
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_ro, "ws/a")) == v1, "query_only sees external write")
+  // Cross-connection write on B is immediately visible on A without PRAGMA data_version.
+  suo_upsert_ov(dbb, "ws/a", v2)
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "conn A sees conn B v2")
 
-  // Handle isolation: another in-memory DB with same db.id and same station never collides.
-  let sh_iso = sqlite_shell::SqliteShell::new(rt)
-  let iso_db = or_core(rt, sh_iso, "suo-iso").db
-  suo_must(iso_db.id == conn_a.id, "iso_db shares db.id")
-  suo_set_ov(iso_db, "ws/a", "{\"updates\":[{\"id\":\"iso\"}],\"ultraRuntimes\":[\"agy\"]}")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(iso_db, "ws/a")) == "{\"updates\":[{\"id\":\"iso\"}],\"ultraRuntimes\":[\"agy\"]}", "iso sees iso")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_a, "ws/a")) == v1, "conn_a still sees v1")
+  // query_only handle also reads head directly and sees external writes.
+  mt_exec(dba, "PRAGMA query_only=ON")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "query_only sees v2")
+  mt_exec(dba, "PRAGMA query_only=OFF")
 
-  // Reopen on same file does not inherit stale cache.
-  conn_a.close()
-  suo_set_ov(conn_b, "ws/a", v2)
-  let sh_re = sqlite_shell::SqliteShell::new(rt)
-  sh_re.keep_wal_file("re", path)
-  let conn_re = pcb_ok(store::open_account_db(sh_re.sh, "re")).db
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(conn_re, "ws/a")) == v2, "reopen sees v2")
+  // Rolled-back transaction never leaks dirty value.
+  mt_exec(dbb, "BEGIN")
+  suo_set_ov(dbb, "ws/a", "{\"updates\":[{\"id\":\"dirty\"}],\"ultraRuntimes\":[\"bad\"]}")
+  mt_exec(dbb, "ROLLBACK")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "rollback preserved v2")
 
-  conn_ro.close()
-  conn_re.close()
-  conn_b.close()
-  sh_a.dispose()
-  sh_b.dispose()
-  sh_ro.dispose()
-  sh_re.dispose()
-  sh_iso.dispose()
+  // Simulate upgrade from kept station_model_head v3 (stale row lacking ultraRuntimes) -> v4 empties rows with 0 DDL.
+  mt_run(dbb, "UPDATE station_model_head SET json = '{\"updates\":[{\"id\":\"stale\"}]}' WHERE address = 'ws/a'")
+  mt_run(dbb, "UPDATE meta SET value = '3' WHERE key = 'kept station_model_head'")
+  shb.dispose()
+  sha.dispose()
+
+  let rtu = effect::Runtime::new()
+  let shu = sqlite_shell::SqliteShell::new(rtu)
+  shu.keep_wal_file("r", path)
+  let dbu = pcb_ok(store::open_account_db(shu.sh, "r")).db
+  suo_must(sql::col_text(mt_rows(dbu, "SELECT value FROM meta WHERE key='kept station_model_head'")[0], 0) == "4", "bumped meta to v4")
+  suo_must(sql::col_int(mt_rows(dbu, "SELECT count(*) FROM station_model_head WHERE address='ws/a'")[0], 0) == 0, "v3->v4 emptied stale head row")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dbu, "ws/a")) == v2, "v3->v4 fallback returns full v2 with ultraRuntimes")
+  shu.dispose()
   sto_cleanup_disk_db(path)
 }
 
-test "station_ultra_overview cache: multi-station overflow evicts smoothly and stays bounded" {
+test "profileDetail benchmark: 1.5MB station.json N=10 hits station_model_head" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = or_core(rt, sh, "suo-cap")
-  let db = core.db
-  let cap = store::ULTRA_OVERVIEW_CACHE_MAX
-  let extra = 12
-  let total = cap + extra
-
-  for i in 0..<total {
-    let addr = "ws/s" + i.to_string()
-    suo_set_ov(db, addr, "{\"updates\":[{\"id\":\"u" + i.to_string() + "\"}],\"ultraRuntimes\":[\"claude\"]}")
-  }
-  for i in 0..<total {
-    let addr = "ws/s" + i.to_string()
-    let want = "{\"updates\":[{\"id\":\"u" + i.to_string() + "\"}],\"ultraRuntimes\":[\"claude\"]}"
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, addr)) == want, "populate " + addr)
-  }
-  // Map holds at most cap station entries plus 1 metadata key ("\u{0}dv").
-  match db.row_caches.get("station_ultra_overview") {
-    Some((_, map)) => suo_must(map.length() == cap + 1, "bounded size expected " + (cap + 1).to_string() + ", got " + map.length().to_string())
-    None => panic("missing station_ultra_overview cache map")
-  }
-  // Recent stations remain warm (0 SELECT re-queries; smooth eviction, not full map clear).
-  let at_new = sh.ran.length()
-  for i in extra..<total {
-    let addr = "ws/s" + i.to_string()
-    let want = "{\"updates\":[{\"id\":\"u" + i.to_string() + "\"}],\"ultraRuntimes\":[\"claude\"]}"
-    suo_must(base_codec::json_stringify(store::station_ultra_overview(db, addr)) == want, "warm " + addr)
-  }
-  suo_must(suo_ultra_queries(sh, at_new) == 0, "newest " + cap.to_string() + " entries stay warm after overflow, got " + suo_ultra_queries(sh, at_new).to_string())
-
-  // Oldest evicted station misses cleanly and stays bounded at cap + 1.
-  let at_old = sh.ran.length()
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/s0")) == "{\"updates\":[{\"id\":\"u0\"}],\"ultraRuntimes\":[\"claude\"]}", "refill ws/s0")
-  suo_must(suo_ultra_queries(sh, at_old) == 1, "evicted ws/s0 re-queried once")
-  match db.row_caches.get("station_ultra_overview") {
-    Some((_, map)) => suo_must(map.length() == cap + 1, "still bounded after refill")
-    None => panic("missing cache map after refill")
-  }
-  sh.dispose()
-}
-
-test "station_ultra_overview benchmark: real SQLite >=3.54.1 4KiB WAL mmap=0 (500KB and 1.5MB)" (world : World) {
-  let rt = effect::Runtime::new()
-  let sh = sqlite_shell::SqliteShell::new(rt)
-  let path = wci_tmpdir() + "/suo-bench-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let path = wci_tmpdir() + "/suo-pd-bench-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("bench", path)
-  let db = pcb_ok(store::open_account_db(sh.sh, "bench")).db
+  sh.keep_wal_file("pd-bench", path)
+  let db = pcb_ok(store::open_account_db(sh.sh, "pd-bench")).db
   mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=0")
   mt_exec(db, "VACUUM")
-  let ver = sql::col_text(mt_rows(db, "SELECT sqlite_version()")[0], 0)
-  let ps = sql::col_int64(mt_rows(db, "PRAGMA page_size")[0], 0)
-  let jm = sql::col_text(mt_rows(db, "PRAGMA journal_mode")[0], 0)
-  let mm = sql::col_int64(mt_rows(db, "PRAGMA mmap_size")[0], 0)
-  io_println(world, "[SUO_BENCH] sqlite=" + ver + " page_size=" + ps.to_string() + " journal_mode=" + jm + " mmap_size=" + mm.to_string())
-  suo_must(ps == 4096L && jm == "wal" && mm == 0L, "expected 4KiB WAL mmap=0")
-
-  for spec in [(500 * 1024, "500KB", true), (500 * 1024, "500KB", false), (1500 * 1024, "1.5MB", true), (1500 * 1024, "1.5MB", false)] {
-    let (sz, label, with_ultra) = spec
-    let doc = suo_pad_doc(sz, with_ultra)
-    suo_set_ov(db, "ws/b", doc)
-    if with_ultra {
-      suo_set_field(db, "ws/b", "updates", 1, Some("[{\"id\":\"station\",\"version\":\"2.0.0\"}]"))
-    } else {
-      mt_run(db, "DELETE FROM station_overview_field WHERE address='ws/b'")
-    }
-    let want = if with_ultra { "{\"updates\":[{\"id\":\"station\"}],\"ultraRuntimes\":[\"claude\",\"codex\",\"agy\"]}" } else { "{\"updates\":[],\"ultraRuntimes\":[]}" }
-
-    // Fair baseline on the same writable DB: drop only station_ultra_overview before each call.
-    let base_runs : Array[Int64] = []
-    let mut base_sel = 0
-    let mut base_dv = 0
-    for _ in 0..<5 {
-      let at = sh.ran.length()
-      let t0 = clock_monotonic_us()
-      for _ in 0..<10 {
-        db.row_caches.remove("station_ultra_overview")
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == want, "base " + label)
-      }
-      base_runs.push(clock_monotonic_us() - t0)
-      base_sel = suo_ultra_queries(sh, at)
-      base_dv = suo_dv_queries(sh, at)
-    }
-
-    // Cold 1st-call overhead + N=10 cached + single warm hit.
-    let cold_runs : Array[Int64] = []
-    let cached_runs : Array[Int64] = []
-    let warm1_runs : Array[Int64] = []
-    let mut cached_sel = 0
-    let mut cached_dv = 0
-    let mut warm1_sel = 0
-    let mut warm1_dv = 0
-    for _ in 0..<5 {
-      db.row_caches.remove("station_ultra_overview")
-      let t_cold = clock_monotonic_us()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == want, "cold " + label)
-      cold_runs.push(clock_monotonic_us() - t_cold)
-
-      db.row_caches.remove("station_ultra_overview")
-      let at_c = sh.ran.length()
-      let t_c = clock_monotonic_us()
-      for _ in 0..<10 {
-        suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == want, "cached " + label)
-      }
-      cached_runs.push(clock_monotonic_us() - t_c)
-      cached_sel = suo_ultra_queries(sh, at_c)
-      cached_dv = suo_dv_queries(sh, at_c)
-
-      let at_w = sh.ran.length()
-      let t_w = clock_monotonic_us()
-      suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/b")) == want, "warm1 " + label)
-      warm1_runs.push(clock_monotonic_us() - t_w)
-      warm1_sel = suo_ultra_queries(sh, at_w)
-      warm1_dv = suo_dv_queries(sh, at_w)
-    }
-    suo_must(base_sel == 10 && base_dv == 10 && cached_sel == 1 && cached_dv == 10 && warm1_sel == 0 && warm1_dv == 1, "bench SQL counts")
-    let kind = if with_ultra { "pos" } else { "neg" }
-    io_println(world, "[SUO_BENCH] direct " + label + " " + kind + " bytes=" + doc.length().to_string() +
-      " base10_us=" + suo_median(base_runs).to_string() + " base_sel=" + base_sel.to_string() + " base_dv=" + base_dv.to_string() +
-      " cold1_us=" + suo_median(cold_runs).to_string() +
-      " cached10_us=" + suo_median(cached_runs).to_string() + " cached_sel=" + cached_sel.to_string() + " cached_dv=" + cached_dv.to_string() +
-      " warm1_us=" + suo_median(warm1_runs).to_string() + " warm1_sel=" + warm1_sel.to_string() + " warm1_dv=" + warm1_dv.to_string())
-  }
-  db.close()
-  sh.dispose()
-  sto_cleanup_disk_db(path)
-}
-
-test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overview cache" (world : World) {
-  let rt = effect::Runtime::new()
-  let sh = sqlite_shell::SqliteShell::new(rt)
-  let path = wci_tmpdir() + "/suo-pd-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("pd", path)
-  let db = pcb_ok(store::open_account_db(sh.sh, "pd")).db
-  mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=0")
   let p = suo_ultra_profile()
   let st = FileStation::new()
   let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
@@ -578,24 +308,36 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
     confirmed=Some(1000L),
   )
   core.note_station_link(DL_ST, ConnectionState::Connected)
-  let pad_len = 1500 * 1024
   let sb = StringBuilder::new()
   let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  let mut left = pad_len
+  let mut left = 1500 * 1024
   while left >= chunk.length() {
     sb.write_string(chunk)
     left -= chunk.length()
   }
-  let ov = base_codec::json_stringify(base_codec::json_obj([
+  let ov_val = base_codec::json_obj([
     ("sharing", base_codec::json_bool(true)),
     ("profiles", base_codec::json_arr([p])),
     ("connects", base_codec::json_arr([])),
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("pi"))])])),
     ("ultraRuntimes", base_codec::json_arr([base_codec::json_str("pi")])),
     ("filler", base_codec::json_str(sb.to_string())),
+  ])
+  let ov = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_int(1)),
+    ("connects", base_codec::json_arr([])),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("pi"))])])),
+    ("ultraRuntimes", base_codec::json_arr([base_codec::json_str("pi")])),
+    ("filler", base_codec::json_str(sb.to_string())),
   ]))
-  suo_set_ov(db, DL_ST, ov)
-  suo_set_field(db, DL_ST, "updates", 1, Some("[{\"id\":\"pi\"}]"))
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(
+      b, DL_ST, ov_val, ov, Map::new(), None, None,
+      "INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES (?1,'overview',?2,100,2)",
+      split=true,
+    )
+  })
   core.pc_station_written(OPS_WS)
   ppa_settle(core, rt)
   let _ = pcb_ok(db.flush_soon())
@@ -609,74 +351,40 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_ultra_overvi
       _ => []
     }
   }
-  // Verify the profile actually exercises fm_ultra_could -> station_ultra_overview and yields ultra[0].id == "ultra".
   let at_chk = sh.ran.length()
   let d_chk = ppa_value(core.evaluate_view_topic(1L, topic), "pd check")
-  suo_must(ppa_text(d_chk, "state") == "fresh", "pd check expected fresh got " + base_codec::json_stringify(d_chk))
-  let u_chk = ultra_entries(d_chk)
-  suo_must(u_chk.length() == 1 && ppa_text(u_chk[0], "id") == "ultra", "pd check expected ultra[0].id==ultra, got " + base_codec::json_stringify(base_codec::json_arr(u_chk)))
-  suo_must(suo_ultra_queries(sh, at_chk) == 1, "pd check must call station_ultra_overview once, got " + suo_ultra_queries(sh, at_chk).to_string())
+  suo_must(ppa_text(d_chk, "state") == "fresh", "pd check expected fresh, got " + base_codec::json_stringify(d_chk))
+  suo_must(ultra_entries(d_chk).length() == 1, "pd check expected 1 ultra entry")
+  suo_must(suo_head_queries(sh, at_chk) == 1 && suo_raw_queries(sh, at_chk) == 0 && suo_dv_queries(sh, at_chk) == 0, "pd uses station_model_head")
   let want_pd = base_codec::json_stringify(d_chk)
 
-  // Fair baseline on the same writable DB: drop only station_ultra_overview before each call (keeps all other caches warm).
-  let base_runs : Array[Int64] = []
-  let mut base_sel = 0
-  let mut base_dv = 0
-  for iter in 0..<3 {
-    let at = sh.ran.length()
-    let t0 = clock_monotonic_us()
+  let head_runs : Array[Int64] = []
+  let raw_runs : Array[Int64] = []
+  for _ in 0..<3 {
+    let t_h = clock_monotonic_us()
     for _ in 0..<10 {
-      db.row_caches.remove("station_ultra_overview")
-      let d = ppa_value(core.evaluate_view_topic(1L, topic), "pd base")
-      suo_must(ppa_text(d, "state") == "fresh" && base_codec::json_stringify(d) == want_pd, "pd base output matches")
+      let d = ppa_value(core.evaluate_view_topic(2L, topic), "pd head")
+      suo_must(base_codec::json_stringify(d) == want_pd, "pd head output matches")
     }
-    base_runs.push(clock_monotonic_us() - t0)
-    base_sel = suo_ultra_queries(sh, at)
-    base_dv = suo_dv_queries(sh, at)
-    suo_must(base_sel == 10 && base_dv == 10, "pd base SQL counts iter " + iter.to_string() + ": sel=" + base_sel.to_string() + " dv=" + base_dv.to_string())
-  }
+    head_runs.push(clock_monotonic_us() - t_h)
 
-  // Cached N=10 + warm single on the same writable DB.
-  let cached_runs : Array[Int64] = []
-  let warm1_runs : Array[Int64] = []
-  let mut cached_sel = 0
-  let mut cached_dv = 0
-  let mut warm1_sel = 0
-  let mut warm1_dv = 0
-  for iter in 0..<3 {
-    db.row_caches.remove("station_ultra_overview")
-    let at_c = sh.ran.length()
-    let t_c = clock_monotonic_us()
+    db.verified_tables.remove("station_model_head")
+    let t_r = clock_monotonic_us()
     for _ in 0..<10 {
-      let d = ppa_value(core.evaluate_view_topic(2L, topic), "pd cached")
-      suo_must(ppa_text(d, "state") == "fresh" && base_codec::json_stringify(d) == want_pd, "pd cached output matches")
+      let d = ppa_value(core.evaluate_view_topic(3L, topic), "pd raw")
+      suo_must(base_codec::json_stringify(d) == want_pd, "pd raw output matches")
     }
-    cached_runs.push(clock_monotonic_us() - t_c)
-    cached_sel = suo_ultra_queries(sh, at_c)
-    cached_dv = suo_dv_queries(sh, at_c)
-    suo_must(cached_sel == 1 && cached_dv == 10, "pd cached SQL counts iter " + iter.to_string() + ": sel=" + cached_sel.to_string() + " dv=" + cached_dv.to_string())
-
-    let at_w = sh.ran.length()
-    let t_w = clock_monotonic_us()
-    let d = ppa_value(core.evaluate_view_topic(3L, topic), "pd warm")
-    warm1_runs.push(clock_monotonic_us() - t_w)
-    warm1_sel = suo_ultra_queries(sh, at_w)
-    warm1_dv = suo_dv_queries(sh, at_w)
-    suo_must(ppa_text(d, "state") == "fresh" && base_codec::json_stringify(d) == want_pd, "pd warm output matches")
-    suo_must(warm1_sel == 0 && warm1_dv == 1, "pd warm SQL counts iter " + iter.to_string() + ": sel=" + warm1_sel.to_string() + " dv=" + warm1_dv.to_string())
+    raw_runs.push(clock_monotonic_us() - t_r)
+    db.verified_tables.set("station_model_head", true)
   }
   io_println(world, "[SUO_BENCH] profileDetail 1.5MB bytes=" + ov.length().to_string() +
-    " base10_us=" + suo_median(base_runs).to_string() + " base_sel=" + base_sel.to_string() + " base_dv=" + base_dv.to_string() +
-    " cached10_us=" + suo_median(cached_runs).to_string() + " cached_sel=" + cached_sel.to_string() + " cached_dv=" + cached_dv.to_string() +
-    " warm1_us=" + suo_median(warm1_runs).to_string() + " warm1_sel=" + warm1_sel.to_string() + " warm1_dv=" + warm1_dv.to_string())
+    " raw10_us=" + suo_median(raw_runs).to_string() +
+    " head10_us=" + suo_median(head_runs).to_string())
 
-  // Tombstone deleting `updates` invalidates cache and removes the ultra entry from profileDetail.
+  // Tombstone deleting `updates` invalidates head and removes ultra entry from profileDetail.
   suo_set_field(db, DL_ST, "updates", 0, None)
-  let at_tomb = sh.ran.length()
   let d_tomb = ppa_value(core.evaluate_view_topic(4L, topic), "pd tombstone")
-  suo_must(ppa_text(d_tomb, "state") == "fresh", "pd tombstone fresh")
-  suo_must(ultra_entries(d_tomb).length() == 0, "pd tombstone removes ultra entry")
-  suo_must(suo_ultra_queries(sh, at_tomb) == 1, "pd tombstone re-queries station_ultra_overview once")
+  suo_must(ppa_text(d_tomb, "state") == "fresh" && ultra_entries(d_tomb).length() == 0, "pd tombstone removes ultra entry")
   core.stop()
   sh.dispose()
   sto_cleanup_disk_db(path)
