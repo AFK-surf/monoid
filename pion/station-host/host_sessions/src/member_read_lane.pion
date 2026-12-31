@@ -285,8 +285,8 @@ fn LaneJob::refuse(self : LaneJob, why : host_http::Reply) -> Unit {
       let _ = l.ask.try_more("{\"status\":" + why.status.to_string() + ",\"body\":" + why.body + "}\n", true)
     }
     Whole(b) => b.ask.answer(why.status, "application/json", why.body)
-    SharedOf(j) => j.refuse()
-    SessionsOf(j) => j.refuse()
+    SharedOf(j) => j.refuse(why)
+    SessionsOf(j) => j.refuse(why)
     JobsEnds(j) => j.refuse()
   }
 }
@@ -513,11 +513,20 @@ fn lane_stopping() -> host_http::Reply {
   coded(503, "station stopping", "station.refused.station.stopping")
 }
 
+fn lane_attach_failed(err : String) -> host_http::Reply {
+  let msg = if err == "" {
+    "the members' read lane could not open the store"
+  } else {
+    "the members' read lane could not open the store: " + err
+  }
+  host_http::Reply::{ status: 503, body: generic_body(503, msg) }
+}
+
 fn MemberReadLane::serve(self : MemberReadLane, w : World, q : LaneQueue) -> Unit {
   // Attach the SQLite read connection lazily on the first job so cold startup
   // avoids opening and parsing the schema on idle lane threads.
   let mut conn : Option[ReadConn] = None
-  let mut attach_failed = false
+  let retry = StoreAttachRetry::new()
   let mut trimmed_idle = true
   while true {
     let (next, idle) = host_runtime::recv_trim_idle(
@@ -536,23 +545,43 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, q : LaneQueue) -> Uni
         let is_ev = job.is_events_internal() && q.reserved > 0
         let handover_drain_job = job.is_events_internal()
         let may_run = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
-        if may_run && conn.is_none() && !attach_failed {
-          match ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word))) {
-            Ok(c) => conn = Some(c)
-            Err(e) => {
-              io_eprintln(w, "the members' read lane could not open the store: " + e)
-              attach_failed = true
-            }
+        let mut attach_err : Option[(String, Int64)] = None
+        if may_run && conn.is_none() {
+          match try_attach_store(retry, fn() -> Int64 { clock_monotonic_us() / 1000L }, fn() -> Result[ReadConn, String] {
+            ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word)))
+          }) {
+            Ok(Some(c)) => conn = Some(c)
+            Ok(None) => ()
+            Err(ed) => attach_err = Some(ed)
           }
         }
+        let run_now = self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel()))
+        match attach_err {
+          Some((e, delay)) if run_now => {
+            io_eprintln(w, "the members' read lane could not open the store: " + e)
+            host_upkeep::station_log_emit_ms(
+              clock_now_ms(w),
+              host_upkeep::LogLevel::Warn,
+              "sessions",
+              "member_read_lane attach failed",
+              [
+                ("error", base_codec::json_str(e)),
+                ("failures", base_codec::json_int(retry.failures)),
+                ("retry_ms", base_codec::json_int64(delay)),
+              ],
+            )
+          }
+          _ => ()
+        }
         match conn {
-          Some(c) if may_run => {
+          Some(c) if run_now => {
             self.before_next(c)
             let tok = job.asker()
             self.run(w, c, job)
             self.ran(tok)
           }
-          _ => job.refuse(lane_stopping())
+          _ if !run_now => job.refuse(lane_stopping())
+          _ => job.refuse(lane_attach_failed(retry.last_err))
         }
         if is_ev { let _ = q.events_held.fetch_add(-1) } else { let _ = q.held.fetch_add(-1) }
         host_runtime::trim_thread_if_due()
