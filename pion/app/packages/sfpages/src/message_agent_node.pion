@@ -83,7 +83,7 @@ fn agent_screens(src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase:
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, core? : Option[settings::Core], out_of? : Option[AgentOutPlan], piece? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], ask_sought? : () -> Bool, stick_top? : () -> Double) -> MessageRowNode {
+fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), share? : Option[MessageShare], code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, core? : Option[settings::Core], out_of? : Option[AgentOutPlan], piece? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], ask_sought? : () -> Bool, stick_top? : () -> Double, action_src? : sfbase::Source) -> MessageRowNode {
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -124,11 +124,11 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
             // (a slice of a message coming out of its agent's picture: its words revealed as the first's, on the same
             // clock and across all its slices as one (View::list_item_span), not there whole while the first's come)
             let reveal = collections::opt_map(out_of, fn(o) { agent_out_reveal(o, signals::untracked(m)) })
-            agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=Some(pc), piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=tail, share=share)
+            agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=Some(pc), piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=tail, share=share, action_src?=action_src)
           }, loc="src/sfpages/message_agent_node.pion@stillfail")
           |> ignore
           if tail {
-            agent_asks_node(col, src, here, m, core, sought=ask_sought)
+            agent_asks_node(col, src, here, m, core, sought=ask_sought, action_src?=action_src)
           }
         }, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
@@ -156,7 +156,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           message_card_node(p, here, core, m)
         }, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
-        agent_asks_node(col, src, here, m, core, sought=ask_sought)
+        agent_asks_node(col, src, here, m, core, sought=ask_sought, action_src?=action_src)
       }, loc="src/sfpages/message_agent_node.pion@stillfail")
       |> ignore
     })
@@ -208,7 +208,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
       }
     }, Option::None, fn(b) {
       // (what it quotes ahead of its words, as the old body's)
-      message_quotes_node(b, src, here, fn() { m().quotes }, fn() { m().attachments }, false, fn() { message_place(m()) }, said=fn() { m().said })
+      message_quotes_node(b, src, here, fn() { m().quotes }, fn() { m().attachments }, false, fn() { message_place(m()) }, said=fn() { m().said }, action_src?=action_src)
       // (its words, or the card in their place: one in the other's place as the post says)
       // (and, of one arrived live, which make of piece it is now: none, a block, some rows of a table or items of a
       // list, the last or not: its words drawn again as that changes, its head as it was, coming out of its picture)
@@ -234,16 +234,16 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           // pick_fill; a letter's, drawn by the old view alone, has them 4 apart)
           sf::style_node(p, fn() { agent_prose_piece() }, loc="src/sfpages/message_agent_node.pion@stillfail")
           let piece = signals::untracked(piece_now)
-          agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=piece, piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=collections::opt_map_or(piece, true, fn(pc) { pc.last }), share=share)
+          agent_prose_node(p, src, here, m, found=found, found_at=found_at, lit=lit, code=code, screens=screens.unwrap_or(agent_screens(src, here, m)), shown?=shown, reveal=reveal, piece=piece, piece_by=piece_by, across_of=across_of, tracks_of=tracks_of, files_too=collections::opt_map_or(piece, true, fn(pc) { pc.last }), share=share, action_src?=action_src)
         } else {
           message_card_node(p, here, core, m)
         }
       }, loc="src/sfpages/message_agent_node.pion@stillfail")
       // (what it asks under it: its last piece's; of one arrived live, while it is that)
       if live_said {
-        agent_asks_node(b, src, here, m, core, sought=ask_sought, only_while=last_now)
+        agent_asks_node(b, src, here, m, core, sought=ask_sought, only_while=last_now, action_src?=action_src)
       } else if last {
-        agent_asks_node(b, src, here, m, core, sought=ask_sought)
+        agent_asks_node(b, src, here, m, core, sought=ask_sought, action_src?=action_src)
       }
     }, share=share, stick_top?=stick_top)
     menu_on.v = on
@@ -255,7 +255,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 /// What agent's message `m` asks under it in `b`, where it asks anything: nothing else made, as no gap is wanted for
 /// nothing; a login's card where there is a core to read it with; what a go-to brings before the eyes while `sought`;
 /// nothing while `only_while` says not (an edited message whose piece it is under is no longer its last).
-fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core], sought? : () -> Bool, only_while? : () -> Bool) -> Unit {
+fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core], sought? : () -> Bool, only_while? : () -> Bool, action_src? : sfbase::Source) -> Unit {
   let sought = match sought { Some(v) => v, None => fn() { false } }
   let only_while = match only_while { Some(v) => v, None => fn() { true } }
 
@@ -278,7 +278,7 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
       Some(fn(w, h) { Some((0.0, 0.0, w, if short { sf::dmin(h, 48.0) } else { h })) })
     })
     |> ignore
-    message_decision_node(d, src, here, m, core=core)
+    message_decision_node(d, src, here, m, core=core, action_src?=action_src)
   }, loc="src/sfpages/message_agent_node.pion@stillfail")
 }
 
@@ -292,7 +292,7 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
 /// they change (what a card over one is drawn by). `piece`: which of its blocks it draws as it is made; `piece_by`, as
 /// it is now (markdown_node's). `reveal`: coming out of its agent's picture, its words revealed from that moment by that
 /// salt (View::spatial_reveal), across all the slices of its message as one (View::list_item_span).
-fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, reveal? : Option[(Double, Int)], piece? : Option[sf::MdPiece], piece_by? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], files_too? : Bool, share? : Option[MessageShare]) -> Unit {
+fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, found? : () -> Array[String], found_at? : () -> Option[Int], lit? : () -> (String, Int64), code? : (String) -> Option[(view::View, () -> String) -> Unit], screens? : sf::ScreensNode, shown? : (view::View, Array[(String, String, Int)]) -> Unit, reveal? : Option[(Double, Int)], piece? : Option[sf::MdPiece], piece_by? : () -> Option[sf::MdPiece], across_of? : (Int) -> view::Scroll, tracks_of? : (Int) -> Option[view::TracksKept], files_too? : Bool, share? : Option[MessageShare], action_src? : sfbase::Source) -> Unit {
   let found = match found { Some(x) => x, None => fn() { [] } }
   let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
   let lit = match lit { Some(x) => x, None => fn() { ("", 0L) } }
@@ -304,7 +304,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let files_too = match files_too { Some(x) => x, None => true }
   let share = match share { Some(x) => x, None => Option::None }
 
-  let place = message_files_at(here, fn() { m().said }, share=fn() { share })
+  let place = message_files_at(here, fn() { m().said }, share=fn() { share }, action_src?=action_src)
   let at = fn() { message_place(m()) + "/f" }
   let by = fn() -> Option[(String, String, String)] {
     let now = m()
@@ -350,8 +350,8 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   }
   let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
     match (signals::untracked(fn() { placed(sf::file_name_of(href)) }), sf::path_of_link(href)) {
-      (Some(a), _) => message_file_held(src, place.here(), a, signals::untracked(at), rect)
-      (None, Some((path, _))) => message_path_held(src, signals::untracked(fn() { file_station_of(place) }), signals::untracked(m).by.agent.unwrap_or(""), path, rect)
+      (Some(a), _) => message_file_held(action_src.unwrap_or(src), place.here(), a, signals::untracked(at), rect)
+      (None, Some((path, _))) => message_path_held(action_src.unwrap_or(src), signals::untracked(fn() { file_station_of(place) }), signals::untracked(m).by.agent.unwrap_or(""), path, rect)
       (None, None) => {
         let now = signals::untracked(m)
         message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href), chat=sfbase::chat_ref(here.station, here.session))
