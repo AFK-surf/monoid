@@ -660,10 +660,11 @@ fn ultra_overview_project(jb : String, u : String) -> String {
 
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read from the
 /// materialized `station_model_head` row (maintained by SQLite triggers on `station` and `station_overview_field`),
-/// falling back to `station` when the head row is absent or unavailable.
-pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
+/// falling back to `station` (and staging backfill in `fills`) when the head row is absent, stale (missing `ultraRuntimes`), or unavailable.
+pub fn station_ultra_overview(db : sql::Sql, station : String, fills : Option[ModelRowFills] = None) -> base_codec::Json {
+  let mut head_err = false
   if can_use_model_head(db) {
-    let head_q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT " +
+    let head_q = "WITH head AS MATERIALIZED (SELECT CASE WHEN json_valid(json) AND json_type(json) = 'object' AND json_type(json, '$.ultraRuntimes') IS NOT NULL THEN jsonb(json) END AS jb FROM station_model_head WHERE address = ?1) SELECT " +
     ultra_overview_project("head.jb", "head.jb -> '$.updates'") + " FROM head WHERE head.jb IS NOT NULL"
     match row_typed(db, head_q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
       sql::SqlResult::Ok(Some(text)) =>
@@ -672,7 +673,7 @@ pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Js
         _ => ()
       }
       sql::SqlResult::Ok(None) => ()
-      sql::SqlResult::Err(_) => return base_codec::json_obj([])
+      sql::SqlResult::Err(_) => head_err = true
     }
   }
   let has_fields = has_overview_fields(db)
@@ -685,10 +686,12 @@ pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Js
     raw_head + " SELECT " + ultra_overview_project("raw.jb", "raw.jb -> '$.updates'") + " FROM raw WHERE raw.jb IS NOT NULL"
   }
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(Some(text)) =>
-    match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(v) => v
-      _ => base_codec::json_obj([])
+    sql::SqlResult::Ok(Some(text)) => {
+      if !head_err { model_head_stage(db, fills, station, text) }
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => v
+        _ => base_codec::json_obj([])
+      }
     }
     _ => base_codec::json_obj([])
   }

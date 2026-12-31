@@ -186,9 +186,20 @@ test "station_ultra_overview: head hit vs raw fallback parity across all edge ca
   suo_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM station_model_head WHERE address='ws/p'")[0], 0) == 0, "empty json clears head")
   suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{}", "empty json returns {}")
 
-  // SQL error returns {} safely.
+  // Explicit ultraRuntimes:[] persisted on v4 write when source JSON omits ultraRuntimes.
+  suo_upsert_ov(db, "ws/p", "{\"sharing\":true}")
+  let h_empty = sql::col_text(mt_rows(db, "SELECT json FROM station_model_head WHERE address='ws/p'")[0], 0)
+  suo_must(h_empty.contains("\"ultraRuntimes\":[]"), "v4 write persists explicit ultraRuntimes:[], got " + h_empty)
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{\"updates\":[],\"ultraRuntimes\":[]}", "explicit empty returns []")
+  // P1-2: head query error falls back to valid raw station row instead of returning {}.
+  suo_upsert_ov(db, "ws/p", "{\"updates\":[{\"id\":\"ok\"}],\"ultraRuntimes\":[\"pi\"]}")
+  let fills_err = store::ModelRowFills::new()
   mt_exec(db, "DROP TABLE station_model_head")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{}", "sql error returns {}")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p", fills=Some(fills_err))) == "{\"updates\":[{\"id\":\"ok\"}],\"ultraRuntimes\":[\"pi\"]}", "head err falls back to valid raw station")
+  suo_must(!fills_err.held(), "head err does not stage backfill")
+  // Both head and raw queries failing returns {} safely without panic.
+  mt_exec(db, "DROP TABLE station")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(db, "ws/p")) == "{}", "both head and raw err returns {}")
   sh.dispose()
 }
 
@@ -263,11 +274,50 @@ test "station_ultra_overview: cold reopen hits head, cross-connection writes inv
   suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "query_only sees v2")
   mt_exec(dba, "PRAGMA query_only=OFF")
 
-  // Rolled-back transaction never leaks dirty value.
+  // P2-2(4): Same-connection transaction rollback restores both view and station_model_head.
+  mt_exec(dba, "BEGIN")
+  suo_set_ov(dba, "ws/a", "{\"updates\":[{\"id\":\"dirty\"}],\"ultraRuntimes\":[\"bad\"]}")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == "{\"updates\":[{\"id\":\"dirty\"}],\"ultraRuntimes\":[\"bad\"]}", "in-tx read sees dirty value")
+  mt_exec(dba, "ROLLBACK")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "same-conn rollback preserved v2")
+  // Cross-connection rollback also never leaks dirty value.
   mt_exec(dbb, "BEGIN")
   suo_set_ov(dbb, "ws/a", "{\"updates\":[{\"id\":\"dirty\"}],\"ultraRuntimes\":[\"bad\"]}")
   mt_exec(dbb, "ROLLBACK")
-  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "rollback preserved v2")
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a")) == v2, "cross-conn rollback preserved v2")
+  // P1-1 + P2-2(2): stale v3 7-field head written while meta=4 is rejected, falls back, and repairs on flush.
+  mt_run(dbb, "UPDATE station_model_head SET json = '{\"updates\":[{\"id\":\"stale\"}]}' WHERE address = 'ws/a'")
+  let fills_v3 = store::ModelRowFills::new()
+  let at_v3 = sha.ran.length()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a", fills=Some(fills_v3))) == v2, "v3 head under meta=4 falls back to full v2")
+  suo_must(suo_raw_queries(sha, at_v3) == 1 && fills_v3.held(), "v3 head miss falls back and stages repair")
+  let _ = fills_v3.flush_turn(dba)
+  let repaired = sql::col_text(mt_rows(dba, "SELECT json FROM station_model_head WHERE address='ws/a'")[0], 0)
+  suo_must(repaired.contains("\"ultraRuntimes\":[\"codex\"]"), "v3 row repaired with ultraRuntimes, got " + repaired)
+  let at_rep = sha.ran.length()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/a", fills=Some(fills_v3))) == v2, "post-repair read returns v2")
+  suo_must(suo_head_queries(sha, at_rep) == 1 && suo_raw_queries(sha, at_rep) == 0 && !fills_v3.held(), "post-repair hits head directly")
+  // P2-2(3): duplicate-key raw row stages safely without writing poisoned head on flush.
+  suo_set_ov(dbb, "ws/dup", "{\"updates\":[{\"id\":\"u\"}],\"ultraRuntimes\":[\"a\"],\"ultraRuntimes\":[\"b\"]}")
+  let fills_dup = store::ModelRowFills::new()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dba, "ws/dup", fills=Some(fills_dup))) == "{\"updates\":[{\"id\":\"u\"}],\"ultraRuntimes\":[\"a\"]}", "dup ultraRuntimes matches raw first-key")
+  let _ = fills_dup.flush_turn(dba)
+  suo_must(sql::col_int(mt_rows(dba, "SELECT count(*) FROM station_model_head WHERE address='ws/dup'")[0], 0) == 0, "dup row never inserted into head")
+  // P2-2(1): read-only handle opened with PRAGMA query_only=ON reads cleanly and never stages/writes.
+  mt_run(dba, "DELETE FROM station_model_head WHERE address = 'ws/a'")
+  let _ = dba.all("PRAGMA wal_checkpoint(TRUNCATE)")
+  let rtro = effect::Runtime::new()
+  let shro = sqlite_shell::SqliteShell::new(rtro)
+  shro.keep_wal_file("r", path)
+  let dbro_open = pcb_ok(store::open_account_db(shro.sh, "r"))
+  let dbro = dbro_open.db
+  mt_exec(dbro, "PRAGMA query_only = ON")
+  dbro.set_read_only(true)
+  let fills_ro = store::ModelRowFills::new()
+  let ro_gen = dbro.write_generation()
+  suo_must(base_codec::json_stringify(store::station_ultra_overview(dbro, "ws/a", fills=Some(fills_ro))) == v2, "query_only read-only handle returns v2")
+  suo_must(!fills_ro.held() && dbro.write_generation() == ro_gen, "read-only never stages or writes")
+  shro.dispose()
 
   // Simulate upgrade from kept station_model_head v3 (stale row lacking ultraRuntimes) -> v4 empties rows with 0 DDL.
   mt_run(dbb, "UPDATE station_model_head SET json = '{\"updates\":[{\"id\":\"stale\"}]}' WHERE address = 'ws/a'")
@@ -380,11 +430,61 @@ test "profileDetail benchmark: 1.5MB station.json N=10 hits station_model_head" 
   io_println(world, "[SUO_BENCH] profileDetail 1.5MB bytes=" + ov.length().to_string() +
     " raw10_us=" + suo_median(raw_runs).to_string() +
     " head10_us=" + suo_median(head_runs).to_string())
-
+  // Scenario 2: split v3->v4 cleared table (read #1 misses & stages backfill, flush_turn repairs, reads #2..#10 hit head).
+  mt_run(db, "DELETE FROM station_model_head WHERE address = ?", params=[base_codec::json_str(DL_ST)])
+  core.overview_cache.model_row_fills.clear()
+  let at_clr = sh.ran.length()
+  let t_clr = clock_monotonic_us()
+  let d_clr1 = ppa_value(core.evaluate_view_topic(5L, topic), "pd cleared 1")
+  suo_must(base_codec::json_stringify(d_clr1) == want_pd, "cleared 1 matches")
+  suo_must(core.overview_cache.model_row_fills.held(), "cleared 1 staged backfill")
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  let _ = pcb_ok(db.flush_soon())
+  for _ in 1..<10 {
+    let d = ppa_value(core.evaluate_view_topic(5L, topic), "pd cleared hit")
+    suo_must(base_codec::json_stringify(d) == want_pd, "cleared hit matches")
+  }
+  let clr_us = clock_monotonic_us() - t_clr
+  let clr_raw = suo_raw_queries(sh, at_clr)
+  let clr_head = suo_head_queries(sh, at_clr)
+  suo_must(clr_raw == 1 && clr_head == 11, "cleared 10x: 1 raw + 10 head lookups, got raw=" + clr_raw.to_string() + " head=" + clr_head.to_string())
+  io_println(world, "[SUO_BENCH] split_cleared_backfill_10x us=" + clr_us.to_string() + " raw_sql=" + clr_raw.to_string() + " head_plus_fill_sql=" + clr_head.to_string())
   // Tombstone deleting `updates` invalidates head and removes ultra entry from profileDetail.
   suo_set_field(db, DL_ST, "updates", 0, None)
   let d_tomb = ppa_value(core.evaluate_view_topic(4L, topic), "pd tombstone")
   suo_must(ppa_text(d_tomb, "state") == "fresh" && ultra_entries(d_tomb).length() == 0, "pd tombstone removes ultra entry")
+
+  // Scenario 3: inline profiles (made=0) + updates override (read #1 misses & stages, flush_turn writes profiles_n=-2, reads #2..#10 hit head).
+  let ov_inl = base_codec::json_stringify(base_codec::json_obj([
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr([p])),
+    ("connects", base_codec::json_arr([])),
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("old"))])])),
+    ("ultraRuntimes", base_codec::json_arr([base_codec::json_str("pi")])),
+    ("filler", base_codec::json_str(sb.to_string())),
+  ]))
+  mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, confirmed, made) VALUES (?, 'overview', ?, 100, 0)", params=[base_codec::json_str(DL_ST), base_codec::json_str(ov_inl)])
+  suo_set_field(db, DL_ST, "updates", 1, Some("[{\"id\":\"pi\"}]"))
+  core.overview_cache.model_row_fills.clear()
+  let at_inl = sh.ran.length()
+  let t_inl = clock_monotonic_us()
+  let r_inl1 = store::station_ultra_overview(db, DL_ST, fills=Some(core.overview_cache.model_row_fills))
+  suo_must(base_codec::json_stringify(r_inl1) == "{\"updates\":[{\"id\":\"pi\"}],\"ultraRuntimes\":[\"pi\"]}", "inline 1 matches")
+  suo_must(core.overview_cache.model_row_fills.held(), "inline 1 staged backfill")
+  let _ = core.overview_cache.model_row_fills.flush_turn(db)
+  let _ = pcb_ok(db.flush_soon())
+  let inl_row = mt_rows_p(db, "SELECT json, profiles_n FROM station_model_head WHERE address=?", [base_codec::json_str(DL_ST)])[0]
+  let (inl_hjson, inl_pn) = (sql::col_text(inl_row, 0), sql::col_int(inl_row, 1))
+  suo_must(inl_pn == -2 && !inl_hjson.contains("\"profiles\"") && inl_hjson.contains("\"ultraRuntimes\":[\"pi\"]"), "inline head profiles_n=-2 without profiles")
+  for _ in 1..<10 {
+    let r = store::station_ultra_overview(db, DL_ST, fills=Some(core.overview_cache.model_row_fills))
+    suo_must(base_codec::json_stringify(r) == "{\"updates\":[{\"id\":\"pi\"}],\"ultraRuntimes\":[\"pi\"]}", "inline hit matches")
+  }
+  let inl_us = clock_monotonic_us() - t_inl
+  let inl_raw = suo_raw_queries(sh, at_inl)
+  let inl_head = suo_head_queries(sh, at_inl) - 1
+  suo_must(inl_raw == 1 && inl_head == 11, "inline 10x: 1 raw + 10 head lookups, got raw=" + inl_raw.to_string() + " head=" + inl_head.to_string())
+  io_println(world, "[SUO_BENCH] inline_override_backfill_10x bytes=" + ov_inl.length().to_string() + " head_bytes=" + inl_hjson.length().to_string() + " us=" + inl_us.to_string() + " raw_sql=" + inl_raw.to_string() + " head_plus_fill_sql=" + inl_head.to_string())
   core.stop()
   sh.dispose()
   sto_cleanup_disk_db(path)
