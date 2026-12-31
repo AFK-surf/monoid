@@ -502,6 +502,23 @@ test "slim profiles part: dual-connection data_version invalidation and brief ha
   spp_must(after.get("ws/m") == Some(false), "conn_a invalidated via data_version and marked ws/m offered=false")
   spp_must(after.get("ws/hb1") == Some(true) && after.get("ws/hb2") == Some(true), "half-NULL stations still offer logins after conn_b update")
   spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 0, "conn_a deleted stale ws/m profile_row")
+
+  // Dual-connection cold allow_station callback race: conn_b adds ONLY machineProfileBindings mid-cold-read on conn_a
+  mt_run(conn_a, "DELETE FROM profile_row")
+  mt_run(conn_a, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v1)])
+  let fired = [false]
+  let race_allow = fn(addr : String) -> Bool {
+    if addr == "ws/m" && !fired[0] {
+      fired[0] = true
+      mt_run(conn_b, "UPDATE station SET json=? WHERE address='ws/m'", params=[base_codec::json_str(ov_v2)])
+    }
+    true
+  }
+  let _ = pcb_ok(views::project_profiles(conn_a, "ws", served, allow_station=Some(race_allow), lang="en", decorate=Some(deco), keep_rows=true, offered_logins=Some(present::logins_offered)))
+  spp_must(fired[0], "dual-connection cold allow_station race injected")
+  let after_race = proj_offered(conn_a)
+  spp_must(after_race.get("ws/m") == Some(false), "cold callback race must not stamp stale ws/m login offered=true")
+  spp_must(mt_rows(conn_a, "SELECT address FROM profile_row WHERE address='ws/m'").length() == 0, "cold callback race deleted stale ws/m profile_row")
   conn_a.close()
   conn_b.close()
   sh.dispose()

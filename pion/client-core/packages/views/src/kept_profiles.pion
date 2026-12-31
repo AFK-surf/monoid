@@ -764,7 +764,6 @@ fn kept_stations_for_profiles(
     }
     None => None
   }
-  let empty_snap = empty_read_snapshot(db, is_ro)
   let cur = match taken {
     Some(c) => c
     None => {
@@ -886,7 +885,7 @@ fn kept_stations_for_profiles(
     }
   }
   let allowed_snap = cur.allowed_snap.unwrap_or([])
-  let empty_state = match prepare_empty_rows(db, key, rows, allowed_snap, memo, rows_texts, cold_profiles, whole, itemized, empty_digest, empty_snap) {
+  let empty_state = match prepare_empty_rows(db, key, rows, allowed_snap, memo, rows_texts, cold_profiles, whole, itemized, empty_digest, briefed) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(st) => st
   }
@@ -894,7 +893,7 @@ fn kept_stations_for_profiles(
   let seen : Map[String, Bool] = Map::new()
   let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []
   let pending_inserts : Array[(String, String, String, base_codec::Json, Array[base_codec::Json], Option[String], Array[Bytes])] = []
-  let pending_empty_gens : Map[String, Int64] = Map::new()
+  let pending_empty_addrs : Array[String] = []
   for i in 0..<rows.length() {
     let r = rows[i]
     let address = sql::col_text(r,0)
@@ -941,7 +940,7 @@ fn kept_stations_for_profiles(
             profile_part_of_kept(ov, sql::col_text(r, 4))
           } else {
             match cold_empty {
-              Some((merged, raw_prof, _)) => profile_part_of_kept(merged, raw_prof, empty_profiles=true)
+              Some((merged, raw_prof)) => profile_part_of_kept(merged, raw_prof, empty_profiles=true)
               None => store::merge_overview_profiles_json(ov, cold_profiles.get(address))
             }
           }
@@ -986,7 +985,7 @@ fn kept_stations_for_profiles(
     if is_verified_empty {
       if rows_key.is_none() && rows_text == Some("[]") && memo.is_some() && !db.is_read_only() && r[5] is base_codec::Json::Num(_, _) {
         pending_digests.push((address, empty_digest, r[5], []))
-        match empty_state.verified_now.get(address) { Some(g) => pending_empty_gens.set(address, g); None => () }
+        pending_empty_addrs.push(address)
       }
       continue
     }
@@ -1043,9 +1042,9 @@ fn kept_stations_for_profiles(
     let profs = j_arr(doc, "profiles")
     if profs.length() == 0 {
       match cold_empty {
-        Some((_, raw_prof, g)) => {
+        Some((_, raw_prof)) => {
           pending_inserts.push((address, "[]", empty_digest, r[5], [], profiled_meta(doc, raw=Some(raw_prof)), []))
-          pending_empty_gens.set(address, g)
+          pending_empty_addrs.push(address)
         }
         None => ()
       }
@@ -1062,7 +1061,6 @@ fn kept_stations_for_profiles(
   }
   if !db.is_read_only() && (pending_digests.length() > 0 || pending_inserts.length() > 0 || empty_state.pending_deletes.length() > 0) {
     let committed_digests : Array[(String, String, Array[base_codec::Json], Array[Bytes])] = []
-    let committed_empty : Array[(String, Int64)] = []
     let run_writes = fn(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
       for a in empty_state.pending_deletes {
         match run("DELETE FROM profile_row WHERE address = ? AND key = ?", [sql::SqlParam::Text(a), sql::SqlParam::Text(key)]) {
@@ -1076,15 +1074,9 @@ fn kept_stations_for_profiles(
           "UPDATE profile_row SET profiled = ? WHERE address = ? AND key = ? AND (profiled IS NULL OR profiled = '') AND EXISTS (SELECT 1 FROM station_part_profiles WHERE address = ? AND profiled_rev = ?)",
           [sql::SqlParam::Text(digest), sql::SqlParam::Text(address), sql::SqlParam::Text(key), sql::SqlParam::Text(address), sql::param_of_json(rev)],
         ) {
-          sql::SqlResult::Ok(n) if n > 0 => {
-            match ppm_rows_key(rev, Some(digest)) {
-              Some(k) => committed_digests.push((address, k, items, []))
-              None => ()
-            }
-            match pending_empty_gens.get(address) {
-              Some(g) => committed_empty.push((address, g))
-              None => ()
-            }
+          sql::SqlResult::Ok(n) if n > 0 => match ppm_rows_key(rev, Some(digest)) {
+            Some(k) => committed_digests.push((address, k, items, []))
+            None => ()
           }
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
@@ -1116,10 +1108,6 @@ fn kept_stations_for_profiles(
             Some(k) => committed_digests.push((address, k, items, digests))
             None => ()
           }
-          match pending_empty_gens.get(address) {
-            Some(g) => committed_empty.push((address, g))
-            None => ()
-          }
         }
       }
       profile_items_put(run, key, puts)
@@ -1133,7 +1121,7 @@ fn kept_stations_for_profiles(
             m.rows.set(address, (k, items, digests))
           }
         }
-        empty_rows_mark_committed(db, committed_empty, empty_snap, empty_state.dv)
+        empty_rows_forget_all(db, pending_empty_addrs)
       }
       _ => ()
     }

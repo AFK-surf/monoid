@@ -147,6 +147,10 @@ fn kpe_count_reverify(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   pic_ran(sh, from, "FROM json_each(?1) j JOIN station s ON s.address = j.value")
 }
 
+fn kpe_count_dv(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pic_ran(sh, from, "PRAGMA data_version")
+}
+
 test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo without overview reads" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account("kpe-cache")
@@ -160,8 +164,10 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   kpe_seed_workspace(db, "ws", "[{\"id\":\"slim0\",\"name\":\"Slim0\"},{\"id\":\"ns0\",\"name\":\"NS0\"}]")
 
   let memo = ProfilePartsMemo::new()
-  // Call 1 populates profile_row for both slim 0 and non-slim [] with explicit "profiles":[] in projected part
+  // Call 1 cold-inserts profile_row without stamping verification (0 data_version, 0 re-verify SQL)
+  let from1 = sh.ran.length()
   let p1 = kpe_parts(db, "ws", true, Some(memo))
+  kpe_must(kpe_count_dv(sh, from1) == 0 && kpe_count_reverify(sh, from1) == 0, "call 1 cold insert runs 0 dv and 0 re-verify")
   kpe_must(p1.length() == 2 && kpe_find_items(p1, a_slim).length() == 0 && kpe_find_items(p1, a_ns).length() == 0, "call 1 empty items")
   kpe_must(kpe_opt_json(kpe_find_doc(p1, a_slim), "profiles") == Some("[]"), "call 1 slim part carries explicit []")
   kpe_must(kpe_opt_json(kpe_find_doc(p1, a_ns), "profiles") == Some("[]"), "call 1 non-slim part carries explicit []")
@@ -178,17 +184,16 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   }
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_item") == 0, "no profile_item rows for empty stations")
 
-  // Call 2 stabilizes `said` (Call 1 had `rows_key=None`, Call 2 has `rows_key=Some`) with 0 extra SQL and 0 re-parse
+  // Call 2 (first warm read) runs 1 batched re-verify to stamp verification and stabilizes `said` with 0 re-parse
   let from2 = sh.ran.length()
   let parsed2 = memo.parsed()
   let p2 = kpe_parts(db, "ws", true, Some(memo))
   kpe_must(p2.length() == 2 && kpe_find_items(p2, a_slim).length() == 0 && kpe_find_items(p2, a_ns).length() == 0, "call 2 empty items")
-  kpe_must(pic_ran(sh, from2, "FROM station_part_profiles p WHERE p.address IN") == 0, "call 2 skips slim_profiles_batch")
   kpe_must(pic_ran(sh, from2, "SELECT address,rows FROM profile_row") == 0, "call 2 skips kept_rows_text")
-  kpe_must(kpe_count_reverify(sh, from2) == 0, "call 2 skips empty re-verify SQL")
+  kpe_must(kpe_count_reverify(sh, from2) == 1, "call 2 runs 1 batched re-verify to stamp cold inserts")
   kpe_must(memo.parsed() == parsed2, "call 2 reuses projected brief+meta in m.docs without re-parsing, delta=" + (memo.parsed() - parsed2).to_string())
 
-  // Call 3 hits m.parts directly (`physical_equal`) with 0 re-parse, 0 rows fetch, and 0 re-verify SQL
+  // Call 3 hits m.parts directly (`physical_equal`) with 0 re-parse, 0 rows fetch, 0 re-verify SQL, and 1 PRAGMA data_version
   let from3 = sh.ran.length()
   let parsed3 = memo.parsed()
   let p3 = kpe_parts(db, "ws", true, Some(memo))
@@ -196,6 +201,7 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   kpe_must(memo.parsed() == parsed3, "call 3 parses nothing")
   kpe_must(pic_ran(sh, from3, "SELECT address,rows FROM profile_row") == 0, "call 3 skips kept_rows_text")
   kpe_must(kpe_count_reverify(sh, from3) == 0, "call 3 skips empty re-verify SQL")
+  kpe_must(kpe_count_dv(sh, from3) == 1, "call 3 steady-state warm runs 1 PRAGMA data_version")
 
   // Fresh memo on the same warm writable handle still skips re-verify SQL (verification lives in db.row_caches)
   let fresh = ProfilePartsMemo::new()
@@ -204,12 +210,13 @@ test "kept_profiles empty station: caches slim 0 and non-slim [] and warms memo 
   kpe_must(pf.length() == 2 && kpe_find_items(pf, a_slim).length() == 0 && kpe_find_items(pf, a_ns).length() == 0, "fresh memo empty items")
   kpe_must(pic_ran(sh, from_f, "FROM station_part_profiles p WHERE p.address IN") == 0, "fresh memo skips slim_profiles_batch")
   kpe_must(kpe_count_reverify(sh, from_f) == 0, "fresh memo stays verified in db.row_caches")
+  kpe_must(kpe_count_dv(sh, from_f) == 1, "fresh memo steady-state runs 1 PRAGMA data_version")
 
-  // brief updates propagate live without invalidating profile_row
-  pic_run(db, "UPDATE station_part SET brief='{\"id\":\"slim0\",\"name\":\"Slim0\",\"online\":false}', brief_rev=4 WHERE address=?", params=[base_codec::json_str(a_slim)])
+  // Normal online update via store::upsert_station_doc keeps station and brief synchronized
+  pic_ok(store::upsert_station_doc(db, a_slim, "overview", "{\"id\":\"ws/slim0\",\"name\":\"ws/slim0\",\"online\":false,\"sharing\":true,\"profiles\":[]}"))
   let pb = kpe_parts(db, "ws", true, Some(memo))
-  kpe_must(kpe_opt_json(kpe_find_doc(pb, a_slim), "online") == Some("false"), "brief online update visible live")
-  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address=?", params=[base_codec::json_str(a_slim)]) == 1, "profile_row retained on brief update")
+  kpe_must(kpe_opt_json(kpe_find_doc(pb, a_slim), "online") == Some("false"), "station online update visible live")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address=?", params=[base_codec::json_str(a_slim)]) == 1, "profile_row retained on synced online update")
 
   // language switch misses en row and caches zh row under zh key
   let p_zh = pic_ok(profile_station_parts(db, "ws", pic_served, lang="zh", decorate=Some(pic_decorate), keep_rows=true, memo=Some(memo)))
@@ -296,11 +303,21 @@ test "kept_profiles empty station: negative boundaries stay uncached and read-on
   })
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row") == 0, "ro cold open wrote nothing")
 
-  // Verify separate query_only reopen also stays safe and writes nothing
+  // Verify separate query_only reopen (both cold and with pre-existing empty profile_row) runs 0 data_version and writes nothing
   let ro_fresh = kpe_open_ro(sh, "kpe-neg")
+  let f_rof = sh.ran.length()
   let ro_fresh_parts = kpe_parts(ro_fresh, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(kpe_count_dv(sh, f_rof) == 0, "ro cold reopen runs 0 PRAGMA data_version")
   kpe_must(ro_fresh_parts.length() == 13 && kpe_find_items(ro_fresh_parts, "ws/ok0").length() == 0, "ro reopen read ok")
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row") == 0, "ro reopen wrote nothing")
+  let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/ok0'") == 1, "rw populated ok0 before ro warm reopen")
+  let ro_warm = kpe_open_ro(sh, "kpe-neg")
+  let f_row = sh.ran.length()
+  let ro_warm_parts = kpe_parts(ro_warm, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(kpe_count_dv(sh, f_row) == 0, "ro warm reopen with pre-existing empty row runs 0 PRAGMA data_version")
+  kpe_must(kpe_find_items(ro_warm_parts, "ws/ok0").length() == 0, "ro warm reopen ok")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/ok0'") == 1, "ro warm reopen did not mutate profile_row")
   sh.dispose()
 }
 
@@ -523,11 +540,13 @@ test "kept_profiles empty station: allow_station=false, missing brief, and unrel
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/denied'") == 0, "denied station not cached")
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address IN ('ws/a','ws/b','ws/nobrief')") == 3, "allowed empties cached")
 
-  // Warm call with allow_station=false on ws/denied skips re-verify SQL
+  // Call 2 (first warm read) verifies and stamps allowed empties (denied never cached or re-verified)
+  let _ = kpe_parts(db, "ws", true, Some(memo), allow_station=Some(allow_fn))
+  // Call 3 (steady-state warm) with allow_station=false on ws/denied skips re-verify SQL
   let from_w = sh.ran.length()
   let pw = kpe_parts(db, "ws", true, Some(memo), allow_station=Some(allow_fn))
   kpe_must(kpe_opt_json(kpe_find_doc(pw, "ws/nobrief"), "name") == Some("\"NoBrief\""), "nobrief warm name ok")
-  kpe_must(kpe_count_reverify(sh, from_w) == 0, "warm denied+nobrief runs 0 re-verify SQL")
+  kpe_must(kpe_count_reverify(sh, from_w) == 0 && kpe_count_dv(sh, from_w) == 1, "warm denied+nobrief runs 0 re-verify and 1 dv")
 
   // Update non-empty station ws/pop via store::upsert_station_doc -> 0 re-verify SQL on empty stations
   let pop_next = "{\"id\":\"pop\",\"name\":\"Pop\",\"online\":false,\"sharing\":true,\"profiles\":[{\"id\":\"p0\",\"name\":\"P0\"}]}"
@@ -553,6 +572,12 @@ test "kept_profiles empty station: allow_station=false, missing brief, and unrel
     }
   }
   kpe_must(rev_n == 1 && rev_param == "[\"ws/b\"]", "only ws/b re-verified, got n=" + rev_n.to_string() + " params=" + rev_param)
+  // Zero empty rows path runs 0 PRAGMA data_version
+  pic_run(db, "DELETE FROM profile_row WHERE address IN ('ws/a','ws/b','ws/nobrief')")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"pop\",\"name\":\"Pop\"}]")
+  let from_zero = sh.ran.length()
+  let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(kpe_count_dv(sh, from_zero) == 0, "zero-empty workspace runs 0 PRAGMA data_version")
   sh.dispose()
 }
 
@@ -615,15 +640,15 @@ test "kept_profiles empty station: brief half-NULL, unverified station_part slim
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/slimu'") == 1, "unverified station_part retained valid slim 0 profile_row")
   db.verified_tables.set("station_part", true)
 
-  // Single-connection allow_station callback mutating station mid-call must refuse to stamp verification
-  kpe_seed_nonslim(db, "ws/race", "race", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[]}", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true}")
+  // Single-connection allow_station callback adding ONLY machineProfileBindings (same machineLogins/profiled_rev)
+  kpe_seed_nonslim(db, "ws/race", "race", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"loggedIn\":true}]}", "{\"id\":\"race\",\"name\":\"Race\",\"online\":true}")
   kpe_seed_workspace(db, "ws", "[{\"id\":\"race\",\"name\":\"Race\"}]")
   let raced = [false]
   let race_allow = fn(addr : String) -> Bool {
     if addr == "ws/race" && !raced[0] {
       raced[0] = true
       pic_run(db, "UPDATE station SET json=? WHERE address='ws/race'",
-        params=[base_codec::json_str("{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"loggedIn\":true}],\"machineProfileBindings\":[{\"runtime\":\"claude\"}]}")])
+        params=[base_codec::json_str("{\"id\":\"race\",\"name\":\"Race\",\"online\":true,\"profiles\":[],\"machineLogins\":[{\"runtime\":\"claude\",\"loggedIn\":true}],\"machineProfileBindings\":[{\"runtime\":\"claude\",\"machine\":true}]}")])
     }
     true
   }
@@ -631,22 +656,66 @@ test "kept_profiles empty station: brief half-NULL, unverified station_part slim
   let _ = kpe_parts(db, "ws", true, Some(memo_race), allow_station=Some(race_allow))
   kpe_must(raced[0], "allow_station race injected")
   let p_after_race = kpe_parts(db, "ws", true, Some(memo_race))
-  kpe_must(kpe_opt_json(kpe_find_doc(p_after_race, "ws/race"), "machineProfileBindings") == Some("[{\"runtime\":\"claude\"}]"), "race mutation visible on next read")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_after_race, "ws/race"), "machineProfileBindings") == Some("[{\"runtime\":\"claude\",\"machine\":true}]"), "race binding-only mutation visible on next read")
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/race'") == 0, "race did not leave stale cached empty row")
 
-  // ROLLBACK after caching while reusing original memo stays consistent
+  // In-transaction read followed by ROLLBACK while reusing original memo stays consistent
   kpe_seed_nonslim(db, "ws/rb", "rb", "{\"id\":\"rb\",\"name\":\"RB\",\"online\":true,\"profiles\":[]}", "{\"id\":\"rb\",\"name\":\"RB\",\"online\":true}")
   kpe_seed_workspace(db, "ws", "[{\"id\":\"rb\",\"name\":\"RB\"}]")
   let memo_rb = ProfilePartsMemo::new()
   let _ = kpe_parts(db, "ws", true, Some(memo_rb))
-  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rb'") == 1, "rb cached before rollback")
+  let _ = kpe_parts(db, "ws", true, Some(memo_rb))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/rb'") == 1, "rb cached and stamped before rollback")
   let _ = pic_ok(db.exec("BEGIN"))
   pic_run(db, "UPDATE station SET json=? WHERE address='ws/rb'",
     params=[base_codec::json_str("{\"id\":\"rb\",\"name\":\"RB\",\"online\":true,\"profiles\":[],\"listed\":false}")])
+  let p_tx = kpe_parts(db, "ws", true, Some(memo_rb))
+  kpe_must(kpe_opt_json(kpe_find_doc(p_tx, "ws/rb"), "listed") == Some("false"), "in-tx read sees listed:false")
   let _ = pic_ok(db.exec("ROLLBACK"))
   let p_rb = kpe_parts(db, "ws", true, Some(memo_rb))
   kpe_must(kpe_opt_json(kpe_find_doc(p_rb, "ws/rb"), "profiles") == Some("[]"), "post-rollback empty row consistent")
   kpe_must(kpe_opt_json(kpe_find_doc(p_rb, "ws/rb"), "listed").is_none(), "post-rollback discarded listed:false")
+
+  // Single-side derived table drift (profile_row.meta and station_part.brief) automatically misses stamp and falls back
+  kpe_seed_nonslim(db, "ws/drift_m", "drift_m", "{\"id\":\"drift_m\",\"name\":\"DriftM\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"drift_m\",\"name\":\"DriftM\",\"online\":true}")
+  kpe_seed_nonslim(db, "ws/drift_b", "drift_b", "{\"id\":\"drift_b\",\"name\":\"DriftB\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"drift_b\",\"name\":\"DriftB\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"drift_m\",\"name\":\"DriftM\"},{\"id\":\"drift_b\",\"name\":\"DriftB\"}]")
+  let memo_d = ProfilePartsMemo::new()
+  let _ = kpe_parts(db, "ws", true, Some(memo_d))
+  let _ = kpe_parts(db, "ws", true, Some(memo_d))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address IN ('ws/drift_m','ws/drift_b')") == 2, "drift stations cached and stamped")
+  pic_run(db, "UPDATE profile_row SET meta='{}' WHERE address='ws/drift_m'")
+  pic_run(db, "UPDATE station_part SET brief='{\"id\":\"drift_b\",\"name\":\"DriftB\",\"online\":false}' WHERE address='ws/drift_b'")
+  let p_drift = kpe_parts(db, "ws", true, Some(memo_d))
+  kpe_must(kpe_opt_json(kpe_find_doc(p_drift, "ws/drift_m"), "sharing") == Some("true"), "meta drift falls back to full merged_ov")
+  kpe_must(kpe_opt_json(kpe_find_doc(p_drift, "ws/drift_b"), "online") == Some("true"), "brief drift falls back to fresh station.json online")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address IN ('ws/drift_m','ws/drift_b')") == 0, "drifted profile_rows deleted")
+
+  // Numeric literal 1 vs 1.0 in station_overview_field must fail closed and preserve 1.0
+  kpe_seed_nonslim(db, "ws/num", "num", "{\"id\":\"num\",\"name\":\"Num\",\"online\":true,\"sharing\":true,\"mesh\":{\"v\":1},\"profiles\":[]}", "{\"id\":\"num\",\"name\":\"Num\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"num\",\"name\":\"Num\"}]")
+  let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/num'") == 1, "num station cached before 1.0 override")
+  pic_run(db, "INSERT OR REPLACE INTO station_overview_field(address,field,present,json) VALUES ('ws/num','mesh',1,'{\"v\":1.0}')")
+  let p_num = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(kpe_opt_json(kpe_find_doc(p_num, "ws/num"), "mesh") == Some("{\"v\":1.0}"), "1 vs 1.0 preserved exactly")
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/num'") == 0, "1 vs 1.0 invalidated profile_row")
+
+  // Unverified station_profile with has_overview_profiles(db)==true (via station_overview_profiles) fails closed
+  kpe_seed_nonslim(db, "ws/nosp", "nosp", "{\"id\":\"nosp\",\"name\":\"NoSP\",\"online\":true,\"sharing\":true,\"profiles\":[]}", "{\"id\":\"nosp\",\"name\":\"NoSP\",\"online\":true}")
+  kpe_seed_workspace(db, "ws", "[{\"id\":\"nosp\",\"name\":\"NoSP\"}]")
+  let _ = kpe_parts(db, "ws", true, Some(ProfilePartsMemo::new()))
+  kpe_must(pic_int(db, "SELECT count(*) FROM profile_row WHERE address='ws/nosp'") == 1, "nosp cached while station_profile verified")
+  let nosp_rows = pic_ok(db.all(kept_profiles_stmt(db, true, true, true, slim=true), params=[base_codec::json_str(profile_rows_key("en")), base_codec::json_str("ws/"), base_codec::json_str("ws0")]))
+  kpe_must(!can_cache_empty_profile_row(Some("{\"profiles\":[]}"), base_codec::json_int(1), "{\"id\":\"nosp\",\"name\":\"NoSP\",\"online\":true,\"sharing\":true,\"profiles\":[]}", None, false, false), "can_cache_empty_profile_row refuses unverified station_profile")
+  db.verified_tables.remove("station_profile")
+  db.verified_tables.set("station_overview_profiles", true)
+  db.row_caches.clear()
+  let nosp_st = pic_ok(prepare_empty_rows(db, profile_rows_key("en"), nosp_rows, [true], None, Map::new(), Map::new(), Map::new(), Map::new(), profile_rows_digest("[]").unwrap_or(""), true))
+  kpe_must(nosp_st.pending_deletes.contains("ws/nosp") && nosp_st.invalid_ov.contains("ws/nosp") && nosp_st.verified_now.is_empty() && nosp_st.cold_ok_empty.is_empty(), "unverified station_profile fails closed and queues delete: " + nosp_st.pending_deletes.join(","))
+  db.verified_tables.remove("station_overview_profiles")
+  db.verified_tables.set("station_profile", true)
   sh.dispose()
 }
 
@@ -682,16 +751,16 @@ test "kept_profiles empty station: MIX_20 cuts kept_profiles_stmt VM steps" {
   let p1 = kpe_parts(db, "ws", true, Some(memo))
   kpe_must(kpe_find_items(p1, "ws/st0").length() == 30 && kpe_find_items(p1, "ws/st10").length() == 0, "precondition: full=30 empty=0")
   kpe_must(pic_int(db, "SELECT count(*) FROM profile_row") == 20 && pic_int(db, "SELECT count(*) FROM profile_row WHERE rows='[]'") == 10, "all 20 stations cached (10 empty rows='[]')")
-  // Call 2 stabilizes said
+  // Call 2 (first warm read) verifies/stamps empty rows and stabilizes said
   let _ = kpe_parts(db, "ws", true, Some(memo))
-  // Measure Call 3 (warm cached 20/20)
+  // Measure Call 3 (steady-state warm cached 20/20)
   let f_after = sh.ran.length()
   let _ = kpe_parts(db, "ws", true, Some(memo))
   let mut steps_after = 0L
   for i in f_after..<sh.ran.length() {
     if sh.ran[i].contains("FROM station AS s LEFT JOIN profile_row r") { steps_after += sh.ran_steps[i] }
   }
-  kpe_must(kpe_count_reverify(sh, f_after) == 0, "MIX_20 warm Call 3 runs 0 re-verify SQL")
+  kpe_must(kpe_count_reverify(sh, f_after) == 0 && kpe_count_dv(sh, f_after) == 1, "MIX_20 warm Call 3 runs 0 re-verify SQL and 1 data_version")
   // Remove the 10 empty rows to simulate pre-fix steady state and measure on the same handle (query_only=ON)
   for i in 10..<20 {
     pic_run(db, "DELETE FROM profile_row WHERE address=?", params=[base_codec::json_str("ws/st" + i.to_string())])
