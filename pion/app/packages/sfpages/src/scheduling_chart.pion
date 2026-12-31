@@ -893,12 +893,19 @@ fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings
         if w <= 0.0 {
           Chart::{ h: 0.0, nodes: [], edges: [], hot: [], lead: [], tone: "" }
         } else {
-          let up_names = match settings::stations_of(core, here()).value {
-            Some(codec::Json::Array(a)) => collections::arr_map(collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && settings::text(Some(st), "mode") != "tasks" }), fn(st) { settings::text(Some(st), "name") }).join(sf::t("web-pages.stations.scheduling.listJoin"))
-            _ => ""
+          let up_names = match settings::stations_rows_of(core, here()) {
+            Some(a) => collections::arr_map(collections::arr_filter(a.to_array(), fn(st) { st.online }), fn(st) { st.name }).join(sf::t("web-pages.stations.scheduling.listJoin"))
+            None => ""
           }
           let h = here()
-          let input = ChartIn::{ policy: policy(), kind: sched.v.kind.get(), got: got(), station: fn(id) { sched_station(core, h, id) }, counts: sched_counts(core, h), up_names, named: sched_value_named_of(connects), account: fn(id) { sched_account_name(core, h, id) }, load: fn(id) { chart_load_words(chart_station_json(core, h, id)) } }
+          let input = ChartIn::{
+            policy: policy(), kind: sched.v.kind.get(), got: got(),
+            station: fn(id) { sched_station(core, h, id) },
+            counts: sched_counts(core, h), up_names,
+            named: sched_value_named_of(connects),
+            account: fn(id) { sched_account_name(core, h, id) },
+            load: fn(id) { chart_load_words(chart_station_row_of(core, h, id)) },
+          }
           sched_chart(input, w, !narrow && w >= chart_wide_least * ui::font_scale())
         }
       }, same=fn(a, b) { a == b }, loc="src/sfpages/scheduling_chart.pion@stillfail")
@@ -912,14 +919,15 @@ fn sched_chart_node(b : view::View, core : settings::Core, here : () -> settings
 
 ///|
 /// A station of the workspace by its id, as the stations' list has it: its JSON, none where it is not listed.
-fn chart_station_json(core : settings::Core, here : settings::Here, id : String) -> Option[codec::Json] {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) =>
-    match collections::arr_search_by(a, fn(st) { settings::text(Some(st), "id") == id }) {
-      Some(i) => Some(a[i])
-      Option::None => Option::None
+fn chart_station_row_of(core : settings::Core, here : settings::Here, id : String) -> Option[core_bus::TypedStationRow] {
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
+      for st in a {
+        if st.id == id { return Some(st) }
+      }
+      Option::None
     }
-    _ => Option::None
+    None => Option::None
   }
 }
 
@@ -927,22 +935,24 @@ fn chart_station_json(core : settings::Core, here : settings::Here, id : String)
 /// A station's row in a node, in `parent`, as the stations' list has it: its own mark, its name, and at its end its
 /// latency (or 离线) and its dot, filled while up, hollow while off.
 fn chart_station_row(parent : view::View, core : settings::Core, here : () -> settings::Here, id : () -> String) -> Unit {
-  let st = fn() { chart_station_json(core, here(), id()) }
-  let online = fn() { settings::flag(st(), "online") }
+  let st = fn() { chart_station_row_of(core, here(), id()) }
+  let online = fn() { settings::sr_bool(st(), fn(r) { r.online }) }
+  let addr = fn() { settings::sr_str(st(), fn(r) { r.station }) }
   let net = fn() {
-    if !online() {
-      return Option::None
-    }
-    station_net_in(core, settings::text(st(), "station"))()
+    if !online() { return None }
+    station_net_in(core, addr())()
   }
   parent.box(fn(r) {
     sf::style_node(r, fn() { sc_chart_station() }, loc="src/sfpages/scheduling_chart.pion@stillfail")
     r.box(fn(m) {
       sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/scheduling_chart.pion@stillfail")
-      sfbase::station_mark_at_node(m, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, sfbase::StationMarkAt::Row, words=fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }, loc="src/sfpages/scheduling_chart.pion@stillfail")
+      let ink = fn() { if online() { ui::tree_theme().color(.Subtle) } else { sf::theme().p.muted } }
+      sfbase::station_mark_row_node(m, addr, st, .Row, words=ink, loc="src/sfpages/scheduling_chart.pion@stillfail")
     }, loc="src/sfpages/scheduling_chart.pion@stillfail")
     |> ignore
-    sf::words_node(r, fn() { let name = settings::text(st(), "name"); if name != "" { name } else { id() } }, fn() { if online() { sl_name } else { sl_name_off } }, loc="src/sfpages/scheduling_chart.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/scheduling_chart.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/scheduling_chart.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore
+    let label = fn() { let n = settings::sr_str(st(), fn(r) { r.name }); if n != "" { n } else { id() } }
+    let l = sf::words_node(r, label, fn() { if online() { sl_name } else { sl_name_off } }, loc="src/sfpages/scheduling_chart.pion@stillfail")
+    l.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
     // (while up, how busy it is, before how far it is)
     r.show(online, fn(b) { sf::words_node(b, fn() { chart_load_words(st()) }, fn() { sc_chart_net }, loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore }, along_row=true, loc="src/sfpages/scheduling_chart.pion@stillfail")
     sf::words_node(r, fn() { if online() { sl_net_figure(net()).0 } else { sf::t("web-pages.stations.scheduling.chart.off") } }, fn() { sc_chart_net }, loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore
@@ -963,9 +973,9 @@ fn chart_ring_color(ring : String) -> ui::Color {
 
 ///|
 /// How busy a station is, as its row says it: its chats at work (2 个运行中), else 空闲.
-fn chart_load_words(st : Option[codec::Json]) -> String {
-  let running = settings::number(settings::field(settings::field(st, "overview"), "counts"), "running")
-  if running > 0.0 { sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_int().to_string())]) } else { sf::t("web-pages.stations.scheduling.chart.idle") }
+fn chart_load_words(st : Option[core_bus::TypedStationRow]) -> String {
+  let running = match st { Some(r) => settings::station_row_running(r); None => 0L }
+  if running > 0L { sf::t("web-pages.stations.page.runningShort", args=[("n", running.to_string())]) } else { sf::t("web-pages.stations.scheduling.chart.idle") }
 }
 
 ///|

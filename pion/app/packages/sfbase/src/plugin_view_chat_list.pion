@@ -383,16 +383,16 @@ fn pv_collect_chats_from_val(chats_val : Option[codec::Json], next : collections
 fn pv_station_allowed(src : Source, ws : String, st : String) -> Bool {
   let (_, sparams) = station_rows_ask(ws)
   let st_topic = src.topic("stations", sparams).untracked()
-  match st_topic.value {
-    Some(codec::Json::Array(_)) => {
-      for s in stations_of(st_topic.value) {
-        if s.address != "" && s.address == st {
+  match stations_view_of(st_topic.value) {
+    Some(rows) => {
+      for r in rows {
+        if r.station != "" && r.station == st {
           return true
         }
       }
       false
     }
-    _ => true
+    None => true
   }
 }
 

@@ -1261,22 +1261,21 @@ fn cd_station_id(s : String) -> String {
 /// A station of the workspace by its name (its id till its view is read), matching either bare id or `<ws>/<id>`.
 fn cd_station_name(core : settings::Core, here : settings::Here, id_or_addr : String) -> String {
   let want = cd_station_id(id_or_addr)
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => {
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
       for s in a {
-        let by_id = cd_station_id(settings::text(Some(s), "id"))
-        let by_addr = cd_station_id(settings::text(Some(s), "station"))
+        let by_id = cd_station_id(s.id)
+        let by_addr = cd_station_id(s.station)
         if (by_id != "" && by_id == want) || (by_addr != "" && by_addr == want) {
-          let name = settings::text(Some(s), "name")
-          if name != "" {
-            return name
+          if s.name != "" {
+            return s.name
           }
           break
         }
       }
       id_or_addr
     }
-    _ => id_or_addr
+    None => id_or_addr
   }
 }
 
@@ -1345,16 +1344,16 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let here_id = cd_station_id(station)
   if moving {
     let choices = fn() -> Array[(String, String)] {
-      let all = match settings::stations_of(core, here).value {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
       let out : Array[(String, String)] = []
-      for s in all {
-        let sid = cd_station_id(settings::text(Some(s), "station"))
-        if sid != "" && sid != here_id && settings::flag(Some(s), "online") && settings::text(Some(s), "mode") != "tasks" {
-          out.push((sid, cd_station_name(core, here, sid)))
-        }
+      match settings::stations_rows_of(core, here) {
+        Some(a) =>
+        { for s in a {
+          let sid = cd_station_id(s.station)
+          if sid != "" && sid != here_id && s.online {
+            out.push((sid, cd_station_name(core, here, sid)))
+          }
+        } }
+        None => ()
       }
       out
     }
@@ -1390,31 +1389,26 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
   let auto_mode : signals::Signal[Bool] = signals::signal(initial_auto)
   let picked : signals::Signal[Array[String]] = signals::signal(initial)
   let auto_count = fn() -> Int {
-    let all = match settings::stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
     let mut n = 0
-    for s in all {
-      if settings::flag(Some(s), "acceptAutoChats") && settings::text(Some(s), "mode") != "tasks" {
-        n += 1
-      }
+    match settings::stations_rows_of(core, here) {
+      Some(a) => { for s in a { if s.accept_auto_chats { n += 1 } } }
+      None => ()
     }
     n
   }
   let stations_list = fn() -> Array[(String, String)] {
-    let all = match settings::stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
     let seen : Array[String] = [here_id]
     let out : Array[(String, String)] = [(here_id, sf::t("web-pages.connect.startsHere", args=[("station", cd_station_name(core, here, here_id))]))]
-    for s in all {
-      let sid = cd_station_id(settings::text(Some(s), "station"))
-      if sid != "" && !seen.contains(sid) && settings::text(Some(s), "mode") != "tasks" {
-        seen.push(sid)
-        out.push((sid, cd_station_name(core, here, sid)))
-      }
+    match settings::stations_rows_of(core, here) {
+      Some(a) =>
+      { for s in a {
+        let sid = cd_station_id(s.station)
+        if sid != "" && !seen.contains(sid) {
+          seen.push(sid)
+          out.push((sid, cd_station_name(core, here, sid)))
+        }
+      } }
+      None => ()
     }
     out
   }

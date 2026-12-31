@@ -2527,3 +2527,40 @@ test "router views: off-bus Chats single-row rename reuses unchanged row pointer
   }
   rv_must(r.refresh_sub(1L).is_none(), "post-rename unchanged is silent")
 }
+
+test "rv_stations_as_json_from reuses unchanged station Json nodes across update, reorder, add and remove" {
+  let mk = fn(station : String, name : String, online : Bool) -> core_bus::TypedStationRow {
+    core_bus::TypedStationRow::{
+      station, id: station, name, emoji: None, icon: None, os_icon: None, summary: "", face: None, line: None,
+      online, reconnecting: false, blocked: None, state_text: "", state_busy: false, problems: core_bus::Rows::of([]),
+      unprotected: None, managed: None, protect: None, safe_mode_block: None, last_seen: None, version: None, way: None,
+      joined: false, home: None, mine: false, accept_auto_chats: false, labels: None, egress_group: None,
+      profile_mode: None, console_managed: None, mode: None, host: None, overview: None,
+    }
+  }
+  let a = mk("ws/a", "Maple", true)
+  let b = mk("ws/b", "Willow", true)
+  let c = mk("ws/c", "Cedar", false)
+  let v0 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b]))
+  let j0 = view_as_json(v0)
+  let arr0 = match j0 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  // Single-station update: untouched row keeps exact same Json object identity.
+  let b2 = mk("ws/b", "Willow 2", false)
+  let v1 = core_bus::TypedView::Stations(core_bus::Rows::of([a, b2]))
+  let j1 = view_as_json_from(Some((v0, j0)), v1)
+  let arr1 = match j1 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr1.length() == 2 && physical_equal(arr1[0], arr0[0]), "untouched row 0 must reuse Json node")
+  rv_must(!physical_equal(arr1[1], arr0[1]) && json_equal(j1, view_as_json(v1)), "updated row 1 must match fresh Json")
+  // Reorder + add: existing rows reuse prior Json nodes by station key.
+  let v2 = core_bus::TypedView::Stations(core_bus::Rows::of([b2, c, a]))
+  let j2 = view_as_json_from(Some((v1, j1)), v2)
+  let arr2 = match j2 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr2.length() == 3 && physical_equal(arr2[0], arr1[1]) && physical_equal(arr2[2], arr1[0]), "reordered rows must reuse Json nodes")
+  rv_must(json_equal(j2, view_as_json(v2)), "reordered+added result mismatch")
+  // Remove: remaining row reuses its prior Json node.
+  let v3 = core_bus::TypedView::Stations(core_bus::Rows::of([c]))
+  let j3 = view_as_json_from(Some((v2, j2)), v3)
+  let arr3 = match j3 { base_codec::Json::Arr(xs) => xs; _ => panic("expected array") }
+  rv_must(arr3.length() == 1 && physical_equal(arr3[0], arr2[1]), "removed result must reuse surviving row")
+  rv_must(wire_delta_view("stations", false) && wire_delta_view("stations", true), "wire_delta_view must cover stations")
+}

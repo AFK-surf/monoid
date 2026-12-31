@@ -221,5 +221,5 @@ test "sync: warm-hit shadow sample skips rows_checked when SQL read fails" {
   srm_must(core.overview_cache.station_rows.reused == reused_before + 1, "warm-hit shadow path must reuse cached row (Some(m))")
   srm_must(core.overview_cache.station_rows.unaccounted == unaccounted_before, "read error injection must not trigger unaccounted clear")
   srm_must(core.overview_cache.station_rows.mismatched == 0, "sample read_err must not record mismatch")
-  srm_must(present::cj_eq(first[0], second[0]), "warm hit keeps trusted cached row when sample read fails")
+  srm_must(first[0] == second[0], "warm hit keeps trusted cached row when sample read fails")
 }

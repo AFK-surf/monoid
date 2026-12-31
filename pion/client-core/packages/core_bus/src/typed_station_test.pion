@@ -283,3 +283,48 @@ test "software_version_read decodes via derive(Json) and keeps required-field st
   let bad_percent = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":\"42\"}"
   if software_version_read(bad_percent) is Some(_) { panic("wrong optional field type must fail") }
 }
+
+test "TypedStationRow roundtrip, omitted fields, empty list and float-int decode" {
+  let empty = match view_read("stations", "[]") {
+    Some(TypedView::Stations(rs)) => rs
+    _ => panic("empty stations list rejected")
+  }
+  if empty.length() != 0 { panic("empty stations must have 0 rows") }
+  let raw = "[{\"station\":\"ws/a\",\"id\":\"a\",\"name\":\"Maple\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":false,\"mine\":false,\"acceptAutoChats\":false,\"overview\":{\"counts\":{\"sessions\":3.0,\"running\":2.0,\"warm\":1.0},\"viewer\":{\"via\":\"web\",\"role\":\"owner\"},\"disk\":{\"totalBytes\":100.0,\"freeBytes\":40.0}}}]"
+  let rows = match view_read("stations", raw) {
+    Some(TypedView::Stations(rs)) => rs
+    _ => panic("stations float-int list rejected")
+  }
+  if rows.length() != 1 { panic("expected 1 row") }
+  let r = rows.items[0]
+  if r.station != "ws/a" || r.name != "Maple" || !r.online || r.emoji is Some(_) || r.unprotected is Some(_) || r.managed is Some(_) {
+    panic("omitted fields must stay None")
+  }
+  match r.overview {
+    Some(ov) => {
+      match (ov.counts, ov.viewer) {
+        (Some(c), Some(v)) => if c.sessions != 3L || c.running != 2L || c.warm != 1L || v.role != Some("owner") {
+          panic("overview counts/viewer mismatch")
+        }
+        _ => panic("expected overview counts and viewer")
+      }
+      match ov.disk {
+        Some(d) => if d.total_bytes != 100L || d.free_bytes != 40L { panic("disk mismatch") }
+        None => panic("expected disk")
+      }
+    }
+    None => panic("expected overview")
+  }
+  let (name, text) = view_text(TypedView::Stations(rows))
+  if name != "stations" { panic("view_text name mismatch") }
+  if text.contains("\"emoji\":") || text.contains("\"unprotected\":") || text.contains("\"managed\":") {
+    panic("view_text must strip null omitted fields: " + text)
+  }
+  let again = match view_read("stations", text) {
+    Some(TypedView::Stations(rs)) => rs
+    _ => panic("stations roundtrip rejected")
+  }
+  if !typed_view_same(TypedView::Stations(rows), TypedView::Stations(again)) {
+    panic("stations roundtrip mismatch")
+  }
+}

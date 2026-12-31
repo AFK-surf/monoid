@@ -400,16 +400,15 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
   let stations_now = signals::computed(fn(_) {
     let rows = match workspace() {
       Some(w) =>
-      match sfbase::station_rows(src, w.id).value {
-        Some(codec::Json::Array(a)) => a
-        _ => []
+      match sfbase::stations_view_of(sfbase::station_rows(src, w.id).value) {
+        Some(a) => a.to_array()
+        None => []
       }
       Option::None => []
     }
 
     collections::arr_filter(collections::arr_map(rows, fn(r) -> sfbase::StationChoice {
-      let one = Some(r)
-      sfbase::StationChoice::{ station: settings::text(one, "station"), name: settings::text(one, "name"), emoji: settings::text(one, "emoji"), icon: settings::text(one, "icon") }
+      sfbase::StationChoice::{ station: r.station, name: r.name, emoji: r.emoji.unwrap_or(""), icon: r.icon.unwrap_or("") }
     }), fn(c) { c.station != "" && c.name != "" })
 
   }, loc="src/sfpages/board_node.pion@stillfail")

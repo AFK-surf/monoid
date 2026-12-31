@@ -247,16 +247,16 @@ pub fn takeover_dialog(core : settings::Core, here : settings::Here, item : Opti
 /// tasks, each by its bare id (what `connect.drain`'s `to` names) with its name.
 fn drain_targets(core : settings::Core, here : settings::Here, address : String) -> Array[(String, String)] {
   let here_id = cd_station_id(address)
-  let all = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
   let out : Array[(String, String)] = []
-  for s in all {
-    let sid = cd_station_id(settings::text(Some(s), "station"))
-    if sid != "" && sid != here_id && settings::flag(Some(s), "online") && settings::text(Some(s), "mode") != "tasks" && settings::text(Some(s), "mode") != "rig" {
-      out.push((sid, settings::text(Some(s), "name")))
-    }
+  match settings::stations_rows_of(core, here) {
+    Some(a) =>
+    { for s in a {
+      let sid = cd_station_id(s.station)
+      if sid != "" && sid != here_id && s.online {
+        out.push((sid, s.name))
+      }
+    } }
+    None => ()
   }
   out
 }

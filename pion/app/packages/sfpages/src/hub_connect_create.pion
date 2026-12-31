@@ -372,17 +372,16 @@ fn hub_new_open(src : sfbase::Source, core : settings::Core, here : settings::He
 
 /// The stations of the workspace a connect's new conversations may start on, in their order: bare id, name, online.
 fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(String, String, Bool)] {
-  let all = match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => rows
-    _ => []
-  }
   let out : Array[(String, String, Bool)] = []
-  for row in all {
-    let item = Some(row)
-    let id = cd_station_id(settings::text(item, "station"))
-    if id != "" && settings::text(item, "mode") != "tasks" {
-      out.push((id, settings::text(item, "name"), settings::flag(item, "online")))
-    }
+  match settings::stations_rows_of(core, here) {
+    Some(rows) =>
+    { for row in rows {
+      let id = cd_station_id(row.station)
+      if id != "" {
+        out.push((id, row.name, row.online))
+      }
+    } }
+    None => ()
   }
   out
 }
@@ -391,16 +390,16 @@ fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(St
 fn hub_auto_count(core : settings::Core, here : settings::Here) -> (Int, Int) {
   let mut n = 0
   let mut online = 0
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(rows)) => {
+  match settings::stations_rows_of(core, here) {
+    Some(rows) => {
       for row in rows {
-        if settings::flag(Some(row), "acceptAutoChats") && settings::text(Some(row), "mode") != "tasks" {
+        if row.accept_auto_chats {
           n += 1
-          if settings::flag(Some(row), "online") { online += 1 }
+          if row.online { online += 1 }
         }
       }
     }
-    _ => ()
+    None => ()
   }
   (n, online)
 }

@@ -129,41 +129,37 @@ fn peek_station_of_view_opt(s : Option[core_bus::TypedStationView]) -> Option[Pe
   collections::opt_map(s, peek_station_of_view)
 }
 
-fn peek_station_of_row(v : Option[codec::Json]) -> Option[PeekStation] {
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  let host = field(v, "host")
-  let has_host = host is Some(codec::Json::Object(_))
-  let meters = if has_host {
-    collections::arr_map(items(host, "meters"), fn(m) {
-      let mv = Some(m)
-      peek_meter_used(text(mv, "label"), text(mv, "short"), number(mv, "left").to_int(), text(mv, "level"), text(mv, "value"), text(mv, "note"))
-    })
-  } else {
-    []
+fn peek_station_of_row(v : Option[core_bus::TypedStationRow]) -> Option[PeekStation] {
+  guard v is Some(r) else { return Option::None }
+  let (has_host, meters, egress_text) = match r.host {
+    Some(h) => (
+      true,
+      collections::arr_map(h.meters.items.to_array(), fn(m) { peek_meter_used(m.label, m.short, m.left.to_int(), m.level, m.value, m.note.unwrap_or("")) }),
+      h.egress_text,
+    )
+    None => (false, [], "")
   }
-  let ov = field(v, "overview")
-  let drive = match field(ov, "drive") {
-    Some(codec::Json::Object(_)) => {
-      let dv = field(ov, "drive")
-      Some((flag(dv, "anywhere"), collections::arr_map(items(dv, "roots"), fn(r) { (text(Some(r), "name"), text(Some(r), "path")) })))
-    }
-    _ => Option::None
+  let (running, drive) = match r.overview {
+    Some(ov) => (
+      match ov.counts { Some(c) => c.running.to_int(); None => 0 },
+      match ov.drive {
+        Some(dv) => Some((dv.anywhere == Some(true), collections::arr_map(dv.roots.items.to_array(), fn(dr) { (dr.name, dr.path) })))
+        None => Option::None
+      },
+    )
+    None => (0, Option::None)
   }
-  let problems = collections::arr_map(items(v, "problems"), fn(p) {
-    let pv = Some(p)
-    core_bus::TypedStationProblem::{ key: text(pv, "key"), level: text(pv, "level"), text: text(pv, "text") }
-  })
   Some(PeekStation::{
-    station: text(v, "station"),
-    online: flag(v, "online"),
-    reconnecting: flag(v, "reconnecting"),
-    blocked: text(v, "blocked"),
-    problems,
-    way_via: text(field(v, "way"), "via"),
+    station: r.station,
+    online: r.online,
+    reconnecting: r.reconnecting,
+    blocked: r.blocked.unwrap_or(""),
+    problems: r.problems.items.to_array(),
+    way_via: match r.way { Some(w) => w.via.unwrap_or(""); None => "" },
     has_host,
     meters,
-    egress_text: text(host, "egressText"),
-    running: number(field(ov, "counts"), "running").to_int(),
+    egress_text,
+    running,
     drive,
   })
 }

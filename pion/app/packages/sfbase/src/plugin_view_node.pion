@@ -21,9 +21,9 @@ import "view"
 /// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
   guard plugins_on(ws) else { return "" }
-  match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
-    _ => ""
+  match stations_view_of(station_rows(src, ws).value) {
+    Some(rows) => plugins_healthy_station(src, ws, rows.to_array())
+    None => ""
   }
 }
 

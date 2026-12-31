@@ -81,9 +81,9 @@ fn adding_new(
 ///|
 /// The ids of the workspace's stations as the core has them now (None while not read).
 fn station_ids(core : Core, here : Here) -> Option[Array[String]] {
-  match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => Some(collections::arr_map(a, fn(s) { text(Some(s), "id") }))
-    _ => Option::None
+  match stations_rows_of(core, here) {
+    Some(a) => Some(collections::arr_map(a.to_array(), fn(s) { s.id }))
+    None => Option::None
   }
 }
 
@@ -120,14 +120,14 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
     // a profile is added on a station online (the only one, without asking)
     // a profile is added on a station online (the only one, without asking)
     "profiles" => {
-      let online = collections::arr_filter(online_stations(core, here), fn(s) { !station_console_only(Some(s)) })
+      let online = collections::arr_filter(online_stations(core, here), fn(s) { !station_row_console_only(s) })
       if online.length() == 0 {
         return Option::None
       }
       let go = fn(station : String) { (core.push)(.NewProfile(station)) }
       Some(fn(from) {
         if online.length() == 1 {
-          go(text(Some(online[0]), "station"))
+          go(online[0].station)
         } else {
           open_pick_station(online, go, from=from)
         }
@@ -485,10 +485,12 @@ fn joined_foot_nodes(v : view::View, core : Core, here : Here, flow : Adding, cl
   sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 3 }, fn(p) { pair_act_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 2 }, fn(p) {
     let s = fn() { station_joined(core, here, flow) }
-    let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", text(s(), "id"))]) }
+    let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", match s() { Some(j) => j.id; None => "" })]) }
     sf::button_node(p, fn() { tr("web-pages.security.joinShort") }, fn() {
-      let now = signals::untracked(s)
-      join_dialog(core, here.workspace, text(now, "id"), text(now, "name"))
+      match signals::untracked(s) {
+        Some(now) => join_dialog(core, here.workspace, now.id, now.name)
+        None => join_dialog(core, here.workspace, "", "")
+      }
     }, tone=.Primary, busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -917,9 +919,9 @@ fn first_name_placeholder(core : Core, here : Here) -> String {
 /// has, else the first with a number after it none has.
 fn first_default_name(core : Core, here : Here) -> String {
   let taken : Array[String] = []
-  match stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => { for s in a { taken.push(utf16::to_lower(text(Some(s), "name"))) } }
-    _ => ()
+  match stations_rows_of(core, here) {
+    Some(a) => { for s in a { taken.push(utf16::to_lower(s.name)) } }
+    None => ()
   }
   for name in default_station_names {
     if !taken.contains(name) {
@@ -1344,8 +1346,8 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
 
 ///|
 /// A station's mark in node `m` (station_mark's), `size` across, in the words' ink, as `s` says it now.
-fn station_mark_node_of(m : view::View, s : () -> Option[codec::Json], size : Double) -> Unit {
-  sf::station_mark_node(m, fn() { text(s(), "emoji") }, fn() { text(s(), "icon") }, size, fn() { sf::theme().p.text }, fn() { 1 }, loc="src/sfapp/settings/station_add.pion@stillfail")
+fn station_mark_row_node(m : view::View, s : core_bus::TypedStationRow, size : Double) -> Unit {
+  sf::station_mark_node(m, fn() { s.emoji.unwrap_or("") }, fn() { s.icon.unwrap_or("") }, size, fn() { sf::theme().p.text }, fn() { 1 }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -1483,9 +1485,10 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Addin
         own_step_node(b, core, flow, close)
       }
       1 => {
-        joined_line_node(b, fn() { text(station_joined(core, here, flow), "name") }, bare=fn() { !flow.tasks.get() && flag(station_joined(core, here, flow), "unprotected") })
+        let j = fn() { station_joined(core, here, flow) }
+        joined_line_node(b, fn() { match j() { Some(x) => x.name; None => "" } }, bare=fn() { !flow.tasks.get() && (match j() { Some(x) => x.unprotected; None => false }) })
         joined_safe_node(b, core, here, flow)
-        b.show(fn() { joined_is_windows(flow, station_joined(core, here, flow)) }, fn(n) {
+        b.show(fn() { joined_is_windows(flow, j()) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
@@ -1538,12 +1541,35 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Addin
 ///|
 /// The station joined since 添加 station opened, where the workspace is in safe mode and does not name it (its row's
 /// `unprotected`; one too old for it is told to update on its own page), and not one that only runs tasks.
-fn joined_unprotected(core : Core, here : Here, flow : Adding) -> Option[codec::Json] {
+struct JoinedStation {
+  id : String
+  name : String
+  unprotected : Bool
+  protect : Bool
+  too_old : Bool
+  is_windows : Bool
+}
+
+fn joined_of_row(s : core_bus::TypedStationRow) -> JoinedStation {
+  let a_host = match s.host { Some(h) => (h.os, h.identity); None => ("", "") }
+  let too_old = match s.safe_mode_block { Some(b) => b.reason == "tooOld"; None => false }
+  JoinedStation::{ id: s.id, name: s.name, unprotected: s.unprotected.unwrap_or(false), protect: s.protect.unwrap_or(false), too_old, is_windows: is_windows_os_text(a_host.0) || is_windows_os_text(a_host.1) }
+}
+
+fn joined_of_rig(r : codec::Json) -> JoinedStation {
+  let host = field(Some(r), "host")
+  let is_win = is_windows_os_text(text(host, "os")) || is_windows_os_text(text(Some(r), "os")) || is_windows_os_text(text(host, "identity"))
+  JoinedStation::{ id: text(Some(r), "id"), name: text(Some(r), "name"), unprotected: flag(Some(r), "unprotected"), protect: flag(Some(r), "protect"), too_old: text(field(Some(r), "safeModeBlock"), "reason") == "tooOld", is_windows: is_win }
+}
+
+fn joined_unprotected(core : Core, here : Here, flow : Adding) -> Option[JoinedStation] {
   if flow.tasks.get() {
     return Option::None
   }
-  let s = station_joined(core, here, flow)
-  if flag(s, "unprotected") && text(field(s, "safeModeBlock"), "reason") != "tooOld" { s } else { Option::None }
+  match station_joined(core, here, flow) {
+    Some(s) => if s.unprotected && !s.too_old { Some(s) } else { Option::None }
+    None => Option::None
+  }
 }
 
 ///|
@@ -1553,8 +1579,8 @@ fn joined_safe_node(b : view::View, core : Core, here : Here, flow : Adding) -> 
   let s = fn() { joined_unprotected(core, here, flow) }
   b.show(fn() { s() is Some(_) }, fn(c) {
     sf::words_node(c, fn() {
-      let name = text(s(), "name")
-      if flag(s(), "protect") {
+      let (name, protect) = match s() { Some(x) => (x.name, x.protect); None => ("", false) }
+      if protect {
         sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
       } else if text(workspace_view(core, here).value, "role") == "owner" {
         sf::t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", name)])
@@ -1578,10 +1604,8 @@ fn joined_foot_kind(core : Core, here : Here, flow : Adding) -> Int {
   let paired = !flow.manual.get() && flow.made.get() is Option::None
   if paired && pair_renews(core, here) { return 3 }
   match joined_unprotected(core, here, flow) {
-    Some(s) if flag(Some(s), "protect") => 2
-    Some(_) if text(workspace_view(core, here).value, "role") == "owner" => 1
-    _ if paired && pair_install(core, here) != "" => 4
-    _ => 0
+    Some(s) => if s.protect { 2 } else if text(workspace_view(core, here).value, "role") == "owner" { 1 } else { 0 }
+    None => if paired && pair_install(core, here) != "" { 4 } else { 0 }
   }
 }
 
@@ -1634,15 +1658,12 @@ fn is_windows_os_text(s : String) -> Bool {
 ///|
 /// Whether the newly joined station or rig is Windows: by the Windows command tab, by being on Windows with no tab
 /// switch, or by the joined machine's reported OS / host identity.
-fn joined_is_windows(flow : Adding, joined : Option[codec::Json]) -> Bool {
+fn joined_is_windows(flow : Adding, joined : Option[JoinedStation]) -> Bool {
   let picked = flow.run_tab.get()
   if picked == "windows" || (picked == "" && ui::platform() == 3) {
     return true
   }
-  let host = field(joined, "host")
-  is_windows_os_text(text(host, "os")) ||
-  is_windows_os_text(text(joined, "os")) ||
-  is_windows_os_text(text(host, "identity"))
+  match joined { Some(j) => j.is_windows; None => false }
 }
 
 ///|
@@ -1730,7 +1751,7 @@ fn station_name_key(flow : Adding) -> String {
 
 ///|
 /// The station joined since 添加 station opened (one not among those there when it opened), once its command is made.
-fn station_joined(core : Core, here : Here, flow : Adding) -> Option[codec::Json] {
+fn station_joined(core : Core, here : Here, flow : Adding) -> Option[JoinedStation] {
   let is_manual = flow.manual.get() || flow.made.get() is Some(_)
   if !is_manual {
     // (the one that proved the code, once the workspace lists it)
@@ -1739,40 +1760,40 @@ fn station_joined(core : Core, here : Here, flow : Adding) -> Option[codec::Json
       _ => return Option::None
     }
     if flow.tasks.get() {
-      return collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { text(Some(r), "id") == id })
+      return collections::opt_map(collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { text(Some(r), "id") == id }), joined_of_rig)
     }
-    return match stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => collections::arr_iter(a).find_first(fn(s) { text(Some(s), "id") == id })
-      _ => Option::None
+    return match stations_rows_of(core, here) {
+      Some(a) => {
+        for s in a {
+          if s.id == id { return Some(joined_of_row(s)) }
+        }
+        Option::None
+      }
+      None => Option::None
     }
   }
   match flow.made.get() {
     // (one that only runs tasks joins the workspace's rigs, not its stations)
-    // (one that only runs tasks joins the workspace's rigs, not its stations)
     Some(_) if flow.tasks.get() => {
       let known = flow.known
-      let mut found : Option[codec::Json] = Option::None
       for r in rigs_listed(core, here) {
         if !known.contains(text(Some(r), "id")) {
-          found = Some(r)
-          break
+          return Some(joined_of_rig(r))
         }
       }
-      found
+      Option::None
     }
     Some(_) =>
-    match stations_of(core, here).value {
-      Some(codec::Json::Array(a)) => {
-        let mut fresh = None
-        for i in 0..<a.length() {
-          if !flow.known.contains(text(Some(a[i]), "id")) {
-            fresh = Some(a[i])
-            break
+    match stations_rows_of(core, here) {
+      Some(a) => {
+        for s in a {
+          if !flow.known.contains(s.id) {
+            return Some(joined_of_row(s))
           }
         }
-        fresh
+        Option::None
       }
-      _ => Option::None
+      None => Option::None
     }
     Option::None => Option::None
   }

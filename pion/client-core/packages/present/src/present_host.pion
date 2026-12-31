@@ -512,6 +512,17 @@ pub fn host_shaped_typed(h : base_codec::Json, lang : String, name : String) -> 
   ph_build_typed_host(h, lang, name, true)
 }
 
+/// `#stationShownOf`'s `hostRow`: what a list's row shows of a machine (`HostRow`), directly typed.
+pub fn host_row_typed(shaped : Option[core_bus::TypedHost]) -> Option[core_bus::TypedHostRow] {
+  guard shaped is Some(h) else { return None }
+  Some(core_bus::TypedHostRow::{
+    identity: h.identity,
+    os: h.os,
+    meters: h.meters,
+    egress_text: h.egress_text,
+  })
+}
+
 /// `#stationShownOf`'s `hostRow`: what a list's row shows of a machine (`HostRow`).
 pub fn host_row_of_typed(shaped : Option[core_bus::TypedHost]) -> base_codec::Json {
   guard shaped is Some(h) else { return base_codec::Json::Null }

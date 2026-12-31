@@ -278,13 +278,13 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
       OpenReads::{
         asks: [stations],
         then: Some(fn(read) {
-          match read(stations) {
-            Some(codec::Json::Array(rows)) =>
-            match plugins_station(rows) {
+          match stations_view_of(read(stations)) {
+            Some(rows) =>
+            match plugins_station(rows.to_array()) {
               "" => []
               station => [plugins_ask(ws, station, 0)]
             }
-            _ => []
+            None => []
           }
         }),
       }

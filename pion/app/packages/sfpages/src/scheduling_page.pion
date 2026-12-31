@@ -82,15 +82,19 @@ fn sched_reset() -> Unit {
 /// The workspace's full stations up, by their addresses, in the order the list shows them (this machine first): what the
 /// core asks, the first that serves it answering.
 fn sched_up(core : settings::Core, here : settings::Here) -> Array[String] {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(a)) => {
-      let up = collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && settings::text(Some(st), "mode") != "tasks" && settings::text(Some(st), "station") != "" })
+  match settings::stations_rows_of(core, here) {
+    Some(a) => {
       let here_id = settings::this_machine_id()
-      let mine = collections::arr_filter(up, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
-      let rest = collections::arr_filter(up, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })
-      collections::arr_map(collections::arr_concat(mine, rest), fn(st) { settings::text(Some(st), "station") })
+      let mine : Array[String] = []
+      let rest : Array[String] = []
+      for st in a {
+        if st.online && st.station != "" {
+          if settings::station_row_is_this(st, here_id) { mine.push(st.station) } else { rest.push(st.station) }
+        }
+      }
+      collections::arr_concat(mine, rest)
     }
-    _ => []
+    None => []
   }
 }
 
@@ -205,7 +209,10 @@ fn sched_shown_policy(v : Option[codec::Json]) -> Option[codec::Json] {
 ///|
 /// Whether agents of a station up can be told to change the policy (its overview's `schedulingPropose` feature).
 fn sched_askable(core : settings::Core, here : settings::Here) -> Bool {
-  settings::stations_of(core, here).value is Some(codec::Json::Array(a)) && collections::arr_iter(a).any(fn(st) { settings::flag(Some(st), "online") && settings::station_capability(Some(st), "schedulingPropose") })
+  match settings::stations_rows_of(core, here) {
+    Some(a) => collections::arr_iter(a.to_array()).any(fn(st) { st.online && settings::station_row_has(st, "schedulingPropose") })
+    None => false
+  }
 }
 
 ///|
@@ -254,8 +261,8 @@ pub fn scheduling_row_node(g : view::View, core : settings::Core, here : () -> s
 ///|
 /// Whether any of the workspace's stations (`stations`, as listed) serves the scheduling policy (its overview's
 /// `scheduling` feature): where none does, no row offers it, and nothing is asked.
-pub fn scheduling_offered(stations : Array[codec::Json]) -> Bool {
-  collections::arr_iter(stations).any(fn(st) { settings::station_capability(Some(st), "scheduling") })
+pub fn scheduling_offered(stations : Array[core_bus::TypedStationRow]) -> Bool {
+  collections::arr_iter(stations).any(fn(st) { settings::station_row_has(st, "scheduling") })
 }
 
 ///|
@@ -433,7 +440,7 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
   let mode = fn() { sched_mode(read()) }
   let policy = fn() { sched_shown_policy(read()) }
   let stats = fn() { settings::field(read(), "shadowStats") }
-  let listed = fn() { settings::stations_of(core, here()).value is Some(codec::Json::Array(_)) }
+  let listed = fn() { settings::stations_rows_of(core, here()) is Some(_) }
   // (where a request of the kind chosen would go, checked once for each policy read and each kind: as it is read, as
   // another is, as the kind is switched; kept as checked only once it was asked)
   // (none kept, the default the stations place by said whole: it follows the stations and connects, with no hash)

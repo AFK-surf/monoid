@@ -62,8 +62,11 @@ pub struct TypedAgentProcess {
 
 #derive(Eq, Json)
 pub struct TypedCounts {
+  #json(default = 0L)
   pub sessions : Int64
+  #json(default = 0L)
   pub running : Int64
+  #json(default = 0L)
   pub warm : Int64
 }
 
@@ -247,7 +250,9 @@ pub struct TypedStationOverview {
 #derive(Eq, Json)
 pub struct TypedStationProblem {
   pub key : String
+  #json(default = "")
   pub level : String
+  #json(default = "")
   pub text : String
 }
 
@@ -298,17 +303,28 @@ pub struct TypedSafeModeBlock {
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedMeter {
+  #json(default = "")
   pub label : String
+  #json(default = "")
   pub short : String
+  #json(default = 0L)
   pub percent : Int64
+  #json(default = 0L)
   pub left : Int64
+  #json(default = "")
   pub level : String
+  #json(default = "")
   pub value : String
+  #json(default = "")
   pub remaining : String
+  #json(default = "")
   pub big : String
+  #json(default = "")
   pub unit : String
+  #json(default = "")
   pub title : String
   pub title_short : Option[String]
+  #json(default = "")
   pub total : String
   pub total_short : Option[String]
   pub note : Option[String]
@@ -408,6 +424,7 @@ pub struct TypedHost {
 
 #derive(Eq, Json)
 pub struct TypedStationWay {
+  #json(default = "")
   pub path : String
   pub via : Option[String]
 }
@@ -557,4 +574,99 @@ pub fn typed_station_sanitize_kept(v : TypedStationView) -> TypedStationView {
     }
     _ => v
   }
+}
+
+#derive(Eq, Json)
+pub struct TypedViewer {
+  #json(default = "")
+  pub via : String
+  pub email : Option[String]
+  pub name : Option[String]
+  pub sub : Option[String]
+  pub role : Option[String]
+  pub workspace : Option[String]
+  pub device : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDiskRoom {
+  pub free_bytes : Int64
+  pub total_bytes : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHostRow {
+  #json(default = "")
+  pub identity : String
+  #json(default = "")
+  pub os : String
+  #json(default = Rows::of([]))
+  pub meters : Rows[TypedMeter]
+  #json(default = "")
+  pub egress_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedOverviewRow {
+  pub viewer : Option[TypedViewer]
+  pub counts : Option[TypedCounts]
+  pub disk : Option[TypedDiskRoom]
+  pub drive : Option[TypedDriveRoots]
+  pub features : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationRow {
+  #json(default = "")
+  pub station : String
+  #json(default = "")
+  pub id : String
+  #json(default = "")
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub os_icon : Option[Bool]
+  #json(default = "")
+  pub summary : String
+  pub face : Option[String]
+  pub line : Option[String]
+  #json(default = false)
+  pub online : Bool
+  #json(default = false)
+  pub reconnecting : Bool
+  pub blocked : Option[String]
+  #json(default = "")
+  pub state_text : String
+  #json(default = false)
+  pub state_busy : Bool
+  #json(default = Rows::of([]))
+  pub problems : Rows[TypedStationProblem]
+  pub unprotected : Option[Bool]
+  pub managed : Option[String]
+  pub protect : Option[Bool]
+  pub safe_mode_block : Option[TypedSafeModeBlock]
+  pub last_seen : Option[Int64]
+  pub version : Option[String]
+  pub way : Option[TypedStationWay]
+  #json(default = false)
+  pub joined : Bool
+  pub home : Option[String]
+  #json(default = false)
+  pub mine : Bool
+  #json(default = false)
+  pub accept_auto_chats : Bool
+  pub labels : Option[Fields[TypedStrEntry]]
+  pub egress_group : Option[String]
+  pub profile_mode : Option[String]
+  pub console_managed : Option[Bool]
+  pub mode : Option[String]
+  pub host : Option[TypedHostRow]
+  pub overview : Option[TypedOverviewRow]
+}
+
+pub fn station_row_to_json(r : TypedStationRow) -> String {
+  strip_null_fields(json::to_string(r))
 }

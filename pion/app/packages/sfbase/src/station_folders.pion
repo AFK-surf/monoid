@@ -85,9 +85,13 @@ pub fn station_folder_fold(realm : String, id : String, folded : Bool) -> Unit {
 
 #derive(Eq)
 pub struct StationMember {
-  pub row : codec::Json
+  pub id : String
+  pub address : String
   pub rig : Bool
   pub online : Bool
+  pub this_machine : Bool
+  pub console_only : Bool
+  pub console_managed : Bool
 }
 
 #derive(Eq)
@@ -101,33 +105,62 @@ pub struct StationGroup {
 pub struct StationGroups {
   pub team : Array[StationGroup]
   pub personal : Array[StationGroup]
-  pub stations : Array[codec::Json]
+  pub stations : Array[core_bus::TypedStationRow]
   pub rigs : Array[codec::Json]
 }
 
-// Stations are passed in display order (local machine first, then join order).
-pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], stations : Array[codec::Json], rigs : Array[codec::Json]) -> StationGroups {
-  let by_id : Map[String, StationMember] = Map::new()
-  for row in stations { by_id.set(station_bare_id(row), StationMember::{ row, rig: false, online: settings::flag(Some(row), "online") }) }
-  for row in rigs { by_id.set(station_bare_id(row), StationMember::{ row, rig: true, online: settings::flag(Some(row), "reached") && settings::flag(Some(row), "vouched") }) }
-  let buckets : Map[String, Array[StationMember]] = Map::new()
+fn station_folder_buckets[T](folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], keep : (String) -> Option[T]) -> (Map[String, Array[T]], Map[String, Bool]) {
+  let buckets : Map[String, Array[T]] = Map::new()
   let placed : Map[String, Bool] = Map::new()
   for f in folders { buckets.set(folder_fold_key(f.realm, f.id), []) }
   for i in items {
-    guard by_id.get(i.station) is Some(member) else { continue }
+    guard keep(i.station) is Some(v) else { continue }
     guard buckets.get(folder_fold_key(i.realm, i.folder)) is Some(rows) else { continue }
-    rows.push(member)
+    rows.push(v)
     placed.set(i.station, true)
   }
+  (buckets, placed)
+}
+
+// Stations are passed in display order (local machine first, then join order).
+pub fn station_folder_groups(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], stations : Array[core_bus::TypedStationRow], rigs : Array[codec::Json], here_id~ : String = "") -> StationGroups {
+  let by_id : Map[String, StationMember] = Map::new()
+  let row_id = fn(r : core_bus::TypedStationRow) { if r.id != "" { r.id } else { remote_bare_station(r.station) } }
+  for r in stations {
+    let id = row_id(r)
+    by_id.set(id, StationMember::{ id, address: r.station, rig: false, online: r.online, this_machine: settings::station_row_is_this(r, here_id), console_only: settings::station_row_console_only(r), console_managed: settings::station_row_console_managed(r) })
+  }
+  for row in rigs {
+    let id = station_bare_id(row)
+    by_id.set(id, StationMember::{ id, address: settings::text(Some(row), "station"), rig: true, online: settings::flag(Some(row), "reached") && settings::flag(Some(row), "vouched"), this_machine: false, console_only: false, console_managed: false })
+  }
+  let (buckets, placed) = station_folder_buckets(folders, items, fn(id) { by_id.get(id) })
   let team : Array[StationGroup] = []
   let personal : Array[StationGroup] = []
   for f in folders {
     let members = buckets.get(folder_fold_key(f.realm, f.id)).unwrap_or([])
     let mut online = 0
     for m in members { if m.online { online += 1 } }
-    let group = StationGroup::{ folder: f, members, online }
-    if f.realm == "team" { team.push(group) } else { personal.push(group) }
+    let g = StationGroup::{ folder: f, members, online }
+    if f.realm == "team" { team.push(g) } else { personal.push(g) }
   }
-  let loose = fn(row : codec::Json) { !placed.contains(station_bare_id(row)) }
-  StationGroups::{ team, personal, stations: collections::arr_filter(stations, loose), rigs: collections::arr_filter(rigs, loose) }
+  StationGroups::{
+    team,
+    personal,
+    stations: collections::arr_filter(stations, fn(r) { !placed.contains(row_id(r)) }),
+    rigs: collections::arr_filter(rigs, fn(row) { !placed.contains(station_bare_id(row)) }),
+  }
+}
+
+pub fn station_folder_ids(folders : ImmArray[core_bus::TypedStationFolder], items : ImmArray[core_bus::TypedStationItem], ids : Array[String]) -> (Array[(core_bus::TypedStationFolder, Array[String])], Array[String]) {
+  let known : Map[String, Bool] = Map::new()
+  for id in ids { known.set(id, true) }
+  let (buckets, placed) = station_folder_buckets(folders, items, fn(id) { if known.contains(id) { Some(id) } else { None } })
+  let team : Array[(core_bus::TypedStationFolder, Array[String])] = []
+  let personal : Array[(core_bus::TypedStationFolder, Array[String])] = []
+  for f in folders {
+    let pair = (f, buckets.get(folder_fold_key(f.realm, f.id)).unwrap_or([]))
+    if f.realm == "team" { team.push(pair) } else { personal.push(pair) }
+  }
+  (collections::arr_concat(team, personal), collections::arr_filter(ids, fn(id) { !placed.contains(id) }))
 }

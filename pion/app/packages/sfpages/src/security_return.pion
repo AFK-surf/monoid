@@ -38,7 +38,7 @@ enum RequestState {
 }
 
 /// Read only the original request's source. A rig and a phone name the station by address, a vault by id.
-fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], stations : Option[codec::Json]) -> RequestState {
+fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], stations : Option[ImmArray[core_bus::TypedStationRow]]) -> RequestState {
   let matches = fn(row : codec::Json) {
     let item = Some(row)
     let station = settings::text(item, "station")
@@ -47,14 +47,17 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
     (settings::text(item, "session") == "" || settings::text(item, "session") == r.chat.session)
   }
   let mut online = false
-  if stations is Some(codec::Json::Array(rows)) {
-    for row in rows {
-      if settings::text(Some(row), "station") == r.station {
-        if !settings::flag(Some(row), "online") { return .ReturnOffline }
-        online = true
+  match stations {
+    Some(rows) => {
+      for row in rows {
+        if row.station == r.station {
+          if !row.online { return .ReturnOffline }
+          online = true
+        }
       }
+      if !online { return .ReturnGone }
     }
-    if !online { return .ReturnGone }
+    None => ()
   }
   if value is None { return .ReturnChecking }
   if r.kind == "rig" {
@@ -93,7 +96,8 @@ fn security_return_node(b : view::View, core : settings::Core, here : () -> sett
       (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, collections::ordered_map_from_array([("workspace", settings::str(r.ws))])).get()
     }
     let stations = settings::stations_of(core, here())
-    request_state(r, if read.is_confirmed() { read.value } else { None }, if stations.is_confirmed() { stations.value } else { None })
+    let rows = if stations.is_confirmed() { settings::stations_rows(stations.value) } else { None }
+    request_state(r, if read.is_confirmed() { read.value } else { None }, rows)
   }, loc="src/sfpages/security_return.pion@stillfail")
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.security.trustReady") }, note=fn() {

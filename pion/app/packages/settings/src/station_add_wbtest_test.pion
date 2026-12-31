@@ -19,6 +19,19 @@ fn bind_joinable_read() -> Unit {
   }
 }
 
+fn bind_stations_read() -> Unit {
+  stations_view_read.v = fn(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("stations", j.stringify()) {
+        Some(core_bus::TypedView::Stations(xs)) => Some(xs.items)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
+}
+
 fn join_item_typed(j : codec::Json) -> core_bus::TypedJoinableStation {
   let raw = obj([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([j]))]).stringify()
   match core_bus::view_read("joinable", raw) {
@@ -115,6 +128,7 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
 
 ///|
 test "first station's name where none is typed: the first tree none of the workspace's stations is called" {
+  bind_stations_read()
   let names = ["Willow", "cedar"]
   let read = signals::computed(fn(_) {
     Read::{ value: Some(codec::Json::Array(collections::arr_map(names, fn(n) { obj([("id", str(n)), ("name", str(n))]) }))), error: Option::None, version: 1 }
@@ -282,6 +296,7 @@ test "first station on the desktop pairs the other machine and reuse buttons und
 
 ///|
 test "Station's add: what the viewer may do whatever the stations (place_action); the page adding the first itself only for its managers with none" {
+  bind_stations_read()
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
   // (an owner may add one with no station yet and with one: the wide frame's first page and its ＋ both rest on it)
   if place_action(first_core([], "owner"), here, "stations") is Option::None { panic("an owner may add the first") }
@@ -542,10 +557,12 @@ test "what the host says of this machine's station: parsed once while the words 
 
 ///|
 test "place_action profiles filters console_only stations and station_console_only reads top-level and overview" {
+  bind_stations_read()
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
   let std_st = obj([("station", str("ws-a/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])
   let co_top = obj([("station", str("ws-a/st2")), ("id", str("st2")), ("name", str("ConsoleBox")), ("online", codec::Json::True), ("profileMode", str("console_only"))])
   let co_ov = obj([("station", str("ws-a/st3")), ("id", str("st3")), ("name", str("ConsoleOv")), ("online", codec::Json::True), ("overview", obj([("profileMode", str("console_only"))]))])
+  let co_top2 = obj([("station", str("ws-a/st3")), ("id", str("st3")), ("name", str("ConsoleOv")), ("online", codec::Json::True), ("profileMode", str("console_only"))])
   if station_console_only(Some(std_st)) || !station_console_only(Some(co_top)) || !station_console_only(Some(co_ov)) {
     panic("station_console_only must match top-level and overview.profileMode only")
   }
@@ -560,7 +577,7 @@ test "place_action profiles filters console_only stations and station_console_on
     } }
   }
   let pushed_all_co : Array[String] = []
-  if place_action(make_core([co_top, co_ov], pushed_all_co), here, "profiles") is Some(_) {
+  if place_action(make_core([co_top, co_top2], pushed_all_co), here, "profiles") is Some(_) {
     panic("all online stations console_only must hide profiles add action")
   }
   let pushed_mixed : Array[String] = []

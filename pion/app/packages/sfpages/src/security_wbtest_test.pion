@@ -1692,7 +1692,7 @@ fn trust_return(kind : String) -> sfbase::SecurityReturn {
 }
 
 test "trusted devices: recheck pending, offline, expired, withdrawn and decided requests before returning" {
-  let stations = fn(online : Bool) { Some(codec::Json::Array([settings::obj([("station", settings::str("ws1/st1")), ("online", if online { codec::Json::True } else { codec::Json::False })])])) }
+  let stations = fn(online : Bool) { Some(ImmArray::from_array([settings::station_row_sample("ws1/st1", "st1", online=online)])) }
   for kind in ["rig", "phone", "vault"] {
     let r = trust_return(kind)
     let topic = fn(status : String) {

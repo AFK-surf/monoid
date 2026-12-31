@@ -131,10 +131,10 @@ pub fn profile_rows_of(value : Option[codec::Json], was : signals::Ref[Array[Pro
 /// A station's own profile (`p` of its `profiles` part) as a row of that station's list: how it is as the core's
 /// `states` of the station's page say it, whether it runs in workspace `ws` by its station's row `s` among the
 /// workspace's and by which stations are `up`.
-fn profile_row_of_station(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], ws : String, up : (String) -> Bool) -> ProfileRow {
+fn profile_row_of_station(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s_online : Bool, s_joined : Bool, ws : String, up : (String) -> Bool) -> ProfileRow {
   let kind = collections::opt_map(p.access, fn(a) { a.kind }).unwrap_or("")
   let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
-  let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), ws, up)
+  let usable = on.runs(online=s_online, joined=s_joined, ws, up)
   ProfileRow::{
     ..no_profile_row,
     key: p.id,
@@ -221,12 +221,13 @@ fn ProfileOn::runs(self : ProfileOn, online~ : Bool, joined~ : Bool, ws : String
 /// A profile of a station's overview `ov` as a row of 批量管理 opened on that station (`address`, its row `s` among the
 /// workspace's `stations`), listed under `group` as the station's own groups have it; how it is, as its row in the
 /// station's own list.
-fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], stations : Array[codec::Json], group~ : String = "", group_title~ : String = "") -> ProfileRow {
+fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[ShareStation], stations : Array[ShareStation], group~ : String = "", group_title~ : String = "") -> ProfileRow {
   let access = p.access
   let kind = collections::opt_map(access, fn(a) { a.kind }).unwrap_or("")
+  let s_online = match s { Some(x) => x.online; None => false }
   let why = if p.share is Some(sh) && sh.role == "user" {
     "borrowed"
-  } else if !settings::flag(s, "online") {
+  } else if !s_online {
     "offline"
   } else if !ov.sharing {
     "unsupported"
@@ -238,8 +239,8 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
   let share_selector = match p.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
   let share_auto = share_selector is Option::None && p.share is Some(sh) && sh.allow_auto == Some(true)
   let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
-  let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), settings::workspace_of(address), fn(id) {
-    collections::arr_iter(stations).any(fn(st) { settings::text(Some(st), "id") == id && settings::flag(Some(st), "online") })
+  let usable = on.runs(online=s is None || s_online, joined=match s { Some(x) => x.joined; None => false }, settings::workspace_of(address), fn(id) {
+    collections::arr_iter(stations).any(fn(st) { st.id == id && st.online })
   })
   ProfileRow::{
     ..no_profile_row,
@@ -272,8 +273,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
         let ids = allow.to_array()
         let host = share_station_id(address)
         collections::arr_filter(stations, fn(st) {
-          let id = settings::text(Some(st), "id")
-          !settings::station_console_only(Some(st)) && (id == host || ids.contains(id))
+          !st.console_only && (st.id == host || ids.contains(st.id))
         }).length()
       })
       _ => None

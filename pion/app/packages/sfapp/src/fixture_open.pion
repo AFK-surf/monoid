@@ -622,12 +622,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     let rows = [row("p1", if claude { "Claude Max" } else { "ChatGPT 订阅" }), row("p2", if claude { "Claude Pro" } else { "备用 key" })]
     // (each station's labels and egress group as its scheduling says them: the whitelist's label where it is on it)
     let station = fn(id : String, name : String, listed : Bool, labels : Array[(String, String)], egress : String) {
-      let fs = [("id", settings::str(id)), ("station", settings::str("ws1/" + id)), ("name", settings::str(name)), ("online", codec::Json::True), ("acceptAutoChats", if listed { codec::Json::True } else { codec::Json::False })]
-      let ls = collections::arr_map(labels, fn(kv) { (kv.0, settings::str(kv.1)) })
-      if listed { ls.push(("工作区白名单", settings::str("true"))) }
-      if ls.length() > 0 { fs.push(("labels", settings::obj(ls))) }
-      if egress != "" { fs.push(("egressGroup", settings::str(egress))) }
-      settings::obj(fs)
+      let ls = labels.copy()
+      if listed { ls.push(("工作区白名单", "true")) }
+      sfpages::ShareStation::{ id, station: "ws1/" + id, name, online: true, joined: true, accept_auto_chats: listed, console_only: false, unprotected: false, too_old: false, can_protect: false, labels: ls, egress_group: egress }
     }
     let stations = [station("st1", "MacBookPro", true, [], ""), station("st2", "MacMini", true, [("gpu", "m4")], "tokyo")]
     if mode != "profiles-batch-move" { stations.push(station("st3", "Office-Linux", false, [("gpu", "a100"), ("env", "lab")], "hk")) }

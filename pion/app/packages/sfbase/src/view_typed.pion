@@ -555,3 +555,8 @@ pub fn agent_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgen
 pub fn agent_card_of(v : Option[codec::Json]) -> core_bus::TypedAgentCardView {
   match agent_card_view_of(v) { Some(x) => x; _ => core_bus::TypedAgentCardView::empty() }
 }
+
+/// A workspace's stations list (`stations`) as typed rows from the native bus, `last_said`, or JSON wire/fixture.
+pub fn stations_view_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]] {
+  match view_said("stations", v) { Some(core_bus::TypedView::Stations(x)) => Some(x.items); _ => Option::None }
+}

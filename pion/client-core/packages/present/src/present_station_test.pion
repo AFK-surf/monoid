@@ -208,17 +208,10 @@ test "present_times: a quota's windows as drawn, its credits and resets in words
 test "station_state and station_problems: away, never connected, a station this core cannot read" {
   let (text, busy) = station_state(false, false, "s", Some(1795400000.0), false, 0.0, pst_clock())
   pst_must(text == "Online 12 hr ago" && !busy, "away: " + text)
-  pst_must(
-    cj_eq(station_problems(false, false, None, false, false, false, None, pst_clock()), pst_parse("[{\"key\":\"away\",\"level\":\"amber\",\"text\":\"Never connected: open still.fail on that machine\"}]")),
-    "never connected",
-  )
-  pst_must(
-    cj_eq(
-      station_problems(true, false, None, true, false, true, None, pst_clock()),
-      pst_parse("[{\"key\":\"incompatible\",\"level\":\"amber\",\"text\":\"Version mismatch: this station and this copy of still.fail do not match, so some details can't be shown. Update still.fail and this station.\"}]"),
-    ),
-    "unreadable",
-  )
+  let p1 = station_problems(false, false, None, false, false, false, None, pst_clock()).items
+  pst_must(p1.length() == 1 && p1[0].key == "away" && p1[0].level == "amber" && p1[0].text == "Never connected: open still.fail on that machine", "never connected")
+  let p2 = station_problems(true, false, None, true, false, true, None, pst_clock()).items
+  pst_must(p2.length() == 1 && p2[0].key == "incompatible" && p2[0].level == "amber" && p2[0].text == "Version mismatch: this station and this copy of still.fail do not match, so some details can't be shown. Update still.fail and this station.", "unreadable")
 }
 
 fn pst_info(online : Bool) -> StationInfo {
@@ -479,16 +472,11 @@ test "station problems: diagnostic causes have distinct words and severity" {
     (true, true, None, true, false, None, "silent", "amber", ""),
   ] {
     let (online, silent, blocked, seen, updating, cause, key, level, words) = scenario
-    let problems = station_problems(online, silent, blocked, seen, updating, false, cause, c)
-    match problems {
-      base_codec::Json::Arr(items) => {
-        pst_must(items.length() == 1, "one diagnostic problem")
-        pst_must(cj_string(items[0], "key") == Some(key), "problem " + key)
-        pst_must(cj_string(items[0], "level") == Some(level), "severity " + level)
-        pst_must(cj_string(items[0], "text").unwrap_or("").contains(words), "diagnostic words " + words)
-      }
-      _ => panic("station problems: malformed projection")
-    }
+    let items = station_problems(online, silent, blocked, seen, updating, false, cause, c).items
+    pst_must(items.length() == 1, "one diagnostic problem")
+    pst_must(items[0].key == key, "problem " + key)
+    pst_must(items[0].level == level, "severity " + level)
+    pst_must(items[0].text.contains(words), "diagnostic words " + words)
   }
 }
 
@@ -627,17 +615,15 @@ test "station list words cover connecting, never seen, away, silent and busy" {
   let c = pst_clock(lang="zh")
   let (connecting, connecting_busy) = station_state(true, false, "", None, false, 0.0, c)
   pst_must(connecting == "正在连接" && !connecting_busy, "up but unread is connecting")
-  pst_must(cj_arr(base_codec::json_obj([("p", station_problems(true, false, None, false, false, false, None, c))]), "p").length() == 0,
+  pst_must(station_problems(true, false, None, false, false, false, None, c).items.length() == 0,
     "nothing is wrong while it is connecting")
   let (away, away_busy) = station_state(false, false, "", Some(1700000000.0), false, 0.0, c)
   let (never, never_busy) = station_state(false, false, "", None, false, 0.0, c)
   pst_must(away.ends_with("在线") && !away_busy && never == "尚未上线" && !never_busy, "last seen and never seen have distinct words")
   for scenario in [(false, false, true, "away", "red"), (false, false, false, "away", "amber"), (true, true, true, "silent", "amber")] {
     let (up, silent, seen, key, level) = scenario
-    match station_problems(up, silent, None, seen, false, false, None, c) {
-      base_codec::Json::Arr(p) => pst_must(p.length() == 1 && cj_string(p[0], "key") == Some(key) && cj_string(p[0], "level") == Some(level), key + ": " + level)
-      _ => panic("station problems are a list")
-    }
+    let p = station_problems(up, silent, None, seen, false, false, None, c).items
+    pst_must(p.length() == 1 && p[0].key == key && p[0].level == level, key + ": " + level)
   }
   let (busy, busy_flag) = station_state(true, false, "", None, true, 2.0, c)
   pst_must(busy == "2 个 agent 正在运行" && busy_flag, "a read station names its running agents")
@@ -681,25 +667,31 @@ test "station_page and station_row project profileMode console_only and omit it 
     way: base_codec::Json::Null,
     silent: fn(_u : Bool) -> Bool { false },
   }
-  let std_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  let row_j = fn(r : core_bus::TypedStationRow) -> base_codec::Json {
+    match base_codec::json_parse(core_bus::station_row_to_json(r)) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("bad station row json")
+    }
+  }
+  let std_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}")), overview_unreadable: false, updatable: false }, pst_clock()))
   pst_must(cj_get(std_row, "profileMode").is_none(), "standard StationRow omits profileMode")
   pst_must(cj_get(std_row, "consoleManaged").is_none(), "standard StationRow omits consoleManaged")
-  let cm_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock())
+  let cm_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock()))
   pst_must(cj_get(cm_row, "profileMode").is_none(), "consoleManaged standard StationRow omits profileMode")
   pst_must(cj_true(cm_row, "consoleManaged"), "consoleManaged standard StationRow projects top-level consoleManaged")
-  let co_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profileMode\":\"console_only\",\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock())
+  let co_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profileMode\":\"console_only\",\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock()))
   pst_must(cj_string(co_row, "profileMode") == Some("console_only"), "console_only StationRow projects top-level profileMode")
   pst_must(cj_true(co_row, "consoleManaged"), "console_only StationRow projects top-level consoleManaged")
   pst_must(cj_get(std_row, "labels").is_none() && cj_get(std_row, "egressGroup").is_none(), "a StationRow saying no scheduling has no labels or egressGroup")
   let sched_part = "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\",\"maxSessions\":4},\"canEdit\":true}}"
-  let sched_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: false, updatable: false }, pst_clock())
+  let sched_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: false, updatable: false }, pst_clock()))
   pst_must(cj_string(cj_at(sched_row, "labels"), "gpu") == Some("a100") && cj_string(sched_row, "egressGroup") == Some("hk"), "StationRow carries its scheduling labels and egressGroup")
   pst_must(share_selector_matches(pst_parse("{\"matchLabels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\"}"), cj_at(sched_row, "labels"), cj_string(sched_row, "egressGroup").unwrap_or("")), "a selector matches a StationRow by what it carries")
   let shaped_sched = as_shaped("StationRow", sched_row)
   pst_must(cj_string(cj_at(shaped_sched, "labels"), "gpu") == Some("a100") && cj_string(shaped_sched, "egressGroup") == Some("hk") && cj_get(shaped_sched, "scheduling").is_none(), "StationRow shape keeps labels and egressGroup alone")
-  let unread_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: true, updatable: false }, pst_clock())
+  let unread_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: true, updatable: false }, pst_clock()))
   pst_must(cj_get(unread_row, "labels").is_none(), "an unreadable overview's row says no labels")
-  let empty_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{},\"egressGroup\":\"\"}}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  let empty_row = row_j(station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{},\"egressGroup\":\"\"}}}")), overview_unreadable: false, updatable: false }, pst_clock()))
   pst_must(cj_get(empty_row, "labels").is_none() && cj_get(empty_row, "egressGroup").is_none(), "empty labels and egress group stay absent")
   // NewChatStation shape preserves both consoleManaged and profileMode while omitting them on standard stations
   let shaped_co = as_shaped("NewChatStation", co_row)
@@ -716,9 +708,9 @@ test "station_page and station_row project profileMode console_only and omit it 
 test "station page: not back since its update, for how long and what to look at" {
   let c = pst_clock()
   let summary = station_down_summary(Some("update_late"), None, c, late=3)
-  let problems = base_codec::json_stringify(station_problems(false, false, None, true, false, false, Some("update_late"), c))
+  let problems = station_problems(false, false, None, true, false, false, Some("update_late"), c).items
   pst_must(summary == i18n::tr(c.lang, "core-views.station.update_late_short", args=[("n", "3")]) && summary.contains("3"), "summary: " + summary)
-  pst_must(problems.contains("\"key\":\"away\"") && problems.contains(i18n::tr(c.lang, "core-views.station.update_late_check")), "problem: " + problems)
+  pst_must(problems.length() == 1 && problems[0].key == "away" && problems[0].text.contains(i18n::tr(c.lang, "core-views.station.update_late_check")), "problem check")
 }
 
 test "present_times: what was last read of an allowance that cannot be read now, with its age, till it refills" {
