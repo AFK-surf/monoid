@@ -2822,6 +2822,12 @@ fn feishu_working_dispatch(
 ) -> Unit {
   if ch == "" { cancel_feishu_work(pre_ticket); return }
   let wkey = feishu_work_key(local, ch, tts)
+  if host_connects::feishu_plugin_enabled() && status_text != "" && stands_get(stands, wkey) == "" {
+    match mts {
+      Some(mid) if mid != "" => { let _ = builtin_fs_typing(local, ch, mid, status_text) }
+      _ => ()
+    }
+  }
   let ticket = match pre_ticket {
     Some(t) if t.wkey == wkey => { feishu_thread_wait(w, t); t }
     Some(t) => { feishu_thread_cancel(t); feishu_thread_enter(w, wkey) }

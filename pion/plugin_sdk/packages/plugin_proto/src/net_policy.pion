@@ -67,7 +67,7 @@ pub struct InjectPlan {
   pub secret_key : String
   pub header : String
   pub prefix : String
-  /// `header` (default) or `url_path`.
+  /// `header` (default), `url_path`, or `json_body`.
   pub location : String
 }
 
@@ -1006,17 +1006,17 @@ fn plan_secret_raw(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[I
   Err(policy_err("secret_unknown", "no secret `" + secret_ref + "` in the manifest"))
 }
 
-/// How to inject a header-located secret `secret_ref` into a request to `u`; fails closed on `url_path` secrets so
-/// existing header-only host call sites can never inject an empty header name.
+/// How to inject a header-located secret `secret_ref` into a request to `u`; fails closed on `url_path` / `json_body`
+/// secrets so existing header-only host call sites can never inject an empty header name.
 pub fn plan_secret(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
   let plan = plan_secret_raw(m, secret_ref, u)?
-  if plan.location == "url_path" {
-    return Err(policy_err("secret_location", "a `url_path` secret may not be injected as a header"))
+  if plan.location != "header" {
+    return Err(policy_err("secret_location", "a `" + plan.location + "` secret may not be injected as a header"))
   }
   Ok(plan)
 }
 
-/// How to inject secret `secret_ref` (either `header` or `url_path`) into a request to `u`.
+/// How to inject secret `secret_ref` (`header`, `url_path`, or `json_body`) into a request to `u`.
 pub fn plan_secret_any(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
   plan_secret_raw(m, secret_ref, u)
 }

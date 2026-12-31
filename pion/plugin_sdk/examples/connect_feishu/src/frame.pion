@@ -1,0 +1,325 @@
+// Minimal pure-Pion protobuf `pbbp2.Frame` codec for Feishu binary WebSocket frames.
+// Zero floats; operates on raw-byte `String`s to reuse `proto::b64_encode` / `proto::b64_decode`.
+
+import "plugin_proto" as proto
+
+pub let FS_CONTROL : Int = 0
+pub let FS_DATA : Int = 1
+pub let FS_PARTS_MAX_SUM : Int = 64
+pub let FS_PARTS_MAX_OPEN : Int = 16
+pub let FS_PARTS_MAX_BYTES : Int = 196608
+pub let FS_PARTS_TTL_MS : Int64 = 300000L
+
+pub struct FsFrame {
+  pub seq_id : Int64
+  pub log_id : Int64
+  pub service : Int
+  pub method : Int
+  pub headers : Array[(String, String)]
+  pub payload_encoding : String
+  pub payload_type : String
+  pub payload : String
+  pub log_id_new : String
+}
+
+pub fn fs_header(f : FsFrame, key : String) -> String {
+  for p in f.headers {
+    if p.0 == key { return p.1 }
+  }
+  ""
+}
+
+fn pb_write_varint(sb : StringBuilder, v : Int64) -> Unit {
+  let mut n = v
+  while true {
+    let low = (n & 127L).to_int()
+    let next = if n >= 0L {
+      n >> 7
+    } else {
+      ((n >> 1) & 9223372036854775807L) >> 6
+    }
+    if next == 0L {
+      sb.write_byte(low as Byte)
+      break
+    }
+    sb.write_byte((low | 128) as Byte)
+    n = next
+  }
+}
+
+fn pb_write_field(sb : StringBuilder, num : Int, data : String) -> Unit {
+  pb_write_varint(sb, ((num << 3) | 2).to_int64())
+  pb_write_varint(sb, data.length().to_int64())
+  sb.write_string(data)
+}
+
+pub fn fs_encode(f : FsFrame) -> String {
+  let sb = StringBuilder::new()
+  pb_write_varint(sb, 8L)
+  pb_write_varint(sb, f.seq_id)
+  pb_write_varint(sb, 16L)
+  pb_write_varint(sb, f.log_id)
+  pb_write_varint(sb, 24L)
+  pb_write_varint(sb, f.service.to_int64())
+  pb_write_varint(sb, 32L)
+  pb_write_varint(sb, f.method.to_int64())
+  for p in f.headers {
+    let hb = StringBuilder::new()
+    pb_write_field(hb, 1, p.0)
+    pb_write_field(hb, 2, p.1)
+    pb_write_field(sb, 5, hb.to_string())
+  }
+  if f.payload_encoding != "" { pb_write_field(sb, 6, f.payload_encoding) }
+  if f.payload_type != "" { pb_write_field(sb, 7, f.payload_type) }
+  if f.payload != "" { pb_write_field(sb, 8, f.payload) }
+  if f.log_id_new != "" { pb_write_field(sb, 9, f.log_id_new) }
+  sb.to_string()
+}
+
+struct PbCur {
+  s : String
+  mut at : Int
+  end : Int
+}
+
+fn PbCur::varint(self : PbCur) -> Result[Int64, String] {
+  let mut shift = 0
+  let mut v = 0L
+  while true {
+    if self.at >= self.end { return Err("frame: truncated") }
+    let b = self.s.code_unit_at(self.at) & 0xFF
+    self.at = self.at + 1
+    v = v | (((b & 127).to_int64()) << shift)
+    if (b & 128) == 0 { return Ok(v) }
+    shift = shift + 7
+    if shift > 70 { return Err("frame: varint too long") }
+  }
+  Err("frame: truncated")
+}
+
+fn PbCur::chunk(self : PbCur) -> Result[String, String] {
+  let n = self.varint()?.to_int()
+  if n < 0 || self.at + n > self.end { return Err("frame: truncated") }
+  let out = self.s.slice(self.at, self.at + n)
+  self.at = self.at + n
+  Ok(out)
+}
+
+fn PbCur::skip(self : PbCur, wire : Int) -> Result[Unit, String] {
+  if wire == 0 { let _ = self.varint()?; Ok(()) }
+  else if wire == 2 { let _ = self.chunk()?; Ok(()) }
+  else if wire == 1 { if self.at + 8 > self.end { Err("frame: truncated") } else { self.at = self.at + 8; Ok(()) } }
+  else if wire == 5 { if self.at + 4 > self.end { Err("frame: truncated") } else { self.at = self.at + 4; Ok(()) } }
+  else { Err("frame: bad wire") }
+}
+
+pub fn fs_decode(data : String) -> Result[FsFrame, String] {
+  let r = PbCur::{ s: data, at: 0, end: data.length() }
+  let mut seq_id = 0L
+  let mut log_id = 0L
+  let mut service = 0
+  let mut method = 0
+  let headers : Array[(String, String)] = []
+  let mut pe = ""
+  let mut pt = ""
+  let mut payload = ""
+  let mut log_id_new = ""
+  while r.at < r.end {
+    let tag = r.varint()?.to_int()
+    let fn_num = tag >> 3
+    let wire = tag & 7
+    if fn_num == 1 && wire == 0 { seq_id = r.varint()? }
+    else if fn_num == 2 && wire == 0 { log_id = r.varint()? }
+    else if fn_num == 3 && wire == 0 { service = r.varint()?.to_int() }
+    else if fn_num == 4 && wire == 0 { method = r.varint()?.to_int() }
+    else if fn_num == 5 && wire == 2 {
+      let hb = r.chunk()?
+      let hr = PbCur::{ s: hb, at: 0, end: hb.length() }
+      let mut k = ""
+      let mut v = ""
+      while hr.at < hr.end {
+        let ht = hr.varint()?.to_int()
+        let hf = ht >> 3
+        let hw = ht & 7
+        if hf == 1 && hw == 2 { k = hr.chunk()? }
+        else if hf == 2 && hw == 2 { v = hr.chunk()? }
+        else { hr.skip(hw)? }
+      }
+      headers.push((k, v))
+    } else if fn_num == 6 && wire == 2 { pe = r.chunk()? }
+    else if fn_num == 7 && wire == 2 { pt = r.chunk()? }
+    else if fn_num == 8 && wire == 2 { payload = r.chunk()? }
+    else if fn_num == 9 && wire == 2 { log_id_new = r.chunk()? }
+    else { r.skip(wire)? }
+  }
+  Ok(FsFrame::{
+    seq_id,
+    log_id,
+    service,
+    method,
+    headers,
+    payload_encoding: pe,
+    payload_type: pt,
+    payload,
+    log_id_new,
+  })
+}
+
+pub fn fs_ping_b64(service : Int) -> String {
+  let raw = fs_encode(FsFrame::{
+    seq_id: 0L,
+    log_id: 0L,
+    service,
+    method: FS_CONTROL,
+    headers: [("type", "ping")],
+    payload_encoding: "",
+    payload_type: "",
+    payload: "",
+    log_id_new: "",
+  })
+  proto::b64_encode(raw)
+}
+
+pub fn fs_ack_b64(f : FsFrame, answer_json : String) -> String {
+  let hdrs : Array[(String, String)] = []
+  for kv in f.headers { hdrs.push(kv) }
+  hdrs.push(("biz_rt", "0"))
+  let body = if answer_json != "" {
+    proto::json_text(proto::obj([
+      ("code", proto::ji(200L)),
+      ("data", proto::js(proto::b64_encode(answer_json))),
+    ]))
+  } else {
+    "{\"code\":200}"
+  }
+  let raw = fs_encode(FsFrame::{
+    seq_id: f.seq_id,
+    log_id: f.log_id,
+    service: f.service,
+    method: FS_DATA,
+    headers: hdrs,
+    payload_encoding: f.payload_encoding,
+    payload_type: f.payload_type,
+    payload: body,
+    log_id_new: f.log_id_new,
+  })
+  proto::b64_encode(raw)
+}
+
+pub fn fs_parse_int(s : String) -> Option[Int64] {
+  if s.length() == 0 { return None }
+  let mut i = 0
+  let mut neg = false
+  let c0 = s.code_unit_at(0) & 0xFF
+  if c0 == 45 { neg = true; i = 1 }
+  else if c0 == 43 { i = 1 }
+  if i >= s.length() { return None }
+  let mut n = 0L
+  while i < s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 { return None }
+    n = n * 10L + (c - 48).to_int64()
+    i = i + 1
+  }
+  Some(if neg { -n } else { n })
+}
+
+pub fn fs_service_id(url : String) -> Int {
+  let q = url.index_of("?")
+  if q < 0 { return 0 }
+  let rest = url.slice(q + 1, url.length())
+  let h = rest.index_of("#")
+  let query = if h >= 0 { rest.slice(0, h) } else { rest }
+  for pair in query.split("&") {
+    let eq = pair.index_of("=")
+    if eq > 0 && pair.slice(0, eq) == "service_id" {
+      return match fs_parse_int(pair.slice(eq + 1, pair.length())) {
+        Some(n) if n >= -2147483648L && n <= 2147483647L => n.to_int()
+        _ => 0
+      }
+    }
+  }
+  0
+}
+
+pub struct FsPartsEntry {
+  pub id : String
+  pub at_ms : Int64
+  pub sum : Int
+  pub total : Int
+  pub parts : Array[Option[String]]
+}
+
+pub fn fs_parts_add(open : Array[FsPartsEntry], f : FsFrame, now_ms : Int64) -> Option[String] {
+  // Drop stale entries.
+  let cutoff = now_ms - FS_PARTS_TTL_MS
+  let mut wi = 0
+  while wi < open.length() {
+    if open[wi].at_ms < cutoff {
+      let _ = open.remove(wi)
+    } else {
+      wi = wi + 1
+    }
+  }
+  let sum = fs_parse_int(fs_header(f, "sum")).unwrap_or(1L).to_int()
+  if sum <= 1 {
+    return if f.payload.length() <= FS_PARTS_MAX_BYTES { Some(f.payload) } else { None }
+  }
+  if sum > FS_PARTS_MAX_SUM { return None }
+  let id = fs_header(f, "message_id")
+  if id == "" { return None }
+  let seq = match fs_parse_int(fs_header(f, "seq")) {
+    Some(n) if n >= 0L && n < sum.to_int64() => n.to_int()
+    _ => return None
+  }
+  let mut idx = -1
+  for i in 0..<open.length() {
+    if open[i].id == id { idx = i; break }
+  }
+  if idx < 0 {
+    if open.length() >= FS_PARTS_MAX_OPEN { return None }
+    let ps : Array[Option[String]] = []
+    for _ in 0..<sum { ps.push(None) }
+    open.push(FsPartsEntry::{ id, at_ms: now_ms, sum, total: 0, parts: ps })
+    idx = open.length() - 1
+  }
+  let cur = open[idx]
+  if seq >= cur.parts.length() { return None }
+  let prev_len = match cur.parts[seq] { Some(old) => old.length(); None => 0 }
+  let next_total = cur.total - prev_len + f.payload.length()
+  if next_total > FS_PARTS_MAX_BYTES {
+    let _ = open.remove(idx)
+    return None
+  }
+  cur.parts[seq] = Some(f.payload)
+  open[idx] = FsPartsEntry::{ ..cur, total: next_total }
+  for p in cur.parts {
+    if p.is_none() { return None }
+  }
+  let sb = StringBuilder::new()
+  for p in cur.parts {
+    match p { Some(s) => sb.write_string(s); None => () }
+  }
+  let _ = open.remove(idx)
+  Some(sb.to_string())
+}
+
+pub struct FsClientCfg {
+  pub ping_ms : Int64
+  pub reconnect_ms : Int64
+  pub reconnect_count : Int64
+  pub reconnect_nonce_ms : Int64
+}
+
+pub fn fs_parse_client_cfg(payload : String, cur : FsClientCfg) -> FsClientCfg {
+  if payload == "" { return cur }
+  let j = match proto::parse_json_limited(payload, 64) { Ok(v) => v; Err(_) => return cur }
+  let ping_s = proto::jint_or(j, "PingInterval", 0L)
+  let rec_s = proto::jint_or(j, "ReconnectInterval", 0L)
+  let rec_c = proto::jint(j, "ReconnectCount").unwrap_or(cur.reconnect_count)
+  let rec_n = proto::jint_or(j, "ReconnectNonce", 0L)
+  let ping_ms = if ping_s >= 5L && ping_s <= 300L { ping_s * 1000L } else { cur.ping_ms }
+  let reconnect_ms = if rec_s >= 1L && rec_s <= 600L { rec_s * 1000L } else { cur.reconnect_ms }
+  let reconnect_nonce_ms = if rec_n >= 0L && rec_n <= 120L { rec_n * 1000L } else { cur.reconnect_nonce_ms }
+  FsClientCfg::{ ping_ms, reconnect_ms, reconnect_count: rec_c, reconnect_nonce_ms }
+}

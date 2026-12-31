@@ -465,3 +465,103 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ck(filtered[2] is AsyncResult::Failed(3L, "secret_echo_blocked", _), "echoed contentType blocked")
   ck(filtered[3] is AsyncResult::Failed(4L, "secret_echo_blocked", _), "echoed header blocked")
 }
+
+test "connect v2 manifest and policy: InjectSpec location json_body validation" {
+  let caps_jb = ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+  "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\"}}]}"
+  let ok_m = cv2_parse(cv2_manifest("v1alpha2", "", caps_jb))
+  match ok_m.capabilities.secrets[0].inject {
+    Some(sp) => ck(sp.location == "json_body" && sp.header == "" && sp.prefix == "", "json_body defaults empty header/prefix")
+    None => panic("missing inject")
+  }
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"header\":\"Authorization\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.header#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"prefix\":\"Bearer \"}}]}",
+    ),
+    "capabilities.secrets[0].inject.prefix#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://1.2.3.4/*\"]}," +
+      "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"1.2.3.4\"],\"location\":\"json_body\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.hosts[0]#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"acct\",\"label\":\"Account\",\"mode\":\"signin\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\"}," +
+      "\"signin\":{\"flow\":\"device\",\"site\":\"example.com\",\"clientId\":\"cid\",\"codeUrl\":\"https://api.example.com/code\",\"tokenUrl\":\"https://api.example.com/token\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.location#invalid",
+  )
+
+  let ok_req = ConnectHttpReq::{
+    method: "POST",
+    url: "https://api.example.com/auth",
+    headers: [Header::{ name: "content-type", value: "application/json" }],
+    body: "{\"app_id\":\"cli_1\",\"app_secret\":\"" + WS_SECRET_PLACEHOLDER + "\"}",
+    secret_ref: "app_secret",
+    body_encoding: BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  ck(check_effect(ok_m, OpClass::Connect, Effect::ConnectHttp(1L, ok_req)).is_ok(), "valid json_body ConnectHttp accepted")
+  // plan_secret (header-only) fails closed
+  let u = match parse_url(ok_req.url) { Ok(u) => u; Err(e) => panic(e) }
+  ck(plan_secret(ok_m, "app_secret", u).is_err(), "plan_secret rejects json_body")
+  ck(plan_secret_any(ok_m, "app_secret", u).is_ok(), "plan_secret_any accepts json_body")
+  // Legacy HttpRequest and WsConnect reject json_body
+  ck(check_effect(ok_m, OpClass::Connect, Effect::HttpRequest(2L, "POST", ok_req.url, [], ok_req.body, "app_secret", BODY_UTF8)).is_err(), "legacy HttpRequest rejects json_body")
+  ck(check_effect(ok_m, OpClass::Connect, Effect::WsConnect(3L, "wss://api.example.com/ws", "app_secret")).is_err(), "WsConnect rejects json_body")
+  // Negative cases: 0 placeholders, 2 placeholders, GET, base64, URL placeholder, bodyFile, HTTP plaintext
+  let no_ph = ConnectHttpReq::{ ..ok_req, body: "{\"app_id\":\"cli_1\"}" }
+  let dup_ph = ConnectHttpReq::{ ..ok_req, body: "{\"a\":\"" + WS_SECRET_PLACEHOLDER + "\",\"b\":\"" + WS_SECRET_PLACEHOLDER + "\"}" }
+  let get_req = ConnectHttpReq::{ ..ok_req, method: "GET" }
+  let b64_req = ConnectHttpReq::{ ..ok_req, body: b64_encode(ok_req.body), body_encoding: BODY_BASE64 }
+  let url_ph = ConnectHttpReq::{ ..ok_req, url: "https://api.example.com/" + WS_SECRET_PLACEHOLDER }
+  let bf_req = ConnectHttpReq::{
+    ..ok_req,
+    body: "",
+    body_file: Some(HttpBodyFile::{ kind: "file", file_id: "f1", field_name: "", filename: "a.bin", content_type: "application/octet-stream", fields: [] }),
+  }
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(4L, no_ph)) == "secret_placeholder", "0 placeholder refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(5L, dup_ph)) == "secret_placeholder", "2 placeholders refused")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(6L, get_req)) == "http_method", "GET refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(7L, b64_req)) == "http_body", "base64 refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(8L, url_ph)) == "secret_placeholder_unexpected", "URL placeholder refused for json_body")
+  ck(cv2_code(ok_m, OpClass::Connect, Effect::ConnectHttp(9L, bf_req)) == "http_body", "bodyFile refused for json_body")
+  // JSON escaping substitution & echo forms
+  let sneaky = "sec\"ret\\line\nval"
+  match apply_json_body_secret(ok_req.body, "sec\"ret\\val") {
+    Ok((out, esc)) => {
+      ck(esc == "sec\\\"ret\\\\val", "json_body escapes quote and backslash")
+      ck(out == "{\"app_id\":\"cli_1\",\"app_secret\":\"sec\\\"ret\\\\val\"}", "json_body substituted cleanly: " + out)
+      ck(!out.contains(WS_SECRET_PLACEHOLDER), "placeholder removed")
+    }
+    Err(pe) => panic("apply_json_body_secret failed: " + pe.code + ": " + pe.message)
+  }
+  ck(apply_json_body_secret(ok_req.body, sneaky).is_err(), "CR/LF/NUL rejected in json_body secret")
+}

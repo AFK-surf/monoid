@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.feishu",
+  "version": "0.1.0",
+  "name": "Feishu connect",
+  "summary": "Bridges chats to Feishu / Lark bots over outbound binary WebSocket long connections.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "e6a62382ad647ca631e7a937a09c8f226a2eb15c36f0056657d522f919a83ffa", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "feishu",
+      "identityMode": "claimed",
+      "label": "Feishu",
+      "transports": ["ws"],
+      "capabilities": ["threads", "reply_to", "cards.options", "cards.text", "attachments_in", "attachments_out", "typing", "edit"]
+    }
+  },
+  "capabilities": {
+    "http": {
+      "outbound": [
+        "https://open.feishu.cn/*",
+        "https://open.larksuite.com/*"
+      ],
+      "allowPrivateIp": true
+    },
+    "ws": {
+      "outbound": [
+        "wss://open.feishu.cn/*",
+        "wss://open.larksuite.com/*",
+        "wss://*.feishu.cn/*",
+        "wss://*.larksuite.com/*"
+      ],
+      "allowPrivateIp": true
+    },
+    "kv": { "scope": "workspace", "maxBytes": 65536 },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "app_secret",
+        "label": "Feishu app secret",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["open.feishu.cn", "open.larksuite.com"],
+          "location": "json_body"
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 100000000, "maxAsyncSteps": 16, "maxConcurrentOps": 12 }
+}

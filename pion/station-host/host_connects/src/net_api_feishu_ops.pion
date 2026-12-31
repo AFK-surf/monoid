@@ -683,7 +683,7 @@ fn feishu_cap_stale_card_json(question_text : String, stale_txt : String) -> bas
 
 /// Handles a Feishu `card.action.trigger` callback (matching Node `station/src/feishu/surface.ts:387-406`):
 /// awaits owning-station delivery confirmation BEFORE marking `answered=true` or returning `success` + replacement card.
-fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
+pub fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
   let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())
   let action = base_codec::json_get(ev, "action").unwrap_or(base_codec::json_null())
   let btn_val = base_codec::json_get(action, "value").unwrap_or(base_codec::json_null())

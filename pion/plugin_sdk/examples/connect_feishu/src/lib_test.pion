@@ -1,0 +1,80 @@
+// Unit tests for `connect_feishu` Wasm plugin codec, parser, dedup, and auth classifiers.
+
+import "plugin_proto" as proto
+
+fn ck(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+test "connect_feishu: pbbp2 Frame encode/decode round-trip and multipart reassembly" {
+  let f = FsFrame::{
+    seq_id: 42L,
+    log_id: 99L,
+    service: 33554,
+    method: FS_DATA,
+    headers: [("type", "event"), ("message_id", "mid-1"), ("sum", "2"), ("seq", "0")],
+    payload_encoding: "json",
+    payload_type: "event",
+    payload: "{\"hello\":",
+    log_id_new: "log-new-1",
+  }
+  let enc = fs_encode(f)
+  let dec = match fs_decode(enc) { Ok(d) => d; Err(e) => panic(e) }
+  ck(dec.seq_id == 42L && dec.log_id == 99L && dec.service == 33554 && dec.method == FS_DATA, "frame scalars match")
+  ck(fs_header(dec, "type") == "event" && dec.payload == "{\"hello\":", "header and payload match")
+  ck(dec.log_id_new == "log-new-1", "log_id_new matches")
+
+  let open : Array[FsPartsEntry] = []
+  ck(fs_parts_add(open, dec, 1000L).is_none(), "part 0 waits for part 1")
+  let f2 = FsFrame::{ ..f, headers: [("type", "event"), ("message_id", "mid-1"), ("sum", "2"), ("seq", "1")], payload: "\"world\"}" }
+  match fs_parts_add(open, f2, 1001L) {
+    Some(whole) => ck(whole == "{\"hello\":\"world\"}", "reassembled payload matches")
+    None => panic("expected complete payload")
+  }
+  ck(open.length() == 0, "completed entry removed")
+  ck(fs_service_id("wss://open.feishu.cn/ws/v2?fpid=493&service_id=33554&ticket=abc") == 33554, "service_id parsed")
+}
+
+test "connect_feishu: im.message.receive_v1 text, post, mention, image, file, card parsing" {
+  let text_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev1\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\",\"union_id\":\"un_1\"}}," +
+    "\"message\":{\"message_id\":\"om_1\",\"chat_id\":\"oc_1\",\"chat_type\":\"group\",\"message_type\":\"text\"," +
+    "\"root_id\":\"om_root\",\"parent_id\":\"om_parent\",\"thread_id\":\"omt_1\",\"create_time\":\"1700000000000\"," +
+    "\"content\":\"{\\\"text\\\":\\\"@_user_1 hello @_user_2\\\"}\"," +
+    "\"mentions\":[{\"key\":\"@_user_1\",\"id\":{\"open_id\":\"ou_bot\"},\"name\":\"Bot\"},{\"key\":\"@_user_2\",\"id\":{\"open_id\":\"ou_bob\"},\"name\":\"Bob\"}]}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pev = match fs_parse_im_event(text_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("expected parsed") }
+  ck(proto::jstr_or(pev, "text", "") == " hello @Bob", "mentions resolved: " + proto::jstr_or(pev, "text", ""))
+  ck(proto::jstr_or(pev, "threadId", "") == "omt_1" && proto::jstr_or(pev, "replyTo", "") == "om_parent", "thread/reply resolved")
+  let meta = proto::jget(pev, "meta").unwrap_or(proto::Json::Null)
+  ck(proto::jbool(meta, "addressed") == Some(true) && proto::jstr_or(meta, "tenant", "") == "t1", "addressed and tenant preserved")
+
+  let post_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev2\",\"tenant_key\":\"t1\",\"event_type\":\"im.message.receive_v1\"}," +
+    "\"event\":{\"sender\":{\"sender_type\":\"user\",\"sender_id\":{\"open_id\":\"ou_u1\"}}," +
+    "\"message\":{\"message_id\":\"om_2\",\"chat_id\":\"oc_1\",\"chat_type\":\"p2p\",\"message_type\":\"post\"," +
+    "\"content\":\"{\\\"zh_cn\\\":{\\\"title\\\":\\\"Title\\\",\\\"content\\\":[[{\\\"tag\\\":\\\"text\\\",\\\"text\\\":\\\"Hi\\\",\\\"style\\\":[\\\"bold\\\"]},{\\\"tag\\\":\\\"img\\\",\\\"image_key\\\":\\\"img_k1\\\"}]]},\\\"files\\\":[{\\\"file_key\\\":\\\"file_k1\\\",\\\"file_name\\\":\\\"doc.pdf\\\"}]}\"}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let pe2 = match fs_parse_im_event(post_env, "ou_bot", "cli_1") { Some(v) => v; None => panic("expected post") }
+  ck(proto::jstr_or(pe2, "text", "").contains("**Title**") && proto::jstr_or(pe2, "text", "").contains("**Hi**"), "post formatted")
+  ck(proto::jarr(pe2, "attachments").length() == 2, "inline image + listed file extracted")
+
+  let card_env = match proto::parse_json(
+    "{\"header\":{\"event_id\":\"ev_card1\",\"tenant_key\":\"t1\",\"event_type\":\"card.action.trigger\"}," +
+    "\"event\":{\"context\":{\"open_chat_id\":\"oc_1\",\"open_message_id\":\"om_card\"},\"operator\":{\"open_id\":\"ou_u1\"},\"action\":{\"value\":{\"sf\":\"pick\",\"v\":\"yes\"}}}}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let cev = match fs_parse_card_event(card_env) { Some(v) => v; None => panic("expected card event") }
+  ck(proto::jstr_or(cev, "type", "") == "card.answered" && proto::jstr_or(cev, "messageId", "") == "om_card", "card event parsed")
+}
+
+test "connect_feishu: dedup, ClientConfig, and auth classifiers" {
+  let ring : Array[String] = []
+  ck(!fs_dedup_check_and_mark(ring, "e1"), "first seen")
+  ck(fs_dedup_check_and_mark(ring, "e1"), "dup detected")
+  let cur = FsClientCfg::{ ping_ms: 15000L, reconnect_ms: 15000L, reconnect_count: -1L, reconnect_nonce_ms: 0L }
+  let upd = fs_parse_client_cfg("{\"PingInterval\":30,\"ReconnectInterval\":60,\"ReconnectCount\":5,\"ReconnectNonce\":10}", cur)
+  ck(upd.ping_ms == 30000L && upd.reconnect_ms == 60000L && upd.reconnect_count == 5L && upd.reconnect_nonce_ms == 10000L, "ClientConfig updated")
+  ck(fs_token_expired(200, 99991663L) && fs_token_expired(401, 0L), "token expiry classified")
+  ck(fs_is_fatal_auth(403, 0L) && fs_is_fatal_auth(200, 10014L) && !fs_is_fatal_auth(500, 0L), "fatal auth classified")
+}
