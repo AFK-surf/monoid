@@ -309,13 +309,13 @@ test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, dro
     }
     w200_must(p.sums.length() <= cap && p.fills.length() <= cap, "bounds at round " + r.to_string())
     if r % 500 == 499 {
-      let g0 = p.gen
+      let g0 = p.guard_.gen_at(0)
       let _ = w200_ok(db.run("UPDATE chat SET unread=0 WHERE 1=0"))
       let g1 = g0 + 1L
       let touched : Map[String, Bool] = Map::new()
       touched.set("id-" + (r % 1400).to_string(), true)
       p.advance_over_chat_writes(db, st, touched, g0, g1, marks_noop=(r % 1000 == 499), extra_stations=["ws/s1"])
-      w200_must(p.sums.length() == 0 && p.fills.length() == 0 || p.gen == g1, "advance updated pending gen")
+      w200_must(p.sums.length() == 0 && p.fills.length() == 0 || p.guard_.gen_at(0) == g1, "advance updated pending gen")
       w200_must(p.sums_idx.length() == p.sums.length(), "sums_idx cardinality")
       for i, s in p.sums {
         w200_must(p.sums_idx.get(s.0) == Some(i), "sums_idx drift at " + i.to_string())
@@ -333,10 +333,10 @@ test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, dro
   let probe = store::MarksRowPending::new()
   let step_chat = fn() -> (Int64, Int64) {
     probe.hold_sum(db, "ws/probe", "v", 1, "b")
-    let g0 = probe.gen
+    let g0 = probe.guard_.gen_at(0)
     let _ = w200_ok(db.run("UPDATE chat SET unread=0 WHERE 1=0"))
     probe.hold_sum(db, "ws/probe", "v", 1, "b")
-    let g1 = probe.gen
+    let g1 = probe.guard_.gen_at(0)
     w200_must(g1 > g0, "real chat write advanced gen")
     (g0, g1)
   }

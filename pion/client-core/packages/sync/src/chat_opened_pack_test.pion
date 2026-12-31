@@ -513,7 +513,7 @@ test "opened pack flush_one writes one list a turn, those that no longer stand l
   for i in 0..<3 { let _ = pack_show(c, raws[i], id="one-" + i.to_string(), lang="fr") }
   om_must(c.opened_pack.pending.length() == 3, "three queued")
   match c.opened_pack.pending.get(c.opened_pack.pending.keys()[0]) {
-    Some(p) => p.chat_gen = -2L
+    Some(p) => p.guard_.clear()
     None => panic("queued")
   }
   let start = s.ran.length()
@@ -796,4 +796,52 @@ test "opened_pack keeps `since` where released clients wrote it" {
   // Led, `since` follows `led`: that one is kept whole.
   om_must(om_int(c.db, "SELECT json_type(items_json,'$[12]')='object' AND json_extract(items_json,'$[12].since')=1790000000000 FROM chat_opened_pack") == 1, "a led one stays whole")
   s.dispose()
+}
+
+test "opened_pack DbGuard drops pending pack on soon_rollback_count bump and rejects colliding db.id handle" {
+  let rt = effect::Runtime::new()
+  let s1 = sqlite_shell::SqliteShell::new(rt)
+  let c1 = co_open(rt, s1, "pack-guard-1", 0, fresh_schema=true)
+  let s2 = sqlite_shell::SqliteShell::new(rt)
+  let c2 = co_open(rt, s2, "pack-guard-2", 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let queued = fn() -> OpenedPackFill {
+    om_must(c1.opened_pack.pending.length() == 1, "queued")
+    match c1.opened_pack.pending.get(c1.opened_pack.pending.keys()[0]) { Some(p) => p; None => panic("queued") }
+  }
+  // 1) Only the handle tells the two databases apart: c1's pack is neither carried nor written through c2.
+  let _ = pack_show(c1, raw, id="pg-1", lang="en")
+  let p = queued()
+  om_must(c1.db.id == c2.db.id && !physical_equal(c1.db, c2.db) && p.guard_.is_current(c2.db), "only the handle differs")
+  let g = p.guard_.gen_at(0)
+  om_run(c2.db, "DELETE FROM chat WHERE 0")
+  c1.opened_pack.advance_over_chat_writes(c2.db, "", Map::new(), g, g + 1L)
+  om_must(p.guard_.gen_at(0) == g, "advance ignores the other handle")
+  om_run(c1.db, "DELETE FROM chat WHERE 0")
+  c1.opened_pack.advance_over_chat_writes(c1.db, "", Map::new(), g, g + 1L)
+  om_must(p.guard_.is_current(c2.db), "level again")
+  let start2 = s2.ran.length()
+  let _ = c1.opened_pack.flush_one(c2.db)
+  om_must(co_ran(s2, start2, PACK_INSERT) == 0 && c1.opened_pack.pending.length() == 0, "other handle rejected without write")
+  s2.dispose()
+  // 2) The lost commit is counted before `ROLLBACK` moves any generation: there the count alone refuses the pack.
+  let _ = pack_show(c1, raw, id="pg-2", lang="fr")
+  let q = queued()
+  let _ = c1.cache_step_in_soon_tx(fn(b) { store::put_meta_in_burst(b, "pg_rb", "1") })
+  om_must(q.guard_.is_current(c1.db), "stands before the rollback")
+  let losses0 = c1.db.soon_rollback_count()
+  let refused = [false]
+  c1.db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      let unmoved = c1.db.table_generation("chat") == q.guard_.gen_at(0) && c1.db.table_generation("moved") == q.guard_.gen_at(1) && c1.db.table_generation("workspace") == q.guard_.gen_at(2)
+      refused[0] = unmoved && c1.db.soon_rollback_count() > losses0 && !q.guard_.is_current_at(c1.db, 0)
+    }
+  })
+  c1.db.rollback_soon()
+  c1.db.observe_writes(fn(_ : String) -> Unit {})
+  om_must(refused[0], "the lost commit alone refuses it")
+  let start1 = s1.ran.length()
+  let _ = c1.opened_pack.flush_one(c1.db)
+  om_must(co_ran(s1, start1, PACK_INSERT) == 0 && c1.opened_pack.pending.length() == 0, "rollback dropped pending pack")
+  s1.dispose()
 }

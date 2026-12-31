@@ -635,7 +635,7 @@ test "T4: archive_page_put on station A preserves station B opened_meta, opened_
   let (kb, cb) = onc_check(s, db, tb, core.opened_meta, "t4 ws/b after archive_page_put")
   onc_must(kb == 0 && cb == 0, "t4 ws/b 0 SQL: " + kb.to_string() + "/" + cb.to_string())
   onc_must(core.job_chats_memo.guard_.is_current(db), "t4 job_chats_memo guard current")
-  let pack_gen = match core.opened_pack.pending.get(pack_key) { Some(v) => v.chat_gen; None => -1L }
+  let pack_gen = match core.opened_pack.pending.get(pack_key) { Some(v) => v.guard_.gen_at(0); None => -1L }
   onc_must(pack_gen == db.table_generation("chat"), "t4 opened_pack ws/b carried: " + pack_gen.to_string())
   // Station A's arch-a1 re-reads from SQLite and returns the new archived row.
   let (ka, _) = onc_check(s, db, [("ws/a", "arch-a1")], core.opened_meta, "t4 ws/a arch-a1")

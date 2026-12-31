@@ -168,16 +168,14 @@ pub struct OpenedMetaPending {
   cache_order : Array[String]
   mut cache_head : Int
   mut cache_db : Option[sql::Sql]
-  mut cache_chat_gen : Int64
-  mut cache_named_gen : Int64
-  mut cache_losses : Int64
+  cache_guard : DbGuard
 }
 
 /// The most targets of `chat_opened_named` held in memory at once.
 pub let OPENED_META_CACHE_MAX : Int = 2048
 
 pub fn OpenedMetaPending::new() -> OpenedMetaPending {
-  OpenedMetaPending::{ fills: [], seen: Map::new(), hits: 0, misses: 0, written: 0, dropped: 0, cache: Map::new(), cache_order: [], cache_head: 0, cache_db: None, cache_chat_gen: -1L, cache_named_gen: -1L, cache_losses: -1L }
+  OpenedMetaPending::{ fills: [], seen: Map::new(), hits: 0, misses: 0, written: 0, dropped: 0, cache: Map::new(), cache_order: [], cache_head: 0, cache_db: None, cache_guard: DbGuard::new(["chat", CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true) }
 }
 
 /// How many targets of `chat_opened_named` are held in memory.
@@ -195,8 +193,7 @@ fn OpenedMetaPending::cache_clear(self : OpenedMetaPending) -> Unit {
 /// were, no deferred commit lost since).
 fn OpenedMetaPending::cache_stands(self : OpenedMetaPending, db : sql::Sql) -> Bool {
   match self.cache_db {
-    Some(d) => physical_equal(d, db) && self.cache_chat_gen == db.table_generation("chat") &&
-    self.cache_named_gen == db.table_generation(CHAT_OPENED_NAMED) && self.cache_losses == db.soon_rollback_count()
+    Some(d) => physical_equal(d, db) && self.cache_guard.is_current(db)
     None => false
   }
 }
@@ -208,9 +205,7 @@ fn OpenedMetaPending::cache_settle(self : OpenedMetaPending, db : sql::Sql) -> U
   }
   self.cache_clear()
   self.cache_db = Some(db)
-  self.cache_chat_gen = db.table_generation("chat")
-  self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
-  self.cache_losses = db.soon_rollback_count()
+  let _ = self.cache_guard.settle(db)
 }
 
 fn OpenedMetaPending::cache_fill(self : OpenedMetaPending, k : String, named : Option[ChatNamed]) -> Unit {
@@ -291,6 +286,7 @@ pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
   self.seen.clear()
   self.cache_clear()
   self.cache_db = None
+  self.cache_guard.clear()
 }
 
 /// `chat` of `db` written from `gen_before` to `gen_after` by writes whose rows are all known: those held as of
@@ -350,10 +346,10 @@ fn OpenedMetaPending::cache_advance(
   rewritten : Array[(String, ChatNamed)],
 ) -> Unit {
   let now = db.table_generation(CHAT_OPENED_NAMED)
-  let tracked = named_gen_before >= 0L && named_gen_after >= named_gen_before && now == named_gen_after && self.cache_named_gen == named_gen_before
+  let tracked = named_gen_before >= 0L && named_gen_after >= named_gen_before && now == named_gen_after && self.cache_guard.gen_at(1) == named_gen_before
   let stood = match self.cache_db {
-    Some(d) => physical_equal(d, db) && self.cache_chat_gen == gen_before &&
-    (tracked || self.cache_named_gen == now) && self.cache_losses == db.soon_rollback_count()
+    Some(d) => physical_equal(d, db) && self.cache_guard.same_epoch(db) && self.cache_guard.gen_at(0) == gen_before &&
+    (tracked || self.cache_guard.gen_at(1) == now)
     None => false
   }
   if !stood {
@@ -380,9 +376,9 @@ fn OpenedMetaPending::cache_advance(
     if !drop_station_all {
       for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
     }
-    self.cache_named_gen = named_gen_after
+    let _ = self.cache_guard.carry(db, 1, named_gen_before, named_gen_after)
   }
-  self.cache_chat_gen = gen_after
+  let _ = self.cache_guard.carry(db, 0, gen_before, gen_after)
 }
 
 /// Writes those held of `db` read while `chat` stands as it does now, in one transaction (a `Burst`), those read
@@ -442,7 +438,7 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   }
   // (what is held in memory carried over this write of its own, where it stood as it began)
   let stood = self.cache_stands(db)
-  let losses = db.soon_rollback_count()
+  let named_before = self.cache_guard.gen_at(1)
   let stmts_ran = (if found.length() > 0 { 1 } else { 0 }) + (if none.length() > 0 { 1 } else { 0 })
   let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
@@ -463,9 +459,9 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
     sql::SqlResult::Ok(n) => {
       self.written += n
       let named_after = db.table_generation(CHAT_OPENED_NAMED)
-      let exact_named = named_after == self.cache_named_gen + stmts_ran.to_int64()
+      let exact_named = named_after == named_before + stmts_ran.to_int64()
       // (only this batch's keys are evicted when a guarded upsert leaves a row untouched or refused; other stations stay warm)
-      if stood && exact_named && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
+      if stood && exact_named && self.cache_guard.advance(db, [gen, named_before], [gen, named_after]) {
         if n == now.length() {
           for f in now {
             let k = f.station + "\u{1}" + f.req_id
@@ -476,7 +472,6 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
             let _ = self.cache.remove(f.station + "\u{1}" + f.req_id)
           }
         }
-        self.cache_named_gen = named_after
       } else {
         self.cache_clear()
       }
