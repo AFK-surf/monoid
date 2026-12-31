@@ -9,17 +9,20 @@ import "view"
 
 // The AI colleague's onboarding filmed (STILLFAIL_FIXTURE=team-onboarding-…), through the app's own tree and nothing beside
 // it: a workspace with a station up, a Hub its viewer may add to, and no connect but the one asked for here. `-entry`: 连接
-// with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-waiting` for
-// Slack's page, `-connected` as its connector comes (300 ms in, ticked till 1000 ms), `-b` the channels, `-c` on in Slack.
+// with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-again` the same
+// with one there already, `-waiting` for Slack's page, `-connected` as its connector comes (300 ms in, ticked till 1000 ms),
+// `-b` the channels, `-c` on in Slack.
 
 /// The app of `src` in `root` as `fix` says.
 fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
   let stage = fix.slice("team-onboarding-".length(), fix.length())
-  let there = signals::signal(stage == "b" || stage == "c")
+  let there = signals::signal(["again", "b", "c"].contains(stage))
   let slack = settings::obj([
     ("station", settings::str("hub")),
     ("stationName", settings::str("Monoid Hub")),
     ("hubHosted", codec::Json::True),
+    ("sharedApp", codec::Json::True),
+    ("lastOAuthState", settings::str("st-1")),
     ("connect", settings::obj([
       ("id", settings::str("hub-slack-1")),
       ("name", settings::str("Maya")),

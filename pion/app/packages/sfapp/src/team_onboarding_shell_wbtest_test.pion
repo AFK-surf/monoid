@@ -29,9 +29,11 @@ fn tos_world(slacks~ : Array[String] = [], manages~ : Bool = true, kept~ : Strin
 }
 
 ///|
-/// A Slack connector as the core makes the Hub's rows: no chats counted, whatever it has been used for.
+/// A Slack connector as the core makes the Hub's rows: no chats counted, whatever it has been used for; the shared app's, put
+/// there by the asking `st-1`.
 fn tos_row(id : String) -> codec::Json {
   settings::obj([
+    ("sharedApp", codec::Json::True), ("lastOAuthState", settings::str("st-1")),
     ("station", settings::str("hub")), ("stationName", settings::str("Monoid Hub")), ("hubHosted", codec::Json::True),
     ("connect", settings::obj([
       ("id", settings::str(id)), ("name", settings::str("Maya")), ("kind", settings::str("slack")), ("mode", settings::str("single-session")),
@@ -152,7 +154,7 @@ let tos_connects : sfbase::Page = .Place("connects")
 ///|
 test "team onboarding in the app: a new chat and Home are never in its way, whatever the Hub has and this device keeps of it" {
   for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4)] {
-    for case in [([], ""), ([], "asked"), (["hub-slack-1"], ""), (["hub-slack-1"], "done"), (["hub-slack-1"], "done:hub-slack-1")] {
+    for case in [([], ""), ([], "asked=st-1"), (["hub-slack-1"], ""), (["hub-slack-1"], "done"), (["hub-slack-1"], "done:hub-slack-1")] {
       let at = "\{size.0} on \{size.2}, \{case.0.length()} there, kept `\{case.1}`"
       let on = tos_world(slacks=case.0, kept=case.1)
       let t = tos_app(on, w=size.0, h=size.1, platform=size.2)
@@ -227,7 +229,7 @@ test "team onboarding in the app: its addresses open it over Home in their works
 test "team onboarding in the app: Slack asked for before a restart, its connector there: taken up again by itself, once" {
   for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (1280.0, 840.0, 4)] {
     let at = "\{size.0} on \{size.2}"
-    let on = tos_world(slacks=["hub-slack-1"], kept="asked")
+    let on = tos_world(slacks=["hub-slack-1"], kept="asked=st-1")
     let t = tos_app(on, w=size.0, h=size.1, platform=size.2)
     t.run_for(tos_settled_ms)
     tos_is(t, 2, at)
@@ -239,11 +241,25 @@ test "team onboarding in the app: Slack asked for before a restart, its connecto
 }
 
 ///|
+test "team onboarding in the app: in a browser Slack comes back to its address with the connector it put there, which is gone on with" {
+  for size in [(1280.0, 840.0), (390.0, 844.0)] {
+    // (asked for of a Hub that said no state: which of the two it is, the address alone says)
+    let on = tos_world(slacks=["hub-slack-0", "hub-slack-1"], kept="asked")
+    let t = tos_app(on, w=size.0, h=size.1, platform=4, link="/w/ws1/onboarding?connect=hub-slack-1")
+    t.run_for(tos_settled_ms)
+    tos_is(t, 2, "\{size.0}")
+    if on.kept.untracked() != "asked:hub-slack-1" { panic("\{size.0}: kept `\{on.kept.untracked()}`") }
+    let places = web_places(t)
+    if places[places.length() - 1] != ("replace", "/w/ws1/onboarding", 0) { panic("\{size.0}: the tab was told \{t.app_told("stillfail.page.place").join(" ")}") }
+  }
+}
+
+///|
 test "team onboarding in the app: one at something else is told Slack is there, and goes to the channels from there and back" {
   for linked in [false, true] {
     // (Slack's connector come while they are in a chat; or a chat's link given the app, before that is opened)
     let at = if linked { "a chat's link" } else { "in a chat" }
-    let on = tos_world(kept="asked", parses=!linked)
+    let on = tos_world(kept="asked=st-1", parses=!linked)
     let t = tos_app(on)
     if linked {
       tos_link(t, "/o/ws1/st1/s-c1")
@@ -318,7 +334,7 @@ test "team onboarding in the app: the whole way in a browser's tab, Slack's page
   let t = tos_app(on, h=840.0, platform=4, link="/onboarding")
   tos_is(t, 1, "begun")
   tos_press(t, "web-main.onboarding.connectSlack")
-  if t.opened() != ["https://slack.com/oauth/v2/authorize?state=st-1"] || on.kept.untracked() != "asked" { panic("Slack asked for: \{t.opened().join(",")}, kept `\{on.kept.untracked()}`") }
+  if t.opened() != ["https://slack.com/oauth/v2/authorize?state=st-1"] || on.kept.untracked() != "asked=st-1" { panic("Slack asked for: \{t.opened().join(",")}, kept `\{on.kept.untracked()}`") }
   tos_is(t, 1, "waited for")
   on.slacks.set(["hub-slack-1"])
   t.run_for(tos_settled_ms)

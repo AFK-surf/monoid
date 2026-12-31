@@ -380,6 +380,18 @@ fn hub_connect_shown(row : base_codec::Json, lang : String, reconnecting : Bool 
   if mode is Some(_) { shown } else { core_bus::TypedConnect::{ ..shown, mode_text: "", mode_short: "", mode_label: "", mode_sentence: "" } }
 }
 
+/// The `state` of the Slack authorization connect `row` was last put on by, as the Hub's row says it, or its settings where
+/// it says it there; none where it says none.
+fn hub_connect_oauth_state(row : base_codec::Json) -> Option[String] {
+  for said in [row, hub_field(row, "settings")] {
+    match j_opt_str(said, "lastOAuthState") {
+      Some(state) if state != "" => return Some(state)
+      _ => ()
+    }
+  }
+  None
+}
+
 /// The Hub's rows of the `connects` topic.
 fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bus::TypedConnectRow] {
   let out : Array[core_bus::TypedConnectRow] = []
@@ -387,7 +399,11 @@ fn ClientCore::hub_connect_rows(self : ClientCore, ws : String) -> Array[core_bu
   for row in held.rows {
     if hub_connection_kind(row) {
       let shown = hub_connect_shown(row, self.lang, reconnecting=reconnecting)
-      out.push(core_bus::TypedConnectRow::{ station: "hub", station_name: "Monoid Hub", connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: Some(true), offline: None })
+      let slack = shown.kind == "slack"
+      out.push(core_bus::TypedConnectRow::{
+        station: "hub", station_name: "Monoid Hub", connect: core_bus::TypedConnectBrief::of(shown), hub_hosted: Some(true), offline: None,
+        shared_app: if slack { present::cj_bool(row, "sharedApp") } else { None }, last_oauth_state: if slack { hub_connect_oauth_state(row) } else { None },
+      })
     }
   }
   out

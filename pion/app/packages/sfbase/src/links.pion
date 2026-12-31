@@ -257,6 +257,12 @@ pub fn chat_path(station : String, session : String) -> String {
 }
 
 ///|
+/// The path on the cloud of the AI colleague's onboarding of workspace `ws` (/w/<workspace>/onboarding).
+pub fn onboarding_path(ws : String) -> String {
+  "/w/" + codec::encode_uri_component(ws) + "/onboarding"
+}
+
+///|
 /// A link to this exact message, using the same destination as a notification.
 pub fn message_link(station : String, session : String, seq : Double) -> String {
   let link = chat_link(station, session)

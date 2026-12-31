@@ -305,7 +305,9 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["connect", "ConnectBrief"],
     ["hubHosted", opt("bool"), { skipNone: true }],
     ["offline", opt("bool"), { skipNone: true, doc: "Its station is down: the stations up know it of their connect directory (`connectDirectory`), never one the Hub runs." }],
-  ], { doc: "A connect as a list shows it (the `connects` topic, the settings' row): what its row draws and nothing else.\nIts page is the `connect` topic's (ConnectView)." }),
+    ["sharedApp", opt("bool"), { skipNone: true, doc: "A Slack connect of the Hub's: whether it is on Monoid's own Slack app, one a Slack workspace, and not on an app of its own." }],
+    ["lastOAuthState", opt("String"), { skipNone: true, doc: "The `state` of the Slack authorization it was last put on by (`connect.hubSharedSlackOAuthStart` answered it), spent by then." }],
+  ], { doc: "A connect as a list shows it (the `connects` topic, the settings' row): what its row draws and nothing else, but for\n`sharedApp` and `lastOAuthState`, which no row draws: the AI colleague's onboarding tells by them the connect it asked Slack for.\nIts page is the `connect` topic's (ConnectView)." }),
   ConnectSession: struct([
     ["key", "String"],
     ["title", opt("String"), { said: true }],

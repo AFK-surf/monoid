@@ -92,15 +92,17 @@ test "account deep links parse /account and billing return query params on trust
 test "the AI colleague's onboarding opens by /onboarding, or by a workspace's own address, on the trusted origin alone" {
   let origin = "https://still.fail"
   for case in [
-    ("/onboarding", "onboarding", ""), ("/onboarding/", "onboarding", ""), (origin + "/onboarding?from=slack", "onboarding", ""),
-    ("/w/ws1/onboarding", "onboarding", "ws1"), (origin + "/w/ws1/onboarding", "onboarding", "ws1"),
-    ("/w/onboarding", "", ""), ("/w/ws1/onboarding/2", "", ""), ("/onboarding/ws1", "", ""), ("https://example.org/onboarding", "", ""),
-    ("https://example.org/w/ws1/onboarding", "", ""),
+    ("/onboarding", "onboarding", "", ""), ("/onboarding/", "onboarding", "", ""), (origin + "/onboarding?from=slack", "onboarding", "", ""),
+    ("/w/ws1/onboarding", "onboarding", "ws1", ""), (origin + "/w/ws1/onboarding", "onboarding", "ws1", ""),
+    // (come back to from Slack, with the connect the Hub made)
+    (origin + "/w/ws1/onboarding?connect=hub-slack-1", "onboarding", "ws1", "hub-slack-1"),
+    ("/onboarding?from=slack&connect=hub%2Dslack%2D1", "onboarding", "", "hub-slack-1"), ("/onboarding?connect=", "onboarding", "", ""),
+    ("/w/onboarding", "", "", ""), ("/w/ws1/onboarding/2", "", "", ""), ("/onboarding/ws1", "", "", ""), ("https://example.org/onboarding", "", "", ""),
+    ("https://example.org/w/ws1/onboarding?connect=hub-slack-1", "", "", ""),
   ] {
-    let (url, opens, workspace) = case
+    let (url, opens, workspace, connect) = case
     let got = parse_link_target_syntax(url, origin)
-    if j_str(got, "opens") == "onboarding" && opens == "" || opens != "" && (j_str(got, "opens") != opens || j_str(got, "workspace") != workspace) {
-      panic(url + ": " + base_codec::json_stringify(got))
-    }
+    let says = j_str(got, "opens") == opens && j_str(got, "workspace") == workspace && j_str(got, "connect") == connect
+    if j_str(got, "opens") == "onboarding" && opens == "" || opens != "" && !says { panic(url + ": " + base_codec::json_stringify(got)) }
   }
 }

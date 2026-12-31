@@ -137,7 +137,7 @@ test "a connect's page and the list with every field said are sent whole" {
   }
   cst_is("ConnectView", core_bus::TypedView::Connect(page), "the page", full=true)
   let list = core_bus::TypedConnectsView::{
-    items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true) }]),
+    items: core_bus::Rows::of([core_bus::TypedConnectRow::{ station: "ws/st1", station_name: "Maple", connect: core_bus::TypedConnectBrief::of(cst_full()), hub_hosted: Some(true), offline: Some(true), shared_app: Some(true), last_oauth_state: Some("st") }]),
     hub_can_manage: Some(true),
     wait: Some(core_bus::TypedUsageWait::{ reading: true, text: Some("t"), failing: core_bus::Rows::of([core_bus::TypedUsageFailing::{ station: "s", text: "t", message: Some("m") }]), empty: false, has_offline: Some(true) }),
     slack_apps: core_bus::Rows::of([core_bus::TypedWaitingSlackApp::{ station: "ws/st1", station_name: "Maple", app: core_bus::TypedMadeSlackApp::{ app_id: "a", name: "n", team: Some("t"), install: Some("i"), installed: true, installed_team: Some("t") } }]),

@@ -70,8 +70,10 @@ pub fn fixture_link_parse(url : String) -> codec::Json {
   } else if after("/w/") is Some(p) && p.length() == 2 && p[1] == "onboarding" {
     put("opens", "onboarding")
     put("workspace", p[0])
+    put("connect", collections::ordered_map_get_mapkey(q, "connect").unwrap_or(""))
   } else if !path.contains("/w/") && path.ends_with("/onboarding") {
     put("opens", "onboarding")
+    put("connect", collections::ordered_map_get_mapkey(q, "connect").unwrap_or(""))
   } else if collections::ordered_map_contains_mapkey(q, "history") {
     put("opens", "history")
   } else {

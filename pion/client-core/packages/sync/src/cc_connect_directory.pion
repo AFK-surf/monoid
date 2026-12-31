@@ -64,7 +64,7 @@ fn ClientCore::offline_connect_rows(self : ClientCore, ws : String, infos : Arra
   let out : Array[core_bus::TypedConnectRow] = []
   for o in self.connect_directory_read(ws, infos).offline {
     let connect = core_bus::TypedConnectBrief::of(present::directory_connect_of(o.claim, self.lang))
-    out.push(core_bus::TypedConnectRow::{ station: o.station, station_name: o.station_name, connect, hub_hosted: None, offline: Some(true) })
+    out.push(core_bus::TypedConnectRow::{ station: o.station, station_name: o.station_name, connect, hub_hosted: None, offline: Some(true), shared_app: None, last_oauth_state: None })
   }
   out
 }

@@ -91,12 +91,16 @@ fn tob_title(step : Int) -> String {
   })
 }
 
-fn tob_lead(step : Int) -> String {
+/// What a step says under its title; `again`: of one the shared Slack app has put there before, which the same Slack
+/// connected again would only rename.
+fn tob_lead(step : Int, again : Bool) -> String {
   if step == 2 { return sf::t("web-main.onboarding.channelsLead", args=[("n", tob_channels_most.to_string())]) }
   sf::t(if step == 3 {
     "web-main.onboarding.handoffBody"
   } else if step == tob_barred {
     "web-main.onboarding.needAdminBody"
+  } else if again {
+    "web-main.onboarding.leadAgain"
   } else {
     "web-main.onboarding.lead"
   })
@@ -134,6 +138,8 @@ pub fn team_onboarding_page_node(page : view::View, src : sfbase::Source, w : sf
 
 fn team_onboarding_with_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, top : () -> Double) -> Unit {
   let st = team_onboarding_state(w.id)
+  // (another one begun and nothing asked for of it, the page was left: it opens at the one done with)
+  st.anew.set(false)
   if !st.name_seeded.v {
     st.name_seeded.v = true
     if signals::untracked(fn() { st.name_field.text() }) == "" { st.name_field.set(signals::untracked(team_onboarding_default_name)) }
@@ -224,7 +230,14 @@ fn TobPage::narrow_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
     foot.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), 8.0, f.pad(), 16.0) })) |> ignore
     self.note_node(foot, true)
     self.button_node(foot)
-    if buttons == 2 { self.leave_node(foot) }
+    if buttons == 2 {
+      self.leave_node(foot)
+      foot.box(fn(r) {
+        r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, 8.0, 0.0, 0.0))).lies_along(.Is(.Middle)) |> ignore
+        self.another_node(r)
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      |> ignore
+    }
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
@@ -308,6 +321,11 @@ fn TobPage::leave_node(self : TobPage, b : view::View) -> Unit {
   |> ignore
 }
 
+/// The last step's quiet way on to another one.
+fn TobPage::another_node(self : TobPage, r : view::View) -> Unit {
+  sf::link_node(r, fn() { sf::t("web-main.onboarding.addAnother") }, fn() { self.another() }, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+}
+
 /// What to do next, or what went wrong: under the button, or `over` it where the button stands at the foot.
 fn TobPage::note_node(self : TobPage, p : view::View, over : Bool) -> Unit {
   p.show(fn() { self.note().0 != "" }, at_once=true, fn(n) {
@@ -328,6 +346,8 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     return
   }
   let size = signals::computed(fn(_) { f.title(b) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  // (as it is while the step comes: what the step says never changes over what is being pressed)
+  let again = step == 1 && collections::arr_any(self.slacks_now(), fn(x) { x.shared })
   b.box(fn(h) {
     h.shrink(.Is(0.0)).gap(.Is(12.0)) |> ignore
     sf::words_node(h, fn() { tob_title(step) }, fn() {
@@ -336,7 +356,7 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Heading, label=tob_title(step), level=1)) }))
     |> ignore
-    sf::words_node(h, fn() { tob_lead(step) }, fn() { tob_lead_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+    sf::words_node(h, fn() { tob_lead(step, again) }, fn() { tob_lead_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
   if step == 1 { self.name_node(b) }
@@ -351,6 +371,13 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     |> ignore
   }
   if step == 1 { self.links_node(b) }
+  if step == 3 && !f.near {
+    b.box(fn(r) {
+      r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+      self.another_node(r)
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    |> ignore
+  }
   if f.near && step != 2 {
     b.box(fn(c) {
       c.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))).points(.Is(false)).hides(.Is(true)) |> ignore

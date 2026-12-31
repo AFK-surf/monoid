@@ -358,13 +358,14 @@ fn is_kept_map_field(field : String) -> Bool {
   field == "remoteTabs" || field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
 }
 
-/// A Hub connector's id is 128 at most.
+/// A Hub connector's id is 128 at most, and so is the `state` of an authorization (the Hub's is 43 letters).
 let ONBOARDING_ID_MOST : Int = 128
 
-/// Where a workspace's onboarding stands: `""`, `asked` or `done`, the last two with their connector's id after a colon.
+/// Where a workspace's onboarding stands: `""`, `asked` or `done`, the last two with their connector's id after a colon, or
+/// `asked` with the authorization's `state` after an equals sign while its connector is not there.
 fn is_onboarding_stand(s : String) -> Bool {
   if s == "" || s == "asked" || s == "done" { return true }
-  for stand in ["asked:", "done:"] {
+  for stand in ["asked:", "asked=", "done:"] {
     if s.starts_with(stand) { return s != stand && utf16_len(s) <= stand.length() + ONBOARDING_ID_MOST }
   }
   false

@@ -160,8 +160,28 @@ fn hub_draft_forget(d : HubDraft) -> Unit {
   ]), fn(_) { })
 }
 
-/// What a model control says (`pick`) with nothing of Claude's to choose: the models only it runs, the ways it runs the
-/// others, what was started or starred on it. What is picked stays as it is said.
+/// Whether it is Claude that answers: by its own runtime, or by a model of its maker's on another (`agy` runs some too).
+/// `maker`: the maker's id as a model control says it, "" where none is said.
+fn hub_runs_claude(runtime : String, model : String, maker : String) -> Bool {
+  runtime == "claude" || maker == "anthropic" || utf16::to_lower(model).contains("claude")
+}
+
+/// The maker's id of `option`, a model as a model control (`pick`) lists it; "" where it says none.
+fn hub_option_maker(option : Option[codec::Json]) -> String {
+  settings::text(settings::field(option, "maker"), "id")
+}
+
+/// The maker's id of `model`, of those a model control says (`pick`) or the one it stands on; "" where it says none.
+fn hub_maker_of(pick : Option[codec::Json], model : String) -> String {
+  for row in settings::items(pick, "options") {
+    let option = Some(row)
+    if settings::text(option, "model") == model || settings::strings(option, "ids").contains(model) { return hub_option_maker(option) }
+  }
+  if settings::text(settings::field(pick, "value"), "model") == model { hub_option_maker(settings::field(pick, "valueOption")) } else { "" }
+}
+
+/// What a model control says (`pick`) with nothing of Claude's to choose (hub_runs_claude): its models, whatever runs them,
+/// the way its runtime runs the others, what was started or starred of either. What is picked stays as it is said.
 fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
   guard v is codec::Json::Object(o) else { return v }
   let out = o.copy()
@@ -170,6 +190,7 @@ fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
   }
   let options : Array[codec::Json] = []
   for row in settings::items(Some(v), "options") {
+    if hub_runs_claude("", settings::text(Some(row), "model"), hub_option_maker(Some(row))) { continue }
     let left = others(Some(row))
     match row {
       codec::Json::Object(fields) if left.length() > 0 => {
@@ -184,13 +205,16 @@ fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
   if settings::has(Some(v), "runtimes") { out.set("runtimes", codec::Json::Array(others(Some(v)))) }
   for key in ["combos", "pins"] {
     if settings::has(Some(v), key) {
-      out.set(key, codec::Json::Array(collections::arr_filter(settings::items(Some(v), key), fn(row) { settings::text(Some(row), "runtime") != "claude" })))
+      out.set(key, codec::Json::Array(collections::arr_filter(settings::items(Some(v), key), fn(row) {
+        let model = settings::text(Some(row), "model")
+        !hub_runs_claude(settings::text(Some(row), "runtime"), model, hub_maker_of(Some(v), model))
+      })))
     }
   }
   if settings::has(Some(v), "makers") {
     out.set("makers", codec::Json::Array(collections::arr_filter_map(settings::items(Some(v), "makers"), fn(row) {
       let id = settings::text(Some(row), "id")
-      let n = collections::arr_filter(options, fn(option) { settings::text(settings::field(Some(option), "maker"), "id") == id }).length()
+      let n = collections::arr_filter(options, fn(option) { hub_option_maker(Some(option)) == id }).length()
       match row {
         codec::Json::Object(fields) if n > 0 => {
           let kept = fields.copy()
@@ -215,29 +239,34 @@ fn hub_source_but_claude(src : sfbase::Source) -> sfbase::Source {
   } }
 }
 
-/// What of a model control's says can run it is put on that is not Claude's (nor an ACP one, which is one account's own):
-/// Gemini's first of them, else the first there is; one not used up before any that is. Its runtime and its model.
+/// What of a model control's says can run it is put on that is not Claude's (hub_runs_claude; nor an ACP one, which is one
+/// account's own): Gemini's first of them, on its own runtime, else the first there is; one not used up before any that is.
+/// Its runtime and its model.
 fn hub_first_but_claude(pick : Option[codec::Json]) -> Option[(String, String)] {
-  for used_up in [false, true] {
-    let mut first : Option[(String, String)] = None
-    for row in settings::items(pick, "options") {
-      let option = Some(row)
-      if settings::flag(option, "unrunnable") || settings::text(option, "availability") == "borrowable" { continue }
-      if settings::field(option, "spent") is Some(codec::Json::Object(_)) != used_up { continue }
-      let model = settings::text(option, "model")
-      for runtime in settings::strings(option, "runtimes") {
-        if runtime == "agy" { return Some((runtime, model)) }
-        if first is None && runtime != "" && runtime != "claude" && runtime != "acp" { first = Some((runtime, model)) }
+  let mut first : Option[(String, String)] = None
+  let mut rank = 4
+  for row in settings::items(pick, "options") {
+    let option = Some(row)
+    if settings::flag(option, "unrunnable") || settings::text(option, "availability") == "borrowable" { continue }
+    let (model, maker) = (settings::text(option, "model"), hub_option_maker(option))
+    let gemini = maker == "gemini" || utf16::to_lower(model).contains("gemini")
+    let used_up = if settings::field(option, "spent") is Some(codec::Json::Object(_)) { 2 } else { 0 }
+    for runtime in settings::strings(option, "runtimes") {
+      if runtime == "" || runtime == "acp" || hub_runs_claude(runtime, model, maker) { continue }
+      let at = used_up + (if runtime == "agy" && gemini { 0 } else { 1 })
+      if at < rank {
+        rank = at
+        first = Some((runtime, model))
       }
     }
-    if first is Some(_) { return first }
   }
-  None
+  first
 }
 
-/// Whether it may run on `runtime`.
-fn hub_draft_takes(d : HubDraft, runtime : String) -> Bool {
-  runtime != "" && !(d.colleague && runtime == "claude")
+/// Whether it may run on `runtime`, with `model` where one is said (its maker's id `maker`): the AI colleague never as
+/// Claude.
+fn hub_draft_takes(d : HubDraft, runtime : String, model : String = "", maker : String = "") -> Bool {
+  runtime != "" && !(d.colleague && hub_runs_claude(runtime, model, maker))
 }
 
 /// The runtimes it may run on, where none of its route is online to say.
@@ -256,12 +285,18 @@ fn hub_draft_said(d : HubDraft) -> Option[Result[codec::Json, String]] {
   }
 }
 
+/// What its model control stands on (runtime, model, effort); none where that is nothing it may run.
+fn hub_draft_stands(d : HubDraft) -> Option[(String, String, String)] {
+  let said = hub_draft_candidates(d)
+  let on = settings::field(said, "value")
+  let (runtime, model) = (settings::text(on, "runtime"), settings::text(on, "model"))
+  if hub_draft_takes(d, runtime, model=model, maker=hub_maker_of(said, model)) { Some((runtime, model, settings::text(on, "effort"))) } else { None }
+}
+
 /// What it is put on where its model control stands on one it may not run (Claude's, the first of a route's as it is
 /// said): the first it may; none where it stands on one it may, or there is none.
 fn hub_draft_moves_to(d : HubDraft) -> Option[(String, String)] {
-  let said = hub_draft_candidates(d)
-  if said.is_none() || hub_draft_takes(d, settings::text(settings::field(said, "value"), "runtime")) { return None }
-  if d.colleague { hub_first_but_claude(said) } else { None }
+  if d.colleague && hub_draft_stands(d) is None { hub_first_but_claude(hub_draft_candidates(d)) } else { None }
 }
 
 /// What its route runs, once its model control said it without fault.
@@ -286,12 +321,10 @@ fn hub_draft_runs(d : HubDraft) -> Bool {
 }
 
 /// What it runs as its first step's 下一步 takes it: its model control's pick where its route runs any, else the runtime
-/// chosen alone; none where neither says a runtime it may run on.
+/// chosen alone; none where neither says one it may run.
 fn hub_draft_pick_now(d : HubDraft) -> Option[(String, String, String)] {
   if hub_draft_runs(d) {
-    let picked = settings::field(hub_draft_candidates(d), "value")
-    let runtime = settings::text(picked, "runtime")
-    if hub_draft_takes(d, runtime) { Some((runtime, settings::text(picked, "model"), settings::text(picked, "effort"))) } else { None }
+    hub_draft_stands(d)
   } else if hub_draft_candidates(d).is_some() && hub_draft_takes(d, d.runtime.get()) {
     Some((d.runtime.get(), "", ""))
   } else {
@@ -303,7 +336,7 @@ fn hub_draft_pick_now(d : HubDraft) -> Option[(String, String, String)] {
 /// alone (`picked_bind`), never what its route runs as it is added; none where it took none.
 fn hub_draft_config(d : HubDraft) -> Option[Array[(String, codec::Json)]] {
   guard d.picked_bind.untracked() is Some((runtime, model, effort)) else { return None }
-  if !hub_draft_takes(d, runtime) { return None }
+  if !hub_draft_takes(d, runtime, model=model) { return None }
   let fields = hub_routing_fields(d.auto.untracked(), d.route.untracked())
   let bind = [("runtime", settings::str(runtime))]
   if model != "" { bind.push(("model", settings::str(model))) }

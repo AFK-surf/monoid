@@ -18,19 +18,25 @@ import "view"
 //    Hub says `not_configured`. As its Slack connector is there, or the bot is made, it is ticked and the next step comes.
 // 2. Some of the channels the bot reads of Slack (`connect.hubAdmin` `channels`), then `joinChannels` with
 //    `startOnboarding` and the person's email.
-// 3. On in Slack: the page is done with, and its button opens the colleague's own conversation there.
+// 3. On in Slack: the page is done with, and its button opens the colleague's own conversation there. Another one is begun
+//    from there (TobPage::another), beside it.
 //
 // The Hub says nothing of whether a connector's channels were picked, nor how many chats it has (its rows' `sessions` are
 // always 0): a connector is taken as the one asked for here only where this device asked for one, which its prefs keep
-// (`teamOnboarding`: `asked` once Slack's page is open, `asked:<its id>` once its connector is there, `done:<its id>` as
-// channels are joined, `done` where it is skipped), so a restart goes on where it was. Which it is, is told once
-// (team_onboarding_slack), and from then on no other.
+// (`teamOnboarding`: `asked=<state>` once Slack's page is open, by the `state` the Hub gave it, `asked` where it gave
+// none, `asked:<its id>` once its connector is there, `done:<its id>` as channels are joined, `done` where it is skipped),
+// so a restart goes on where it was. Which it is, is told once, by what the Hub says of it and never by its being the only
+// one there (team_onboarding_slack), and from then on no other.
 
 /// A Slack connector the Hub runs, as 连接 lists it.
 #derive(Eq)
 struct TobSlack {
   id : String
   name : String
+  /// It is the shared Slack app's: one a Slack team, renamed where that is connected again.
+  shared : Bool
+  /// The `state` of the authorization that last put it there, "" where the Hub says none.
+  state : String
 }
 
 #derive(Eq)
@@ -60,13 +66,18 @@ struct TobAsked {
 struct TeamOnboardingWs {
   name_field : ui::Field
   name_seeded : signals::Ref[Bool]
-  // (Slack asked for in this run, the name it was last asked for under, and the Hub's Slack connectors there were before)
+  // (how many times what was asked for was let go of: tob_let_go)
+  req_seq : signals::Ref[Int]
+  // (another one is begun, and nothing asked for of it yet: what is kept of the one done with does not stand)
+  anew : signals::Signal[Bool]
+  // (Slack asked for in this run, the name it was last asked for under, the `state` of each page of Slack's that was opened
+  // for it, any of which may be the one gone through, and the Hub's Slack connectors there were before)
   connect_started : signals::Signal[Bool]
   asked_name : signals::Signal[String]
+  asked_states : signals::Signal[Array[String]]
   before_slacks : signals::Signal[Array[TobSlack]]
-  // (the window left for Slack's page since it opened, and come back to from it)
-  left : signals::Ref[Bool]
-  back : signals::Signal[Bool]
+  // (the connector Slack's page came back here with, by this page's own address)
+  came_back : signals::Signal[String]
   // (its connector once it is told which, and whether it was made here and the Hub's list has not said it yet)
   own_connect : signals::Signal[String]
   own_made : signals::Signal[Bool]
@@ -77,9 +88,8 @@ struct TeamOnboardingWs {
   oauth_not_configured : signals::Signal[Bool]
   oauth_error : signals::Signal[String]
   oauth_page : signals::Ref[Option[TobAsked]]
+  // (whose channels are read, or being read)
   channels_connect_id : signals::Signal[String]
-  // (which reading of them stands: an answer of one before it is let go of)
-  channels_gen : signals::Ref[Int]
   channels_loading : signals::Signal[Bool]
   channels_error : signals::Signal[String]
   channels : signals::Signal[Array[TeamOnboardingChannel]]
@@ -106,11 +116,13 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
       let st = TeamOnboardingWs::{
         name_field: ui::Field::new(),
         name_seeded: signals::ref_new(false),
+        req_seq: signals::ref_new(0),
+        anew: signals::signal(false),
         connect_started: signals::signal(false),
         asked_name: signals::signal(""),
+        asked_states: signals::signal([]),
         before_slacks: signals::signal([]),
-        left: signals::ref_new(false),
-        back: signals::signal(false),
+        came_back: signals::signal(""),
         own_connect: signals::signal(""),
         own_made: signals::signal(false),
         told: signals::ref_new(""),
@@ -120,7 +132,6 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
         oauth_error: signals::signal(""),
         oauth_page: signals::ref_new(Option::None),
         channels_connect_id: signals::signal(""),
-        channels_gen: signals::ref_new(0),
         channels_loading: signals::signal(false),
         channels_error: signals::signal(""),
         channels: signals::signal([]),
@@ -141,21 +152,62 @@ fn team_onboarding_state(ws_id : String) -> TeamOnboardingWs {
 }
 
 ///|
+/// What was asked for and is not answered yet let go of, and the channels read. Each call keeps the number it was made
+/// under (`req_seq`), and its answer does nothing once that has moved on: so what is skipped, begun anew or there already is
+/// never undone by a late one, nor a browser opened for it.
+fn tob_let_go(st : TeamOnboardingWs) -> Unit {
+  st.req_seq.v += 1
+  signals::batch(fn() {
+    st.oauth_busy.set(false)
+    st.joining.set(false)
+    st.channels.set([])
+    st.channels_connect_id.set("")
+    st.channels_loading.set(false)
+  })
+}
+
+///|
+/// Begun over: nothing asked for, and nothing left of what was before but what the Hub is known to lack.
+fn tob_renew(st : TeamOnboardingWs) -> Unit {
+  signals::batch(fn() {
+    tob_let_go(st)
+    st.anew.set(false)
+    st.connect_started.set(false)
+    st.asked_states.set([])
+    st.came_back.set("")
+    st.own_connect.set("")
+    st.own_made.set(false)
+    st.told.v = ""
+    st.oauth_opened.set(false)
+    st.oauth_error.set("")
+    st.oauth_page.v = Option::None
+    st.find_field.set("")
+    st.selected_ids.set([])
+    st.limit_hit.set(false)
+    st.join_error.set("")
+    st.handoff_done.set(false)
+    st.handoff_channels.set([])
+    st.handoff_chat.set(Option::None)
+  })
+}
+
+///|
 /// Resets all in-memory onboarding state (tests).
 pub fn team_onboarding_reset() -> Unit {
   team_onboarding_by_ws.clear()
 }
 
 ///|
-/// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`): `waiting` for Slack, picking channels
-/// (`b`), or done (`c`); any other, not begun.
+/// Seeds deterministic onboarding preview state for offscreen rendering (`sffilm`): another one begun (`again`), `waiting` for
+/// Slack, picking channels (`b`), or done (`c`); any other, not begun.
 pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
   team_onboarding_reset()
   let st = team_onboarding_state(ws_id)
   st.name_seeded.v = true
-  st.name_field.set("Maya")
+  st.name_field.set(if stage == "again" { "" } else { "Maya" })
   if stage == "waiting" {
     st.connect_started.set(true)
+    st.asked_states.set(["st-1"])
     st.oauth_opened.set(true)
   } else if stage == "b" || stage == "c" {
     st.connect_started.set(true)
@@ -166,10 +218,10 @@ pub fn team_onboarding_preview_seed(ws_id : String, stage : String) -> Unit {
       channels.push(TeamOnboardingChannel::{ id: "C0" + (i + 1).to_string(), name, is_private: name == "product" })
     }
     st.channels.set(channels)
-    st.selected_ids.set(["C01", "C02", "C04", "C05"])
+    st.selected_ids.set(["C01", "C02", "C03", "C04", "C05", "C07"])
     if stage == "c" {
       st.handoff_done.set(true)
-      st.handoff_channels.set(["#engineering", "#product", "#support", "#release"])
+      st.handoff_channels.set(["#engineering", "#product", "#design", "#support", "#release", "#general"])
     }
   }
 }
@@ -192,7 +244,7 @@ fn team_onboarding_connects(core : settings::Core, here : settings::Here) -> Tob
       let slacks : Array[TobSlack] = []
       for row in cv.items.items {
         if (row.hub_hosted == Some(true) || row.station == "hub") && row.connect.kind == "slack" {
-          slacks.push(TobSlack::{ id: row.connect.id, name: row.connect.name })
+          slacks.push(TobSlack::{ id: row.connect.id, name: row.connect.name, shared: row.shared_app == Some(true), state: row.last_oauth_state.unwrap_or("") })
         }
       }
       TobConnects::{ manages: cv.hub_can_manage, reading: cv.wait is Some(w) && w.reading, slacks }
@@ -201,8 +253,9 @@ fn team_onboarding_connects(core : settings::Core, here : settings::Here) -> Tob
   }
 }
 
-/// Where the onboarding of `ws` stands as this device keeps it (the prefs' `teamOnboarding`): "" not begun, `asked`,
-/// `asked:<its connector's id>`, `done` skipped, `done:<its connector's id>`; none while the prefs are not read.
+/// Where the onboarding of `ws` stands as this device keeps it (the prefs' `teamOnboarding`): "" not begun,
+/// `asked=<state>` or `asked`, `asked:<its connector's id>`, `done` skipped, `done:<its connector's id>`; none while the
+/// prefs are not read.
 fn team_onboarding_kept(core : settings::Core, ws : String) -> Option[String] {
   match (core.topic)("prefs", collections::ordered_map_new()).get().value {
     Some(prefs) => Some(settings::text(settings::field(Some(prefs), "teamOnboarding"), ws))
@@ -214,50 +267,61 @@ fn team_onboarding_keep(core : settings::Core, ws : String, stands : String) -> 
   (core.call)("prefs.set", settings::obj([("teamOnboarding", settings::obj([(ws, settings::str(stands))]))]), fn(_) { })
 }
 
-/// The connector `kept` names, "" for none.
-fn team_onboarding_kept_id(kept : String) -> String {
-  match kept.index_of(":") {
-    at if at > 0 => kept.slice(at + 1, kept.length())
-    _ => ""
-  }
+/// What is kept as the page goes by it: nothing while another one is begun and none asked for yet.
+fn team_onboarding_stands(core : settings::Core, st : TeamOnboardingWs, ws : String) -> Option[String] {
+  if st.anew.get() { Some("") } else { team_onboarding_kept(core, ws) }
+}
+
+/// What `kept` says after `head`: `asked:` and `done:` a connector's id, `asked=` a state; "" where it says none.
+fn tob_kept_after(kept : String, head : String) -> String {
+  if kept.starts_with(head) { kept.slice(head.length(), kept.length()) } else { "" }
+}
+
+/// Whether `kept` says Slack was asked for, and not yet which connector came of it.
+fn tob_waits(kept : String) -> Bool {
+  kept == "asked" || kept.starts_with("asked=")
 }
 
 fn tob_has(slacks : Array[TobSlack], id : String) -> Bool {
   collections::arr_any(slacks, fn(x) { x.id == id })
 }
 
-/// Its Slack connector, of `slacks`, "" while it has none, and whether that is sure. The one told before and no other
-/// (gone, none); after a restart, the only one there is where `kept` says one was asked for. In the run it was asked for,
-/// in turn: the one that came since (of several, the one named as it was asked for); one there before that has that name
-/// only since then (Slack's app put again on a team it is on keeps its connector and takes the new name); and, the
-/// person back from Slack's page, the only one there is (put again under the name it had, nothing of it moves): not sure,
-/// so it is not held, and one that comes after all takes its place.
-fn team_onboarding_slack(st : TeamOnboardingWs, kept : String, slacks : Array[TobSlack]) -> (String, Bool) {
+/// Its Slack connector, of `slacks`; "" while none is told to be its own. In turn:
+/// - the one told before, by what is kept (`kept`) after a restart too, and no other: gone, none;
+/// - the one the Hub says was put there by an authorization this device asked for (`state`), as one is that was there
+///   before, its team connected again;
+/// - the one Slack's page came back here with;
+/// - where the Hub says no state, and in the run it was asked for: the shared app's that came since, the only one of them or
+///   the only one named as it was asked for.
+/// One there before is never taken for being the only one: Slack's page may have been shut with nothing allowed.
+fn team_onboarding_slack(st : TeamOnboardingWs, kept : String, slacks : Array[TobSlack]) -> String {
   let started = st.connect_started.get()
-  let own = st.own_connect.get()
-  let own = if own == "" && !started { team_onboarding_kept_id(kept) } else { own }
-  if own != "" { return if st.own_made.get() || tob_has(slacks, own) { (own, true) } else { ("", false) } }
-  if !started {
-    return if kept == "asked" && slacks.length() == 1 { (slacks[0].id, true) } else { ("", false) }
+  let mut own = st.own_connect.get()
+  if own == "" && !started { own = tob_kept_after(kept, "asked:") + tob_kept_after(kept, "done:") }
+  if own != "" { return if st.own_made.get() || tob_has(slacks, own) { own } else { "" } }
+  if !started && !tob_waits(kept) { return "" }
+  let asked = if started { st.asked_states.get() } else { [tob_kept_after(kept, "asked=")] }
+  for x in slacks {
+    if x.state != "" && asked.contains(x.state) { return x.id }
   }
+  let back = st.came_back.get()
+  if tob_has(slacks, back) { return back }
+  if !started { return "" }
   let before = st.before_slacks.get()
   let named = st.asked_name.get()
-  let come = collections::arr_filter(slacks, fn(x) { !tob_has(before, x.id) })
-  if come.length() == 1 { return (come[0].id, true) }
-  if come.length() > 1 {
-    let called = collections::arr_filter(come, fn(x) { x.name == named })
-    return if called.length() == 1 { (called[0].id, true) } else { ("", false) }
-  }
-  let renamed = collections::arr_filter(slacks, fn(x) {
-    named != "" && x.name == named && !collections::arr_any(before, fn(was) { was.id == x.id && was.name == named })
-  })
-  if renamed.length() == 1 { return (renamed[0].id, true) }
-  if st.back.get() && slacks.length() == 1 { (slacks[0].id, false) } else { ("", false) }
+  let come = collections::arr_filter(slacks, fn(x) { x.shared && x.state == "" && !tob_has(before, x.id) })
+  if come.length() == 1 { return come[0].id }
+  let called = collections::arr_filter(come, fn(x) { x.name == named })
+  if called.length() == 1 { called[0].id } else { "" }
 }
 
 /// Its connector is `id`, and no other from here on, after a restart too.
 fn team_onboarding_hold(core : settings::Core, st : TeamOnboardingWs, ws : String, id : String) -> Unit {
-  if st.own_connect.untracked() != id { st.own_connect.set(id) }
+  if st.own_connect.untracked() != id {
+    // (there now: another page of Slack's asked for meanwhile is waited for no more)
+    tob_let_go(st)
+    st.own_connect.set(id)
+  }
   let stands = "asked:" + id
   let kept = signals::untracked(fn() { team_onboarding_kept(core, ws) }).unwrap_or("")
   if st.handoff_done.untracked() || kept == stands || (kept.starts_with("done") && !st.connect_started.untracked()) { return }
@@ -278,14 +342,15 @@ pub fn team_onboarding_step(src : sfbase::Source, core : settings::Core, w : sfb
 }
 
 fn team_onboarding_step_now(core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs) -> Int {
-  guard team_onboarding_kept(core, w.id) is Some(kept) else { return st.last.v }
+  guard team_onboarding_stands(core, st, w.id) is Some(kept) else { return st.last.v }
   let had = team_onboarding_connects(core, settings::here_of(core, w.id, w.name))
   if had.manages == Some(false) { return tob_barred }
   // (the Hub's list read again as a connector comes: the page stays as it was meanwhile)
   if had.manages is Option::None && (had.reading || st.last.v > 1) { return st.last.v }
-  let (id, _) = team_onboarding_slack(st, kept, had.slacks)
+  let id = team_onboarding_slack(st, kept, had.slacks)
   if id == "" { return 1 }
-  if st.handoff_done.get() || (!st.connect_started.get() && kept.starts_with("done:")) { 3 } else { 2 }
+  // (its channels joined here, or in another window of this device: one of a browser's keeps nothing of this one's)
+  if st.handoff_done.get() || kept == "done:" + id { 3 } else { 2 }
 }
 
 fn team_onboarding_parse_channels(value : codec::Json) -> Array[TeamOnboardingChannel] {
@@ -344,22 +409,14 @@ fn team_onboarding_joined_names(reply : codec::Json, all_channels : Array[TeamOn
   names
 }
 
-/// The channels the bot of connector `connect_id` reads, read from the first page on: another connector's are let go of,
-/// with what was picked of them, whether they were read whole or not.
+/// The channels the bot of connector `connect_id` reads, read from the first page on (another's were let go of as this one
+/// was told: team_onboarding_hold).
 fn team_onboarding_fetch_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String) -> Unit {
-  let was = st.channels_connect_id.untracked()
-  if connect_id == "" || (st.channels_loading.untracked() && was == connect_id) { return }
-  if was != "" && was != connect_id {
-    st.channels.set([])
-    st.selected_ids.set([])
-    st.limit_hit.set(false)
-    st.join_error.set("")
-  }
+  if connect_id == "" || (st.channels_loading.untracked() && st.channels_connect_id.untracked() == connect_id) { return }
   st.channels_connect_id.set(connect_id)
   st.channels_loading.set(true)
   st.channels_error.set("")
-  st.channels_gen.v += 1
-  team_onboarding_read_channels(core, st, ws_id, connect_id, st.channels_gen.v, [])
+  team_onboarding_read_channels(core, st, ws_id, connect_id, st.req_seq.v, [])
 }
 
 /// The most pages of channels read (the Hub says 200 at most in one).
@@ -367,14 +424,14 @@ let tob_pages_most : Int = 10
 
 /// A page of them, after those the cursors `seen` brought, the last of which it begins at; then the next while the Hub
 /// says there is one. What is there is shown as it comes, and may be picked of meanwhile.
-fn team_onboarding_read_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String, gen : Int, seen : Array[String]) -> Unit {
+fn team_onboarding_read_channels(core : settings::Core, st : TeamOnboardingWs, ws_id : String, connect_id : String, seq : Int, seen : Array[String]) -> Unit {
   let params = if seen.length() == 0 { [] } else { [("cursor", settings::str(seen[seen.length() - 1]))] }
   (core.call)("connect.hubAdmin", hub_params(ws_id, connect_id, [
     ("kind", settings::str("slack")),
     ("action", settings::str("channels")),
     ("params", settings::obj(params)),
   ]), fn(r) {
-    if st.channels_gen.v != gen { return }
+    if st.req_seq.v != seq { return }
     match r {
       Ok(v) => {
         let all = if seen.length() == 0 { [] } else { st.channels.untracked().copy() }
@@ -388,7 +445,7 @@ fn team_onboarding_read_channels(core : settings::Core, st : TeamOnboardingWs, w
         if more {
           let on = seen.copy()
           on.push(next)
-          team_onboarding_read_channels(core, st, ws_id, connect_id, gen, on)
+          team_onboarding_read_channels(core, st, ws_id, connect_id, seq, on)
         }
       }
       Err(e) => {
@@ -443,15 +500,15 @@ fn TobPage::here(self : TobPage) -> settings::Here {
   settings::here_of(self.core, self.w.id, self.w.name)
 }
 
-/// Its Slack connector's id, "" while it has none, and whether that is sure (team_onboarding_slack).
-fn TobPage::slack_id(self : TobPage) -> (String, Bool) {
-  let kept = team_onboarding_kept(self.core, self.w.id).unwrap_or("")
+/// Its Slack connector's id, "" while it has none (team_onboarding_slack).
+fn TobPage::slack_id(self : TobPage) -> String {
+  let kept = team_onboarding_stands(self.core, self.st, self.w.id).unwrap_or("")
   team_onboarding_slack(self.st, kept, team_onboarding_connects(self.core, self.here()).slacks)
 }
 
 /// Slack, as the page says it: 0 not connected, 1 its page open in the browser, 2 connected.
 fn TobPage::slack(self : TobPage) -> Int {
-  if self.slack_id().0 != "" { 2 } else if self.st.oauth_opened.get() { 1 } else { 0 }
+  if self.slack_id() != "" { 2 } else if self.st.oauth_opened.get() { 1 } else { 0 }
 }
 
 /// The conversation the bot began in Slack, as the workspace's list has it here; none till its station said it.
@@ -459,7 +516,7 @@ fn TobPage::slack_row(self : TobPage) -> Option[sfbase::ChatItem] {
   let at = match self.st.handoff_chat.get() {
     Some(at) => at
     // (after a restart: where the Hub began it is not kept)
-    Option::None => TobChat::{ connect: self.slack_id().0, station: "", dm: "", ts: "" }
+    Option::None => TobChat::{ connect: self.slack_id(), station: "", dm: "", ts: "" }
   }
   guard at.connect != "" && sfbase::chats_of(self.src, self.w.id, "all").0 is Some(view) else { return Option::None }
   let mut found : Option[sfbase::ChatItem] = Option::None
@@ -577,7 +634,7 @@ fn TobPage::press(self : TobPage) -> Unit {
     Later => self.close()
     Token => self.own_bot()
     Next => self.step.set(2)
-    Reload => team_onboarding_fetch_channels(self.core, st, self.w.id, signals::untracked(fn() { self.slack_id().0 }))
+    Reload => team_onboarding_fetch_channels(self.core, st, self.w.id, signals::untracked(fn() { self.slack_id() }))
     Join => self.join()
     TobAct::Slack => self.open_slack()
     Leave => self.close()
@@ -591,10 +648,25 @@ fn TobPage::close(self : TobPage) -> Unit {
   sfbase::close_page_at_once(sfbase::onboarding_page) |> ignore
 }
 
-/// Left for good: nothing brings it back by itself on this device.
+/// Left for good: nothing brings it back by itself on this device, nor does an answer still on its way. One done with stays
+/// kept as that, where another begun beside it is left.
 fn TobPage::skip(self : TobPage) -> Unit {
-  if self.step.untracked() > 0 { team_onboarding_keep(self.core, self.w.id, "done") }
+  tob_let_go(self.st)
+  let kept = signals::untracked(fn() { team_onboarding_kept(self.core, self.w.id) }).unwrap_or("")
+  if self.step.untracked() > 0 && !kept.starts_with("done") { team_onboarding_keep(self.core, self.w.id, "done") }
   self.close()
+}
+
+/// Another one begun beside the one done with, of which nothing is taken: its name and Slack again. Till something is asked
+/// for of it, that one stays kept as it is, and the page opened again is at it.
+fn TobPage::another(self : TobPage) -> Unit {
+  let st = self.st
+  signals::batch(fn() {
+    tob_renew(st)
+    st.anew.set(true)
+    st.last.v = 1
+    st.name_field.set("")
+  })
 }
 
 /// Done, and on in the app: the conversation it began, where the workspace's list has it already, else Home.
@@ -622,16 +694,17 @@ fn TobPage::open_slack(self : TobPage) -> Unit {
 
 /// What the colleague runs on (runtime, model, effort), said of every connector made here: with none, the Hub takes
 /// `claude`, which the workspace may not have. The one hub_first_but_claude puts first of what the stations its chats go
-/// to run now, as the control of a new Hub connector has it where it stands on that; none said, that control's own, or
-/// Gemini's.
+/// to run now, as the control of a new Hub connector has it where it stands on that runtime; none said, that control's own,
+/// or Gemini's runtime alone. Never Claude's, whatever runtime runs it.
 fn TobPage::runs(self : TobPage) -> (String, String, String) {
   let pick = (self.core.topic)("pick", pick_params(hub_pick_station(self.here()), "connect-new:auto#onboarding")).get().value
   let now = settings::field(pick, "value")
-  let runtime = settings::text(now, "runtime")
-  let picked = (runtime, settings::text(now, "model"), settings::text(now, "effort"))
+  let (runtime, model) = (settings::text(now, "runtime"), settings::text(now, "model"))
+  let may = runtime != "" && runtime != "acp" && !hub_runs_claude(runtime, model, hub_maker_of(pick, model))
   match hub_first_but_claude(pick) {
-    Some((first, model)) => if first == runtime { picked } else { (first, model, "") }
-    Option::None => if runtime == "" || runtime == "claude" || runtime == "acp" { ("agy", "", "") } else { picked }
+    Some((other, best)) if !may || other != runtime => (other, best, "")
+    Option::None if !may => ("agy", "", "")
+    _ => (runtime, model, settings::text(now, "effort"))
   }
 }
 
@@ -640,61 +713,69 @@ fn TobPage::slacks_now(self : TobPage) -> Array[TobSlack] {
   signals::untracked(fn() { team_onboarding_connects(self.core, self.here()).slacks })
 }
 
-/// Asked for anew, what came of an earlier asking let go of: `made` is its own ("" not made yet: the one that comes and is
-/// none of `before`).
+/// Asked for, what came of an earlier asking let go of: `made` is its own ("" not made yet: one that is none of `before`).
 fn TobPage::begun(self : TobPage, before : Array[TobSlack], made : String) -> Unit {
   let st = self.st
   signals::batch(fn() {
+    tob_renew(st)
+    st.connect_started.set(true)
     st.before_slacks.set(before)
     st.own_connect.set(made)
     st.own_made.set(made != "")
-    st.connect_started.set(true)
-    st.selected_ids.set([])
-    st.handoff_done.set(false)
-    st.handoff_channels.set([])
-    st.handoff_chat.set(Option::None)
-    team_onboarding_keep(self.core, self.w.id, if made == "" { "asked" } else { "asked:" + made })
   })
 }
 
-/// Slack's page opened in the browser: from here on the person is there, till the window has them back.
+/// Slack's page opened in the browser.
 fn TobPage::opens(self : TobPage, url : String) -> Unit {
-  let st = self.st
-  st.left.v = false
-  st.back.set(false)
-  st.oauth_opened.set(true)
+  self.st.oauth_opened.set(true)
   if url != "" { (self.core.open_link)(url) }
 }
 
-/// The shared Slack app asked for: its page opens in the browser. Kept as asked for only once there is a page to go on in:
-/// nothing comes of one refused, and a connector another adds later is not its own.
+/// The shared Slack app asked for: its page opens in the browser. In a browser's own app it comes back to this page, which
+/// is told the connector it put there (`came_back`); elsewhere the Hub's own page says to go back to the app.
 fn TobPage::connect(self : TobPage) -> Unit {
+  if self.st.oauth_busy.untracked() { return }
+  self.ask_slack(if ui::platform() == 4 { sfbase::cloud_origin() + sfbase::onboarding_path(self.w.id) } else { "" })
+}
+
+/// Slack's page asked for, to come back to `back_to` ("" nowhere), and opened. Kept as asked for only once there is a page to
+/// go on in: nothing comes of one refused.
+fn TobPage::ask_slack(self : TobPage, back_to : String) -> Unit {
   let st = self.st
-  if st.oauth_busy.untracked() { return }
+  signals::batch(fn() {
+    tob_let_go(st)
+    st.oauth_busy.set(true)
+    st.oauth_error.set("")
+    st.oauth_not_configured.set(false)
+  })
+  let seq = st.req_seq.v
   let before = self.slacks_now()
   let name = signals::untracked(fn() { self.typed_name() })
-  st.oauth_busy.set(true)
-  st.oauth_error.set("")
-  st.oauth_not_configured.set(false)
   let (runtime, model, effort) = signals::untracked(fn() { self.runs() })
   let bind = [("runtime", settings::str(runtime))]
   if model != "" { bind.push(("model", settings::str(model))) }
   if effort != "" { bind.push(("effort", settings::str(effort))) }
-  let params = settings::obj([
+  let fields = [
     ("workspace", settings::str(self.w.id)),
     ("connectName", settings::str(name)),
     ("mode", settings::str("single-session")),
     ("requireMention", codec::Json::False),
     ("ambientTriage", codec::Json::True),
     ("bind", settings::obj(bind)),
-  ])
-  (self.core.call)("connect.hubSharedSlackOAuthStart", params, fn(r) {
+  ]
+  if back_to != "" { fields.push(("returnUrl", settings::str(back_to))) }
+  (self.core.call)("connect.hubSharedSlackOAuthStart", settings::obj(fields), fn(r) {
+    if st.req_seq.v != seq { return }
+    let fault = match r { Err(e) => settings::text(Some(e), "code"); _ => "" }
+    // (a Hub of another address than the page's own never comes back to it, and refuses to be asked to)
+    if fault == "invalid" && back_to != "" { return self.ask_slack("") }
     st.oauth_busy.set(false)
     match r {
       Ok(v) => {
         let url = settings::text(Some(v), "authorizeUrl")
-        // (asked for again while nothing came of it: what there was before stands. One come while it was asked for is not
-        // its own)
+        let state = settings::text(Some(v), "state")
+        // (asked for again while nothing came of it: what there was before stands, and the page before may still be gone
+        // through. One come while it was asked for is not its own)
         if !st.connect_started.untracked() || st.own_connect.untracked() != "" {
           for x in self.slacks_now() {
             if !tob_has(before, x.id) { before.push(x) }
@@ -702,22 +783,22 @@ fn TobPage::connect(self : TobPage) -> Unit {
           self.begun(before, "")
         }
         st.asked_name.set(name)
+        if state != "" { st.asked_states.set(collections::arr_concat(st.asked_states.untracked(), [state])) }
         st.oauth_page.v = if url == "" { Option::None } else { Some(TobAsked::{ url, name, at: (self.src.now)() }) }
+        team_onboarding_keep(self.core, self.w.id, if state == "" { "asked" } else { "asked=" + state })
         self.opens(url)
       }
       Err(e) => {
-        let none_to_ask = settings::text(Some(e), "code") == "not_configured"
         st.oauth_opened.set(false)
-        if none_to_ask || !st.connect_started.untracked() {
-          st.connect_started.set(false)
-          if signals::untracked(fn() { team_onboarding_kept(self.core, self.w.id) }) == Some("asked") {
-            team_onboarding_keep(self.core, self.w.id, "")
-          }
-        }
-        if none_to_ask {
-          st.oauth_not_configured.set(true)
-        } else {
+        if fault != "not_configured" {
           st.oauth_error.set(settings::error_text(e))
+          return
+        }
+        // (no shared app here: nothing comes of a page asked for before either)
+        st.oauth_not_configured.set(true)
+        st.connect_started.set(false)
+        if tob_waits(signals::untracked(fn() { team_onboarding_kept(self.core, self.w.id) }).unwrap_or("")) {
+          team_onboarding_keep(self.core, self.w.id, "")
         }
       }
     }
@@ -741,15 +822,17 @@ fn TobPage::reopen(self : TobPage) -> Unit {
 /// would be: one conversation, no @ waited for but only what no one took answered, never on Claude; made, the next step
 /// comes. Left without making one, nothing was asked for.
 fn TobPage::own_bot(self : TobPage) -> Unit {
-  let before = self.slacks_now()
-  let d = hub_new_dialog(self.src, self.core, signals::untracked(fn() { self.here() }), "slack", colleague=true, on_added=fn(id : String) -> Unit { self.begun(before, id) })
+  let d = hub_new_dialog(self.src, self.core, signals::untracked(fn() { self.here() }), "slack", colleague=true, on_added=fn(id : String) -> Unit {
+    self.begun([], id)
+    team_onboarding_keep(self.core, self.w.id, "asked:" + id)
+  })
   d.mode.set(("single-session", false, false))
   d.runtime.set(signals::untracked(fn() { self.runs() }).0)
   d.name.set(signals::untracked(fn() { self.typed_name() }))
 }
 
-/// The most channels it is to be in.
-let tob_channels_most : Int = 5
+/// The most channels it is to be in (the Hub refuses more).
+let tob_channels_most : Int = 8
 
 /// A channel picked, or let go of; one more than there may be is not, and that is said.
 fn TobPage::pick(self : TobPage, id : String) -> Unit {
@@ -773,8 +856,9 @@ fn TobPage::pick(self : TobPage, id : String) -> Unit {
 fn TobPage::join(self : TobPage) -> Unit {
   let st = self.st
   let picked = st.selected_ids.untracked()
-  let (connect, _) = signals::untracked(fn() { self.slack_id() })
+  let connect = signals::untracked(fn() { self.slack_id() })
   if picked.length() == 0 || connect == "" || st.joining.untracked() { return }
+  let seq = st.req_seq.v
   st.joining.set(true)
   st.join_error.set("")
   let fields : Array[(String, codec::Json)] = [
@@ -790,12 +874,12 @@ fn TobPage::join(self : TobPage) -> Unit {
     ("action", settings::str("joinChannels")),
     ("params", settings::obj(fields)),
   ]), fn(r) {
+    if st.req_seq.v != seq { return }
     st.joining.set(false)
     match r {
       Ok(v) => {
         let said = Some(v)
         signals::batch(fn() {
-          st.own_connect.set(connect)
           st.handoff_channels.set(team_onboarding_joined_names(v, st.channels.untracked(), picked))
           st.handoff_chat.set(Some(TobChat::{ connect, station: settings::text(said, "station"), dm: settings::text(said, "dmChannelId"), ts: settings::text(said, "threadTs") }))
           st.handoff_done.set(true)
@@ -819,7 +903,7 @@ fn TobPage::note(self : TobPage) -> (String, Bool) {
       (st.oauth_error.get(), true)
     } else if st.oauth_not_configured.get() {
       (sf::t("web-main.onboarding.notConfigured"), false)
-    } else if st.oauth_opened.get() || (!st.connect_started.get() && team_onboarding_kept(self.core, self.w.id) == Some("asked")) {
+    } else if st.oauth_opened.get() || (!st.connect_started.get() && tob_waits(team_onboarding_stands(self.core, st, self.w.id).unwrap_or(""))) {
       (sf::t("web-main.onboarding.oauthOpened"), false)
     } else {
       ("", false)
@@ -839,8 +923,8 @@ fn TobPage::note(self : TobPage) -> (String, Bool) {
 /// How long Slack's tick is seen before the channels come.
 let tob_tick_ms : Double = 700.0
 
-/// What the page follows while it stands in `v`: the step as it moves (`now` it), its connector as it comes, the channels
-/// read for it.
+/// What the page follows while it stands in `v`: the step as it moves (`now` it), what its address says it came back with, its
+/// connector as it comes, the channels read for it.
 fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
   let st = self.st
   v.reacts(now, fn(to) {
@@ -854,24 +938,19 @@ fn TobPage::follows(self : TobPage, v : view::View, now : () -> Int) -> Unit {
       self.step.set(to)
     }
   }, at_start=false)
-  // (gone to Slack's page and back: a connector there before may be the one put again there)
-  v.reacts(fn() { (st.oauth_opened.get(), ui::this_window_focused()) }, fn(at) {
-    let (opened, here) = at
-    if !opened {
-      st.left.v = false
-    } else if !here {
-      st.left.v = true
-    } else if st.left.v {
-      st.back.set(true)
-    }
+  // (done, it stays so here: another asked for in another window of this device is not this one begun again)
+  v.reacts(fn() { now() == 3 }, fn(done) { if done { st.handoff_done.set(true) } })
+  v.reacts(fn() { sfbase::onboarding_back.get() }, fn(said) {
+    guard said is Some((ws, id)) && ws == self.w.id else { return }
+    sfbase::onboarding_back.set(Option::None)
+    st.came_back.set(id)
   })
   // (what it would run on is read while Slack may be asked for, so a press has it)
   v.reacts(fn() { if self.step.get() == 1 { self.runs().0 } else { "" } }, fn(_) { })
-  v.reacts(fn() { self.slack_id() }, fn(own) {
-    let (id, sure) = own
+  v.reacts(fn() { self.slack_id() }, fn(id) {
     if id == "" { return }
     st.told.v = id
-    if sure { team_onboarding_hold(self.core, st, self.w.id, id) }
+    team_onboarding_hold(self.core, st, self.w.id, id)
     if st.channels_connect_id.untracked() != id { team_onboarding_fetch_channels(self.core, st, self.w.id, id) }
   })
   // (one made here is there before the Hub's list says it; said, it stands as the list has it)
@@ -897,8 +976,8 @@ pub fn team_onboarding_resume_node(v : view::View, src : sfbase::Source, host : 
     if st.handoff_done.get() || sfbase::app.nav.top() == sfbase::onboarding_page { return ("", "") }
     let had = team_onboarding_connects(core, settings::here_of(core, w.id, w.name))
     if had.manages != Some(true) { return ("", "") }
-    let (id, sure) = team_onboarding_slack(st, kept, had.slacks)
-    if sure { (w.id, id) } else { ("", "") }
+    let id = team_onboarding_slack(st, kept, had.slacks)
+    if id == "" { ("", "") } else { (w.id, id) }
   }, fn(now) {
     let (ws, id) = now
     if id == "" { return }

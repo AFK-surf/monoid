@@ -138,7 +138,7 @@ let SH_TABLE : ImmArray[String] = [
   "ConnectOwner S0 0:1 0:1 2:?@ConnectOwnerShown", "id", "name", "shown",
   "ConnectOwnerShown S0 0:1 2:?1 0:2", "name", "picture", "mine",
   "ConnectPlatforms S0 0:1 0:*1", "station", "platforms",
-  "ConnectRow S0 0:1 0:1 0:@ConnectBrief 2:?2 2:?2", "station", "stationName", "connect", "hubHosted", "offline",
+  "ConnectRow S0 0:1 0:1 0:@ConnectBrief 2:?2 2:?2 2:?2 2:?1", "station", "stationName", "connect", "hubHosted", "offline", "sharedApp", "lastOAuthState",
   "ConnectSession S0 0:1 2:?1 0:1 0:1 2:?1 2:?1 0:1 0:@ConnectSessionTime", "key", "title", "titleText", "statusText", "statusLead", "statusRest", "tone", "time",
   "ConnectSessionTime S0 2:?@ConnectAgo", "lastActiveAt",
   "ConnectShown S0 0:1 0:1 2:?1 2:?1 0:2 0:1 0:@ConnectMode 0:2 2:?@ConnectBind 2:?2 2:?@SlackTokens 2:?@FeishuApp 2:?@ConnectWeixin 2:?@ConnectTelegram 2:?@ConnectGroup 2:?@ConnectLink 2:?@ConnectOwner 0:4 2:?1 2:?1 2:?*1 2:?2 2:?2 2:?2 0:1 0:@Presence 0:1 0:1 0:1 0:1 2:?1 2:?@ModeWords 0:1 0:1 0:1", "id", "name", "team", "botImage", "enabled", "kind", "mode", "requireMention", "bind", "workerBindOn", "slack", "feishu", "weixin", "telegram", "group", "connection", "createdBy", "sessions", "session", "startsOn", "startsOnStations", "startsOnAuto", "moves", "hubTransferPending", "statusText", "presence", "modeText", "modeShort", "runtimeText", "runText", "modelName", "modeWords", "modeLabel", "modeSentence", "placeText",

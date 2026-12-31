@@ -82,7 +82,7 @@ fn spot_path(s : Spot, src? : Source) -> String {
           })
         }
       }
-      .Place("onboarding") if s.ws != "" => "/w/" + codec::encode_uri_component(s.ws) + "/onboarding"
+      .Place("onboarding") if s.ws != "" => onboarding_path(s.ws)
       _ => ""
     }
     if path != "" {

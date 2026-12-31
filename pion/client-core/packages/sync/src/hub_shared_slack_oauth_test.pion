@@ -104,3 +104,32 @@ test "hub shared slack: connect.hubAdmin forwards people/channels/joinChannels a
 
   h.stop()
 }
+
+test "hub shared slack: the connects list says of the Hub's Slack rows which shared app and which authorization put them on" {
+  let ov = mm_overview("")
+  let row = fn(id : String, kind : String, more : String) -> String {
+    "{\"connectId\":\"" + id + "\",\"kind\":\"" + kind + "\",\"revision\":1,\"autoStation\":true,\"mode\":\"single-session\",\"bind\":{\"runtime\":\"agy\"}" + more + "}"
+  }
+  let rows = [
+    row("top", "slack", ",\"sharedApp\":true,\"lastOAuthState\":\"st-1\",\"settings\":{\"botName\":\"Maya\",\"lastOAuthState\":\"st-0\"}"),
+    row("within", "slack", ",\"sharedApp\":true,\"settings\":{\"botName\":\"Maya\",\"lastOAuthState\":\"st-2\"}"),
+    row("silent", "slack", ",\"sharedApp\":true,\"lastOAuthState\":\"\",\"settings\":{\"botName\":\"Maya\"}"),
+    row("own", "slack", ",\"sharedApp\":false,\"settings\":{\"botName\":\"Atlas\"}"),
+    row("before", "slack", ""),
+    row("lark", "feishu", ",\"sharedApp\":true,\"lastOAuthState\":\"st-3\""),
+  ]
+  let (h, core) = hub_pick_rig(ov, ov, rows.join(","), [0])
+  let list = ch_topic(core, 1, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}")
+  let said : Array[String] = []
+  for item in present::cj_arr(list, "items") {
+    if !j_bool(item, "hubHosted") { continue }
+    let shared = match base_codec::json_get(item, "sharedApp") {
+      Some(base_codec::Json::Bool(on)) => on.to_string()
+      _ => "-"
+    }
+    said.push(j_str(hub_field(item, "connect"), "id") + " " + shared + " " + j_opt_str(item, "lastOAuthState").unwrap_or("-"))
+  }
+  let want = ["top true st-1", "within true st-2", "silent true -", "own false -", "before - -", "lark - -"]
+  hub_must(said == want, "the Hub's rows: " + said.join(", "))
+  h.stop()
+}

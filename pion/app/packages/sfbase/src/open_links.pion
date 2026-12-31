@@ -50,6 +50,8 @@ pub struct LinkTarget {
   pub billing : String
   /// Stripe Checkout session id from `/account?billing=success&session_id=...`.
   pub session_id : String
+  /// The connect Monoid Hub came back from Slack's page with (`/w/<ws>/onboarding?connect=<id>`).
+  pub connect : String
 }
 
 ///|
@@ -85,6 +87,7 @@ pub fn link_target(v : codec::Json) -> LinkTarget {
     path: settings::text(j, "path"),
     billing: settings::text(j, "billing"),
     session_id: settings::text(j, "session_id"),
+    connect: settings::text(j, "connect"),
   }
 }
 
@@ -642,10 +645,15 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
-    // the AI colleague's onboarding (/onboarding, or /w/<ws>/onboarding of a workspace): over Home, its workspace in view
+    // the AI colleague's onboarding (/onboarding, or /w/<ws>/onboarding of a workspace): over Home, its workspace in view;
+    // come back to from Slack's page, its page is told which connector the Hub put on there
     "onboarding" => {
-      if !open_onboarding_here(src, if ws == "" { current_shell_workspace() } else { ws }, outside) {
+      let at = if ws == "" { current_shell_workspace() } else { ws }
+      if !open_onboarding_here(src, at, outside) {
         return false
+      }
+      if t.connect != "" {
+        onboarding_back.set(Some((at, t.connect)))
       }
     }
     // a workspace's 设置 › 安全 (/w/<ws>/security), as the cloud's push of a newcomer waiting to be let in opens it: its
@@ -991,6 +999,7 @@ pub fn links_reset() -> Unit {
   link_workspace.v = ""
   notice_immediate_stay.v = Option::None
   billing_link_pending.set(Option::None)
+  onboarding_back.set(Option::None)
   link_src.v = Option::None
   link_later.clear()
   links_later_said()
