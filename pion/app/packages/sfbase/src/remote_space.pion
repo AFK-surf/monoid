@@ -527,9 +527,39 @@ pub fn screen_is_simulator_id(screen : String) -> Bool {
 }
 
 ///|
-/// Whether screen ID `screen` identifies a mobile device or simulator (`android:`, `simulator:`, or `sim:`).
+/// Whether screen ID `screen` identifies an iPhone Duo / foldable device (`duo:*`).
+pub fn screen_is_duo_id(screen : String) -> Bool {
+  screen.starts_with("duo:")
+}
+
+///|
+/// Whether screen ID `screen` identifies a mobile device or simulator (`android:`, `simulator:`, `sim:`, or `duo:`).
 pub fn screen_is_mobile_id(screen : String) -> Bool {
-  screen_is_android_id(screen) || screen_is_simulator_id(screen)
+  screen_is_android_id(screen) || screen_is_simulator_id(screen) || screen_is_duo_id(screen)
+}
+
+///|
+/// The colour icon name for screen ID `screen` (and optional title hint): Chrome for browser tabs, foldable phone for
+/// Duo (open variant when title mentions open/展开), Android phone for `android:`/`adb:`, iPhone for simulators/phones,
+/// else colour monitor.
+pub fn remote_color_icon(screen : String, title? : String) -> String {
+  let low = sf::lower(title.unwrap_or(""))
+  if screen.starts_with("browser:") {
+    "color:chrome"
+  } else if screen_is_duo_id(screen) || low.contains("duo") || low.contains("fold") {
+    // non-ui: input matcher
+    if screen.contains("open") || low.contains("open") || low.contains("展开") {
+      "color:foldable-phone-open"
+    } else {
+      "color:foldable-phone"
+    }
+  } else if screen_is_android_id(screen) || screen.starts_with("adb:") || low.contains("android") || low.contains("pixel") {
+    "color:smartphone-android"
+  } else if screen_is_simulator_id(screen) || screen.starts_with("phone:") || low.contains("iphone") {
+    "color:smartphone-island"
+  } else {
+    "color:monitor"
+  }
 }
 
 ///|
@@ -586,6 +616,16 @@ pub fn remote_page_icon(p : Page) -> String {
     Page::Screen(at) => if at.until_gone { "key" } else { screen_id_icon(at.screen) }
     Page::Terminal(_) => "terminal"
     _ => "monitor"
+  }
+}
+
+///|
+/// The colour icon a tab or window of its own is shown by (Chrome, Duo, Android, iPhone, monitor).
+pub fn remote_page_color_icon(p : Page) -> String {
+  match p {
+    Page::Screen(at) => if at.until_gone { "key" } else { remote_color_icon(at.screen, title=at.title) }
+    Page::Terminal(_) => "terminal"
+    _ => "color:monitor"
   }
 }
 

@@ -273,8 +273,8 @@ test "大屏 远程: standalone window row updates icon in place and uses live_t
       tree.drawn_name(d.id) == want && d.x >= x && d.x <= x + w && d.y >= y && d.y <= y + h
     })
   }
-  if !row_has_icon("Willow 的桌面", "monitor") {
-    panic("expected desktop standalone window row to show monitor icon")
+  if !row_has_icon("Willow 的桌面", "color:monitor") {
+    panic("expected desktop standalone window row to show color:monitor icon")
   }
   // Replace window in place with untitled android screen whose live screens title is "Pixel 9".
   t.in_window(wid, fn() { sfbase::lone_page_replace(android_untitled) })
@@ -292,9 +292,9 @@ test "大屏 远程: standalone window row updates icon in place and uses live_t
     }
     Option::None => panic("missing standalone window in remote_live_offered")
   }
-  // Confirm row title uses live_title "Pixel 9" and row icon updated dynamically from monitor to phone.
-  if !row_has_icon("Pixel 9", "phone") {
-    panic("standalone window row did not show live_title Pixel 9 with phone icon after in-place switch")
+  // Confirm row title uses live_title "Pixel 9" and row icon updated dynamically from color:monitor to color:smartphone-android.
+  if !row_has_icon("Pixel 9", "color:smartphone-android") {
+    panic("standalone window row did not show live_title Pixel 9 with color:smartphone-android icon after in-place switch")
   }
 }
 

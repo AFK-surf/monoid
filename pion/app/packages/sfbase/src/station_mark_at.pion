@@ -40,13 +40,130 @@ pub fn station_mark_ink(at : StationMarkAt, faint : Bool) -> Int64 {
 }
 
 ///|
-/// Station `address`'s mark (its `emoji` and `icon`) in `parent` where it stands (`at`), as each says now: its own
-/// where it has one, else this machine's monitor or a station's server; in the ink of the words beside it (`words`,
-/// where they are not the ink `at` has), faint while `faint` says it is away. A picture put up is asked for on `stint`.
+/// Maps a station's icon/os/name to a colour device icon key when no explicit user custom mark overrides it.
+pub fn station_color_icon(icon : String, os : String, name : String, is_local : Bool) -> Option[String] {
+  if icon.starts_with("glyph:") {
+    let rest = utf16::exact_view(icon, start=6)
+    let glyph_name = match utf16::find(rest, ":") {
+      Some(i) => utf16::exact_view(rest, end=i)
+      Option::None => rest
+    }
+    if sf::explicit_color_glyph(glyph_name) is Some(ck) {
+      return Some(ck)
+    }
+    if utf16::find(rest, ":") is Some(_) {
+      return Option::None
+    }
+    if rest != "desktop" && rest != "macos" {
+      if sf::color_glyph_of(rest) is Some(ck) {
+        return Some(ck)
+      }
+    }
+  } else if icon != "" {
+    return Option::None
+  }
+  let name_low = sf::lower(name)
+  let os_low = sf::lower(os)
+  // Explicit OS takes precedence over name heuristics (e.g. `studio-linux` or `mini-win`).
+  if os_low.starts_with("windows") || os_low.starts_with("win32") {
+    return Some("color:monitor-windows")
+  }
+  if os_low.starts_with("linux") {
+    return Some("color:linux")
+  }
+  let is_mac_or_unknown = os_low == "" || os_low.starts_with("macos") || os_low.starts_with("mac os") || os_low.starts_with("darwin")
+  if is_mac_or_unknown {
+    if name_low.contains("studio") {
+      return Some("color:mini-pc-studio")
+    }
+    if name_low.contains("mac mini") || name_low.contains("mini") {
+      return Some("color:mini-pc")
+    }
+    if name_low.contains("macbook") || name_low.contains("laptop") {
+      return Some("color:laptop-pro")
+    }
+  }
+  if name_low.contains("windows") {
+    return Some("color:monitor-windows")
+  }
+  if name_low.contains("linux") {
+    return Some("color:linux")
+  }
+  if icon == "glyph:macos" || os_low.starts_with("macos") || os_low.starts_with("mac os") || os_low.starts_with("darwin") {
+    return Some("color:mini-pc")
+  }
+  if icon == "glyph:desktop" {
+    return Some("color:monitor")
+  }
+  if is_local {
+    Some("color:laptop-pro")
+  } else {
+    Some("color:server")
+  }
+}
 
-pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji : () -> String, icon : () -> String, at : StationMarkAt, words? : () -> Int64, faint? : () -> Bool, stint? : () -> Int, loc~ : String = "") -> Unit {
+///|
+/// Shared 3-tier station mark colour resolution used by sidebar, overview, remote, and station details:
+/// 1. Explicit `glyph:color-*` always draws in colour regardless of `os_icon`.
+/// 2. Non-empty custom marks (`icon != ""` or `emoji != ""`) when `os_icon != Some(true)` are user-chosen
+///    (client-core sends `Some(true)` for OS auto marks and `None` for user-chosen or unset marks).
+/// 3. Only `os_icon == Some(true)` or empty marks map automatically to hardware colour device icons.
+pub fn station_resolved_color_icon(address : String, emoji : String, icon : String, os : String, name : String, os_icon : Option[Bool]) -> Option[String] {
+  if icon.starts_with("glyph:") {
+    let rest = utf16::exact_view(icon, start=6)
+    let glyph_name = match utf16::find(rest, ":") {
+      Some(i) => utf16::exact_view(rest, end=i)
+      Option::None => rest
+    }
+    if sf::explicit_color_glyph(glyph_name) is Some(ck) {
+      return Some(ck)
+    }
+  }
+  if (icon != "" || emoji != "") && os_icon != Some(true) {
+    return Option::None
+  }
+  station_color_icon(icon, os, name, is_this_machine(address))
+}
+
+///|
+/// Returns the display `icon` string for a station carrying full `Station` metadata (`os`, `os_icon`),
+/// preserving empty-mark semantics so capsules keep their inline via dot when no mark is set.
+pub fn station_display_icon(address : String, emoji : String, icon : String, os : String, name : String, os_icon : Option[Bool]) -> String {
+  if !sf::has_station_mark(emoji, icon) {
+    return icon
+  }
+  match station_resolved_color_icon(address, emoji, icon, os, name, os_icon) {
+    Some(ck) if ck.starts_with("color:") => "glyph:color-" + utf16::exact_view(ck, start=6)
+    _ => icon
+  }
+}
+
+///|
+/// Returns the display `icon` string for list/preview items without an `os_icon` field (`ChatItem`, `OpenedChat`,
+/// `TypedFoundItem`, chat peek cards). Only bare automatic OS marks (`emoji == ""` and `glyph:macos`/`glyph:linux`/
+/// `glyph:windows` without a `:colour` suffix) are promoted to `glyph:color-*`; user-picked icons carry fallback emoji.
+pub fn station_auto_os_display_icon(address : String, emoji : String, icon : String, name : String) -> String {
+  if emoji == "" && (icon == "glyph:macos" || icon == "glyph:linux" || icon == "glyph:windows") {
+    return match station_color_icon(icon, "", name, is_this_machine(address)) {
+      Some(ck) if ck.starts_with("color:") => "glyph:color-" + utf16::exact_view(ck, start=6)
+      _ => icon
+    }
+  }
+  icon
+}
+
+///|
+/// Station `address`'s mark (its `emoji` and `icon`) in `parent` where it stands (`at`), as each says now: explicit
+/// colour glyph (`glyph:color-*`) or automatic colour device icons when no custom mark overrides it (no monochrome
+/// tint), else its own mark or monitor/server fallback; faint while `faint` says it is away. A picture put up is asked
+/// for on `stint`.
+
+pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji : () -> String, icon : () -> String, at : StationMarkAt, words? : () -> Int64, faint? : () -> Bool, stint? : () -> Int, os? : () -> String, name? : () -> String, os_icon? : () -> Option[Bool], loc~ : String = "") -> Unit {
   let faint = match faint { Some(v) => v, None => fn() { false } }
   let stint = match stint { Some(v) => v, None => fn() { 0 } }
+  let os = match os { Some(v) => v, None => fn() { "" } }
+  let name = match name { Some(v) => v, None => fn() { "" } }
+  let os_icon = match os_icon { Some(v) => v, None => fn() { Option::None } }
 
   let side = station_mark_side(at)
   let ink = fn() {
@@ -55,16 +172,27 @@ pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji :
       _ => station_mark_ink(at, faint())
     }
   }
+  let color_key = fn() -> Option[String] {
+    station_resolved_color_icon(address(), emoji(), icon(), os(), name(), os_icon())
+  }
   parent.pick(loc=loc, at_once=true, fn() {
-    if sf::has_station_mark(emoji(), icon()) {
-      0
-    } else if is_this_machine(address()) {
-      1
-    } else {
-      2
+    match color_key() {
+      Some(ck) => (3, ck)
+      Option::None =>
+      if sf::has_station_mark(emoji(), icon()) {
+        (0, "")
+      } else if is_this_machine(address()) {
+        (1, "")
+      } else {
+        (2, "")
+      }
     }
-  }, fn(m, which) {
-    match which {
+  }, fn(m, picked) {
+    match picked.0 {
+      3 => {
+        m.alpha(.By(fn() { if faint() { 0.45 } else { 1.0 } }), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
+        sf::color_icon_node(m, fn() { picked.1 }, side, loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
+      }
       0 => sf::station_mark_node(m, emoji, icon, side, ink, stint, loc="src/sfbase/station_mark_at.pion@stillfail")
       1 => sf::icon_node(m, "monitor", side, .By(ink), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
       _ => sf::icon_node(m, "server", side, .By(ink), loc="src/sfbase/station_mark_at.pion@stillfail") |> ignore
@@ -84,7 +212,10 @@ pub fn station_mark_row_node(
 ) -> Unit {
   let emoji = fn() { settings::sr_str(s(), fn(r) { r.emoji.unwrap_or("") }) }
   let icon = fn() { settings::sr_str(s(), fn(r) { r.icon.unwrap_or("") }) }
-  station_mark_at_node(parent, address, emoji, icon, at, words?=words, faint?=faint, stint?=stint, loc=loc)
+  let os = fn() { settings::sr_str(s(), fn(r) { match r.host { Some(h) => h.os; Option::None => "" } }) }
+  let name = fn() { settings::sr_str(s(), fn(r) { r.name }) }
+  let os_icon = fn() -> Option[Bool] { match s() { Some(r) => r.os_icon; Option::None => Option::None } }
+  station_mark_at_node(parent, address, emoji, icon, at, words?=words, faint?=faint, stint?=stint, os=os, name=name, os_icon=os_icon, loc=loc)
 }
 
 ///|

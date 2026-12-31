@@ -33,20 +33,20 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     Some((kind, station, screen)) =>
     return SideMark::Icon(match kind {
       "drive" => "folder"
-      "adb" => "phone"
+      "adb" => "color:smartphone-android"
       "terminal" => "terminal"
       "screen" => {
         let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
-        let sk = match sfbase::screen_card_view_of(card) { Some(c) => c.kind; Option::None => "" }
-        if sk == "simulator" || sfbase::screen_is_mobile_id(screen) {
-          "phone"
-        } else if sk == "browser" || screen.starts_with("browser:") {
-          "web"
+        let (sk, st) = match sfbase::screen_card_view_of(card) { Some(c) => (c.kind, c.title); Option::None => ("", "") }
+        if sk == "browser" || screen.starts_with("browser:") {
+          "color:chrome"
+        } else if sk == "simulator" || sfbase::screen_is_mobile_id(screen) {
+          sfbase::remote_color_icon(screen, title=st)
         } else {
-          "monitor"
+          "color:monitor"
         }
       }
-      _ => "monitor"
+      _ => "color:monitor"
     })
     Option::None => ()
   }

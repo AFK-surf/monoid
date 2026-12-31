@@ -912,14 +912,14 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }
     }
     sf::quiet_card_node(col, fn(list) {
-      list.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon) }) }, fn(p, said) {
-        guard said is Some((address, name, emoji, icon)) else { return }
-        let st : sfbase::Station = sfbase::Station::{ address: address, name: name, emoji: emoji, icon: icon, via: "" }
+      list.pick(fn() { collections::opt_map(station(), fn(st) { (st.address, st.name, st.emoji, st.icon, st.os, st.os_icon) }) }, fn(p, said) {
+        guard said is Some((address, name, emoji, icon, os, os_icon)) else { return }
+        let st : sfbase::Station = sfbase::Station::{ address: address, name: name, emoji: emoji, icon: icon, os: os, os_icon: os_icon, via: "" }
         sf::quiet_row_node(p, fn() { sfbase::tr("android-chat.agent.station") + " " + st.name }, fn(row) {
           sf::row_label_node(row, sfbase::tr("android-chat.agent.station"), label_w, loc="src/sfapp/sheets.pion@stillfail")
           row.box(fn(w) {
             sf::style_node(w, fn() { agent_station_line() }, in_row=true, loc="src/sfapp/sheets.pion@stillfail")
-            sfbase::station_mark_at_node(w, fn() { st.address }, fn() { st.emoji }, fn() { st.icon }, sfbase::StationMarkAt::Row, loc="src/sfapp/sheets.pion@stillfail")
+            sfbase::station_mark_at_node(w, fn() { st.address }, fn() { st.emoji }, fn() { st.icon }, sfbase::StationMarkAt::Row, os=fn() { st.os }, name=fn() { st.name }, os_icon=fn() { st.os_icon }, loc="src/sfapp/sheets.pion@stillfail")
             sf::words_node(w, fn() { st.name }, fn() { agent_row_value }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
           |> ignore

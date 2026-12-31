@@ -1,0 +1,119 @@
+import "collections"
+import "ui"
+import "view"
+
+// Colour device and brand icons (`color_device_icon.pion`, `glyph_known`, `station_mark_node`):
+// verifies explicit `glyph:color-*` stays full-colour with zero tint, unknown names are rejected,
+// and monochrome glyphs / emoji overrides remain untouched.
+
+///|
+test "color device icon helpers cover all 10 required device and brand marks" {
+  let devices = [
+    ("color-mini-pc", "color:mini-pc"),
+    ("color-mini-pc-studio", "color:mini-pc-studio"),
+    ("color-laptop-pro", "color:laptop-pro"),
+    ("color-monitor-windows", "color:monitor-windows"),
+    ("color-linux", "color:linux"),
+    ("color-chrome", "color:chrome"),
+    ("color-smartphone-island", "color:smartphone-island"),
+    ("color-smartphone-android", "color:smartphone-android"),
+    ("color-foldable-phone", "color:foldable-phone"),
+    ("color-foldable-phone-open", "color:foldable-phone-open"),
+  ]
+  for pair in devices {
+    let (gname, ckey) = pair
+    if !is_color_icon(ckey) {
+      panic("is_color_icon(\{ckey}) should be true")
+    }
+    if explicit_color_glyph(gname) != Some(ckey) {
+      panic("explicit_color_glyph(\{gname}) mismatch")
+    }
+    if color_glyph_of(gname) != Some(ckey) {
+      panic("color_glyph_of(\{gname}) mismatch")
+    }
+    if !glyph_known(gname) {
+      panic("glyph_known(\{gname}) should be true")
+    }
+  }
+  if is_color_icon("color:does-not-exist") || glyph_known("color-does-not-exist") {
+    panic("unknown colour icon must be rejected")
+  }
+  if explicit_color_glyph("laptop") is Some(_) {
+    panic("monochrome glyph name must not be treated as explicit colour glyph")
+  }
+  if !glyph_known("laptop") || !glyph_known("rocket") {
+    panic("existing monochrome glyphs must remain known")
+  }
+}
+
+///|
+test "station_mark_node draws explicit glyph:color-* without tint and leaves monochrome glyphs monochrome" {
+  let drawn = fn(emoji : String, icon : String) -> Array[String] {
+    let t = ui::Tester::new(fn(_c) { }, w=120.0, h=120.0, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        station_mark_node(b, fn() { emoji }, fn() { icon }, 20.0, fn() { theme().p.text }, fn() { 1 }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+      }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+      |> ignore
+    })
+    t.draw()
+    match ui::view_tree() {
+      Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+      Option::None => []
+    }
+  }
+  let c = drawn("", "glyph:color-mini-pc-studio")
+  if !collections::arr_iter(c).any(fn(s) { s == "/icon/color:mini-pc-studio/" }) {
+    panic("expected /icon/color:mini-pc-studio/ in drawn_as")
+  }
+  let c_logo = drawn("", "glyph:color-linux")
+  if !collections::arr_iter(c_logo).any(fn(s) { s == "/icon/color:linux/" }) {
+    panic("expected /icon/color:linux/ in drawn_as")
+  }
+  let m = drawn("", "glyph:laptop")
+  if !collections::arr_iter(m).any(fn(s) { s == "sf/pic/glyph/laptop" }) {
+    panic("monochrome glyph:laptop must remain monochrome in station_mark_node")
+  }
+  if collections::arr_iter(m).any(fn(s) { s.starts_with("/icon/color:") }) {
+    panic("monochrome glyph:laptop must not map to colour icon inside station_mark_node")
+  }
+}
+
+///|
+test "glyph_drawn_node preserves filled dot layers for fallback monochrome icons like dice-5" {
+  let prev = station_glyphs.v
+  let prev_lines = glyph_lines.v
+  register_station_glyph_lines("dice-5 🎲|M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12a3 3 0 0 1 3 -3Z|M6.15 7.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M15.15 7.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M10.65 12a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M6.15 16.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z;M15.15 16.5a1.35 1.35 0 1 0 2.7 0a1.35 1.35 0 1 0 -2.7 0Z")
+  let (lines, dots) = match glyph_paths("dice-5") {
+    Some(p) => p
+    Option::None => panic("dice-5 must exist in glyph_paths")
+  }
+  if dots.length() != 5 {
+    panic("dice-5 must have 5 dot layers")
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=120.0, h=120.0, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      glyph_mark_node(b, "dice-5", 20.0, fn() { theme().p.text }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    }, loc="src/controls/color_device_icon_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  let mut shape_count = 0
+  match ui::view_tree() {
+    Some(tree) => {
+      for d in tree.drawn() {
+        if tree.drawn_name(d.id) == "sf/pic/glyph/dice-5" {
+          shape_count = d.shapes.length()
+        }
+      }
+    }
+    Option::None => ()
+  }
+  station_glyphs.v = prev
+  glyph_lines.v = prev_lines
+  glyphs_read.clear()
+  if shape_count < lines.length() + dots.length() {
+    panic("dice-5 lost dot shapes: got \{shape_count}, expected at least \{lines.length() + dots.length()}")
+  }
+}

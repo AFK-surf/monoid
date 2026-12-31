@@ -747,7 +747,7 @@ fn station_chip_node(v : view::View, address : String, s : sfbase::Station, via 
     .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
     |> ignore
     sf::hover_ground_node(k)
-    sfpages::station_via_mark_node(k, fn() { s.emoji }, fn() { s.icon }, via, fn() { sf::theme().p.text }, stint)
+    sfpages::station_via_mark_node(k, fn() { s.emoji }, fn() { sfbase::station_display_icon(s.address, s.emoji, s.icon, s.os, s.name, s.os_icon) }, via, fn() { sf::theme().p.text }, stint)
     let has_mark = sf::has_station_mark(s.emoji, s.icon)
     k.box(fn(w) {
       w
@@ -1157,7 +1157,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
                 |> ignore
                 segs.made(0, sp)
                 sf::hover_ground_node(sp)
-                sfpages::station_via_mark_node(sp, fn() { s.emoji }, fn() { s.icon }, via_now, fn() { sf::theme().p.text }, stint)
+                sfpages::station_via_mark_node(sp, fn() { s.emoji }, fn() { sfbase::station_display_icon(s.address, s.emoji, s.icon, s.os, s.name, s.os_icon) }, via_now, fn() { sf::theme().p.text }, stint)
                 let has_mark = sf::has_station_mark(s.emoji, s.icon)
                 sp.box(fn(w) {
                   w

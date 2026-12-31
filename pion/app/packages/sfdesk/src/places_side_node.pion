@@ -294,7 +294,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           sf::nav_item_node(line, list_at, fn() { false }, d_name, fn(_) {
             if signals::untracked(dev_data) is Some(d) { settings::open_device(core, signals::untracked(here), d.station, d.id, .Unanchored) }
           }, fn(m) {
-            m.pick(fn() { settings::device_icon(d0()) }, fn(k, icon) {
+            m.pick(fn() { settings::device_color_icon(d0()) }, fn(k, icon) {
               sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/places_side_node.pion@stillfail")
           }, fn(t) { sf::nav_title_node(t, d_name, away=fn() { d0().online == Some(false) }, loc="src/sfdesk/places_side_node.pion@stillfail") },
