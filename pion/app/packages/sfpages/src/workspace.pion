@@ -440,20 +440,10 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> Option[core_bus::TypedW
         sf::words_node(c, fn() { "\{count()}" }, fn() { ws_count_words }, loc="src/sfpages/workspace.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace.pion@stillfail")
     }
-    mark_count(fn() { "alert" }, fn() { match mark() { Some(m) => m.alert.to_int(); Option::None => 0 } })
+    mark_count(fn() { "alert" }, fn() { match mark() { Some(m) => sfbase::mark_count_i32(m.alert); Option::None => 0 } })
     mark_count(
-      fn() {
-        match mark() {
-          Some(m) => if m.wait.unwrap_or(0L) > 0L { "wait" } else { "done" }
-          Option::None => "done"
-        }
-      },
-      fn() {
-        match mark() {
-          Some(m) => (m.wait.unwrap_or(0L) + m.unread).to_int()
-          Option::None => 0
-        }
-      },
+      fn() { match mark() { Some(m) => if m.wait.unwrap_or(0L) > 0L { "wait" } else { "done" }; Option::None => "done" } },
+      fn() { match mark() { Some(m) => sfbase::mark_add_i32(sfbase::mark_count_i32(m.wait.unwrap_or(0L)), m.unread); Option::None => 0 } },
     )
   }, loc="src/sfpages/workspace.pion@stillfail")
 }

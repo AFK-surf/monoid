@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core"
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
@@ -89,7 +90,7 @@ test "the keys that stop, run or hold something (an agent's turn, a job, a sched
         answer.v = done
       } }
       let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
-      let job = fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("check"))]))) }
+      let job = fn() { Some(core_bus::empty_typed_job("j1", "check", "running")) }
       let t = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, platform=2, loc="src/sfapp/job_sheet_wbtest_test.pion:92@stillfail")
       t.check_looks(false)
       t.set_font_scale(scale)

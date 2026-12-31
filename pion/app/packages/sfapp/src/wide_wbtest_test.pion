@@ -1763,6 +1763,11 @@ test "badge_frame sums alert+wait when root badge is omitted and preserves expli
     ("{\"workspaces\":{\"ws1\":{\"alert\":1,\"unread\":2,\"wait\":1,\"tone\":\"alert\"},\"ws2\":{\"alert\":3,\"unread\":0}}}", 5),
     ("{\"workspaces\":{\"ws1\":{\"alert\":1,\"unread\":2,\"wait\":1,\"tone\":\"alert\"}},\"badge\":0}", 0),
     ("{\"workspaces\":{\"ws1\":{\"alert\":1,\"unread\":2,\"wait\":1,\"tone\":\"alert\"}},\"badge\":7}", 7),
+    ("{\"workspaces\":{\"A\":{\"alert\":2147483648}},\"badge\":2147483648}", 2147483647),
+    ("{\"workspaces\":{\"A\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"A\":{\"alert\":4294967295}}}", 2147483647),
+    ("{\"workspaces\":{\"A\":{\"alert\":2147483648},\"B\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"A\":{\"alert\":0}},\"badge\":-5}", 0),
   ]
   for case in cases {
     new_run()

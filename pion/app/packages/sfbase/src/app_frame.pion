@@ -1051,11 +1051,11 @@ pub fn workspace_among(src : Source, id : String) -> Option[Workspace] {
 pub fn badge_frame(c : ui::Ctx, src : Source) -> Unit {
   guard marks_view_of(src.topic("workspaceMarks", marks_asked()).get().value) is Some(m) else { return }
   let badge = match m.badge {
-    Some(n) => n.to_int()
+    Some(n) => mark_count_i32(n)
     Option::None => {
-      let mut sum = 0L
-      for kv in m.workspaces.items { sum += kv.1.alert + kv.1.wait.unwrap_or(0L) }
-      sum.to_int()
+      let mut sum = 0
+      for kv in m.workspaces.items { sum = mark_add_i32(mark_add_i32(sum, kv.1.alert), kv.1.wait.unwrap_or(0L)) }
+      sum
     }
   }
   if badge != badge_told.get() {

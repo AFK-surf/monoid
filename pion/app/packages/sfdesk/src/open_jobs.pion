@@ -1,6 +1,5 @@
-import "codec"
 import "collections"
-import "settings"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -58,8 +57,8 @@ fn open_jobs_reset() -> Unit {
 
 ///|
 /// One left up long by its station and id: what it is kept gone by.
-fn open_job_key(job : Option[codec::Json]) -> String {
-  settings::text(job, "station") + "/" + settings::text(job, "id")
+fn open_job_key(job : core_bus::TypedJob) -> String {
+  job.station.unwrap_or("") + "/" + job.id
 }
 
 ///|
@@ -73,26 +72,26 @@ fn open_jobs_group_key(ws : String, of : String, key : String) -> String {
 /// The groups under `of` (`groups`, the viewer's own; `otherGroups`, the others') of workspace `w` as they show: those
 /// stopped here left out, a group's count (its head's ` · N`) said again of what is left; a group with none left out.
 /// None, and nothing read, where the workspace's org hid 后台任务 from the person.
-fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[codec::Json] {
+fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[core_bus::TypedLongJobsGroup] {
   guard sfbase::workspace_feature_allowed(w.id, "jobs") else { return [] }
-  open_jobs_groups_in(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of)
+  open_jobs_groups_in(sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value), of)
 }
 
 ///|
 /// The `longJobs` the sidebar foot's 运行中 list reads while it is open: every job (long_jobs_every_asked, what 后台任务
 /// lists, so a chat's 全部停止 stops all of it and its foot counts as 后台任务 does), those left up long until that is
 /// first read (nothing jumps in at the first frame). Read only where the list is made: no subscription while it is shut.
-fn open_jobs_every(src : sfbase::Source, w : sfbase::Workspace) -> Option[codec::Json] {
+fn open_jobs_every(src : sfbase::Source, w : sfbase::Workspace) -> Option[core_bus::TypedLongJobsView] {
   match open_jobs_every_value(src, w) {
     Some(v) => Some(v)
-    Option::None => src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value
+    Option::None => sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value)
   }
 }
 
 ///|
 /// Every job of the workspace (long_jobs_every_asked) where it is read; none while it is not (open_jobs_every_ready).
-fn open_jobs_every_value(src : sfbase::Source, w : sfbase::Workspace) -> Option[codec::Json] {
-  src.topic("longJobs", sfbase::long_jobs_every_asked(w.id)).get().value
+fn open_jobs_every_value(src : sfbase::Source, w : sfbase::Workspace) -> Option[core_bus::TypedLongJobsView] {
+  sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_every_asked(w.id)).get().value)
 }
 
 ///|
@@ -104,46 +103,49 @@ fn open_jobs_every_ready(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 
 ///|
 /// The groups under `of` of the `longJobs` value `value`, as open_jobs_groups says them.
-fn open_jobs_groups_in(value : Option[codec::Json], of : String) -> Array[codec::Json] {
-  let out : Array[codec::Json] = []
-  for g in settings::items(value, of) {
-    let gv = Some(g)
-    let all = settings::items(gv, "jobs")
-    let left = collections::arr_filter(all, fn(j) { !open_jobs_gone.contains(open_job_key(Some(j))) })
-    if left.length() == 0 {
-      continue
-    }
+fn open_jobs_groups_in(value : Option[core_bus::TypedLongJobsView], of : String) -> Array[core_bus::TypedLongJobsGroup] {
+  guard value is Some(lv) else { return [] }
+  let gs = if of == "otherGroups" {
+    collections::opt_map_or(lv.other_groups, [], fn(og) { og.items.to_array() })
+  } else {
+    lv.groups.items.to_array()
+  }
+  let out : Array[core_bus::TypedLongJobsGroup] = []
+  for g in gs {
+    let all = g.jobs.items.to_array()
+    let left = collections::arr_filter(all, fn(j) { !open_jobs_gone.contains(open_job_key(j)) })
+    if left.length() == 0 { continue }
     if left.length() == all.length() {
       out.push(g)
       continue
     }
-    let head = settings::text(gv, "head")
     let was = " · " + all.length().to_string()
-    let now = if head.ends_with(was) {
-      utf16::exact_view(head, end=utf16::len(head) - utf16::len(was)) + " · " + left.length().to_string()
+    let now = if g.head.ends_with(was) {
+      utf16::exact_view(g.head, end=utf16::len(g.head) - utf16::len(was)) + " · " + left.length().to_string()
     } else {
-      head
+      g.head
     }
-    out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(gv, "key"))), ("head", codec::Json::String(now)), ("jobs", codec::Json::Array(left))])))
+    out.push(core_bus::TypedLongJobsGroup::{ key: g.key, head: now, jobs: core_bus::Rows::of(left) })
   }
   out
 }
 
 ///|
 /// How many those groups hold.
-fn open_jobs_count(groups : Array[codec::Json]) -> Int {
-  collections::arr_fold(groups, 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() })
+fn open_jobs_count(groups : Array[core_bus::TypedLongJobsGroup]) -> Int {
+  collections::arr_fold(groups, 0, fn(n, g) { n + g.jobs.items.length() })
 }
 
 ///|
 /// The others' fold's words, of the `n` of them shown: the core's (`otherText`) while it counts them all, else said
 /// again (some stopped here).
 fn open_jobs_others_text(src : sfbase::Source, w : sfbase::Workspace, n : Int) -> String {
-  let value = src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value
-  if settings::number(value, "otherCount").to_int() == n && settings::text(value, "otherText") != "" {
-    settings::text(value, "otherText")
-  } else {
-    sf::t("web-main.jobs.others", args=[("n", n.to_string())])
+  match sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value) {
+    Some(lv) => {
+      let ot = lv.other_text.unwrap_or("")
+      if lv.other_count.unwrap_or(0L).to_int() == n && ot != "" { ot } else { sf::t("web-main.jobs.others", args=[("n", n.to_string())]) }
+    }
+    None => sf::t("web-main.jobs.others", args=[("n", n.to_string())])
   }
 }
 
@@ -166,19 +168,19 @@ enum OpenJobGoes {
 }
 
 ///|
-fn open_job_goes(job : Option[codec::Json]) -> OpenJobGoes {
-  let station = settings::text(job, "station")
-  let screen = settings::text(settings::field(job, "stop"), "screen")
-  let terminal = settings::text(settings::field(job, "stop"), "terminal")
+fn open_job_goes(job : core_bus::TypedJob) -> OpenJobGoes {
+  let station = job.station.unwrap_or("")
+  let screen = collections::opt_map_or(job.stop, "", fn(s) { s.screen.unwrap_or("") })
+  let terminal = collections::opt_map_or(job.stop, "", fn(s) { s.terminal.unwrap_or("") })
   if screen != "" {
-    .ToScreen(station, screen, settings::text(job, "name"))
+    .ToScreen(station, screen, job.name)
   } else if terminal != "" {
     .ToTerminal(station, terminal)
-  } else if settings::flag(job, "service") {
-    .ToService(station, settings::text(job, "id"), sfbase::job_chat(job))
+  } else if job.service == Some(true) {
+    .ToService(station, job.id, sfbase::job_chat(Some(job)))
   } else {
-    match sfbase::job_chat(job) {
-      Some(r) => .ToChat(r, settings::text(job, "id"))
+    match sfbase::job_chat(Some(job)) {
+      Some(r) => .ToChat(r, job.id)
       Option::None => .Nowhere
     }
   }
@@ -187,7 +189,7 @@ fn open_job_goes(job : Option[codec::Json]) -> OpenJobGoes {
 ///|
 /// A row pressed: the list closed (`close`), then where it leads (open_job_goes). Beside a chat where the page has a
 /// side panel (the shell's `beside_room`), else the page itself, over Home: back comes to Home.
-fn open_job_go(src : sfbase::Source, job : Option[codec::Json], close : () -> Unit) -> Unit {
+fn open_job_go(src : sfbase::Source, job : core_bus::TypedJob, close : () -> Unit) -> Unit {
   let beside = signals::untracked(sfbase::shell.v.beside_room)
   match open_job_goes(job) {
     .ToScreen(station, screen, name) => {
@@ -228,15 +230,13 @@ fn open_job_go(src : sfbase::Source, job : Option[codec::Json], close : () -> Un
 /// One left up long stopped from its row: gone from the list at once, the core asked; back, said failed, where that
 /// could not be done. `every`: stopped from the 运行中 list, where one what is up long does not list (short-lived, a
 /// watch, one waiting for room) is let go of only by what lists every job (open_jobs_gone_every); one it lists, by it.
-fn open_job_stop_now(src : sfbase::Source, w : sfbase::Workspace, job : Option[codec::Json], every? : Bool) -> Unit {
+fn open_job_stop_now(src : sfbase::Source, w : sfbase::Workspace, job : core_bus::TypedJob, every? : Bool) -> Unit {
   let gone = open_job_key(job)
-  let (call, params, _) = sfbase::long_stop(settings::text(job, "station"), job)
-  let long = signals::untracked(fn() { src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value })
+  let (call, params, _) = sfbase::long_stop(job.station.unwrap_or(""), Some(job))
+  let long = signals::untracked(fn() { sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value) })
   let only_every = every.unwrap_or(false) && !open_jobs_listed_in(long, gone)
   open_jobs_gone.put(gone, open_jobs_gone_flying | (if only_every { open_jobs_gone_every } else { 0 }))
-  sfbase::act(src, sf::t("web-main.jobs.stopWhat", args=[("name", settings::text(job, "name"))]), "", call, params, ok=fn(_) {
-    // (its stop done: gone till what lists it no longer does, that told again now (it may have stopped listing it
-    // before this came); one only every job lists let go of at once where no 运行中 list reads every job)
+  sfbase::act(src, sf::t("web-main.jobs.stopWhat", args=[("name", job.name)]), "", call, params, ok=fn(_) {
     match open_jobs_gone.get(gone) {
       Some(f) => {
         let left = f & open_jobs_gone_every
@@ -256,27 +256,27 @@ fn open_job_stop_now(src : sfbase::Source, w : sfbase::Workspace, job : Option[c
 
 ///|
 /// Its stop's word: the core's (关闭 a simulator, 断开 a view), else 停止.
-fn open_job_stop_word(job : Option[codec::Json]) -> String {
-  match settings::text(settings::field(job, "stop"), "word") {
-    "" => sf::t("web-main.jobs.stop")
-    word => word
+fn open_job_stop_word(job : core_bus::TypedJob) -> String {
+  match job.stop {
+    Some(s) => if s.word == "" { sf::t("web-main.jobs.stop") } else { s.word }
+    None => sf::t("web-main.jobs.stop")
   }
 }
 
 ///|
 /// What its stop is read out as: the word and what it stops.
-fn open_job_stop_label(job : Option[codec::Json]) -> String {
-  match settings::text(settings::field(job, "stop"), "word") {
-    "" => sf::t("web-main.jobs.stopNamed", args=[("name", settings::text(job, "name"))])
-    word => word + " " + settings::text(job, "name")
+fn open_job_stop_label(job : core_bus::TypedJob) -> String {
+  match job.stop {
+    Some(s) => if s.word == "" { sf::t("web-main.jobs.stopNamed", args=[("name", job.name)]) } else { s.word + " " + job.name }
+    None => sf::t("web-main.jobs.stopNamed", args=[("name", job.name)])
   }
 }
 
 ///|
 /// Its second line: where it is, then how long it has been up.
-fn open_job_where_age(job : Option[codec::Json]) -> String {
-  let where_ = settings::text(job, "whereText")
-  let age = settings::text(job, "age")
+fn open_job_where_age(job : core_bus::TypedJob) -> String {
+  let where_ = job.where_text.unwrap_or("")
+  let age = job.age.unwrap_or("")
   if where_ != "" && age != "" {
     where_ + " · " + age
   } else if where_ != "" {
@@ -411,39 +411,36 @@ fn open_chat_ref(r : sfbase::ChatRef) -> Unit {
 
 ///|
 /// Whether `key` (open_job_key's) is one `value` (a `longJobs` value) lists, the viewer's own or the others'.
-fn open_jobs_listed_in(value : Option[codec::Json], key : String) -> Bool {
-  for of in ["groups", "otherGroups"] {
-    for g in settings::items(value, of) {
-      for j in settings::items(Some(g), "jobs") {
-        if open_job_key(Some(j)) == key {
-          return true
-        }
-      }
+fn open_jobs_listed_in(value : Option[core_bus::TypedLongJobsView], key : String) -> Bool {
+  guard value is Some(lv) else { return false }
+  let check = fn(gs : ImmArray[core_bus::TypedLongJobsGroup]) {
+    for g in gs {
+      for j in g.jobs.items { if open_job_key(j) == key { return true } }
     }
+    false
   }
-  false
+  check(lv.groups.items) || collections::opt_map_or(lv.other_groups, false, fn(og) { check(og.items) })
 }
 
 ///|
 /// What is stopped here let go of once the core no longer lists it (what it lists again, a simulator booted anew under
 /// its id, shows).
 fn open_jobs_prune(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
-  open_jobs_prune_by(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, false)
+  open_jobs_prune_by(sfbase::long_jobs_view_of(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value), false)
 }
 
 ///|
 /// What is stopped here let go of once `value` (a `longJobs` value, of every job where `every`) no longer lists it:
 /// never one whose stop is on its way, nor, where `value` lists what is up long alone, one stopped from the 运行中 list.
-fn open_jobs_prune_by(value : Option[codec::Json], every : Bool) -> Unit {
+fn open_jobs_prune_by(value : Option[core_bus::TypedLongJobsView], every : Bool) -> Unit {
   if open_jobs_gone.is_empty() {
     return
   }
   let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for of in ["groups", "otherGroups"] {
-    for g in settings::items(value, of) {
-      for j in settings::items(Some(g), "jobs") {
-        listed.set(open_job_key(Some(j)), true)
-      }
+  if value is Some(lv) {
+    for g in lv.groups.items { for j in g.jobs.items { listed.set(open_job_key(j), true) } }
+    if lv.other_groups is Some(og) {
+      for g in og.items { for j in g.jobs.items { listed.set(open_job_key(j), true) } }
     }
   }
   let keep = fn(k : String, f : Int) {
@@ -513,10 +510,10 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
 fn open_jobs_groups_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, of : String, close : () -> Unit, alone : Bool) -> Unit {
   // (the groups opened past their first three, as open_jobs_all keeps them for the old view's)
   let opened : signals::Signal[Array[String]] = signals::signal(collections::ordered_map_keys_iter(open_jobs_all).collect())
-  v.each(fn() { open_jobs_groups(src, w, of) }, fn(g) { settings::text(Some(g), "key") }, fn(gb, g) {
-    let gv = fn() { Some(g.get()) }
-    let key = fn() { open_jobs_group_key(w.id, of, settings::text(gv(), "key")) }
-    let list = fn() { settings::items(gv(), "jobs") }
+  v.each(fn() { open_jobs_groups(src, w, of) }, fn(g) { g.key }, fn(gb, g) {
+    let gv = fn() { g.get() }
+    let key = fn() { open_jobs_group_key(w.id, of, gv().key) }
+    let list = fn() { gv().jobs.items.to_array() }
     let shown = fn() {
       let l = list()
       if opened.get().contains(key()) || l.length() <= open_jobs_shown + 1 {
@@ -525,8 +522,8 @@ fn open_jobs_groups_node(v : view::View, src : sfbase::Source, w : sfbase::Works
         collections::array_slice_clamp(l, 0, open_jobs_shown)
       }
     }
-    sf::panel_group_node(gb, fn() { settings::text(gv(), "head") }, fn(rows) {
-      rows.each(shown, fn(j) { open_job_key(Some(j)) }, fn(row, j) { open_job_node(row, src, w, fn() { Some(j.get()) }, close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+    sf::panel_group_node(gb, fn() { gv().head }, fn(rows) {
+      rows.each(shown, fn(j) { open_job_key(j) }, fn(row, j) { open_job_node(row, src, w, fn() { j.get() }, close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       rows.show(fn() { shown().length() < list().length() }, fn(m) {
         let label = fn() { sf::t("web-main.jobs.more", args=[("n", (list().length() - shown().length()).to_string())]) }
         sf::action_box_node(m, label, fn(_) {
@@ -548,8 +545,8 @@ fn open_jobs_groups_node(v : view::View, src : sfbase::Source, w : sfbase::Works
 /// name over where it is and how long it has been up, its stop's word at the end of its name's line, always there on
 /// every input. The row leads where it is (open_job_go: pressed, the hover grey under the pointer); one that leads
 /// nowhere presses nothing but its stop.
-fn open_job_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, job : () -> Option[codec::Json], close : () -> Unit, alone : Bool) -> Unit {
-  let stop_of = fn() { sfbase::long_stop(settings::text(job(), "station"), job()) }
+fn open_job_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, job : () -> core_bus::TypedJob, close : () -> Unit, alone : Bool) -> Unit {
+  let stop_of = fn() { let j = job(); sfbase::long_stop(j.station.unwrap_or(""), Some(j)) }
   let stopping = fn() {
     let (call, _, on) = stop_of()
     sfbase::core_doing(src, [call], on)
@@ -563,27 +560,22 @@ fn open_job_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspac
   parent.box(fn(o) {
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
-      // (pressed where it leads somewhere: a link, its stop in it a button of its own)
       sf::presses_node(b, fn() { open_job_go(src, signals::untracked(job), close) }, on=leads)
       sf::style_node(b, fn() { (if alone { open_job_row_alone() } else { open_job_row() }).then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-      b.says(.By(fn() { if leads() { Some(view::said(.Link, label=settings::text(job(), "name"))) } else { Option::None } }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-      // (the hover grey while the pointer is on it, its stop too, where it leads somewhere)
+      b.says(.By(fn() { if leads() { Some(view::said(.Link, label=job().name)) } else { Option::None } }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
-      // (its dot and its stop on its name's line, as tall as that line is drawn, never across the middle of its two)
       let name_line = fn() { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
       b.box(fn(m) {
         sf::style_node(m, fn() { if alone { open_job_mark() } else { open_job_mark_start() } }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        sf::state_dot_node(m, size=sfpages::job_dot_across, breathes=true, fn() { sfpages::job_dot_tone(settings::text(job(), "tone")) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::state_dot_node(m, size=sfpages::job_dot_across, breathes=true, fn() { sfpages::job_dot_tone(job().tone.unwrap_or("")) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
       b.box(fn(words) {
         sf::style_node(words, fn() { open_job_text() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-        // (its name's line: the name, cut short where it has not the room, and its stop at its end; where it is under
-        // them across the whole of it)
         words.box(fn(line) {
           sf::style_node(line, fn() { open_job_line() }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          sf::words_node(line, fn() { settings::text(job(), "name") }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
+          sf::words_node(line, fn() { job().name }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
           .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
@@ -695,8 +687,8 @@ fn open_jobs_alone_node(v : view::View, src : sfbase::Source, w : sfbase::Worksp
         |> ignore
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       open_chat_head_node(col, src, w, cv, fn() { open_jobs_every_ready(src, w) }, close)
-      col.each(fn() { cv().jobs }, fn(j) { open_job_key(Some(j)) }, fn(row, j) {
-        open_job_alone_node(row, src, w, fn() { Some(j.get()) }, fn() { cv().host }, fn() { cv().state is .Alone }, close)
+      col.each(fn() { cv().jobs }, fn(r) { open_job_key(r.job) }, fn(row, r) {
+        open_job_alone_node(row, src, w, fn() { r.get() }, fn() { cv().host }, fn() { cv().state is .Alone }, close)
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
     }, loc="src/sfdesk/open_jobs.pion@stillfail")
     |> ignore
@@ -757,11 +749,11 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
     if !signals::untracked(ready) {
       return
     }
-    for j in signals::untracked(chat).jobs {
-      let jv = Some(j)
-      let (call, _, on) = sfbase::long_stop(settings::text(jv, "station"), jv)
-      if !open_jobs_gone.contains(open_job_key(jv)) && !sfbase::core_doing(src, [call], on) {
-        open_job_stop_now(src, w, jv, every=true)
+    for jr in signals::untracked(chat).jobs {
+      let j = jr.job
+      let (call, _, on) = sfbase::long_stop(j.station.unwrap_or(""), Some(j))
+      if !open_jobs_gone.contains(open_job_key(j)) && !sfbase::core_doing(src, [call], on) {
+        open_job_stop_now(src, w, j, every=true)
       }
     }
   }
@@ -863,8 +855,11 @@ enum OpenJobEnd {
 /// starts (a chat's own under it): its name and at that line's end how long it has been up or its stop (OpenJobEnd);
 /// under them, a job of a chat what it last said where it says anything worth reading and the station it runs on
 /// where that is not its chat's (`host`), a job of no chat (`alone`) where it runs.
-fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, job : () -> Option[codec::Json], host : () -> String, alone : () -> Bool, close : () -> Unit) -> Unit {
-  let stop_of = fn() { sfbase::long_stop(settings::text(job(), "station"), job()) }
+fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, row_fn : () -> sfpages::JobRow, host : () -> String, alone : () -> Bool, close : () -> Unit) -> Unit {
+  let job = fn() { row_fn().job }
+  let job_opt = fn() { Some(job()) }
+  let queued = fn() { row_fn().queued }
+  let stop_of = fn() { let j = job(); sfbase::long_stop(j.station.unwrap_or(""), Some(j)) }
   let stopping = fn() {
     let (call, _, on) = stop_of()
     sfbase::core_doing(src, [call], on)
@@ -875,57 +870,57 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
   }
   let leads = fn() { !(open_job_goes(job()) is .Nowhere) }
   let word = fn() { open_job_stop_word(job()) }
-  let age = fn() { if sfpages::job_kind_of(job()) == "schedule" { settings::text(settings::field(job(), "scheduleView"), "cadenceText") } else { settings::text(job(), "age") } }
+  let age = fn() {
+    let j = job()
+    if sfpages::job_kind_of(Some(j)) == "schedule" {
+      collections::opt_map_or(j.schedule_view, "", fn(sv) { sv.cadence_text })
+    } else {
+      j.age.unwrap_or("")
+    }
+  }
   parent.box(fn(o) {
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
-      // (taking presses and the keyboard's focus whether it leads anywhere or not, so its stop in it is pressed and
-      // reached by Tab: it goes somewhere only where it leads (a link), a group of its name and its stop where it does
-      // not, a press or Enter on it nothing)
       let go = fn() { if signals::untracked(leads) { open_job_go(src, signals::untracked(job), close) } }
       b.presses(.Is(true)).focusable(.Is(true)).focus_ring_theme(loc="src/sfdesk/open_jobs.pion@stillfail").on_press(go) |> ignore
       let on_it = fn(d : view::Drag) { b.finger_target(d.wx, d.wy) }
       b.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { go() } }, drag=fn(d) { if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) { go() } }) |> ignore
       sf::style_node(b, fn() { open_chat_row().then(jobs_pop_round()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-      // (its dot where its chat's title starts: one of the chat over it; a row of one line as tall as its chat's head,
-      // its stop pressed in all of it)
       b.padding(.By(fn() {
         let py = sf::dmax(ui::Space::S1.px(), open_chat_head_h() / 2.0 - sf::node_line(b, ui::tree_theme().text_size(.Ui)) / 2.0)
         (open_jobs_words_in(), py, ui::Space::S3.px(), py)
       }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job_opt(), queued=queued()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       let name_line = fn() { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
       let end = fn() -> OpenJobEnd {
         if ui::pointing() is .Finger {
-          if sfpages::job_kind_of(job()) == "schedule" { .Stop } else { .Both }
-        } else if stopping() || failed() is Some(_) || sfpages::job_schedule_busy(src, job()) || sf::lit_in_node(o) || o.focus_within() {
+          if sfpages::job_kind_of(job_opt()) == "schedule" { .Stop } else { .Both }
+        } else if stopping() || failed() is Some(_) || sfpages::job_schedule_busy(src, job_opt()) || sf::lit_in_node(o) || o.focus_within() {
           .Stop
         } else {
           .Age
         }
       }
-      // (its dot on its name's line, as tall as that line is drawn, never across the middle of its two)
       b.box(fn(m) {
         sf::style_node(m, fn() { open_job_dot_col() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_of(job()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_of(job_opt(), queued=queued()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
       b.box(fn(words) {
         sf::style_node(words, fn() { open_job_text() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         words.box(fn(line) {
           sf::style_node(line, fn() { open_job_line() }, loc="src/sfdesk/open_jobs.pion@stillfail")
-          // (its name and what is after it, close by it: the name gives way first)
           line.box(fn(nm) {
             sf::style_node(nm, fn() { open_job_name_alone() }, loc="src/sfdesk/open_jobs.pion@stillfail")
             nm.min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-            sf::words_node(nm, fn() { settings::text(job(), "name") }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
+            sf::words_node(nm, fn() { job().name }, fn() { open_job_name }, loc="src/sfdesk/open_jobs.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfdesk/open_jobs.pion@stillfail")
             .allow_ellipsis(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail")
             |> ignore
-            sfpages::job_marks_node(nm, job)
+            sfpages::job_marks_node(nm, job_opt, queued=queued)
           }, loc="src/sfdesk/open_jobs.pion@stillfail")
           |> ignore
           line.box(fn(e) {
@@ -943,11 +938,9 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
               }
               if which == 1 || which == 2 {
                 p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-                sfpages::job_schedule_actions_node(p, src, job)
-                // (its stop, a press of its own in the row's: quiet, red under the hand)
+                sfpages::job_schedule_actions_node(p, src, job_opt)
                 sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) { open_job_stop_now(src, w, signals::untracked(job), every=true) }, busy=stopping, fn(k) {
                   sf::style_node(k, fn() { open_job_stop() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-                  // (its word's end where the time's was, its room out over the row's own: as tall as its chat's head)
                   let over = fn() { sf::dmax(0.0, open_chat_head_h() / 2.0 - name_line() / 2.0) }
                   k.height(.By(fn() { Some(name_line() + 2.0 * over()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail").margin(.By(fn() { (0.0, -over(), -ui::Space::S1_5.px(), -over()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
                   sfpages::words_doing_node(k, word, fn() { if sf::lit_node(k) && !stopping() { open_job_stop_lit } else { open_job_stop_words } }, stopping, failed)
@@ -959,13 +952,10 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
           |> ignore
         }, loc="src/sfdesk/open_jobs.pion@stillfail")
         |> ignore
-        // (a job of a chat: what it last said, and where it runs where that is not its chat's; one of no chat: where
-        // it runs, what it is)
-        // (a row stays under its chat: made once for the one it is under)
         if signals::untracked(alone) {
-          sfpages::job_source_node(words, job)
+          sfpages::job_source_node(words, job_opt)
         } else {
-          sfpages::job_child_line_node(words, job, host, show_cadence=false)
+          sfpages::job_child_line_node(words, job_opt, host, show_cadence=false)
         }
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore

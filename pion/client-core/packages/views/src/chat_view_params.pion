@@ -627,7 +627,13 @@ pub fn project_chat_by_params(
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, compact_jobs=compact))
+            let raw_jobs_opt = match card { Some(c) => c.session_jobs; None => None }
+            let shown = chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=raw_jobs_opt, compact_jobs=compact)
+            if !compact {
+              let raw_jobs = raw_jobs_opt.unwrap_or(j_arr(ra, "jobs"))
+              if raw_jobs.length() > 0 { (reads.on_agent_jobs)(shown.key(), raw_jobs) }
+            }
+            chat_agents_out.push(shown)
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -640,7 +646,12 @@ pub fn project_chat_by_params(
         for ai in 0..<row_agents_raw.length() {
           let raw = session_state::raw_session(row_agents_raw[ai])
           chat_agents_raw.push(raw)
-          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, compact_jobs=compact))
+          let shown = chat_agent_shown(raw, row_connect, reads, lang=lang, compact_jobs=compact)
+          if !compact {
+            let raw_jobs = j_arr(row_agents_raw[ai], "jobs")
+            if raw_jobs.length() > 0 { (reads.on_agent_jobs)(shown.key(), raw_jobs) }
+          }
+          chat_agents_out.push(shown)
         }
       }
       agents_told_apart(chat_agents_out, [], lang) |> ignore

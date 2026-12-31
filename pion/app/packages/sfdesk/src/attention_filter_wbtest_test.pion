@@ -432,7 +432,7 @@ fn aft_jobs_source(lit : signals::Signal[Bool], calls : Array[(String, codec::Js
         let v = apv_obj([
           ("lit", if lit.get() { codec::Json::True } else { codec::Json::False }),
           ("ids", codec::Json::Array([apv_s("ws1/st1/j1")])),
-          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("title", apv_s("跑全量测试"))])]))])])),
+          ("groups", codec::Json::Array([apv_obj([("key", apv_s("g1")), ("head", apv_s("家里的长任务")), ("jobs", codec::Json::Array([apv_obj([("station", apv_s("ws1/st1")), ("id", apv_s("j1")), ("name", apv_s("跑全量测试")), ("state", apv_s("running"))])]))])])),
         ])
         return sfbase::Topic::{ value: Some(v), error: Option::None, version: if lit.get() { 2 } else { 1 } }
       }
@@ -688,5 +688,27 @@ test "收件箱: a space picked then gone from the core's spaces is let go of, i
   wide.attention_ws.set("ws2")
   t0.run_for(ui::move_most_ms)
   if wide.attention_ws.get() != "ws2" { panic("no space known yet: let go of ws2") }
+  apv_done()
+}
+
+///|
+test "bell_count saturates large u32 and negative Int64 values without wrapping" {
+  let s = aft_source(two=true)
+  let cases = [
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":4294967295}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648,\"actionCount\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":2147483648},\"ws2\":{\"alert\":2147483648}}}", 2147483647),
+    ("{\"workspaces\":{\"ws1\":{\"alert\":-5,\"wait\":-1}}}", 0),
+  ]
+  for case in cases {
+    let (raw, want) = case
+    let marks = match codec::parse_json(raw) { Ok(j) => j; Err(e) => panic(e) }
+    s.marks.set(marks)
+    let got = bell_count(s.src)
+    if got != want {
+      panic("bell_count(" + raw + ") = " + got.to_string() + ", want " + want.to_string())
+    }
+  }
   apv_done()
 }

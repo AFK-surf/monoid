@@ -951,8 +951,19 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       if !ev.from_bot {
         let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
         // If `userEmail` was already cached (or a same-tenant Feishu/Lark `union_id` peer is already bound),
-        // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound.
+        // `ask_starter_email` skips the lookup; emit `PlatformIdentityResolved` once if still unbound, and
+        // ensure remote/Hub Slack/Feishu NameBook has `(name, email)` persisted for Comma outflow indexing.
         if ev.author != "" {
+          match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
+            Some(cached_email) if cached_email.trim() != "" => {
+              if remote_meta_ensure_namebook_for_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, cached_email, owner.box, now) {
+                owner.comma_bridge.nudge_all()
+                remote_meta_mark_namebook_dirty(data)
+                if owner.box.try_send(Request::NameBookUpdated) { wake() }
+              }
+            }
+            _ => ()
+          }
           let already_bound = match db.first("SELECT 1 FROM identities WHERE slack_user = ?1 LIMIT 1", [base_codec::json_str(ev.author)]) {
             Ok(Some(_)) => true
             _ => false

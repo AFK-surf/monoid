@@ -2737,3 +2737,43 @@ test "view_as_json_from reuses unchanged WorkspaceMarks items across item reorde
   let arr2 = rv_ws_items(j2, "ws1")
   rv_must(physical_equal(arr1[0], arr2[0]) && !physical_equal(arr1[1], arr2[1]), "unchanged moved item reuses Json pointer")
 }
+
+test "rv_share_by_key skips key_of and Map on 400-row single edit, insert, and delete" {
+  let old_a : Array[core_bus::TypedMarkItem] = []
+  let pj : Array[base_codec::Json] = []
+  for i in 0..<400 {
+    let it = rv_mark_item(i, "orig")
+    old_a.push(it)
+    pj.push(parse_json_or_str(core_bus::mark_item_to_json(it)))
+  }
+  let old = old_a.copy().take_imm()
+  let key_calls = [0]
+  let key_fn = fn(it : core_bus::TypedMarkItem) -> String { key_calls[0] += 1; rv_mark_key(it) }
+  let eq_fn = fn(o : core_bus::TypedMarkItem, n : core_bus::TypedMarkItem) -> Bool { physical_equal(o, n) }
+  let patch_fn = fn(_o : core_bus::TypedMarkItem, _j : base_codec::Json, _n : core_bus::TypedMarkItem) -> Option[base_codec::Json] { None }
+  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { parse_json_or_str(core_bus::mark_item_to_json(n)) }
+  // Single in-place edit: 0 key_of calls, 399 reused pointers.
+  let ed_a = old_a.copy()
+  ed_a[17] = rv_mark_item(17, "edited")
+  let ed_j = rv_share_by_key(old, pj, ed_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0, "single edit key_of calls=" + key_calls[0].to_string())
+  rv_must(physical_equal(ed_j[0], pj[0]) && physical_equal(ed_j[399], pj[399]) && !physical_equal(ed_j[17], pj[17]), "single edit reuse")
+  // Pure insert: 0 key_of calls.
+  let ins_a = old_a.copy()
+  ins_a.insert(10, rv_mark_item(999, "added"))
+  let ins_j = rv_share_by_key(old, pj, ins_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0 && ins_j.length() == 401 && physical_equal(ins_j[0], pj[0]) && physical_equal(ins_j[400], pj[399]), "insert key_of=0")
+  // Pure delete: 0 key_of calls.
+  let del_a : Array[core_bus::TypedMarkItem] = []
+  for i in 0..<400 { if i != 200 { del_a.push(old_a[i]) } }
+  let del_j = rv_share_by_key(old, pj, del_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 0 && del_j.length() == 399 && physical_equal(del_j[0], pj[0]) && physical_equal(del_j[398], pj[399]), "delete key_of=0")
+  // Middle 2-item swap: keys only the 2 swapped middle items.
+  let sw_a = old_a.copy()
+  let tmp = sw_a[50]
+  sw_a[50] = sw_a[51]
+  sw_a[51] = tmp
+  let sw_j = rv_share_by_key(old, pj, sw_a.take_imm(), key_fn, eq_fn, patch_fn, fresh_fn)
+  rv_must(key_calls[0] == 4, "2-swap key_of calls=" + key_calls[0].to_string())
+  rv_must(physical_equal(sw_j[50], pj[51]) && physical_equal(sw_j[51], pj[50]), "2-swap reuse")
+}

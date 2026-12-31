@@ -222,7 +222,7 @@ fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
 ///|
 fn attention_mark_count(mark : core_bus::TypedWorkspaceMark) -> Int {
   match mark.item_count {
-    Some(n) => n.to_int()
+    Some(n) => sfbase::mark_count_i32(n)
     Option::None => {
       let mut n = 0
       for i in mark.items {
@@ -400,9 +400,9 @@ pub fn bell_count(src : sfbase::Source) -> Int {
           }
         }
       } else {
-        n += match m.action_count {
-          Some(c) => c.to_int()
-          Option::None => (m.alert + m.wait.unwrap_or(0L)).to_int()
+        match m.action_count {
+          Some(c) => n = sfbase::mark_add_i32(n, c)
+          Option::None => n = sfbase::mark_add_i32(sfbase::mark_add_i32(n, m.alert), m.wait.unwrap_or(0L))
         }
       }
     }
