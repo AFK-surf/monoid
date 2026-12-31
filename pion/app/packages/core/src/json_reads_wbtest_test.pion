@@ -170,14 +170,25 @@ test "stations JSON Delta reuses unchanged TypedStationRow pointers across renam
   }
   if reused2 != 31 || r2_run != 9L { panic("status reuse mismatch: " + reused2.to_string() + " run=" + r2_run.to_string()) }
 
+  // 2b. Same-frame keyed Delta updating row 0 and row 31 simultaneously -> 30/32 pointers reused
+  jr_say(sub.id, "\"delta\":[{\"path\":[],\"key\":[\"station\"],\"put\":" + jr_station_json(0, "Edge 0", 4) + "},{\"path\":[],\"key\":[\"station\"],\"put\":" + jr_station_json(31, "Edge 31", 7) + "}]")
+  let v2b = jr_value(sub)
+  let r2b = jr_stations_rows(v2b, decodes)
+  if decodes[0] != 1 { panic("same-frame edges Delta fell back to full view_read: " + decodes[0].to_string()) }
+  let mut reused2b = 0
+  for i in 0..<32 { if physical_equal(r2[i], r2b[i]) { reused2b += 1 } }
+  if reused2b != 30 || r2b[0].name != "Edge 0" || r2b[31].name != "Edge 31" || physical_equal(r2[0], r2b[0]) || physical_equal(r2[31], r2b[31]) {
+    panic("same-frame edges reuse mismatch: " + reused2b.to_string())
+  }
+
   // 3. Insert row before ws/st3 -> all 32 old rows reused
   jr_say(sub.id, "\"delta\":[{\"path\":[],\"key\":[\"station\"],\"put\":" + jr_station_json(99, "New 99", 0) + ",\"before\":\"ws/st3\"}]")
   let v3 = jr_value(sub)
   let r3 = jr_stations_rows(v3, decodes)
   if decodes[0] != 1 || r3.length() != 33 || r3[3].station != "ws/st99" { panic("insert Delta mismatch: len=" + r3.length().to_string() + " decodes=" + decodes[0].to_string()) }
   let mut reused3 = 0
-  for i in 0..<3 { if physical_equal(r2[i], r3[i]) { reused3 += 1 } }
-  for i in 3..<32 { if physical_equal(r2[i], r3[i + 1]) { reused3 += 1 } }
+  for i in 0..<3 { if physical_equal(r2b[i], r3[i]) { reused3 += 1 } }
+  for i in 3..<32 { if physical_equal(r2b[i], r3[i + 1]) { reused3 += 1 } }
   if reused3 != 32 { panic("insert reuse mismatch: " + reused3.to_string()) }
 
   // 4. Delete ws/st99 -> all 32 remaining rows reused (0 row decodes)
@@ -186,7 +197,7 @@ test "stations JSON Delta reuses unchanged TypedStationRow pointers across renam
   let r4 = jr_stations_rows(v4, decodes)
   if decodes[0] != 1 || r4.length() != 32 { panic("delete Delta mismatch") }
   let mut reused4 = 0
-  for i in 0..<32 { if physical_equal(r2[i], r4[i]) { reused4 += 1 } }
+  for i in 0..<32 { if physical_equal(r2b[i], r4[i]) { reused4 += 1 } }
   if reused4 != 32 { panic("delete reuse mismatch: " + reused4.to_string()) }
 
   // 5. Bad row inserted -> delta cache drops so next view_read isolates null and keeps valid rows
@@ -196,7 +207,21 @@ test "stations JSON Delta reuses unchanged TypedStationRow pointers across renam
   let r5 = jr_stations_rows(v5, decodes)
   if decodes[0] != 2 || r5.length() != 31 { panic("bad row fallback mismatch: decodes=" + decodes[0].to_string() + " len=" + r5.length().to_string()) }
 
+  // 5b. Non-array Value replacement releases prior cached array entry
+  jr_say(sub.id, "\"value\":{}")
+  if jr_holds(v5) || !json_reads.is_empty() { panic("non-array replacement leaked json_reads") }
+  jr_say(sub.id, "\"value\":[" + jr_station_json(0, "Restored", 0) + "]")
+  let v5b = jr_value(sub)
+  let _ = jr_stations_rows(v5b, decodes)
+  if !jr_holds(v5b) { panic("restored array not cached") }
+
+  // 5c. Error frame releases cached entry
+  jr_say(sub.id, "\"error\":{\"code\":\"INTERNAL\",\"message\":\"boom\"}")
+  if jr_holds(v5b) || !json_reads.is_empty() { panic("error frame leaked json_reads") }
+
   // 6. Unsubscribe releases json_reads immediately
+  jr_say(sub.id, "\"value\":[" + jr_station_json(0, "Again", 0) + "]")
+  let _ = jr_stations_rows(jr_value(sub), decodes)
   client.unsubscribe(sub)
   if !json_reads.is_empty() { panic("unsubscribe leaked json_reads: " + json_reads.length().to_string()) }
 

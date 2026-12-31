@@ -933,6 +933,10 @@ fn json_reads_stations_delta(old_v : codec::Json, new_v : codec::Json) -> Unit {
     let out : Array[core_bus::TypedStationRow] = Array::with_capacity(nl)
     for i in 0..<pre { out.push(old_rows.items[i]) }
     for i in pre..<(nl - suf) {
+      if ol == nl && physical_equal(oa[i], na[i]) {
+        out.push(old_rows.items[i])
+        continue
+      }
       guard core_bus::station_row_read(na[i].stringify()) is Some(r) else { return }
       out.push(r)
     }

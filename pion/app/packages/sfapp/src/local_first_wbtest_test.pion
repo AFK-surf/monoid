@@ -465,6 +465,15 @@ test "stations JSON Delta reuses 31 of 32 Station objects through core::receive 
     None => -1L
   }
   if reused2 != 31 || physical_equal(s1[12], s2[12]) || r2_run != 9L { panic("status Station reuse mismatch: " + reused2.to_string() + " run=" + r2_run.to_string()) }
+  let edge0 = "{\"station\":\"ws/st0\",\"id\":\"st0\",\"name\":\"Edge 0\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":true,\"mine\":false,\"acceptAutoChats\":false,\"overview\":{\"viewer\":{\"via\":\"owner\"},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":1}}}"
+  let edge31 = "{\"station\":\"ws/st31\",\"id\":\"st31\",\"name\":\"Edge 31\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"\",\"stateBusy\":false,\"problems\":[],\"joined\":true,\"mine\":false,\"acceptAutoChats\":false,\"overview\":{\"viewer\":{\"via\":\"owner\"},\"counts\":{\"sessions\":5,\"running\":7,\"warm\":1}}}"
+  core::receive("{\"id\":" + sub.id.to_string() + ",\"delta\":[{\"path\":[],\"key\":[\"station\"],\"put\":" + edge0 + "},{\"path\":[],\"key\":[\"station\"],\"put\":" + edge31 + "}],\"conn\":7,\"authGen\":2}", Option::None)
+  let s3 = sfbase::stations_of(sub.value)
+  let mut reused3 = 0
+  for i in 0..<32 { if physical_equal(s2[i], s3[i]) { reused3 += 1 } }
+  if reused3 != 30 || physical_equal(s2[0], s3[0]) || physical_equal(s2[31], s3[31]) || s3[0].name != "Edge 0" || s3[31].name != "Edge 31" {
+    panic("same-frame edges Station reuse mismatch: " + reused3.to_string())
+  }
   core::client.unsubscribe(sub)
   sfbase::json_read_once.v = was_once
   core::serve_end()
