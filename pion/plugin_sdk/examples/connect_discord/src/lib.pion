@@ -28,6 +28,8 @@ pub let MAX_REDIAL_MS : Int64 = 60000L
 pub let MAX_CHUNK_BYTES : Int = 1900
 pub let MAX_CHUNKS : Int = 10
 let MAX_CARD_CACHE : Int = 64
+let MAX_EVENT_RETRIES : Int64 = 3L
+let RL_NOTICE_COOLDOWN_MS : Int64 = 60000L
 
 struct DiscordState {
   mut has_seq : Bool
@@ -41,6 +43,10 @@ struct DiscordState {
   mut hb_acked : Bool
   mut redial_due_ms : Int64
   mut redial_attempts : Int64
+  mut fail_seq : Int64
+  mut fail_count : Int64
+  mut redial_for_delivery : Bool
+  mut rl_notice_until_ms : Int64
   mut auth_stopped : Bool
   mut stopped : Bool
   mut card_cache : Array[(String, Array[String])]
@@ -58,9 +64,19 @@ let ST : DiscordState = DiscordState::{
   hb_acked: true,
   redial_due_ms: 0L,
   redial_attempts: 0L,
+  fail_seq: -1L,
+  fail_count: 0L,
+  redial_for_delivery: false,
+  rl_notice_until_ms: 0L,
   auth_stopped: false,
   stopped: false,
   card_cache: [],
+}
+
+fn clear_delivery_retry() -> Unit {
+  ST.fail_seq = -1L
+  ST.fail_count = 0L
+  ST.redial_for_delivery = false
 }
 
 fn clear_session() -> Unit {
@@ -68,6 +84,7 @@ fn clear_session() -> Unit {
   ST.seq = 0L
   ST.session_id = ""
   ST.resume_url = ""
+  clear_delivery_retry()
 }
 
 fn cache_card_labels(message_id : String, labels : Array[String]) -> Unit {
@@ -126,6 +143,8 @@ pub fn reset_state() -> Unit {
   ST.hb_acked = true
   ST.redial_due_ms = 0L
   ST.redial_attempts = 0L
+  clear_delivery_retry()
+  ST.rl_notice_until_ms = 0L
   ST.auth_stopped = false
   ST.stopped = false
   ST.card_cache = []
@@ -911,22 +930,26 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
           }
           None => ()
         }
-        ST.redial_attempts = 0L
+        if !ST.redial_for_delivery {
+          ST.redial_attempts = 0L
+        }
         let _ = fx.connect_event(status_event("connected", ""))
       } else if event == "RESUMED" {
         commit_seq(has_next, next_seq)
-        ST.redial_attempts = 0L
+        if !ST.redial_for_delivery {
+          ST.redial_attempts = 0L
+        }
         let _ = fx.connect_event(status_event("connected", "resumed"))
       } else if event == "MESSAGE_CREATE" {
         let eid = handle_message_create(ctx, d, fx, next_seq)
         if eid > 0L {
-          return fx.then("ev_ack:" + proto::json_text(proto::Json::Arr([proto::ji(eid), proto::Json::Bool(has_next), proto::ji(next_seq)])))
+          return fx.then("ev_ack:" + proto::json_text(proto::Json::Arr([proto::ji(eid), proto::Json::Bool(has_next), proto::ji(next_seq), proto::js(proto::jstr_or(d, "channel_id", ""))])))
         }
         commit_seq(has_next, next_seq)
       } else if event == "MESSAGE_UPDATE" {
         let eid = handle_message_update(ctx, d, fx)
         if eid > 0L {
-          return fx.then("ev_ack:" + proto::json_text(proto::Json::Arr([proto::ji(eid), proto::Json::Bool(has_next), proto::ji(next_seq)])))
+          return fx.then("ev_ack:" + proto::json_text(proto::Json::Arr([proto::ji(eid), proto::Json::Bool(has_next), proto::ji(next_seq), proto::js(proto::jstr_or(d, "channel_id", ""))])))
         }
         commit_seq(has_next, next_seq)
       } else if event == "INTERACTION_CREATE" {
@@ -1068,12 +1091,36 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let eid = match xs[0] { proto::Json::Int(n) => n; _ => 0L }
         let has_next = match xs[1] { proto::Json::Bool(b) => b; _ => false }
         let next_seq = match xs[2] { proto::Json::Int(n) => n; _ => ST.seq }
+        let ch = if xs.length() >= 4 { match xs[3] { proto::Json::Str(s) => s; _ => "" } } else { "" }
         match sdk::failure(results, eid) {
           Some((code, msg)) => {
+            if code == "rate_limited" {
+              commit_seq(has_next, next_seq)
+              if is_snowflake(ch) && ctx.now_ms >= ST.rl_notice_until_ms {
+                ST.rl_notice_until_ms = ctx.now_ms + RL_NOTICE_COOLDOWN_MS
+                let fx = sdk::effects()
+                let _ = fx.post_json(REST_BASE + "/channels/" + ch + "/messages", proto::obj([("content", proto::js("Rate limit reached; some messages were skipped."))]), "bot_token")
+                return fx.then("rl_done")
+              }
+              return sdk::done(proto::Json::Null)
+            }
+            if ST.fail_seq == next_seq {
+              ST.fail_count = ST.fail_count + 1L
+            } else {
+              ST.fail_seq = next_seq
+              ST.fail_count = 1L
+            }
+            let fx = sdk::effects()
+            if ST.fail_count >= MAX_EVENT_RETRIES {
+              commit_seq(has_next, next_seq)
+              clear_delivery_retry()
+              let _ = fx.connect_event(status_event("degraded", "dropped event after retries (" + code + "): " + utf8_prefix(msg, 120)))
+              return fx.finish()
+            }
+            ST.redial_for_delivery = true
             let conn = ST.ws_conn
             ST.ws_conn = 0L
             ST.hb_due_ms = 0L
-            let fx = sdk::effects()
             if conn > 0L {
               let _ = fx.ws_close(conn)
             }
@@ -1081,7 +1128,11 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
             schedule_redial(fx, ctx.now_ms)
             return fx.finish()
           }
-          None => commit_seq(has_next, next_seq)
+          None => {
+            commit_seq(has_next, next_seq)
+            ST.redial_attempts = 0L
+            clear_delivery_retry()
+          }
         }
       }
       _ => ()
@@ -1100,11 +1151,16 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let fx = sdk::effects()
         match sdk::failure(results, eid) {
           Some((code, msg)) => {
+            if code == "rate_limited" {
+              commit_seq(has_next, next_seq)
+            }
             let _ = fx.connect_event(status_event("degraded", "interaction delivery failed (" + code + "): " + utf8_prefix(msg, 120)))
             send_ix_callback(fx, ix_id, ix_tok, "✗ Delivery failed (" + code + "); please retry.")
           }
           None => {
             commit_seq(has_next, next_seq)
+            ST.redial_attempts = 0L
+            clear_delivery_retry()
             send_ix_callback(fx, ix_id, ix_tok, "✓ " + utf8_prefix(choice, 1900))
           }
         }
@@ -1112,6 +1168,9 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       }
       _ => ()
     }
+    return sdk::done(proto::Json::Null)
+  }
+  if state == "rl_done" {
     return sdk::done(proto::Json::Null)
   }
   if state == "ack_ix" || state == "http_ok" {

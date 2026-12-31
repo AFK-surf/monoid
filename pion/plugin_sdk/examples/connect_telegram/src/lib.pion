@@ -20,7 +20,6 @@ import "plugin_sdk" as sdk
 let KEY_OFFSET : String = "tg:offset"
 let MAX_BACKOFF_MS : Int64 = 60000L
 let TG_RAW_SLICE_LIMIT : Int = 2600
-let TG_RATE_LIMIT_WAIT_MS : Int64 = 5000L
 /// The longest update that is read. Reading costs some 260 fuel a byte, and one the tank cannot pay for ends the
 /// instance with the offset unmoved: it would come back as it was, for good.
 let TG_MAX_UPDATE_BYTES : Int = 262144
@@ -984,7 +983,6 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
     let items = parse_arr_state(state.slice(9, state.length())).unwrap_or([])
     let mut committed = ST.offset
-    let mut hit_rate_limit = false
     let mut failed_msg = ""
     for item in items {
       let pair = match item { proto::Json::Arr(xs) => xs; _ => continue }
@@ -995,22 +993,18 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         match sdk::failure(results, eid) {
           Some((code, msg)) => {
             if code == "rate_limited" {
-              hit_rate_limit = true
+              // Skip the rate-limited update so one noisy user cannot block other users' offset.
+              committed = Some(uid + 1L)
+              continue
             } else {
               failed_msg = if msg.length() > 0 { code + ": " + msg } else { code }
+              break
             }
-            break
           }
           None => ()
         }
       }
       committed = Some(uid + 1L)
-    }
-    if hit_rate_limit {
-      let fx = sdk::effects()
-      persist_offset(fx, committed)
-      let _ = fx.timer(TG_RATE_LIMIT_WAIT_MS)
-      return fx.finish()
     }
     if failed_msg.length() > 0 {
       if committed != ST.offset {

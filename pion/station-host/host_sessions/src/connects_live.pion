@@ -939,7 +939,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
         handoff_maybe_verify_prepared_for_thread(db, data, owner, ev.connect_id, ev.channel, ev.thread_ts)
       }
       // (a message taken is no longer counted toward being passed: telegram_passed.pion)
-      if is_telegram_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
+      if is_cursor_held_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
       // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
       // clears its mark as the thread recovers)
       away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))

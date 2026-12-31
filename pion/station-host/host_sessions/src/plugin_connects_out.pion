@@ -83,6 +83,45 @@ pub fn plugin_card_supported(card_json : String, is_v2 : Bool, caps : Array[Stri
 
 // ---- v1alpha2 outbound wrappers ----
 
+/// Enqueues a best-effort route/refusal notice onto a running plugin driver's inbox without blocking on its reply.
+/// Avoids deadlocks when triggered from the actor or driver path and never stalls event loops for 35s.
+fn plugin_connect_notice_enqueue(
+  ws : String,
+  connect_id : String,
+  channel : String,
+  thread_id : String,
+  text : String,
+  data~ : String = "",
+  surface~ : String = "",
+) -> Result[Unit, String] {
+  let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
+    Some(x) => x
+    None => match plugin_target_by_connect(data, ws, connect_id) { Some(x) => x; None => return Err("not a plugin's connect") }
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !is_v2 {
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    run.inbox.post(channel, text, "", reply)
+    return Ok(())
+  }
+  let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
+  let req = host_plugins::ConnectPostReq::{
+    channel,
+    thread_id: send_thread,
+    reply_to: "",
+    text,
+    card: "",
+    attachments: [].to_imm(),
+  }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  run.inbox.post_v2(req, reply)
+  Ok(())
+}
+
 /// Dispatches an outbound post through a running plugin driver (v2 when `is_v2`, else v1alpha1 `inbox.post`).
 /// Returns `(message_id, thread_id)`.
 fn plugin_connect_post_v2(

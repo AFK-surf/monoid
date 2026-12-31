@@ -15,6 +15,50 @@ import "sql_db"
 import "station_store"
 import "station_drivers"
 import "parse_claude"
+/// Handles a `plugin-card` inbound event: promotes claimed members before routing/matching and acks `false` on DB error.
+/// Returns `true` when a local card press mutated state so the caller can run `deliver_pending`.
+fn handle_plugin_card_event(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+) -> Bool {
+  let claimed_ev = plugin_claimed_event(db, ev, ev.workspace)
+  let fwd_ev = match plugin_target_of(ev.surface, ev.connect_id) {
+    Some((_, "")) => ev
+    _ => claimed_ev
+  }
+  let mut pressed_local = false
+  // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+    ConnectInboundRoute::Local => {
+      let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
+        Ok(pressed) => {
+          pressed_local = pressed
+          true
+        }
+        Err(e) => {
+          io_eprintln(w, "plugin card press error: " + e)
+          false
+        }
+      }
+      match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
+    }
+    ConnectInboundRoute::ForwardFailed => {
+      match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
+    }
+    ConnectInboundRoute::Handled => ()
+  }
+  pressed_local
+}
+
 fn prepare_adopt_stop_intents(
   db : sql_db::Db,
   handed_stop : Map[String, String],
@@ -1825,32 +1869,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "plugin-card" => {
-                let claimed_ev = plugin_claimed_event(db, ev, ev.workspace)
-                let fwd_ev = match plugin_target_of(ev.surface, ev.connect_id) {
-                  Some((_, "")) => ev
-                  _ => claimed_ev
-                }
-                // Route cross-station first so remote plugin-card answers reach the owning station (P1-06).
-                match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
-                  ConnectInboundRoute::Local => {
-                    let ok = match plugin_card_pressed_checked(db, clock_now_ms(w), claimed_ev, home_ws=home_workspace(w, data).unwrap_or(""), told=Some(remoting.events)) {
-                      Ok(pressed) => {
-                        if pressed {
-                          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-                        }
-                        true
-                      }
-                      Err(e) => {
-                        io_eprintln(w, "plugin card press error: " + e)
-                        false
-                      }
-                    }
-                    match ev.ack { Some(ch) => { let _ = ch.send(ok) }; None => () }
-                  }
-                  ConnectInboundRoute::ForwardFailed => {
-                    match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
-                  }
-                  ConnectInboundRoute::Handled => ()
+                if handle_plugin_card_event(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev) {
+                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {

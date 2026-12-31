@@ -848,9 +848,10 @@ fn session_failed_unsaid(kind : String, surface : String, channel : String) -> B
 }
 
 // A message no chat could be begun for, as hub.ts says it in its thread (`station.slack.sessionFailed`): only where the
-// thread has no chat that answers it. WeChat's and Telegram's are not said: their cursors are held for the message to be taken again.
+// thread has no chat that answers it. WeChat's, Telegram's, and non-@workspace plugin events are not said: their cursors
+// are held for the message to be taken again, so repeating would spam the chat.
 fn say_session_failed(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
-  if session_failed_unsaid(ev.kind, ev.surface, ev.channel) { return }
+  if session_failed_unsaid(ev.kind, ev.surface, ev.channel) || (is_plugin_inbound(ev) && !workspace_channel(ev)) { return }
   match db.first(
     "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread = t.id AND m.left_at IS NULL WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 LIMIT 1",
     [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
