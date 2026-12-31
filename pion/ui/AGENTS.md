@@ -7,7 +7,7 @@ Every app is built on it (`pion/app/AGENTS.md`): component and performance work 
 ## It knows no app
 
 - `pion/ui` builds and tests independently of any app. Nothing in `pion/ui/` may import `pion/app`, `pion/client-core`, `pion/rules`, or name an app.
-- What `sf` needs from a host (embedded native binaries vs Web lazy-loaded assets, brand drawables) is registered at startup via `sf::register_faces`, `sf::register_math_glyphs`, `sf::register_icons`, and `sf::register_palettes`.
+- What `sf` needs from a host (embedded native binaries vs Web lazy-loaded assets, brand drawables) is registered at startup via `sf::register_faces`, `sf::register_math_glyphs`, `sf::register_color_icons_cold` / `sf::register_color_icons_cold_gz`, `sf::register_icons`, and `sf::register_palettes`.
 
 ## Packages
 

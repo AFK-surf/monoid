@@ -1,0 +1,5 @@
+let color_icons_cold_gz_data : ImmBytes = include_bytes("color_icons_cold.gz")
+
+pub fn color_icons_cold_gz() -> Bytes {
+  color_icons_cold_gz_data.to_bytes()
+}

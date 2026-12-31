@@ -1,0 +1,102 @@
+// Native direct lookup for the 79 cold picker-only colour icons from `invar_icons_color`.
+// Zero runtime gzip decompression on native hosts.
+
+import "invar_icons_color"
+import "paint"
+import "sf_assets_data"
+
+pub fn color_icons_cold_gz() -> Bytes {
+  sf_assets_data::color_icons_cold_gz()
+}
+
+fn cold_color_icon_of(name : String) -> Option[invar_icons_color::ColorIcon] {
+  match name {
+    "color:mail" => Some(invar_icons_color::mail())
+    "color:chat" => Some(invar_icons_color::chat())
+    "color:bell" => Some(invar_icons_color::bell())
+    "color:inbox" => Some(invar_icons_color::inbox())
+    "color:phone" => Some(invar_icons_color::phone())
+    "color:mic" => Some(invar_icons_color::mic())
+    "color:headphones" => Some(invar_icons_color::headphones())
+    "color:megaphone" => Some(invar_icons_color::megaphone())
+    "color:folder" => Some(invar_icons_color::folder())
+    "color:package" => Some(invar_icons_color::package())
+    "color:file" => Some(invar_icons_color::file())
+    "color:book" => Some(invar_icons_color::book())
+    "color:bookmark" => Some(invar_icons_color::bookmark())
+    "color:clipboard" => Some(invar_icons_color::clipboard())
+    "color:archive" => Some(invar_icons_color::archive())
+    "color:printer" => Some(invar_icons_color::printer())
+    "color:calendar" => Some(invar_icons_color::calendar())
+    "color:clock" => Some(invar_icons_color::clock())
+    "color:alarm-clock" => Some(invar_icons_color::alarm_clock())
+    "color:hourglass" => Some(invar_icons_color::hourglass())
+    "color:image" => Some(invar_icons_color::image())
+    "color:camera" => Some(invar_icons_color::camera())
+    "color:music" => Some(invar_icons_color::music())
+    "color:music-album" => Some(invar_icons_color::music_album())
+    "color:palette" => Some(invar_icons_color::palette())
+    "color:brush" => Some(invar_icons_color::brush())
+    "color:lock" => Some(invar_icons_color::lock())
+    "color:shield-check" => Some(invar_icons_color::shield_check())
+    "color:credit-card" => Some(invar_icons_color::credit_card())
+    "color:key" => Some(invar_icons_color::key())
+    "color:wallet" => Some(invar_icons_color::wallet())
+    "color:shopping-bag" => Some(invar_icons_color::shopping_bag())
+    "color:gift" => Some(invar_icons_color::gift())
+    "color:tag" => Some(invar_icons_color::tag())
+    "color:receipt" => Some(invar_icons_color::receipt())
+    "color:coin" => Some(invar_icons_color::coin())
+    "color:terminal" => Some(invar_icons_color::terminal())
+    "color:cpu" => Some(invar_icons_color::cpu())
+    "color:database" => Some(invar_icons_color::database())
+    "color:hard-drive" => Some(invar_icons_color::hard_drive())
+    "color:battery" => Some(invar_icons_color::battery())
+    "color:laptop" => Some(invar_icons_color::laptop())
+    "color:smartphone" => Some(invar_icons_color::smartphone())
+    "color:calculator" => Some(invar_icons_color::calculator())
+    "color:foldable-phone-back" => Some(invar_icons_color::foldable_phone_back())
+    "color:foldable-phone-half" => Some(invar_icons_color::foldable_phone_half())
+    "color:foldable-phone-open-back" => Some(invar_icons_color::foldable_phone_open_back())
+    "color:foldable-phone-laptop" => Some(invar_icons_color::foldable_phone_laptop())
+    "color:foldable-phone-tent" => Some(invar_icons_color::foldable_phone_tent())
+    "color:search" => Some(invar_icons_color::search())
+    "color:settings" => Some(invar_icons_color::settings())
+    "color:wrench" => Some(invar_icons_color::wrench())
+    "color:hammer" => Some(invar_icons_color::hammer())
+    "color:flask" => Some(invar_icons_color::flask())
+    "color:magnet" => Some(invar_icons_color::magnet())
+    "color:map-pin" => Some(invar_icons_color::map_pin())
+    "color:home" => Some(invar_icons_color::home())
+    "color:building" => Some(invar_icons_color::building())
+    "color:globe" => Some(invar_icons_color::globe())
+    "color:compass" => Some(invar_icons_color::compass())
+    "color:car" => Some(invar_icons_color::car())
+    "color:rocket" => Some(invar_icons_color::rocket())
+    "color:sun" => Some(invar_icons_color::sun())
+    "color:moon" => Some(invar_icons_color::moon())
+    "color:cloud" => Some(invar_icons_color::cloud())
+    "color:cloud-sun" => Some(invar_icons_color::cloud_sun())
+    "color:flame" => Some(invar_icons_color::flame())
+    "color:leaf" => Some(invar_icons_color::leaf())
+    "color:heart" => Some(invar_icons_color::heart())
+    "color:star" => Some(invar_icons_color::star())
+    "color:trophy" => Some(invar_icons_color::trophy())
+    "color:medal" => Some(invar_icons_color::medal())
+    "color:crown" => Some(invar_icons_color::crown())
+    "color:light-bulb" => Some(invar_icons_color::light_bulb())
+    "color:puzzle" => Some(invar_icons_color::puzzle())
+    "color:trash" => Some(invar_icons_color::trash())
+    "color:user" => Some(invar_icons_color::user())
+    "color:comma-logo" => Some(invar_icons_color::comma_logo())
+    "color:comma-logo-tile" => Some(invar_icons_color::comma_logo_tile())
+    _ => Option::None
+  }
+}
+
+pub fn cold_color_icon_shapes(name : String, size : Double, dark : Bool) -> Array[paint::Shape] {
+  match cold_color_icon_of(name) {
+    Some(c) => invar_icons_color::color_shapes(c, size, dark=dark)
+    Option::None => []
+  }
+}
