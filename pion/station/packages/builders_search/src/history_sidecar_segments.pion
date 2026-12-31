@@ -1037,7 +1037,7 @@ pub enum HistorySegmentLookup {
 }
 
 // Bounded LRU pool of open cold-segment SQLite readers so even hundreds of cold segments
-// never exhaust `STQ_MAX_DBS` (256) on either the writer or concurrent readers.
+// never exhaust `STQ_MAX_DERIVED_DBS` (64) or `STQ_MAX_DBS` (256, 64 reserved for primary connections).
 struct V3ColdHandlePool {
   data : String
   mut max_open : Int
