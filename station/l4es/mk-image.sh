@@ -13,8 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 # Antigravity CLI's Linux x64 build, as its installer (https://antigravity.google/cli) finds it in
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json. Codex and Claude
 # Code come with the base image. A station updates each in its home on the volume, ahead of the image's.
-AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.6-5246849309868032/linux-x64/cli_linux_x64.tar.gz
-AGY_SHA512=c094bc26f28e5fe1808ad9dc68362cb1e3d3baa02ddbc7431da85aee76a240887556cb34f412810cc953851b32e5cb9667013795d574b1bcfbb637c89f49c96a
+AGY_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz
+AGY_SHA512=2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b
 
 out=$(realpath -m "${1:?usage: mk-image.sh <out dir>}")
 l4es_work
@@ -28,7 +28,7 @@ echo "$AGY_SHA512  $L4ES_WORK/agy.tar.gz" | sha512sum -c --quiet -
 tar -xzf "$L4ES_WORK/agy.tar.gz" -C "$L4ES_WORK" antigravity
 $sudo install -m 755 "$L4ES_WORK/antigravity" "$root/usr/local/bin/agy"
 rm "$L4ES_WORK/agy.tar.gz" "$L4ES_WORK/antigravity"
-$sudo chroot "$root" env HOME=/nonexistent agy --version > /dev/null || { echo "mk-image.sh: agy does not start in the image" >&2; exit 1; }
+$sudo chroot "$root" env HOME=/nonexistent AGY_CLI_DISABLE_AUTO_UPDATE=true agy --version > /dev/null || { echo "mk-image.sh: agy does not start in the image" >&2; exit 1; }
 $sudo install -m 755 "$here/monoid-station-start" "$root/usr/local/bin/monoid-station-start"
 $sudo install -m 755 "$here/monoid-station-cleanup" "$root/usr/local/bin/monoid-station-cleanup"
 $sudo install -m 644 "$here/monoid-station.service" "$root/etc/systemd/system/monoid-station.service"

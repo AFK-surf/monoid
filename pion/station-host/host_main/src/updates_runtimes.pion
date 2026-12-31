@@ -148,6 +148,9 @@ fn vp_of(path : String, found : Found) -> Option[String] {
   match find_command(path, "vp") { Some(o) if o.real == found.real => Some(o.on_path); _ => None }
 }
 
+/// Where the serverless image has Antigravity CLI.
+let IMAGE_AGY : String = "/usr/local/bin/agy"
+
 // The Linux sandbox image links its CLIs to a private npm project, and holds Antigravity CLI itself
 // (station/l4es/mk-image.sh). The station service puts the persistent home's bin directory first. Install there only
 // if the new command will take precedence over the image: what is written over the image's goes with the guest.
@@ -155,7 +158,7 @@ fn image_update_prefix(path : String, home : String, kind : String, found : Foun
   if !home.starts_with("/") { return None }
   let image = match kind {
     "codex" | "claude" => found.real.starts_with("/opt/sbx-agents/node_modules/" + kind_package(kind) + "/")
-    "agy" => found.real == "/usr/local/bin/agy"
+    "agy" => found.real == IMAGE_AGY
     _ => false
   }
   if !image { return None }
@@ -172,7 +175,9 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   let real = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
   let name = kind_name(kind)
   // (its installer puts it in the home, where `agy update` would write over the image's)
-  if kind == "agy" && os == "linux" && image_update_prefix(path, serverless_home, kind, found).is_some() { return how_to_install_for_os(path, None, kind, os) }
+  if kind == "agy" && os == "linux" && serverless_home != "" && real == IMAGE_AGY {
+    return if image_update_prefix(path, serverless_home, kind, found).is_some() { how_to_install_for_os(path, None, kind, os) } else { Plan::Unable("station.updates.codexElsewhere", [("path", real)]) }
+  }
   if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
   // (fx updates itself the way its installer put it)
   if kind == "fx" { return how(found.on_path, ["upgrade"]) }
