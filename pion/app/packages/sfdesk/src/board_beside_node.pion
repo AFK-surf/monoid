@@ -12,10 +12,10 @@ import "view"
 ///|
 /// Chat `r`'s page beside the board in `page`, Home's entry `serial`'s: made again in its place as another chat is
 /// shown there.
-fn board_beside_page(page : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int) -> Unit {
+fn board_beside_page(page : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int, allow_focus? : () -> Bool) -> Unit {
   page.pick(fn() { r.station + "\u{1}" + r.session }, fn(p, _) {
     p.grow(.Is(1.0), loc="src/sfdesk/board_beside_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board_beside_node.pion@stillfail") |> ignore
-    board_beside_nodes(p, src, r, tips, serial)
+    board_beside_nodes(p, src, r, tips, serial, allow_focus?=allow_focus)
   }, at_once=true, loc="src/sfdesk/board_beside_node.pion@stillfail")
 }
 
@@ -24,7 +24,7 @@ fn board_beside_page(page : view::View, src : sfbase::Source, r : sfbase::ChatRe
 /// Home's entry's (what it reads let go with `p`), the chat's subscription held by `p`; its words picked with the mouse
 /// and its menu; felt as it comes to need its viewer; its messages under the bar's room (board_beside's bar, none of
 /// its own here), the composer in their list's foot; a picture flying from it drawn under the bar.
-fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int) -> Unit {
+fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int, allow_focus? : () -> Bool) -> Unit {
   // (let go (closed, another card's chat in its place, or opened over the whole page): the core told it shows no more
   // and where it was left, as a page left is (sfapp's chat_left), by the source it outlives; said before what it reads
   // is let go, so its view is still there to tell it by)
@@ -76,13 +76,13 @@ fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     } else {
       reading.v = true
       body.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
-      board_chat_body(body, retained, r, tips, serial)
+      board_chat_body(body, retained, r, tips, serial, allow_focus?=allow_focus)
     }
   }, at_once=true)
 }
 
 ///|
-fn board_chat_body(p : view::View, retained : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int) -> Unit {
+fn board_chat_body(p : view::View, retained : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, serial : Int, allow_focus? : () -> Bool) -> Unit {
   // (drawn while Home's entry is, or kept shown in place while the one on top waits: the pane's)
   let shows = fn() { pane_page_wait.draws(serial) }
   p.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/board_beside_node.pion@stillfail") |> ignore
@@ -96,7 +96,7 @@ fn board_chat_body(p : view::View, retained : sfbase::Source, r : sfbase::ChatRe
         sfpages::chat_composer_node(at, retained, r, shows=shows, tips=tips, apart=fn() { false }, over_it=fn(o) { wide_composer_bar_node(o, retained, r, tips, fn() { 0 }) }, over_tall=fn() { 36.0 })
       }, loc="src/sfdesk/board_beside_node.pion@stillfail")
       |> ignore
-    }, shows)
+    }, shows, allow_focus?=allow_focus)
   }, loc="src/sfdesk/board_beside_node.pion@stillfail")
   |> ignore
 }

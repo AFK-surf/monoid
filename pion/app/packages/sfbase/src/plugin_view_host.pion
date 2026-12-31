@@ -148,10 +148,22 @@ pub struct PluginView {
   mut data_rev : Int64
   /// Last `Effect::UiQuery` object requested by a `views.chat_list` plugin.
   mut data_query : proto::Json
+  /// Whether `data_query` has ever been set since the last reset (distinguishes first query from `{cursor:...}`).
+  mut has_query : Bool
   /// Reactive bump signal incremented whenever `data_query` changes.
   pub data_query_ver : signals::Signal[Int]
   /// Dedup signature of the last `OP_UI_DATA` payload delivered (excluding `rev`/`nowMs`).
   mut last_data_sig : String
+  /// App locale last handed to `OP_UI_INIT` (so language switches re-send `OP_UI_INIT` without changing `OP_UI_DATA`).
+  pub mut last_init_locale : String
+  /// Kept horizontal scroll offset (`None` = unset, `Some(0.0)` = valid saved start) and owning install identity.
+  pub kept_split : signals::Signal[Option[ChatRef]]
+  pub kept_scroll_opt : signals::Ref[Option[Double]]
+  pub kept_scroll_x : signals::Ref[Double]
+  pub kept_scroll_entry : signals::Ref[String]
+  pub kept_scroll_gen : signals::Ref[Int]
+  /// True when the host shell owns horizontal scrolling (`chat_view_split_node`), preventing nested `Scroll::across()`.
+  pub mut external_scroll_x : Bool
   /// Authorized workspace `ChatItem`s keyed by `<station>/<session-or-id>` (merged `host_rows` + `live_chats`).
   pub authorized_chats : collections::OrderedMap[String, ChatItem]
   /// Host-only rows delivered beside `chatListPluginData` (`hostRows`, never sent to Wasm).
@@ -164,10 +176,31 @@ pub struct PluginView {
   pub authorized_chats_ver : signals::Signal[Int]
   /// Reactive bump signal incremented whenever `OP_UI_INIT` loads a fresh instance (including same-page reload).
   pub load_gen : signals::Signal[Int]
+  /// Reactive module install generation incremented only on module load/replace/reload_stop (never on locale sync).
+  pub install_gen : signals::Signal[Int]
   /// Whether `PluginViewState::Failed` originated from a `chatListPluginData` topic/budget error (allows recovery).
   pub mut data_topic_failed : Bool
-  /// Currently selected chat key (e.g. open in split pane).
+  /// Whether this view was opened for an explicit station route (`of = Some(s)`), exempt from workspace auto-pick eviction.
+  explicit_station : Bool
+  /// Whether the latest singular `plugin` topic read has confirmed this view's identity since mount/remount.
+  pub detail_confirmed : signals::Signal[Bool]
+  /// Whether the latest singular `plugin` topic read returned a recoverable transport error (allows Retry).
+  pub detail_error_recoverable : signals::Signal[Bool]
+  /// Monotonic mount counter incremented whenever `mounts` drops to 0 (invalidates in-flight module fetches).
+  pub mut mount_gen : Int
+  /// Monotonic `plugin.module` request counter (invalidates stale replies on stop/reload/leave/re-ask).
+  pub mut module_req_gen : Int
+  /// Entry (`<sha>:<epoch>`) most recently confirmed by singular `plugin` detail on the current mount.
+  pub mut confirmed_entry : String
+  /// Monotonic id counters allocating distinct `lanes` block and mounted-card ids.
+  pub mut lane_seq : Int
+  pub mut mount_seq : Int
+  /// Last card directly clicked by the user `(instance_id, key)`; cleared on notice open, close, or install change.
+  pub clicked_card : signals::Ref[Option[(String, String)]]
+  /// Selected chat key (e.g. open in split pane) and scroll control mode (`Some(key)` = AutoFollow, `None` = Manual).
   pub selected_chat : signals::Signal[String]
+  pub follow_chat : signals::Signal[Option[String]]
+  pub follow_seq : signals::Signal[Int]
   /// Stable host content width/height reported to `views.chat_list` (avoids per-frame animation calls).
   pub host_layout_w : signals::Signal[Int]
   pub host_layout_h : signals::Signal[Int]
@@ -189,11 +222,18 @@ pub struct PluginView {
   pub mut on_action_error : Option[(String) -> Unit]
   /// Optional host hook invoked after validating a `UiAction`.
   pub mut on_chat_action : Option[(String, proto::Json) -> Unit]
+  /// Optional host hook invoked to horizontally reveal a selected column range `[start_x, end_x]`.
+  pub mut on_reveal_x : Option[(Double, Double) -> Unit]
+  /// Optional host hook registering a live per-`lanes` pull closure and lightweight change notifier.
+  pub mut on_lane_report : Option[(Int, () -> (Double, Array[LaneHit])) -> (() -> Unit)]
+  pub mut on_lane_notify : Option[() -> Unit]
 }
 
 ///|
 /// Every view begun this run, by its key.
 let plugin_views : Array[PluginView] = []
+// monoid-process-global: monotonic generation counter paired with the process-global plugin_views registry
+let plugin_views_ver : signals::Signal[Int] = signals::signal(0)
 
 ///|
 /// The clock `now_ms` and each call's `nowMs` read (tests set their own).
@@ -228,6 +268,9 @@ fn plugin_views_let_go(goes : (PluginView) -> Bool, why : String, last : (Plugin
     if go { gone.push(v) }
     !go
   })
+  if gone.length() > 0 {
+    plugin_views_ver.set(plugin_views_ver.untracked() + 1)
+  }
   for v in gone {
     plugin_view_stop(v, why)
     last(v)
@@ -258,11 +301,13 @@ fn plugin_views_window_gone(shell : Int) -> Unit {
 
 ///|
 /// The view `view` of plugin `plugin` of station `station` in workspace `ws`, as the window in place has it, made where
-/// it is not yet.
-pub fn plugin_view_of(ws : String, station : String, plugin : String, view : String) -> PluginView {
+/// it is not yet. Explicit station routes (`explicit=true`) and workspace auto-pick views (`explicit=false`) are keyed
+/// separately so opening a settings route never shields the rail's auto-pick view from catalog eviction.
+pub fn plugin_view_of(ws : String, station : String, plugin : String, view : String, explicit~ : Bool = false) -> PluginView {
   let owner = plugin_view_owner(ws)
   let shell = current_shell()
-  let key = "plugin/" + (if shell == 0 { "" } else { "window-" + shell.to_string() + "/" }) + owner + "/" + ws + "/" + station + "/" + plugin + "/" + view
+  let mode_seg = if explicit { "explicit/" } else { "auto/" }
+  let key = "plugin/" + (if shell == 0 { "" } else { "window-" + shell.to_string() + "/" }) + mode_seg + owner + "/" + ws + "/" + station + "/" + plugin + "/" + view
   for v in plugin_views {
     if v.key == key {
       return v
@@ -334,16 +379,36 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     logs: [],
     data_rev: 0L,
     data_query: proto::obj([]),
+    has_query: false,
     data_query_ver: signals::signal(0),
     last_data_sig: "",
+    last_init_locale: "",
+    kept_split: signals::signal(Option::None),
+    kept_scroll_opt: signals::ref_new(Option::None),
+    kept_scroll_x: signals::ref_new(0.0),
+    kept_scroll_entry: signals::ref_new(""),
+    kept_scroll_gen: signals::ref_new(0),
+    external_scroll_x: false,
     authorized_chats: collections::ordered_map_new(),
     host_rows: collections::ordered_map_new(),
     live_chats: collections::ordered_map_new(),
     authorized_chats_sig: "",
     authorized_chats_ver: signals::signal(0),
     load_gen: signals::signal(0),
+    install_gen: signals::signal(0),
     data_topic_failed: false,
+    explicit_station: explicit,
+    detail_confirmed: signals::signal(false),
+    detail_error_recoverable: signals::signal(false),
+    mount_gen: 0,
+    module_req_gen: 0,
+    confirmed_entry: "",
+    lane_seq: 0,
+    mount_seq: 0,
+    clicked_card: signals::ref_new(Option::None),
     selected_chat: signals::signal(""),
+    follow_chat: signals::signal(Option::None),
+    follow_seq: signals::signal(0),
     host_layout_w: signals::signal(0),
     host_layout_h: signals::signal(0),
     auth_gen: 0,
@@ -355,11 +420,15 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     on_split_clear: Option::None,
     on_action_error: Option::None,
     on_chat_action: Option::None,
+    on_reveal_x: Option::None,
+    on_lane_report: Option::None,
+    on_lane_notify: Option::None,
   }
   store.on_event = Some(fn(ev) {
     plugin_view_event(v, ev, plugin_pages_pressed(v))
   })
   plugin_views.push(v)
+  plugin_views_ver.set(plugin_views_ver.untracked() + 1)
   v
 }
 
@@ -428,12 +497,16 @@ fn plugin_view_cancel_auth_lookups(v : PluginView) -> Unit {
   }
 }
 
-fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false) -> Unit {
+fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false, clear_query~ : Bool = true, clear_split~ : Bool = true, clear_data_failed~ : Bool = true) -> Unit {
   plugin_view_cancel_auth_lookups(v)
-  v.selected_chat.set("")
   v.last_data_sig = ""
-  v.data_query = proto::obj([])
-  v.data_topic_failed = false
+  if clear_query {
+    v.data_query = proto::obj([])
+    v.has_query = false
+  }
+  if clear_data_failed {
+    v.data_topic_failed = false
+  }
   v.store.active_lane.set("")
   v.host_rows.clear()
   if clear_callbacks {
@@ -444,9 +517,20 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
     v.authorized_chats_sig = ""
     v.authorized_chats_ver.set(v.authorized_chats_ver.untracked() + 1)
   }
-  match v.on_split_clear {
-    Some(f) => f()
-    Option::None => ()
+  if clear_split {
+    v.kept_split.set(Option::None)
+    v.kept_scroll_opt.v = Option::None
+    v.kept_scroll_x.v = 0.0
+    v.kept_scroll_entry.v = ""
+    v.kept_scroll_gen.v = 0
+    v.clicked_card.v = Option::None
+    v.selected_chat.set("")
+    v.follow_chat.set(Option::None)
+    v.follow_seq.set(0)
+    match v.on_split_clear {
+      Some(f) => f()
+      Option::None => ()
+    }
   }
   if clear_callbacks {
     v.on_chat_open = Option::None
@@ -455,7 +539,16 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
     v.on_split_clear = Option::None
     v.on_action_error = Option::None
     v.on_chat_action = Option::None
+    v.on_reveal_x = Option::None
+    v.on_lane_report = Option::None
+    v.on_lane_notify = Option::None
   }
+}
+
+///|
+/// The entry (`<sha>:<epoch>`) loaded into `v` ("" when none is loaded).
+pub fn plugin_view_entry(v : PluginView) -> String {
+  v.entry
 }
 
 ///|
@@ -471,6 +564,11 @@ pub fn plugin_view_reload_stop(v : PluginView) -> Unit {
   v.sha = ""
   v.entry = ""
   v.asked = ""
+  v.confirmed_entry = ""
+  v.module_req_gen += 1
+  v.install_gen.set(v.install_gen.untracked() + 1)
+  v.detail_confirmed.set(false)
+  v.detail_error_recoverable.set(false)
   v.tree = Option::None
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)
@@ -491,6 +589,13 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.sha = ""
   v.entry = ""
   v.asked = ""
+  v.confirmed_entry = ""
+  v.module_req_gen += 1
+  v.install_gen.set(v.install_gen.untracked() + 1)
+  v.detail_confirmed.set(false)
+  if why != "away" {
+    v.detail_error_recoverable.set(false)
+  }
   v.tree = Option::None
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)
@@ -517,13 +622,24 @@ pub fn plugin_views_release_idle(include_shown : Bool) -> Unit {
 }
 
 ///|
-/// A page that showed the view is gone: shown by none, its instance is let go of at once (its tree, state and module
-/// stay: pressed where it is next shown, it begins again).
+/// A page that showed the view is gone: shown by none, its instance is let go of at once (its tree, state, query and
+/// module stay: pressed where it is next shown, it begins again).
 pub fn plugin_view_left(v : PluginView) -> Unit {
   v.mounts -= 1
   v.left = v.mounts <= 0
   if v.mounts <= 0 {
-    plugin_view_reset_chat_list_state(v, clear_callbacks=true)
+    // Require a fresh singular `plugin` detail confirmation before reviving Wasm or kept Side Peek on remount,
+    // invalidate any in-flight `plugin.module` response from this mount, and preserve `data_topic_failed` so
+    // topic-error recovery stays retryable once the next mount's detail is confirmed.
+    v.mount_gen += 1
+    v.module_req_gen += 1
+    v.asked = ""
+    v.confirmed_entry = ""
+    v.detail_confirmed.set(false)
+    if v.state.untracked() is PluginViewState::Live {
+      v.state.set(PluginViewState::Loading)
+    }
+    plugin_view_reset_chat_list_state(v, clear_callbacks=true, clear_query=false, clear_split=false, clear_data_failed=false)
     if v.inst is Some(_) {
       plugin_view_drop(v)
       v.released = v.bytes is Some(_)
@@ -560,9 +676,19 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       v.tree = Option::None
       v.last_data_sig = ""
       v.data_query = proto::obj([])
+      v.has_query = false
       v.data_topic_failed = false
       v.host_rows.clear()
+      v.kept_split.set(Option::None)
+      v.kept_scroll_opt.v = Option::None
+      v.kept_scroll_x.v = 0.0
+      v.kept_scroll_entry.v = ""
+      v.kept_scroll_gen.v = 0
+      v.install_gen.set(v.install_gen.untracked() + 1)
+      v.clicked_card.v = Option::None
       v.selected_chat.set("")
+      v.follow_chat.set(Option::None)
+      v.follow_seq.set(0)
       match v.on_split_clear {
         Some(f) => f()
         Option::None => ()
@@ -615,7 +741,9 @@ pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::Surfac
 /// renderer does.
 fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   // (the language its page is in: what it says itself is said in it)
-  let fields = [("state", pv_state_proto(v)), ("locale", proto::js(signals::untracked(fn() { sf::language() })))]
+  let loc = signals::untracked(fn() { sf::language() })
+  v.last_init_locale = loc
+  let fields = [("state", pv_state_proto(v)), ("locale", proto::js(loc))]
   match v.manifest {
     Some(m) =>
     match plugin_view_api_for(m, v.slot, v.ws) {
@@ -653,9 +781,26 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
 }
 
 ///|
+/// Re-send `OP_UI_INIT` with the updated `locale` when the app language changes while a `chat_list` view is live.
+/// Avoids adding any new field to the frozen `v1alpha1` `OP_UI_DATA` wire schema.
+pub fn plugin_view_sync_locale(v : PluginView) -> Bool {
+  guard v.slot == "chat_list" && v.state.untracked() is PluginViewState::Live && v.bytes is Some(_) else { return false }
+  let loc = signals::untracked(fn() { sf::language() })
+  if loc == v.last_init_locale {
+    return false
+  }
+  v.last_data_sig = ""
+  pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0) |> ignore
+  true
+}
+
+///|
 /// A view that did not open (Unopened) asked again for its tree, or a failed `chat_list` view
 /// asked to clear its dedup signature, bump its query version, and refresh `chatListPluginData`.
 pub fn plugin_view_retry(v : PluginView, win_w? : Int, win_h? : Int) -> Unit {
+  if v.entry != "" && !v.detail_confirmed.untracked() {
+    return
+  }
   if v.state.untracked() is PluginViewState::Unopened(_) && v.bytes is Some(_) {
     pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0) |> ignore
     return
@@ -1282,7 +1427,8 @@ fn pv_shown(v : PluginView, op : Int, stage : PvStage, press : Int) -> Unit {
   }
   let need_data = match stage.next_query {
     Some(q) => {
-      v.data_query = q
+      v.data_query = pv_next_query_normalized(v.has_query, v.data_query, q)
+      v.has_query = true
       true
     }
     Option::None => op == proto::OP_UI_EVENT && v.slot == "chat_list" && !stage.patch.is_empty() && stage.root is Option::None && v.tree is Option::None

@@ -24,7 +24,7 @@ import "view"
 /// `lead` the unread line under its top, its tips `tips`, its time on top `stint`;
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
-pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool, top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> Unit {
+pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool, top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer, allow_focus? : () -> Bool) -> Unit {
   let bar_cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
   let bar_cover_to = cover_to
   let room = match room { Some(v3) => v3, None => list_room }
@@ -41,10 +41,11 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // the chat's keys (keymap.ts's chat group: the keymap's Chat), its actions here, taken while the tree gives the page
   // keys: Space with no field focused, the cursor in the composer (composer.focus, taken as it is next built); ⌘U the
   // system's file picker for its draft (composer.file); neither while the chat goes to another station; ⌘↓ the list's (chat_body_node)
+  let can_focus = match allow_focus { Some(f) => f, None => fn() { true } }
   v.key_context("Chat")
   .on_action("composer.focus", fn(e) {
-    // (not while the chat goes to another station: its composer laid out nowhere, read only; the key passed on)
-    guard !sfbase::chat_moving(src, r) else { return false }
+    // (not while the chat goes to another station or its Side Peek pane is closing: the key passed on)
+    guard !sfbase::chat_moving(src, r) && signals::untracked(can_focus) else { return false }
     // (the page brought over first where the tape has it behind, at the key's moment, so that its composer takes keys;
     // then at once where its old view's field is drawn, Field::focus; asked of it as it is next built where it is not)
     (sfbase::page_for_key.v)(e.at)

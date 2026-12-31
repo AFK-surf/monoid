@@ -1,0 +1,78 @@
+import "base_codec"
+import "plugin_registry" as reg
+
+fn pcl_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("plugins_chat_list_limit: " + msg)
+  }
+}
+
+test "plugins view: single plugin lists up to 8 chat_list views while sidebar_applet/main_page stay capped at 2" {
+  let views_arr : Array[base_codec::Json] = []
+  let grants_arr : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    let id = "cl_" + i.to_string()
+    let title = "Board " + i.to_string()
+    views_arr.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("slot", base_codec::json_str("chat_list")),
+      ("title", base_codec::json_str(title)),
+    ]))
+    grants_arr.push(base_codec::json_obj([
+      ("key", base_codec::json_str("ui.view")),
+      ("params", base_codec::json_arr([base_codec::json_str("chat_list"), base_codec::json_str(title)])),
+    ]))
+  }
+  for i in 0..<4 {
+    let id = "mp_" + i.to_string()
+    let title = "Page " + i.to_string()
+    views_arr.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("slot", base_codec::json_str("main_page")),
+      ("title", base_codec::json_str(title)),
+    ]))
+    grants_arr.push(base_codec::json_obj([
+      ("key", base_codec::json_str("ui.view")),
+      ("params", base_codec::json_arr([base_codec::json_str("main_page"), base_codec::json_str(title)])),
+    ]))
+  }
+  let manifest_json = base_codec::json_stringify(base_codec::json_obj([
+    ("schema", base_codec::json_int(1)),
+    ("id", base_codec::json_str("dev.example.many_views")),
+    ("version", base_codec::json_str("1.0.0")),
+    ("name", base_codec::json_str("Many Views")),
+    ("abi", base_codec::json_str("monoid-plugin-v1")),
+    ("contributes", base_codec::json_obj([("views", base_codec::json_arr(views_arr))])),
+  ]))
+  let granted_caps = base_codec::json_stringify(base_codec::json_arr(grants_arr))
+  let entry = reg::InstalledPlugin::{
+    id: "dev.example.many_views",
+    version: "1.0.0",
+    enabled: true,
+    manifest_json,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000001",
+    wasm_sha256: "0000000000000000000000000000000000000000000000000000000000000002",
+    wasm_size: 1024L,
+    tier: proto::Tier::Tier1PureWorkspace,
+    granted_caps,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let states : Map[String, (String, String)] = Map::new()
+  states.set(entry.id, ("ready", ""))
+  let read = PluginsRead::{
+    registry: reg::PluginRegistry::{ schema: 1L, workspace: "ws1", epoch: 1L, entries: [entry], head_sig: None },
+    head_ok: true,
+    states,
+    quarantines: Map::new(),
+    api_issues: Map::new(),
+  }
+  let viewer = PluginsViewer::{ locked: false, can_write: true, can_sign: false }
+  let page_val = plugins_value("st1", read, viewer, 0L)
+  let row = pv_arr(base_codec::json_get(page_val, "plugins"))[0]
+  let cl = pv_arr(base_codec::json_get(row, "chatListViews"))
+  let mp = pv_arr(base_codec::json_get(row, "mainPages"))
+  pcl_must(cl.length() == 8, "expected 8 chatListViews, got " + cl.length().to_string())
+  pcl_must(mp.length() == 2, "expected 2 mainPages, got " + mp.length().to_string())
+}
