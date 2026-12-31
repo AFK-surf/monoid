@@ -887,3 +887,50 @@ test "b6b1b1 r6 P1-2: production cloud_raw_k on_dispatch cleans up unsent genesi
   let _ = rt3.run_ready()
   ho_must(core3.lock_writes.personal.cloud_genesis.is_some() && forgotten3.length() == 0 && ph3.id.is_some(), "R6 P1-2c: wire-sent genesis with unknown fate preserved cloud_genesis and fresh key")
 }
+
+test "b6b1b1 r6 P1-2d: on_dispatch stays false when may_send drops inside request-wake shell layer before host submit" {
+  let rt = effect::Runtime::new()
+  let fetches : Array[Int64] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      if op == "fetch" { fetches.push(id) }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh.enable_request_wakes("x-stillfail-hedge", "dropped", "gone", "network")
+  let checks : Array[Int] = [0]
+  let dispatched : Array[Int] = [0]
+  let codes : Array[String] = []
+  let auth = CloudOpAuth::{
+    token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { tk(Ok("tok")) },
+    refresh_k: fn(rk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { rk(Ok("tok")) },
+    still_current: fn() -> Bool { true },
+  }
+  cloud_raw_k(
+    sh,
+    "https://cloud.example",
+    "en",
+    "POST",
+    "/v1/me/personal-lock",
+    Some(base_codec::json_obj([])),
+    auth,
+    fn(res : Result[CloudReply, protocol::CoreError]) -> Unit {
+      match res {
+        Err(e) => codes.push(e.code)
+        Ok(_) => codes.push("ok")
+      }
+    },
+    may_send=fn() -> Bool {
+      checks[0] += 1
+      checks[0] < 3
+    },
+    on_dispatch=Some(fn() -> Unit { dispatched[0] += 1 }),
+  )
+  let _ = rt.run_ready()
+  ho_must(fetches.length() == 0 && dispatched[0] == 0, "R6 P1-2d: no host fetch and no on_dispatch when dropped in shell layer")
+  ho_must(codes.length() == 1 && codes[0] == "cloud_request_dropped", "R6 P1-2d: returned cloud_request_dropped, got: " + codes.join(","))
+}

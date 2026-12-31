@@ -124,7 +124,7 @@ fn KeptTranscript::write_events(self : KeptTranscript, events : Array[js_json::J
 fn KeptTranscript::named(self : KeptTranscript, sid : String, cwd : String, began : Bool, header~ : Array[(String,base_codec::Json)] = []) -> Unit {
   self.sid = if kept_sid_valid(sid) { sid } else { "" }
   self.session.session = js_json::utf16_units(sid)
-  self.session.opened(resumed=!began)
+  self.session.opened()
   if began {
     let opening = [("type",base_codec::json_str("session")),("id",base_codec::json_str(sid)),("cwd",base_codec::json_str(cwd))]
     for pair in header { opening.push(pair) }

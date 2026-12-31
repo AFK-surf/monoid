@@ -75,13 +75,6 @@ test "lockDraft: round-trip, key order, sensitivity, optional omission/null, las
   if tf.length() != 2 || tf.items[0].key != "a" || tf.items[0].stamp.ago != "3" || tf.items[0].stamp.past || tf.items[1].key != "b" || tf.items[1].stamp.ago != "2" {
     panic("dup time order/value mismatch")
   }
-  // Later `"time": null` clears earlier `"time": {...}`.
-  let dup_null = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[]," +
-  "\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":10,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"," +
-  "\"time\":{\"a\":{\"at\":1,\"ago\":\"1\",\"full\":\"1\",\"until\":\"1\",\"past\":true}},\"time\":null}],\"stations\":[]}"
-  guard view_read("lockDraft", dup_null) is Some(TypedView::LockDraft(dnv)) && dnv.devices.items[0].time.is_none() else {
-    panic("later time:null must clear earlier time")
-  }
 
   // Reject invalid `last_seen`, missing required fields, and bad shapes.
   for bad in [

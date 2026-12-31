@@ -582,10 +582,10 @@ fn viz_render_patch(parent : view::View, obj : collections::OrderedMap[String, c
     }, loc="src/sfbase/viz_rows.pion@stillfail")
     b.show(fn() { shown.get() < lines.length() }, fn(more) {
       sf::style_node(more, fn() { ui::style(row=true, pt=.S2) }, loc="src/sfbase/viz_rows.pion@stillfail")
-      sf::button_node(more, fn() {
-        let left = lines.length() - shown.get()
-        sf::t("web-pages.viz.patchMore", args=[("n", (if left > viz_patch_step { viz_patch_step } else { left }).to_string())])
-      }, fn() { shown.set(shown.untracked() + viz_patch_step) }, tone=.Plain, loc="src/sfbase/viz_rows.pion@stillfail")
+      let says = fn(left : Int) { sf::t("web-pages.viz.patchMore", args=[("n", (if left > viz_patch_step { viz_patch_step } else { left }).to_string())]) }
+      // (as wide to its last few lines as it was at its first)
+      let first = lines.length() - shown.untracked()
+      sf::button_node(more, fn() { says(lines.length() - shown.get()) }, fn() { shown.set(shown.untracked() + viz_patch_step) }, tone=.Plain, in_turn=fn() { [says(first)] }, loc="src/sfbase/viz_rows.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viz_rows.pion@stillfail")
     if cut {

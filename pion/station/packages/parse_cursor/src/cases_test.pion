@@ -130,7 +130,7 @@ fn same_cursor(what : String, at : Int, got : js_json::JValue, said : String) ->
 }
 
 test "parse_cursor: each line as the TypeScript read it" {
-  let mut s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+  let mut s = Session::new(Turn::{ busy: false, aborting: false }, Live::new())
   let steps = steps_said()
   for at in 0..<steps.length() {
     let (line, events, node, turn, state) = steps[at]
@@ -138,7 +138,7 @@ test "parse_cursor: each line as the TypeScript read it" {
     let mut got : Array[js_json::JValue] = []
     let mut read = false
     match v.get("$new") {
-      Some(_) => s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+      Some(_) => s = Session::new(Turn::{ busy: false, aborting: false }, Live::new())
       None => {
         match v.get("$prompt") {
           Some(_) => got = s.prompted()
@@ -170,30 +170,8 @@ test "parse_cursor: each line as the TypeScript read it" {
   }
 }
 
-test "parse_cursor: what a crash reads again as the TypeScript read it" {
-  let replays = replays_said()
-  for at in 0..<replays.length() {
-    let (lines, result) = replays[at]
-    let replay = Replay::new()
-    match expand_val(parsed_cursor(lines)) {
-      js_json::JValue::Arr(all) => {
-        for i in 0..<all.length() {
-          replay.line_with(all[i], cursor_fmt_num)
-        }
-      }
-      _ => panic("not lines")
-    }
-    let got = live_wire::obj([
-      ("session", live_wire::opt_str_json_u16(replay.session)),
-      ("turn", replay.turn.json()),
-      ("live", replay.live.state()),
-    ])
-    same_cursor("replay", at, got, result)
-  }
-}
-
 test "parse_cursor: lone surrogate round-trip preserves distinct \\ud800 and \\ud801" {
-  let s = Session::new(Turn::of_json(js_json::JValue::Null), Live::new())
+  let s = Session::new(Turn::{ busy: false, aborting: false }, Live::new())
   let _ = s.prompted()
   let r1 = s.line_with(
     parsed_cursor("{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c\\ud800\",\"status\":\"running\",\"name\":\"bash\",\"args\":{}}}"),
@@ -203,14 +181,11 @@ test "parse_cursor: lone surrogate round-trip preserves distinct \\ud800 and \\u
     parsed_cursor("{\"ev\":\"message\",\"message\":{\"type\":\"tool_call\",\"call_id\":\"c\\ud801\",\"status\":\"running\",\"name\":\"bash\",\"args\":{}}}"),
     cursor_fmt_num,
   )
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, s.live.state(), cursor_fmt_num)
-  let state_s = sb.to_string()
+  let state_s = js_json::stringify_with_num(s.live.state(), cursor_fmt_num)
   if state_s != "{\"open\":[[\"c\\ud800\",\"tool\"],[\"c\\ud801\",\"tool\"]],\"said\":null,\"n\":0,\"phase\":\"working\"}" {
     panic("unexpected cursor state: " + state_s)
   }
-  let again = Live::of_state(parsed_cursor(state_s))
-  let end1 = again.feed_with(
+  let end1 = s.live.feed_with(
     Some(parsed_cursor("{\"type\":\"tool_call\",\"call_id\":\"c\\ud800\",\"status\":\"done\",\"result\":\"ok\\udc00\"}")),
     cursor_fmt_num,
   )
@@ -218,7 +193,7 @@ test "parse_cursor: lone surrogate round-trip preserves distinct \\ud800 and \\u
   if e_s != "[{\"kind\":\"delta\",\"id\":\"c\\ud800\",\"field\":\"output\",\"text\":\"ok\\udc00\"},{\"kind\":\"end\",\"id\":\"c\\ud800\"}]" {
     panic("unexpected cursor end1: " + e_s)
   }
-  if again.open.length() != 1 || r1.events.length() == 0 || r2.events.length() == 0 {
+  if s.live.open.length() != 1 || r1.events.length() == 0 || r2.events.length() == 0 {
     panic("expected c\\ud801 still open")
   }
 

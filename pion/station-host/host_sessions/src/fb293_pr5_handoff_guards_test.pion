@@ -110,7 +110,7 @@ test "fb293_pr5: Gap 1 & Gap 2 — subscription_only, unknown accountSummary rej
       ])),
     ])),
   ])
-  let ask_metered = fn(_to : String, req : base_codec::Json) {
+  let ask_metered = fn(_to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
     if field(req, "method") == CONNECT_DESCRIBE_METHOD {
       Ok(metered_desc)
     } else {

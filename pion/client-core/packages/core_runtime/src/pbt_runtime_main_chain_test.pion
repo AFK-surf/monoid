@@ -513,7 +513,7 @@ fn Mcx::answer_fetch(self : Mcx, c : HeldCall, fault : Int) -> Unit {
     self.h.reply(c, 401, "{\"error\":\"unauthorized\"}")
   } else if fault == 4 {
     self.h.reply(c, 500, "{\"error\":\"internal\"}")
-  } else if path == "/v1/me" {
+  } else if path == "/v1/me" || path == "/v1/me?sso=1" {
     self.h.reply(c, 200, mc_me_json(self.w, sub))
   } else if path.starts_with("/v1/workspaces/") && path.ends_with("/credential") {
     // (the account's device credential for one of its workspaces: what a station, or the Hub for it, admits it with)
@@ -1165,6 +1165,11 @@ fn Mcx::unsubscribe(self : Mcx, at : Int) -> Unit {
 
 /// A fresh subscription to `s`'s topic, its first view, and it let go of.
 fn Mcx::probe(self : Mcx, s : McSub) -> Option[String] {
+  let mut drain_steps = 0
+  while frame_refreshes_left(all_slots(self.dev())) && drain_steps < 200 {
+    let _ = drain_and_emit(self.dev())
+    drain_steps += 1
+  }
   let _ = self.take_frames()
   let fresh = self.subscribe(s.ask)
   let _ = self.take_frames()

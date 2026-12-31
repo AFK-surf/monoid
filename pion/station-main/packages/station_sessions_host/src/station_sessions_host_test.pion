@@ -2,7 +2,6 @@
 
 import "base_codec"
 import "effect"
-import "sessions_actors"
 import "sessions_core"
 import "station_sys"
 
@@ -82,10 +81,6 @@ fn RemoteHost::handle(
   })
 }
 
-fn test_store_provider(_gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
-  None
-}
-
 fn test_fmt_num(n : Double) -> String {
   let i = n.to_int64()
   if i.to_double() == n { i.to_string() } else { n.to_string() }
@@ -100,7 +95,7 @@ fn InProcessMemTransport::new(sep : String = "/") -> InProcessMemTransport {
   let mem = sessions_core::MemHostTransport::new()
   let rt = effect::Runtime::new_at(None, 0.to_int64())
   rt.outside_clock(fn() -> Int64 { mem.now })
-  let inner = InProcessSessionsTransport::new_with(rt, mem.transport(), sep, test_store_provider, test_fmt_num)
+  let inner = InProcessSessionsTransport::new_with(rt, mem.transport(), sep, test_fmt_num)
   InProcessMemTransport::{ mem: mem, inner: inner }
 }
 
@@ -134,49 +129,6 @@ fn InProcessMemTransport::kill(self : InProcessMemTransport) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Direct In-Process Frame Delivery Tests (zero JSON line framing)
-// ---------------------------------------------------------------------------
-
-test "InProcessSessionsTransport: direct binary frames preserve multi-byte UTF-8, embedded CRLF/LF, NUL, and empty body" {
-  let mem_tr = InProcessMemTransport::new()
-  let frames : Array[SaidFrame] = []
-  let tr = mem_tr.as_transport()
-  (tr.set_on_frame)(fn(fr : SaidFrame) -> Unit { frames.push(fr) })
-  let utf8_part = "你好世界\nsecond\r\n🚀end".to_bytes()
-  let bin_body = Bytes::new(utf8_part.length() + 3)
-  for i in 0..<utf8_part.length() {
-    bin_body[i] = utf8_part[i]
-  }
-  bin_body[utf8_part.length()] = 0 as Byte
-  bin_body[utf8_part.length() + 1] = 10 as Byte
-  bin_body[utf8_part.length() + 2] = 255 as Byte
-
-  mem_tr.inner.host.say_direct(base_codec::json_obj([("ready", base_codec::json_bool(true))]), None)
-  mem_tr.inner.host.say_direct(
-    base_codec::json_obj([("lines", base_codec::json_int(7)), ("to", base_codec::json_int(42))]),
-    Some(bin_body),
-  )
-  mem_tr.inner.host.say_direct(base_codec::json_obj([("lines", base_codec::json_int(8))]), Some(Bytes::new(0)))
-  mem_tr.inner.drain()
-
-  expect(frames.length() == 3, "expected 3 direct frames")
-  match frames[1].body {
-    Some(b) => {
-      expect(b.length() == bin_body.length(), "frame 1 exact byte length")
-      for i in 0..<bin_body.length() {
-        expect(b[i] == bin_body[i], "frame 1 byte mismatch")
-      }
-    }
-    None => panic("frame 1 missing binary body")
-  }
-  match frames[2].body {
-    Some(b) => expect(b.length() == 0, "frame 2 empty body")
-    None => panic("frame 2 missing empty body")
-  }
-  mem_tr.close()
-}
-
-// ---------------------------------------------------------------------------
 // 4. P0, P1-2, P1-3, P2: Async Callback Ports, Async StateWriteBusy & Deadline,
 //    ActorShell.sent Parity on real `reader_sessions`, and Structured Error Registry
 // ---------------------------------------------------------------------------
@@ -188,11 +140,7 @@ test "an async rpc reply is posted once, however often it is given" {
       posted.push(base_codec::json_stringify(m))
       true
     },
-    post_agent: fn(m : base_codec::Json) -> Bool {
-      posted.push(base_codec::json_stringify(m))
-      true
-    },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -216,17 +164,14 @@ test "an async rpc reply is posted once, however often it is given" {
   })
   let posted_before = posted.length()
 
-  actors.on_transport_frame(SaidFrame::{
-    head: base_codec::json_obj([
-      ("rpc", base_codec::json_int(42)),
-      ("actor", base_codec::json_str("#probe")),
-      ("fn", base_codec::json_str("node.open")),
-      ("args", base_codec::json_arr([])),
-      ("active", base_codec::json_int(0)),
-      ("seen", base_codec::json_int(1)),
-    ]),
-    body: None,
-  })
+  actors.on_transport_frame(base_codec::json_obj([
+    ("rpc", base_codec::json_int(42)),
+    ("actor", base_codec::json_str("#probe")),
+    ("fn", base_codec::json_str("node.open")),
+    ("args", base_codec::json_arr([])),
+    ("active", base_codec::json_int(0)),
+    ("seen", base_codec::json_int(1)),
+  ]))
   expect(posted.length() == posted_before, "no answer posted before async reply")
   expect(saved_replies.length() == 1, "captured async reply callback")
 
@@ -296,16 +241,13 @@ test "P1-5 & P2: LiveFsWatchHub routes FsChange Rename -> re-arm + .zst fallback
   let _ = live.register()
 
   // P2: `after` with `on: "#live"` uses `#live`'s own `clock_now` (90000L), not ActorsHost's clock (0L)!
-  actors.on_transport_frame(SaidFrame::{
-    head: base_codec::json_obj([
-      ("after", base_codec::json_int(77)),
-      ("ms", base_codec::json_int(500)),
-      ("on", base_codec::json_str("#live")),
-      ("active", base_codec::json_int(0)),
-      ("seen", base_codec::json_int(1)),
-    ]),
-    body: None,
-  })
+  actors.on_transport_frame(base_codec::json_obj([
+    ("after", base_codec::json_int(77)),
+    ("ms", base_codec::json_int(500)),
+    ("on", base_codec::json_str("#live")),
+    ("active", base_codec::json_int(0)),
+    ("seen", base_codec::json_int(1)),
+  ]))
   expect(actors.next_timer_deadline_ms() == Some(90500L), "shell-scoped after used #live clock (90000 + 500)")
   live_clock_ms = 90500L
 
@@ -703,8 +645,7 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
   let mut exit_cb_ref : Option[(Int) -> Unit] = None
   let dummy_tr = WorkerTransport::{
     post_actor: fn(_m : base_codec::Json) -> Bool { true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb_ref = Some(cb) },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -874,8 +815,7 @@ test "W2-B2 RemoteHost: real reader_sessions #remote E2E, PlacesPort error mappi
   let mut exit_cb : Option[(Int) -> Unit] = None
   let dummy_tr = WorkerTransport::{
     post_actor: fn(_m : base_codec::Json) -> Bool { true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb = Some(cb) },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -998,17 +938,13 @@ test "W2-B2 bringBack path validation" {
 
 test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate, lands sync.put with host counter + finally unlink, and wires inBytes/outBytes" {
   let sent_lines : Array[String] = []
-  let mut frame_cb : Option[(SaidFrame) -> Unit] = None
+  let mut frame_cb : Option[(base_codec::Json) -> Unit] = None
   let transport = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool {
       sent_lines.push(base_codec::json_stringify(m))
       true
     },
-    post_agent: fn(m : base_codec::Json) -> Bool {
-      sent_lines.push(base_codec::json_stringify(m))
-      true
-    },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
+    set_on_frame: fn(cb : (base_codec::Json) -> Unit) -> Unit { frame_cb = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1073,14 +1009,11 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
   match frame_cb {
     Some(cb) => {
       cb(
-        SaidFrame::{
-          head: base_codec::json_obj([
-            ("active", base_codec::json_int(0)),
-            ("returned", base_codec::json_int(1)),
-            ("value", base_codec::json_obj([("ok", base_codec::json_bool(true))])),
-          ]),
-          body: None,
-        },
+        base_codec::json_obj([
+          ("active", base_codec::json_int(0)),
+          ("returned", base_codec::json_int(1)),
+          ("value", base_codec::json_obj([("ok", base_codec::json_bool(true))])),
+        ]),
       )
     }
     None => panic("missing frame_cb")
@@ -1153,14 +1086,11 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
   match frame_cb {
     Some(cb) => {
       cb(
-        SaidFrame::{
-          head: base_codec::json_obj([
-            ("active", base_codec::json_int(0)),
-            ("returned", base_codec::json_int(2)),
-            ("value", base_codec::json_obj([("applied", base_codec::json_int(1))])),
-          ]),
-          body: None,
-        },
+        base_codec::json_obj([
+          ("active", base_codec::json_int(0)),
+          ("returned", base_codec::json_int(2)),
+          ("value", base_codec::json_obj([("applied", base_codec::json_int(1))])),
+        ]),
       )
     }
     None => ()
@@ -1196,14 +1126,11 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
   match frame_cb {
     Some(cb) => {
       cb(
-        SaidFrame::{
-          head: base_codec::json_obj([
-            ("active", base_codec::json_int(0)),
-            ("returned", base_codec::json_int(3)),
-            ("value", base_codec::json_obj([("size", base_codec::json_int(17)), ("outBytes", base_codec::json_int(out_id))])),
-          ]),
-          body: None,
-        },
+        base_codec::json_obj([
+          ("active", base_codec::json_int(0)),
+          ("returned", base_codec::json_int(3)),
+          ("value", base_codec::json_obj([("size", base_codec::json_int(17)), ("outBytes", base_codec::json_int(out_id))])),
+        ]),
       )
     }
     None => ()
@@ -1288,8 +1215,7 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
   // AND `node.treeBytes` + `node.bringBack` run concurrently even while `syncPut` holds `bulk_queue`!
   let dummy_tr = WorkerTransport::{
     post_actor: fn(_m : base_codec::Json) -> Bool { true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1389,8 +1315,7 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
 test "W2-B2 R1 P2 (grace pgid + close listeners)" {
   let dummy_tr = WorkerTransport::{
     post_actor: fn(_m : base_codec::Json) -> Bool { true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1475,8 +1400,7 @@ test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on 
   // when `ActorsHost::close()` is called!
   let dummy_tr = WorkerTransport::{
     post_actor: fn(_m : base_codec::Json) -> Bool { true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1567,18 +1491,12 @@ test "in-process drain: 512-round limit logs warning and exits cleanly without i
   let mem_tr = InProcessMemTransport::new()
   let frames_seen : Array[Int] = [0]
   let tr = mem_tr.as_transport()
-  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit {
+  (tr.set_on_frame)(fn(_f : base_codec::Json) -> Unit {
     frames_seen[0] = frames_seen[0] + 1
     // Keep injecting another frame on every callback to hit the 512-round cap.
-    mem_tr.inner.pending_out.push(SaidFrame::{
-      head: base_codec::json_obj([("ping", base_codec::json_int(frames_seen[0]))]),
-      body: None,
-    })
+    mem_tr.inner.pending_out.push(base_codec::json_obj([("ping", base_codec::json_int(frames_seen[0]))]))
   })
-  mem_tr.inner.pending_out.push(SaidFrame::{
-    head: base_codec::json_obj([("ping", base_codec::json_int(0))]),
-    body: None,
-  })
+  mem_tr.inner.pending_out.push(base_codec::json_obj([("ping", base_codec::json_int(0))]))
   mem_tr.inner.drain()
   expect(frames_seen[0] == 512, "stopped at exactly 512 rounds, got " + frames_seen[0].to_string())
   let mut saw_warn = false
@@ -1596,7 +1514,7 @@ test "in-process close: late on_shell_done after close() is a safe no-op" {
   let frames_after_close : Array[Int] = [0]
   let tr = mem_tr.as_transport()
   mem_tr.start()
-  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames_after_close[0] = frames_after_close[0] + 1 })
+  (tr.set_on_frame)(fn(_f : base_codec::Json) -> Unit { frames_after_close[0] = frames_after_close[0] + 1 })
   mem_tr.close()
   expect(mem_tr.inner.closed, "transport closed")
   mem_tr.inner.on_shell_done(host_shim::ShellDone::{ id: 999L, json: "{}", error: "", bytes: None })
@@ -1607,8 +1525,7 @@ test "screenAsked goes to the #jobs program's one screen queue with its token, a
   let posted : Array[String] = []
   let tr = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool { posted.push(base_codec::json_stringify(m)); true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1630,8 +1547,7 @@ test "ActorsHost::next_timer_delay and fire_due_timers share one fire_at_ms auth
   let posted : Array[String] = []
   let tr = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool { posted.push(base_codec::json_stringify(m)); true },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -1643,14 +1559,11 @@ test "ActorsHost::next_timer_delay and fire_due_timers share one fire_at_ms auth
   expect(actors.next_timer_delay(clock_ms) == -1L, "no timers => -1")
   // Simulate the wall clock advancing by 1 ms right before ActorsHost records `after` (5000 ms).
   clock_ms = 1001L
-  actors.on_transport_frame(SaidFrame::{
-    head: base_codec::json_obj([
-      ("active", base_codec::json_int(1)),
-      ("after", base_codec::json_int(7)),
-      ("ms", base_codec::json_int(5000)),
-    ]),
-    body: None,
-  })
+  actors.on_transport_frame(base_codec::json_obj([
+    ("active", base_codec::json_int(1)),
+    ("after", base_codec::json_int(7)),
+    ("ms", base_codec::json_int(5000)),
+  ]))
   // Even if the caller queries with the pre-tick timestamp (1000L), next_timer_delay reports 5001L
   // from ActorsHost's single authoritative timer table (never 5000L).
   expect(actors.next_timer_delay(1000L) == 5001L, "delay reflects authoritative fire_at_ms")

@@ -77,6 +77,7 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
     max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
     stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
     retries_exhausted_err="S3 catalog changed repeatedly during seal",
+    leaf_cache_root=cloud_leaf_cache_root(arch.cfg.data),
   )
   match res {
     Ok((fresh, seq, _)) => {
@@ -475,32 +476,41 @@ fn seal_commit_pass(
     stager.cat_snapshot.release_caches()
     plan.cat.release_caches()
   }
-  if contended && !seal_verify_reused(cat, stager.reused)? {
-    return Ok(SealCommitOutcome::SealRetry)
-  }
   let now_ms = cat.client.catalog_time()
   let adopted_paths : Map[String, Bool] = Map::new()
-  for c in stager.cas_order {
-    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
-      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-      return Ok(SealCommitOutcome::SealRetry)
+  cat.forbid_remote_leaf_reads = allow_contended_retry
+  let prep_res = fn() -> Result[Bool, String] {
+    if contended && !seal_verify_reused(cat, stager.reused)? { return Ok(false) }
+    for c in stager.cas_order {
+      if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+        return Ok(false)
+      }
     }
-  }
-  for b in stager.bundles {
-    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
-      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-      return Ok(SealCommitOutcome::SealRetry)
+    for b in stager.bundles {
+      if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+        return Ok(false)
+      }
     }
-  }
-  for ch in stager.chats {
-    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
-      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
-      return Ok(SealCommitOutcome::SealRetry)
+    for ch in stager.chats {
+      if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
+        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
+        return Ok(false)
+      }
     }
-  }
-  for item in stager.staged_archives {
-    cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
-    cat.set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
+    for item in stager.staged_archives {
+      cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
+      cat.set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
+    }
+    Ok(true)
+  }()
+  cat.forbid_remote_leaf_reads = false
+  match prep_res {
+    Ok(true) => ()
+    Ok(false) => return Ok(SealCommitOutcome::SealRetry)
+    Err(e) if e == CATALOG_COLD_LEAF_DEFERRED => return Ok(SealCommitOutcome::SealRetry)
+    Err(e) => return Err(e)
   }
   let check = fn() -> Result[Unit, String] {
     for item in stager.staged_archives {
@@ -538,6 +548,7 @@ fn seal_commit_pass(
   let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept)
   let valid_pw_root = catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept)
   let mut kept = false
+  cat.forbid_remote_leaf_reads = allow_contended_retry
   let done = cat.commit(
     [],
     (arch.cfg.now)(),
@@ -555,6 +566,7 @@ fn seal_commit_pass(
     defer_delete=true,
     prewritten_root=valid_pw_root,
   )
+  cat.forbid_remote_leaf_reads = false
   let collect_unused = fn() -> Array[String] {
     let out : Array[String] = []
     for p in carry.all_paths {
@@ -568,7 +580,7 @@ fn seal_commit_pass(
       if !arch.is_stopping() { (arch.cfg.log_warn)("Archive kept, old pages not deleted: " + e) }
       Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, collect_unused()))
     }
-    Err(e) if !kept && e == CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED => {
+    Err(e) if !kept && (e == CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED || e == CATALOG_COLD_LEAF_DEFERRED) => {
       if let Some(pages) = cat.unpublished {
         for p in pages { carry.track_path(p) }
         cat.unpublished = None
@@ -656,6 +668,7 @@ fn CloudArchive::seal_batch_taking(
       max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
       stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
       retries_exhausted_err="S3 catalog changed repeatedly during seal",
+      leaf_cache_root=cloud_leaf_cache_root(self.cfg.data),
     )
     let plan = match plan_res {
       Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }

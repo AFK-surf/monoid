@@ -52,6 +52,13 @@ test "lockPrompts: empty, full, defaults, nulls, sensitivity, and exact integer 
     panic("dup time ordering mismatch: " + dup_out)
   }
 
+  // Exact integer float/exponent syntax (`1e2`, `2.0`) is accepted via `read_as_norm`.
+  let sci_raw = "{\"pairing\":[{\"device\":\"d1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"code\":\"1\",\"deviceText\":\"Mac\",\"workspaces\":[],\"created_at\":2.0,\"until\":1e2,\"untilText\":\"u\"}],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"at\":1e2,\"atText\":\"a\"}],\"pendingApprovals\":[]}"
+  guard view_read("lockPrompts", sci_raw) is Some(TypedView::LockPrompts(sci)) &&
+  sci.pairing.items[0].created_at == 2L && sci.pairing.items[0].until == 100L && sci.asks.items[0].at == 100L else {
+    panic("lockPrompts exact float/exponent integers rejected")
+  }
+
   // Invalid shapes rejected: missing pairing, null pairing/asks/pendingApprovals, u32 overflow/negative/float.
   for bad in [
     "{}",

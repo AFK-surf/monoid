@@ -55,16 +55,7 @@
   or MAR). Only a locked workspace with current owner approval can trust a channel (`connect.workspace`). Its
   `@workspace` thread never shares history with external or claimed threads. Check the grant locally on every
   station and stop revoked chats as for claims. Keep model binds in `pluginBinds[workspace][connect_id]`.
-  Connect plugins run from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
-  station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
-  turns are settled. One no station claimed yet is claimed only by the leader of the full stations that answered they
-  could run it (`plugin_connect_leader`), and started only once a fence begun after the claim was written went through
-  with every full station that answers anything and the claim is still this station's (`plugin_connect_first.pion`):
-  never two dialing out while they reach each other. A station that answers but not the fence holds the start back,
-  across a restart too; a leader that has not claimed it in `PLUGIN_CLAIM_DEFER_MS` is left out of the next choice. One
-  whose claim another station's takes from here is drained before that station is answered (`yield_plugin_connects`).
-  Each wait is one deadline on the monotonic clock, never a look on a timer, and the mesh is asked with nothing held
-  that a pause waits for.
+  Connect plugins run from `plugin_connects.pion` (singleton `origin: "plugin"` or explicit `config.json` `kind: "plugin"`, which suppresses the singleton for `(ws, plugin_id)` and isolates `config`/KV/`media_dir`/status by `cfg.id`). Singletons run once fenced and held in the directory; one let go is drained before another starts, and all before a hand-over's turns settle. Unclaimed ones are claimed only by `plugin_connect_leader`, and started only once a fence begun after the claim passes every answering full station (`plugin_connect_first.pion`): never two dialing out while reachable. A station answering without the fence holds the start back across restarts; a silent leader is skipped after `PLUGIN_CLAIM_DEFER_MS`. A claim taken elsewhere is drained first (`yield_plugin_connects`). Waits are monotonic deadlines, never timers, and mesh calls hold no pause lock.
 - The one external user who is a member is one a member claimed as themselves through a plugin granted to
   (`identityMode: "claimed"`, station_store `plugin_identity.pion`): judged anew at every message and every thing given a
   session, by the one `external_plugin_session` the vault asks too, and external whenever any of it is missing. Only a

@@ -1,4 +1,4 @@
-// Standard OpenID Connect client for enterprise org SSO (step-up and future one-step login).
+// Standard OpenID Connect client for enterprise org SSO (step-up and conditional one-step login).
 // Kept separate from `auth.ts` `discover()` (which strips trailing slashes and caches indefinitely):
 // - exact byte-for-byte issuer equality (never strips trailing `/`)
 // - HTTPS only (loopback HTTP allowed strictly when `allowInsecureLoopback` is set by tests)
@@ -12,6 +12,7 @@
 import { importJWK, jwtVerify, type JWK } from "jose";
 import * as oauth from "oauth4webapi";
 import { clock, nowSeconds, readText, reply, validRedirect, validSecret } from "./auth";
+import { publicOrigins } from "./compat";
 import type { Env } from "./env";
 
 export const ORG_OIDC_ALLOWED_ALGS = ["RS256", "PS256", "ES256", "EdDSA"] as const;
@@ -37,6 +38,8 @@ export interface OrgOidcConfig {
   clientId: string;
   clientSecret: string;
   authMethod?: OrgOidcAuthMethod;
+  /** Optional space-separated scopes requested at the authorization endpoint; defaults to `"openid email"`. */
+  scopes?: string;
   /** Test-only escape hatch allowing `http://127.0.0.1` or `http://localhost`. Never set in production. */
   allowInsecureLoopback?: boolean;
 }
@@ -91,6 +94,11 @@ export function canonicalOrgSsoCallbackUri(env: { PUBLIC_ORIGIN: string; CANONIC
 /** Key material for per-`(org, sub)` SSO rate limiting (shared corporate NATs never starve other employees). */
 export function orgSsoRateKey(signingKey: string, org: string, sub: string): string {
   return `${signingKey}:sso:${org}:${sub}`;
+}
+
+/** Key material for per-`(org, ip)` one-step SSO login rate limiting (isolates corporate NATs from the 10/min global bucket). */
+export function orgSsoLoginRateKey(signingKey: string, org: string, ip: string): string {
+  return `${signingKey}:sso-login:${org}:${ip}`;
 }
 
 export function newOrgOidcPkce(): { state: string; nonce: string; codeVerifier: string } {
@@ -281,7 +289,7 @@ export async function buildOrgOidcAuthorizationUrl(
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", config.clientId);
   url.searchParams.set("redirect_uri", params.redirectUri);
-  url.searchParams.set("scope", "openid email");
+  url.searchParams.set("scope", config.scopes?.trim() || "openid email");
   url.searchParams.set("state", params.state);
   url.searchParams.set("nonce", params.nonce);
   url.searchParams.set("code_challenge", challenge);
@@ -606,14 +614,39 @@ function expiredOrgSsoRedirect(env: Env): Response {
 }
 
 /**
- * `GET /v1/auth/sso/callback`: exchanges nothing (RFC 9700 §4.7, matching `l4es.ts`).
- * Reads `org` and the validated `redirect_uri` from `LoginAttempt` and redirects with `302` (`no-store`, `no-referrer`).
+ * `GET /v1/auth/sso/callback`: exchanges nothing for step-up (RFC 9700 §4.7, matching `l4es.ts`).
+ * For `kind === "login"`, delegates directly on the owning origin or 302-forwards to the guest origin's
+ * `/v1/auth/sso/login/callback` so its SameSite=Lax login cookie can be verified.
  */
-export async function orgSsoCallback(url: URL, env: Env): Promise<Response> {
+export async function orgSsoCallback(url: URL, env: Env, request?: Request): Promise<Response> {
   const state = url.searchParams.get("state") ?? "";
   if (!validSecret(state)) return expiredOrgSsoRedirect(env);
   const found = await env.LOGINS.getByName(state).peekOrgSso(state);
-  if (!found || !validRedirect(env, found.redirect)) {
+  if (!found) return expiredOrgSsoRedirect(env);
+  if (found.kind === "login") {
+    if (!publicOrigins(env).includes(found.origin)) return expiredOrgSsoRedirect(env);
+    if (url.origin === found.origin) {
+      if (!request) return expiredOrgSsoRedirect(env);
+      return env.LOGINS.getByName(state).orgSsoLoginCallback(state, request);
+    }
+    const dest = new URL("/v1/auth/sso/login/callback", found.origin);
+    dest.searchParams.set("state", state);
+    const error = url.searchParams.get("error");
+    const code = url.searchParams.get("code");
+    const iss = url.searchParams.get("iss");
+    if (error && error.length <= 128) dest.searchParams.set("error", error);
+    if (code && code.length <= 4096) dest.searchParams.set("code", code);
+    if (iss && iss.length <= 512) dest.searchParams.set("iss", iss);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: dest.href,
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  }
+  if (!validRedirect(env, found.redirect)) {
     return expiredOrgSsoRedirect(env);
   }
   const dest = new URL(found.redirect);

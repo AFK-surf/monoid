@@ -448,7 +448,7 @@ pub struct ClientCore {
   /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
   station_streams : Map[String, StationStreams]
   /// Optional per-station upload request sender reporting monotonic request-body bytes written (`wrote`).
-  station_upload_writers : Map[String, (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
+  station_upload_writers : Map[String, (String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   /// The calls that hold something open for the page, which it may cancel (`cc_calls_open.pion`).
   open_calls : OpenCalls
   /// Classifications asked from here, by their `changing` id (`cc_calls_classify.pion`).
@@ -582,6 +582,10 @@ pub struct ClientCore {
   mut workspaces_merge : Option[(core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView]
   // (the other accounts' cores signed in here, for what is said of all of them together: `cc_slot_peers.pion`)
   mut slot_peers : Option[SlotPeers]
+  // Single synchronous `refresh_row_readers` batch memo for xshare places/roles (`cc_row_readers.pion` / `cc_slot_peers.pion`).
+  mut batch_xshare_active : Bool
+  mut batch_xshare_places : Option[Array[XsharePlace]]
+  batch_xshare_roles : Map[String, Option[Array[(String, Option[String])]]]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)
   mut auth_listener : Int
   // Per-call outbound `WireOutGen` captured when a call begins on a handshaked connection (`core.ts` `callGen`),
@@ -778,7 +782,7 @@ pub fn ClientCore::new(
     peek_readers,
     peek_db: None,
     station_searches: station_searches,
-    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [], list_changed: false },
     ui_config_changed_ws: [],
     links_recaused: [],
     archives: Map::new(),
@@ -1078,6 +1082,9 @@ pub fn ClientCore::new(
     pending_device_meta: None,
     workspaces_merge: None,
     slot_peers: None,
+    batch_xshare_active: false,
+    batch_xshare_places: None,
+    batch_xshare_roles: Map::new(),
     auth_listener: -1,
     call_wire_gens: Map::new(),
     auth_seq: 0,
@@ -1197,6 +1204,7 @@ pub fn ClientCore::new(
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
+  core.local_outbox.upload_writer_of = fn(st : String) { core.station_upload_writer_of(st) }
   core.arm_pending_made_hook()
   // (every station answer, as it came over the link, weighs its kind's next read: `read_slots.pion`)
   core.client_reports.slot_bytes = Some(fn(st : String, path : String, bytes : Int) -> Unit { core.slots_heard(st, path, bytes) })

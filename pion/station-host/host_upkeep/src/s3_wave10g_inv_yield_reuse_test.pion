@@ -171,7 +171,7 @@ test "s3_wave10g: allow_inv_yield tail seeds vp.step and next step reuses with 0
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Large step_ms + constant clock prevents mid-loop yield so only the tail yield fires.
   let ss1 = S3StepStats::new()
@@ -265,7 +265,7 @@ test "s3_wave10g: mid-loop allow_inv_yield caches only verified pack and fails c
     resp
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   let ss1 = S3StepStats::new()
   match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
@@ -338,7 +338,7 @@ test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (
   for h in cas_files.keys() { target_h = h; break }
   let head = lps_head(10L, cas_files, Map::new())
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
   let vp = LiveVerifiedPacks::new()
   let proven : Map[String, Bool] = Map::new()
   let t0 = 1000L
@@ -376,7 +376,7 @@ test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (
   let plan1 = match live_ok(live_build_plan(
     plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
     None, "", proven, 1, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false },
-    fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
+    fn() { t0 + LIVE_STEP_REUSE_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
   )) {
     Planned(p) => p
     PlanRetry(_) => panic("pass 1 unexpected PlanRetry")
@@ -431,7 +431,7 @@ test "s3_wave10g: hit:partial handles small bundle compaction and live_step_pres
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let vp = LiveVerifiedPacks::new()
   let cat0 = w10d_open_pinned(level.client, pin_box)
   cat0.loaded_limit = LIVE_LOADED_LIMIT
@@ -560,7 +560,7 @@ test "s3_wave10g: inv_refreshed seeding keeps only untouched buckets in from_pla
   debug_assert(b_s1 != b_s2 && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_s1 && b_cas != b_s2 && b_cas != b_abs,
     "inv_refreshed buckets pairwise disjoint")
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
   let head = lps_head(10L, cas_files, all_chunks)
 
   let cat0 = w10d_open_pinned(plain_level.client, pin_box)

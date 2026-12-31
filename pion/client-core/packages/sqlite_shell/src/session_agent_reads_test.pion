@@ -334,40 +334,77 @@ test "thread and outline projections match session_detail including marks, order
     }
   }
   for k in keys { sar_member(db, st, k, 1) }
+  let _ = sdm_fill(db, 64)
   for split in [true, false] {
     db.verified_tables.set("session_detail", split)
-    for k in keys {
-      let old = store::session_detail(db, st, k)
-      let threads = store::session_detail_threads_of(db, st, k)
-      let both = store::session_detail_session_and_threads(db, st, k)
-      match (old, threads, both) {
-        (None, None, None) => ()
-        (Some(d), Some(ts), Some((session, other))) => {
-          let expected = sar_text(base_codec::json_get(d, "threads"))
-          let sm = base_codec::json_get(d, "session").unwrap_or(base_codec::Json::Null)
-          sar_must(base_codec::json_stringify(session) == base_codec::json_stringify(sm), "summary " + k)
-          sar_must(base_codec::json_stringify(base_codec::json_arr(ts)) == expected, "threads " + k)
-          sar_must(base_codec::json_stringify(base_codec::json_arr(other)) == expected, "outline threads " + k)
+    for use_meta in (if split { [true, false] } else { [false] }) {
+      db.verified_tables.set("session_detail_meta", use_meta)
+      for k in keys {
+        let old = store::session_detail(db, st, k)
+        let threads = store::session_detail_threads_of(db, st, k)
+        let both = store::session_detail_session_and_threads(db, st, k)
+        match (old, threads, both) {
+          (None, None, None) => ()
+          (Some(d), Some(ts), Some((session, other))) => {
+            let expected = sar_text(base_codec::json_get(d, "threads"))
+            let sm = base_codec::json_get(d, "session").unwrap_or(base_codec::Json::Null)
+            sar_must(base_codec::json_stringify(session) == base_codec::json_stringify(sm), "summary " + k + " meta=" + use_meta.to_string())
+            sar_must(base_codec::json_stringify(base_codec::json_arr(ts)) == expected, "threads " + k + " meta=" + use_meta.to_string())
+            sar_must(base_codec::json_stringify(base_codec::json_arr(other)) == expected, "outline threads " + k + " meta=" + use_meta.to_string())
+          }
+          _ => panic("detail presence " + k + " meta=" + use_meta.to_string())
         }
-        _ => panic("detail presence " + k)
       }
-    }
-    for q in [store::sql_session_detail_threads_of(split), store::sql_session_detail_session_and_threads(split)] {
-      let params = [base_codec::json_str(st), base_codec::json_str("0")]
-      let mut searches = 0
-      for row in sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
-        let plan = sql::col_text(row, 3)
-        sar_must(!plan.contains("TEMP B-TREE") && (!plan.contains("SCAN ") || plan.contains("SCAN json_each VIRTUAL TABLE")), plan)
-        if plan.starts_with("SEARCH ") && plan.contains("(station=? AND key=?)") { searches += 1 }
-      }
-      sar_must(searches == (if split { 2 } else { 1 }), "point reads")
-      if split {
-        let rows = sar_ok(db.all(q, params=params))
-        let text = sql::col_text(rows[0], rows[0].length() - 1)
-        sar_must(text.starts_with("[2,3,2]") && text.length() < 64, "no turns transferred")
+      for q in [store::sql_session_detail_threads_of(split, has_meta=use_meta), store::sql_session_detail_session_and_threads(split, has_meta=use_meta)] {
+        let params = [base_codec::json_str(st), base_codec::json_str("0")]
+        let mut searches = 0
+        for row in sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
+          let plan = sql::col_text(row, 3)
+          sar_must(!plan.contains("TEMP B-TREE") && (!plan.contains("SCAN ") || plan.contains("SCAN json_each VIRTUAL TABLE") || plan.contains("SCAN CONSTANT ROW") || plan.contains("SCAN (subquery-")), plan)
+          if plan.starts_with("SEARCH ") && plan.contains("(station=? AND key=?)") { searches += 1 }
+        }
+        sar_must(searches == (if !split { 1 } else if use_meta { 3 } else { 2 }), "point reads")
+        if split {
+          let rows = sar_ok(db.all(q, params=params))
+          let text = sql::col_text(rows[0], rows[0].length() - 1)
+          sar_must(text.starts_with("[2,3,2]") && text.length() < 64, "no turns transferred")
+        }
       }
     }
   }
+  // P2-1: Duplicate session + 513-deep split detail keeps baseline None and flags '16...'.
+  db.verified_tables.set("session_detail", true)
+  db.verified_tables.set("session_detail_meta", true)
+  let deep_dup_k = "deep-dup-sess"
+  let deep_dup_d = "{\"session\":1,\"session\":2,\"threadIds\":[1],\"x\":" + sar_deep(512) + "}"
+  sar_session(db, st, deep_dup_k, 1, Some("{}"), None, Some(deep_dup_d))
+  // P2-2: Pure split key with valid disk summary hits meta fast path (1 SQL), and falls back (2 SQL) when volatile summary is invalid.
+  let vk = "vol-split"
+  sar_session(db, st, vk, 1, Some("{\"key\":\"summary\"}"), None, Some(large))
+  let _ = sdm_fill(db, 64)
+  sar_must(sdm_meta(db, st, deep_dup_k).unwrap_or("").starts_with("16"), "deep dup session meta -> 16: " + sdm_meta(db, st, deep_dup_k).unwrap_or("none"))
+  sar_must(store::session_detail(db, st, deep_dup_k).is_none() && store::session_detail_session_and_threads(db, st, deep_dup_k).is_none(), "deep dup session matches baseline None")
+  sar_must(sdm_meta(db, st, vk).unwrap_or("").starts_with("13"), "vol-split meta -> 13: " + sdm_meta(db, st, vk).unwrap_or("none"))
+  let vfrom1 = sh.ran.length()
+  match store::session_detail_session_and_threads(db, st, vk) {
+    Some((session, _)) => {
+      let mut detail_sql = 0
+      for i in vfrom1..<sh.ran.length() { if sh.ran[i].contains("FROM session AS s") { detail_sql += 1 } }
+      sar_must(base_codec::json_stringify(session) == "{\"key\":\"summary\"}" && detail_sql == 1 && sh.ran[vfrom1].contains("session_detail_meta"), "clean split outline uses 1 meta SQL")
+    }
+    None => panic("missing clean split outline")
+  }
+  store::session_volatile_put(db, st, vk, true, "{bad")
+  let vfrom2 = sh.ran.length()
+  match store::session_detail_session_and_threads(db, st, vk) {
+    Some((session, _)) => {
+      let mut detail_sql = 0
+      for i in vfrom2..<sh.ran.length() { if sh.ran[i].contains("FROM session AS s") { detail_sql += 1 } }
+      sar_must(base_codec::json_stringify(session) == "{\"key\":\"held\"}" && detail_sql == 2 && sh.ran[vfrom2].contains("session_detail_meta") && !sh.ran[vfrom2 + 1].contains("session_detail_meta"), "volatile invalid summary falls back with 2 detail SQL")
+    }
+    None => panic("missing volatile fallback result")
+  }
+  store::session_volatile_clear(db, st, Some(vk))
   sh.dispose()
 }
 

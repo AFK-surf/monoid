@@ -1,13 +1,11 @@
 import "base_codec"
 import "host_upkeep"
-import "sessions_actors"
 import "sql_db"
 import "station_drivers"
 import "station_ops"
 import "station_store"
 
-// Failures that may pass, tried again by the station itself, by the rule the Node station's actors answer them with
-// (sessions_actors `transient_step`, one table for both):
+// Failures that may pass, tried again by the station itself, by the rule of transient_policy.pion (`transient_step`):
 // - A turn whose model service was not reached once its prompt went ends failed `network: …`, waiting, and is tried again
 //   with GO_ON_AFTER_NETWORK after 30 s, doubled up to 10 min, as a person's 重试 goes on.
 // - A start that failed so before its prompt went (an empty agy catalog's words too) ends the same way, its messages held
@@ -60,7 +58,7 @@ fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
 // model was last reached: how many consecutive network waits, how many of them were silent, and whether the latest was.
 fn net_tries_told(db : sql_db::Db, key : String) -> (Int, Int, Bool) {
   // (more there are not in a row: `transient_step`)
-  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let most = NET_RETRY_MOST + SILENT_RETRY_MOST
   let key_arg = [base_codec::json_str(key)]
   let tail = " FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT "
   match db.first("SELECT outcome,declared,detail" + tail + "1", key_arg) {
@@ -145,9 +143,9 @@ fn net_failed(
   let went = !run.opening || run.pending.is_none()
   let tries = owner.retries.count_of(if went { RetryCountKind::NetRetries } else { RetryCountKind::NetStarts }, key)
   let reason = if !went && error_msg.contains(AGY_UNREACHED_ERR) { "unreached" } else { "network" }
-  match sessions_actors::transient_step(reason, went, false, false, false, tries) {
-    sessions_actors::TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
-    sessions_actors::TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
+  match transient_step(reason, went, false, tries) {
+    TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
+    TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
     _ => {
       net_forget(owner, key)
       false
@@ -170,8 +168,8 @@ fn silent_failed(
   now_mono_ms : Int64,
 ) -> Bool {
   let tries = silent_retries_of(owner, key)
-  match sessions_actors::transient_step("network", true, false, true, false, tries) {
-    sessions_actors::TransientStep::TrySilentAgain(secs) => {
+  match transient_step("network", true, true, tries) {
+    TransientStep::TrySilentAgain(secs) => {
       owner.retries.set_count(RetryCountKind::SilentRetries, key, tries + 1)
       owner.retries.set_silent_waiting(key, true)
       let s = net_apart(owner, key, net_seconds(secs), now_mono_ms)
@@ -296,6 +294,7 @@ fn net_turn_ended(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key
   let is_exited = match reason { Some(station_drivers::FailureReason::Exited) => true; _ => false }
   if !is_exited {
     owner.retries.set_count(RetryCountKind::ExitedRetries, key, 0)
+    owner.retries.set_exit_words(key, "", "")
   }
   if !lost {
     match owner.retries.sessions.get(key) { Some(s) => s.net_woken = false; None => () }

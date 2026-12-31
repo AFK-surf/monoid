@@ -132,6 +132,9 @@ fn cursor_exchange_on(
   )
   let steers = BridgeSteers::new()
   if !followed { p.opening = true } else { p.busy = true }
+  if followed && is_copilot {
+    if let Some(raw) = taken_first(input) { let _ = steers.take_marks(raw) }
+  }
   if !p.opened {
     (p.io.write)(station_drivers::encode_cursor_open(spec.setup_json.unwrap_or("{}")))?
   } else if !followed {
@@ -145,15 +148,22 @@ fn cursor_exchange_on(
     if p.opened {
       match input.inbox.receive() {
         Some(raw) => {
+          if is_copilot && steers.take_marks(raw) { continue }
           let (seq, raw_steer) = unpack_steer(raw)
+          let mark = steer_mark(raw)
           let steer_text = match bridge_prompt_text(raw_steer) {
             Ok(t) => t
             Err(_) => raw_steer
           }
           p.seq = p.seq + 1
           let frame = station_drivers::encode_cursor_steer(p.seq, steer_text)
+          let text_hash = if is_copilot { codex_text_name(steer_text) } else { "" }
+          if is_copilot && mark != "" {
+            let cid = match base_codec::json_parse(frame) { Ok(j) => field(j, "id"); Err(_) => "" }
+            if cid != "" { (p.names.write)(mark_known(mark, cid, text=text_hash)) }
+          }
           (p.io.write)(frame)?
-          steers.wrote(frame, seq)
+          steers.wrote(frame, seq, text_hash~)
         }
         None => ()
       }
@@ -196,8 +206,9 @@ fn cursor_exchange_on(
               None => continue
             }
           }
-          if steers.answered(line, input)? { continue }
+          if steers.answered(line, input, is_copilot~, names=p.names)? { continue }
           if is_copilot {
+            let _ = steers.heard(line, input, names=p.names)?
             match base_codec::json_parse(line) {
               Ok(j) if field(j, "note") == "compacted" => {
                 let _ = input.report(Request::Compacted(input.key, input.turn))

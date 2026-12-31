@@ -1,21 +1,20 @@
 // Notifications on this device (`notify`, `shared/shapes/prefs.ts` `NotifyView` / `NotifyKinds` /
 // `NotifyWorkspace` / `NotifyWithdraw`, reusing `TypedNotice` / `TypedInboxTarget` from `typed_notices.pion`),
 // as the core makes it and the app reads it, whole (`view_pipe.pion`). Zero `base_codec::Json`, zero match guards.
-// - Required (`0:`) fields: `on`, `asked`, `push`, `show` on `NotifyView`; `id`, `name`, `on` on `NotifyWorkspace`;
-//   `seq`, `tags` on `NotifyWithdraw`; required strings and `at` on `Notice`; `route` on `InboxTarget`.
-// - Defaulted (`1:`) fields accept omission with `shape_conform` type defaults (`false`, `""`, `0L`, `[]`) and reject explicit `null` or wrong types.
-// - Optional (`2:?`) fields accept omission or explicit `null` as `None` and are omitted on serialize.
-// - All `i64` fields (`dndUntil`, `withdraw.seq`, `Notice.at`) use `read_exact_i64_key`; `Notice.thread`/`seq`
-//   use `read_opt_exact_i64` (`Option[Int64]`, matching `shared/shapes/common.ts` and `shapes_gen.pion`).
 
 import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedNotifyKinds {
+  #json(default = false)
   pub wait : Bool
+  #json(default = false)
   pub failed : Bool
+  #json(default = "")
   pub done : String
+  #json(default = false)
   pub message : Bool
+  #json(default = false)
   pub billed : Bool
 }
 
@@ -23,7 +22,11 @@ pub fn TypedNotifyKinds::default() -> TypedNotifyKinds {
   TypedNotifyKinds::{ wait: true, failed: true, done: "away", message: true, billed: false }
 }
 
-#derive(Eq)
+pub fn TypedNotifyKinds::empty() -> TypedNotifyKinds {
+  TypedNotifyKinds::{ wait: false, failed: false, done: "", message: false, billed: false }
+}
+
+#derive(Eq, Json)
 pub struct TypedNotifyWorkspace {
   pub id : String
   pub name : String
@@ -32,7 +35,7 @@ pub struct TypedNotifyWorkspace {
   pub on : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedNotifyWithdraw {
   pub seq : Int64
   pub tags : Rows[String]
@@ -42,356 +45,27 @@ pub fn TypedNotifyWithdraw::empty() -> TypedNotifyWithdraw {
   TypedNotifyWithdraw::{ seq: 0L, tags: Rows::of([]) }
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedNotifyView {
   pub on : Bool
   pub asked : Bool
   pub push : Bool
+  #json(default = TypedNotifyKinds::empty())
   pub kinds : TypedNotifyKinds
+  #json(default = false)
   pub preview : Bool
+  #json(default = Rows::of([]))
   pub muted : Rows[String]
+  #json(default = Rows::of([]))
   pub workspaces : Rows[TypedNotifyWorkspace]
+  #json(default = "")
   pub permission : String
+  #json(default = 0L)
   pub dnd_until : Int64
+  #json(default = false)
   pub suppress_when_active : Bool
+  #json(default = TypedNotifyWithdraw::empty())
   pub withdraw : TypedNotifyWithdraw
   pub show : Rows[TypedNotice]
-}
-
-fn tn_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
-  match v {
-    Some(s) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      json::write_json_string(sb, s)
-    }
-    None => ()
-  }
-}
-
-fn tn_write_opt_int64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
-  match v {
-    Some(n) => {
-      sb.write_char(',')
-      sb.write_char('"')
-      sb.write_string(key)
-      sb.write_string("\":")
-      n.write_json(sb)
-    }
-    None => ()
-  }
-}
-
-fn tn_write_target(sb : StringBuilder, t : TypedInboxTarget) -> Unit {
-  sb.write_string("{\"route\":")
-  json::write_json_string(sb, t.route)
-  tn_write_opt_str(sb, "station", t.station)
-  tn_write_opt_str(sb, "id", t.id)
-  sb.write_char('}')
-}
-
-fn tn_write_notice(sb : StringBuilder, n : TypedNotice) -> Unit {
-  sb.write_string("{\"id\":")
-  json::write_json_string(sb, n.id)
-  sb.write_string(",\"kind\":")
-  json::write_json_string(sb, n.kind)
-  sb.write_string(",\"station\":")
-  json::write_json_string(sb, n.station)
-  sb.write_string(",\"workspace\":")
-  json::write_json_string(sb, n.workspace)
-  sb.write_string(",\"stationId\":")
-  json::write_json_string(sb, n.station_id)
-  tn_write_opt_str(sb, "stationName", n.station_name)
-  sb.write_string(",\"session\":")
-  json::write_json_string(sb, n.session)
-  tn_write_opt_int64(sb, "thread", n.thread)
-  tn_write_opt_int64(sb, "seq", n.seq)
-  sb.write_string(",\"title\":")
-  json::write_json_string(sb, n.title)
-  sb.write_string(",\"body\":")
-  json::write_json_string(sb, n.body)
-  sb.write_string(",\"tag\":")
-  json::write_json_string(sb, n.tag)
-  sb.write_string(",\"url\":")
-  json::write_json_string(sb, n.url)
-  match n.target {
-    Some(t) => {
-      sb.write_string(",\"target\":")
-      tn_write_target(sb, t)
-    }
-    None => ()
-  }
-  sb.write_string(",\"at\":")
-  n.at.write_json(sb)
-  sb.write_char('}')
-}
-
-fn tn_read_target(r : json::Reader) -> Result[TypedInboxTarget, json::DecodeError] {
-  r.begin_object()?
-  let mut route : Option[String] = None
-  let mut station : Option[String] = None
-  let mut id : Option[String] = None
-  while r.next_key()? {
-    let k = r.key()
-    match k {
-      "route" => route = Some(json::at_key(r.read_string(), k)?)
-      "station" => station = read_opt_str(r, k)?
-      "id" => id = read_opt_str(r, k)?
-      _ => r.skip_value()?
-    }
-  }
-  let route = match route { Some(v) => v; None => return Err(r.missing_key("route")) }
-  Ok(TypedInboxTarget::{ route, station, id })
-}
-
-fn tn_read_notice(r : json::Reader) -> Result[TypedNotice, json::DecodeError] {
-  r.begin_object()?
-  let mut id : Option[String] = None
-  let mut kind : Option[String] = None
-  let mut station : Option[String] = None
-  let mut workspace : Option[String] = None
-  let mut station_id : Option[String] = None
-  let mut station_name : Option[String] = None
-  let mut session : Option[String] = None
-  let mut thread : Option[Int64] = None
-  let mut seq : Option[Int64] = None
-  let mut title : Option[String] = None
-  let mut body : Option[String] = None
-  let mut tag : Option[String] = None
-  let mut url : Option[String] = None
-  let mut target : Option[TypedInboxTarget] = None
-  let mut at : Option[Int64] = None
-  while r.next_key()? {
-    let k = r.key()
-    match k {
-      "id" => id = Some(json::at_key(r.read_string(), k)?)
-      "kind" => kind = Some(json::at_key(r.read_string(), k)?)
-      "station" => station = Some(json::at_key(r.read_string(), k)?)
-      "workspace" => workspace = Some(json::at_key(r.read_string(), k)?)
-      "stationId" => station_id = Some(json::at_key(r.read_string(), k)?)
-      "stationName" => station_name = read_opt_str(r, k)?
-      "session" => session = Some(json::at_key(r.read_string(), k)?)
-      "thread" => thread = read_opt_exact_i64(r, k)?
-      "seq" => seq = read_opt_exact_i64(r, k)?
-      "title" => title = Some(json::at_key(r.read_string(), k)?)
-      "body" => body = Some(json::at_key(r.read_string(), k)?)
-      "tag" => tag = Some(json::at_key(r.read_string(), k)?)
-      "url" => url = Some(json::at_key(r.read_string(), k)?)
-      "target" => target = if r.take_null() { None } else { Some(json::at_key(tn_read_target(r), k)?) }
-      "at" => at = Some(read_exact_i64_key(r, k)?)
-      _ => r.skip_value()?
-    }
-  }
-  let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-  let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
-  let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
-  let workspace = match workspace { Some(v) => v; None => return Err(r.missing_key("workspace")) }
-  let station_id = match station_id { Some(v) => v; None => return Err(r.missing_key("stationId")) }
-  let session = match session { Some(v) => v; None => return Err(r.missing_key("session")) }
-  let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
-  let body = match body { Some(v) => v; None => return Err(r.missing_key("body")) }
-  let tag = match tag { Some(v) => v; None => return Err(r.missing_key("tag")) }
-  let url = match url { Some(v) => v; None => return Err(r.missing_key("url")) }
-  let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
-  Ok(TypedNotice::{
-    id, kind, station, workspace, station_id, station_name, session, thread, seq,
-    title, body, tag, url, target, at,
-  })
-}
-
-fn tn_read_notices(r : json::Reader) -> Result[Rows[TypedNotice], json::DecodeError] {
-  r.begin_array()?
-  let out : Array[TypedNotice] = []
-  while r.next_element()? {
-    out.push(tn_read_notice(r)?)
-  }
-  Ok(Rows::of(out))
-}
-
-pub impl json::WriteJson for TypedNotifyKinds {
-  fn write_json(self : TypedNotifyKinds, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"wait\":")
-    sb.write_string(if self.wait { "true" } else { "false" })
-    sb.write_string(",\"failed\":")
-    sb.write_string(if self.failed { "true" } else { "false" })
-    sb.write_string(",\"done\":")
-    json::write_json_string(sb, self.done)
-    sb.write_string(",\"message\":")
-    sb.write_string(if self.message { "true" } else { "false" })
-    sb.write_string(",\"billed\":")
-    sb.write_string(if self.billed { "true" } else { "false" })
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedNotifyKinds {
-  fn read_json(r : json::Reader) -> Result[TypedNotifyKinds, json::DecodeError] {
-    r.begin_object()?
-    let mut wait : Bool = false
-    let mut failed : Bool = false
-    let mut done : String = ""
-    let mut message : Bool = false
-    let mut billed : Bool = false
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "wait" => wait = json::at_key(r.read_bool(), k)?
-        "failed" => failed = json::at_key(r.read_bool(), k)?
-        "done" => done = json::at_key(r.read_string(), k)?
-        "message" => message = json::at_key(r.read_bool(), k)?
-        "billed" => billed = json::at_key(r.read_bool(), k)?
-        _ => r.skip_value()?
-      }
-    }
-    Ok(TypedNotifyKinds::{ wait, failed, done, message, billed })
-  }
-}
-
-pub impl json::WriteJson for TypedNotifyWorkspace {
-  fn write_json(self : TypedNotifyWorkspace, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    tn_write_opt_str(sb, "emoji", self.emoji)
-    tn_write_opt_str(sb, "icon", self.icon)
-    sb.write_string(",\"on\":")
-    sb.write_string(if self.on { "true" } else { "false" })
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedNotifyWorkspace {
-  fn read_json(r : json::Reader) -> Result[TypedNotifyWorkspace, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut name : Option[String] = None
-    let mut emoji : Option[String] = None
-    let mut icon : Option[String] = None
-    let mut on : Option[Bool] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => id = Some(json::at_key(r.read_string(), k)?)
-        "name" => name = Some(json::at_key(r.read_string(), k)?)
-        "emoji" => emoji = read_opt_str(r, k)?
-        "icon" => icon = read_opt_str(r, k)?
-        "on" => on = Some(json::at_key(r.read_bool(), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
-    Ok(TypedNotifyWorkspace::{ id, name, emoji, icon, on })
-  }
-}
-
-pub impl json::WriteJson for TypedNotifyWithdraw {
-  fn write_json(self : TypedNotifyWithdraw, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"seq\":")
-    self.seq.write_json(sb)
-    sb.write_string(",\"tags\":")
-    self.tags.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedNotifyWithdraw {
-  fn read_json(r : json::Reader) -> Result[TypedNotifyWithdraw, json::DecodeError] {
-    r.begin_object()?
-    let mut seq : Option[Int64] = None
-    let mut tags : Option[Rows[String]] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "seq" => seq = Some(read_exact_i64_key(r, k)?)
-        "tags" => tags = Some(json::at_key(Rows::read_json(r), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let seq = match seq { Some(v) => v; None => return Err(r.missing_key("seq")) }
-    let tags = match tags { Some(v) => v; None => return Err(r.missing_key("tags")) }
-    Ok(TypedNotifyWithdraw::{ seq, tags })
-  }
-}
-
-pub impl json::WriteJson for TypedNotifyView {
-  fn write_json(self : TypedNotifyView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"on\":")
-    sb.write_string(if self.on { "true" } else { "false" })
-    sb.write_string(",\"asked\":")
-    sb.write_string(if self.asked { "true" } else { "false" })
-    sb.write_string(",\"push\":")
-    sb.write_string(if self.push { "true" } else { "false" })
-    sb.write_string(",\"kinds\":")
-    self.kinds.write_json(sb)
-    sb.write_string(",\"preview\":")
-    sb.write_string(if self.preview { "true" } else { "false" })
-    sb.write_string(",\"muted\":")
-    self.muted.write_json(sb)
-    sb.write_string(",\"workspaces\":")
-    self.workspaces.write_json(sb)
-    sb.write_string(",\"permission\":")
-    json::write_json_string(sb, self.permission)
-    sb.write_string(",\"dndUntil\":")
-    self.dnd_until.write_json(sb)
-    sb.write_string(",\"suppressWhenActive\":")
-    sb.write_string(if self.suppress_when_active { "true" } else { "false" })
-    sb.write_string(",\"withdraw\":")
-    self.withdraw.write_json(sb)
-    sb.write_string(",\"show\":[")
-    let items = self.show.items
-    for i in 0..<items.length() {
-      if i > 0 { sb.write_char(',') }
-      tn_write_notice(sb, items[i])
-    }
-    sb.write_string("]}")
-  }
-}
-
-pub impl json::FromJson for TypedNotifyView {
-  fn read_json(r : json::Reader) -> Result[TypedNotifyView, json::DecodeError] {
-    r.begin_object()?
-    let mut on : Option[Bool] = None
-    let mut asked : Option[Bool] = None
-    let mut push : Option[Bool] = None
-    let mut kinds : TypedNotifyKinds = TypedNotifyKinds::{ wait: false, failed: false, done: "", message: false, billed: false }
-    let mut preview : Bool = false
-    let mut muted : Rows[String] = Rows::of([])
-    let mut workspaces : Rows[TypedNotifyWorkspace] = Rows::of([])
-    let mut permission : String = ""
-    let mut dnd_until : Int64 = 0L
-    let mut suppress_when_active : Bool = false
-    let mut withdraw : TypedNotifyWithdraw = TypedNotifyWithdraw::empty()
-    let mut show : Option[Rows[TypedNotice]] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "on" => on = Some(json::at_key(r.read_bool(), k)?)
-        "asked" => asked = Some(json::at_key(r.read_bool(), k)?)
-        "push" => push = Some(json::at_key(r.read_bool(), k)?)
-        "kinds" => kinds = json::at_key(TypedNotifyKinds::read_json(r), k)?
-        "preview" => preview = json::at_key(r.read_bool(), k)?
-        "muted" => muted = json::at_key(Rows::read_json(r), k)?
-        "workspaces" => workspaces = json::at_key(Rows::read_json(r), k)?
-        "permission" => permission = json::at_key(r.read_string(), k)?
-        "dndUntil" => dnd_until = read_exact_i64_key(r, k)?
-        "suppressWhenActive" => suppress_when_active = json::at_key(r.read_bool(), k)?
-        "withdraw" => withdraw = json::at_key(TypedNotifyWithdraw::read_json(r), k)?
-        "show" => show = Some(json::at_key(tn_read_notices(r), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
-    let asked = match asked { Some(v) => v; None => return Err(r.missing_key("asked")) }
-    let push = match push { Some(v) => v; None => return Err(r.missing_key("push")) }
-    let show = match show { Some(v) => v; None => return Err(r.missing_key("show")) }
-    Ok(TypedNotifyView::{
-      on, asked, push, kinds, preview, muted, workspaces, permission,
-      dnd_until, suppress_when_active, withdraw, show,
-    })
-  }
 }

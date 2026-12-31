@@ -81,7 +81,7 @@ members = ["app"]
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.3", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.12", subdir = "packages/crypto" }
-effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.5", subdir = "packages/effect" }
+effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.6", subdir = "packages/effect" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.18", subdir = "packages/flate" }
 base_codec = { path = "${join(repoRoot, "pion/base/packages/base_codec")}" }
 host_shim = { path = "${join(repoRoot, "pion/station/packages/host_shim")}" }

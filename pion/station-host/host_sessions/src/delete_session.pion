@@ -7,6 +7,7 @@ import "host_passwords"
 import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "nodepath"
 import "sql_db"
 import "locate"
 import "station_common"
@@ -71,7 +72,7 @@ fn session_room_under_data(data : String, ws : String) -> Option[String] {
 
 fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, except_key : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM sessions WHERE key<>?1 AND runtime_session_id=?2 AND (runtime=?3 OR original_runtime=?3) LIMIT 1",
+    "SELECT 1 FROM sessions WHERE key<>?1 AND runtime_session_id=?2 AND (runtime=?3 OR original_runtime=?3 OR COALESCE(NULLIF(runtime, ''), NULLIF(original_runtime, '')) IS NULL) LIMIT 1",
     [base_codec::json_str(except_key), base_codec::json_str(id), base_codec::json_str(runtime)],
   ) {
     Ok(Some(_)) => return true
@@ -79,7 +80,7 @@ fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, exc
     _ => ()
   }
   match db.first(
-    "SELECT 1 FROM runtime_sessions WHERE session_key<>?1 AND id=?2 AND (runtime=?3 OR runtime IS NULL) LIMIT 1",
+    "SELECT 1 FROM runtime_sessions WHERE session_key<>?1 AND id=?2 AND (runtime=?3 OR runtime IS NULL OR runtime='') LIMIT 1",
     [base_codec::json_str(except_key), base_codec::json_str(id), base_codec::json_str(runtime)],
   ) {
     Ok(Some(_)) => true
@@ -88,7 +89,13 @@ fn transcript_used_elsewhere(db : sql_db::Db, runtime : String, id : String, exc
   }
 }
 
-fn collect_session_sources(db : sql_db::Db, key : String, default_runtime : String, default_profile : String) -> Array[(String, String, String)] {
+fn collect_session_sources(
+  db : sql_db::Db,
+  key : String,
+  default_runtime : String,
+  default_profile : String,
+  use_original_fallback~ : Bool = false,
+) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let seen : Map[String, Bool] = Map::new()
   let add = fn(rt : String, id : String, prof : String) -> Unit {
@@ -99,12 +106,16 @@ fn collect_session_sources(db : sql_db::Db, key : String, default_runtime : Stri
       out.push((rt, id, prof))
     }
   }
+  let mut sess_rt = default_runtime
+  let mut sess_orig = ""
   match db.first("SELECT runtime, original_runtime, runtime_session_id, profile FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => {
       let id = text_column(r, "runtime_session_id")
       let rt = text_column(r, "runtime")
       let orig = text_column(r, "original_runtime")
       let prof = text_column(r, "profile")
+      if rt != "" { sess_rt = rt }
+      sess_orig = orig
       if id != "" {
         add(if rt != "" { rt } else { default_runtime }, id, if prof != "" { prof } else { default_profile })
         if orig != "" && orig != rt { add(orig, id, prof) }
@@ -112,13 +123,18 @@ fn collect_session_sources(db : sql_db::Db, key : String, default_runtime : Stri
     }
     _ => ()
   }
+  let fallback_rt = if use_original_fallback {
+    if sess_orig != "" { sess_orig } else { sess_rt }
+  } else {
+    default_runtime
+  }
   match db.all("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key=?", [base_codec::json_str(key)]) {
     Ok(rows) => {
       for r in rows {
         let id = text_column(r, "id")
         let rt = text_column(r, "runtime")
         let prof = text_column(r, "profile")
-        add(if rt != "" { rt } else { default_runtime }, id, if prof != "" { prof } else { default_profile })
+        add(if rt != "" { rt } else { fallback_rt }, id, if prof != "" { prof } else { default_profile })
       }
     }
     _ => ()
@@ -248,6 +264,11 @@ fn remove_if_inside_data(w : Option[World], path : String, real_data : String, i
   }
 }
 
+fn norm_logical_dir(path : String) -> String {
+  let j = nodepath::join("/", [path])
+  if j.length() > 1 && j.ends_with("/") { j.slice(0, j.length() - 1) } else { j }
+}
+
 fn collect_subagent_jsonl_files(dir : String, real_data : String, out : Array[String]) -> Unit {
   match station_sys::lstat_raw(dir) {
     Some(raw) if raw.starts_with("dir|") => ()
@@ -260,7 +281,7 @@ fn collect_subagent_jsonl_files(dir : String, real_data : String, out : Array[St
   match station_sys::read_dir(dir) {
     Some(names) => {
       for name in names {
-        let child = dir + "/" + name
+        let child = nodepath::join("/", [dir, name])
         match station_sys::lstat_raw(child) {
           Some(raw) if raw.starts_with("dir|") => collect_subagent_jsonl_files(child, real_data, out)
           Some(raw) if raw.starts_with("file|") && name.ends_with(".jsonl") => {
@@ -279,7 +300,137 @@ fn collect_subagent_jsonl_files(dir : String, real_data : String, out : Array[St
   }
 }
 
-fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+fn configured_profile_homes_in_data(data : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match station_sys::read_file_strict(nodepath::join("/", [data, "config.json"])) {
+    Ok(bytes) => {
+      match base_codec::json_parse(bytes.to_string()) {
+        Ok(cfg) => {
+          match base_codec::json_get(cfg, "profiles") {
+            Some(base_codec::Json::Arr(items)) => {
+              for item in items {
+                let id = match base_codec::json_get(item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+                let h = match base_codec::json_get(item, "home") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+                if h != "" {
+                  out.push((id, norm_logical_dir(station_sys::resolve_under(data, h))))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn profile_home_pairs_in_data(
+  data : String,
+  real_data : String,
+  configured_profiles : Array[(String, String)],
+  preferred_profile : String,
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_home = fn(logical_raw : String) -> Unit {
+    if logical_raw == "" { return }
+    let logical = norm_logical_dir(logical_raw)
+    match station_sys::realpath(logical) {
+      Some(rh) if del_within(rh, real_data) && !seen.contains(rh) => {
+        seen.set(rh, true)
+        out.push((rh, logical))
+      }
+      _ => ()
+    }
+  }
+  // Prefer configured profile homes (exact profile match first) so logical paths match Finder.
+  let rest : Array[String] = []
+  for pair in configured_profiles {
+    let (id, h) = pair
+    if preferred_profile != "" && id == preferred_profile { add_home(h) } else { rest.push(h) }
+  }
+  for h in rest { add_home(h) }
+  if preferred_profile != "" && !preferred_profile.contains("/") && !preferred_profile.contains("..") {
+    add_home(nodepath::join("/", [data, "homes", preferred_profile]))
+  }
+  let homes = nodepath::join("/", [data, "homes"])
+  match station_sys::read_dir(homes) {
+    Some(names) => {
+      names.sort()
+      for name in names {
+        if name.starts_with(".") { continue }
+        add_home(nodepath::join("/", [homes, name]))
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+fn claude_project_dir_pairs(
+  data : String,
+  real_data : String,
+  places : Array[String],
+  configured_profiles : Array[(String, String)],
+  preferred_profile : String,
+) -> Array[(String, String)] {
+  let dirs : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_dir = fn(logical_raw : String) -> Unit {
+    let logical = norm_logical_dir(logical_raw)
+    if station_sys::lstat_raw(logical).is_none() { return }
+    match station_sys::realpath(logical) {
+      Some(rp) if del_within(rp, real_data) && !seen.contains(rp) => {
+        seen.set(rp, true)
+        dirs.push((rp, logical))
+      }
+      _ => ()
+    }
+  }
+  let roots : Array[String] = [nodepath::join("/", [data, "transcripts", "claude"])]
+  for pair in profile_home_pairs_in_data(data, real_data, configured_profiles, preferred_profile) {
+    let lh = pair.1
+    roots.push(nodepath::join("/", [lh, "projects"]))
+    let dot_claude_projects = nodepath::join("/", [lh, ".claude", "projects"])
+    if !lh.ends_with("/.claude") && station_sys::lstat_raw(dot_claude_projects).is_some() {
+      roots.push(dot_claude_projects)
+    }
+  }
+  for place in places {
+    if place == "" { continue }
+    let slug = builders_usage::claude_project(place)
+    for root in roots { add_dir(nodepath::join("/", [root, slug])) }
+    match station_sys::realpath(place) {
+      Some(rp) if rp != place => {
+        let rslug = builders_usage::claude_project(rp)
+        for root in roots { add_dir(nodepath::join("/", [root, rslug])) }
+      }
+      _ => ()
+    }
+  }
+  for root in roots {
+    match station_sys::read_dir(root) {
+      Some(names) => {
+        names.sort()
+        for name in names {
+          if name.starts_with(".") { continue }
+          let p = nodepath::join("/", [root, name])
+          let raw = station_sys::lstat_raw(p).unwrap_or("")
+          if raw.starts_with("dir|") {
+            add_dir(p)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  dirs
+}
+
+fn pack_session_history_targets(db : sql_db::Db, data : String, key : String) -> Result[Array[host_upkeep::PackHistoryTarget], String] {
   let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok([])
@@ -293,7 +444,7 @@ fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> R
   let places : Array[String] = []
   if ws != "" { places.push(ws) }
   if cwd != "" && cwd != ws { places.push(cwd) }
-  let sources = collect_session_sources(db, key, rt, prof)
+  let sources = collect_session_sources(db, key, rt, prof, use_original_fallback=true)
   // Align with Node cold.ts `historyFilesSoon`: if any runtime session source is shared
   // with another shown or running session, leave all transcripts of this session hot.
   for src in sources {
@@ -304,22 +455,38 @@ fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> R
       Err(e) => return Err(e.message)
     }
   }
-  let out : Array[String] = []
+  let configured_profiles = configured_profile_homes_in_data(data)
+  let out : Array[host_upkeep::PackHistoryTarget] = []
+  let seen_phys : Map[String, Bool] = Map::new()
   for src in sources {
-    let (srt, sid, _) = src
+    let (srt, sid, sprof) = src
     if srt == "claude" {
-      for proj_dir in claude_project_dirs(real_data, places) {
-        let plain = proj_dir + "/" + sid + ".jsonl"
-        match station_sys::lstat_raw(plain) {
-          Some(raw) if raw.starts_with("file|") && station_sys::lstat_raw(plain + ".zst").is_none() => {
-            match station_sys::realpath(plain) {
-              Some(rp) if del_within(rp, real_data) => out.push(plain)
-              _ => ()
+      for dir_pair in claude_project_dir_pairs(data, real_data, places, configured_profiles, sprof) {
+        let (phys_dir, logical_dir) = dir_pair
+        let phys_plain = nodepath::join("/", [phys_dir, sid + ".jsonl"])
+        let logical_plain = nodepath::join("/", [logical_dir, sid + ".jsonl"])
+        if !seen_phys.contains(phys_plain) {
+          match station_sys::lstat_raw(phys_plain) {
+            Some(raw) if raw.starts_with("file|") && station_sys::lstat_raw(phys_plain + ".zst").is_none() => {
+              match station_sys::realpath(phys_plain) {
+                Some(rp) if del_within(rp, real_data) => {
+                  seen_phys.set(phys_plain, true)
+                  out.push(host_upkeep::PackHistoryTarget::{ physical: phys_plain, logical: logical_plain, runtime: "claude", searchable: true })
+                }
+                _ => ()
+              }
             }
+            _ => ()
           }
-          _ => ()
         }
-        collect_subagent_jsonl_files(proj_dir + "/" + sid + "/subagents", real_data, out)
+        let subs : Array[String] = []
+        collect_subagent_jsonl_files(nodepath::join("/", [phys_dir, sid, "subagents"]), real_data, subs)
+        for sub in subs {
+          if !seen_phys.contains(sub) {
+            seen_phys.set(sub, true)
+            out.push(host_upkeep::PackHistoryTarget::{ physical: sub, logical: sub, runtime: "claude", searchable: false })
+          }
+        }
       }
     }
   }
@@ -342,7 +509,7 @@ fn session_sources_still_unused(db : sql_db::Db, key : String) -> Bool {
   }
   let rt = text_column(row, "runtime")
   let prof = text_column(row, "profile")
-  for src in collect_session_sources(db, key, rt, prof) {
+  for src in collect_session_sources(db, key, rt, prof, use_original_fallback=true) {
     let (srt, sid, _) = src
     match station_store::transcript_in_use(db, srt, sid, key) {
       Ok(false) => ()
@@ -364,14 +531,14 @@ fn pack_session_history_in(
     return Ok(0)
   }
   let real_data = station_sys::realpath(data).unwrap_or(data)
-  let located = match host_upkeep::session_history_files(db, data, key, true, t=t) {
+  let located = match host_upkeep::session_history_targets(db, data, key, true, t=t) {
     Ok(xs) if xs.length() > 0 => {
-      let plain : Array[String] = []
-      for p in xs {
-        match station_sys::lstat_raw(p) {
+      let plain : Array[host_upkeep::PackHistoryTarget] = []
+      for target in xs {
+        match station_sys::lstat_raw(target.physical) {
           Some(raw) if raw.starts_with("file|") => {
-            match station_sys::realpath(p) {
-              Some(rp) if del_within(rp, real_data) => plain.push(p)
+            match station_sys::realpath(target.physical) {
+              Some(rp) if del_within(rp, real_data) => plain.push(target)
               _ => ()
             }
           }
@@ -381,29 +548,34 @@ fn pack_session_history_in(
       Ok(plain)
     }
     _ if host_runtime::cancelled(t) => return Ok(0)
-    _ => pack_session_history_paths(db, data, key)
+    _ => pack_session_history_targets(db, data, key)
   }
-  let paths = located?
+  let targets = located?
   let mut packed = 0
   let mut busy_err : Option[String] = None
-  for rp in paths {
+  for target in targets {
     if host_runtime::cancelled(t) || !ready() || !session_sources_still_unused(db, key) {
       break
     }
     match host_upkeep::pack_transcript_file(
       t,
       data,
-      rp,
+      target.physical,
       fn() -> Bool { !host_runtime::cancelled(t) && ready() && session_sources_still_unused(db, key) },
       segment_bytes=segment_bytes,
     ) {
-      Ok(true) => packed += 1
+      Ok(true) => {
+        packed += 1
+        if target.searchable {
+          host_upkeep::notify_history_sidecar_archived(db, target.logical, target.runtime)
+        }
+      }
       Ok(false) => ()
       Err(e) => {
         if e.starts_with("busy:") {
           if busy_err.is_none() { busy_err = Some(e) }
         } else {
-          return Err("transcript not packed: " + rp + ": " + e)
+          return Err("transcript not packed: " + target.physical + ": " + e)
         }
       }
     }

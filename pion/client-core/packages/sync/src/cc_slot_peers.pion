@@ -461,14 +461,16 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
   }
   match base_codec::json_get(me, "workspaces") {
     Some(base_codec::Json::Arr(ws)) => {
+      let seen : Map[String, Bool] = Map::new()
       for w in ws {
         let id = match xs_str(w, "id") {
           Some(s) => s
           None => continue
         }
-        if xshare_place(out, id).is_some() || !self.can_read_workspace(id) {
+        if seen.contains(id) || !self.can_read_workspace(id) {
           continue
         }
+        seen.set(id, true)
         let (org, outside) = xshare_org_of(w)
         out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside, share_hidden: xshare_share_hidden_of(w) })
       }
@@ -505,6 +507,23 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
 /// for `views::project_chat_row_*` (`views.ts` `#rowMenu`): those its org keeps it from left out (xshare_roles_for).
 /// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
 fn ClientCore::xshare_place_roles(self : ClientCore, here : String) -> Option[Array[(String, Option[String])]] {
+  if self.batch_xshare_active {
+    match self.batch_xshare_roles.get(here) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let all = match self.batch_xshare_places {
+      Some(ps) => ps
+      None => {
+        let built = self.xshare_places()
+        self.batch_xshare_places = Some(built)
+        built
+      }
+    }
+    let roles = xshare_roles_for(all, here)
+    self.batch_xshare_roles.set(here, roles)
+    return roles
+  }
   xshare_roles_for(self.xshare_places(), here)
 }
 

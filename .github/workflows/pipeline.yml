@@ -1969,6 +1969,15 @@ jobs:
             /pion/tools/codecgen/pion.toml
             /pion/**/pion.toml
             /pion/**/tests/**
+            /pion/**/test/**/*.ts
+            /pion/**/test/**/*.mts
+            /pion/**/test/**/*.cts
+            /pion/**/test/**/*.js
+            /pion/**/test/**/*.mjs
+            /pion/**/test/**/*.cjs
+            /pion/**/test/**/*.rs
+            /pion/**/test/**/*.pion
+            /pion/**/test/**/*.c
             /pion/app/TOOLCHAIN*
             /pion/app/native
             /pion/client-core/packages/core_abi/native
@@ -3426,7 +3435,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -3980,7 +3989,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -4484,7 +4493,7 @@ jobs:
           export TMPDIR="$job_tmp"
           t_run0=$(date +%s)
           last_hb=$t_run0
-          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
+          ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 2 --run-jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           while kill -0 "$test_pid" 2>/dev/null; do
             sleep 1
             now_s=$(date +%s)
@@ -4570,7 +4579,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"

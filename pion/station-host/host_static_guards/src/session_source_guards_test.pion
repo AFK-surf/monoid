@@ -230,10 +230,16 @@ fn st_bare_starts(w : World) -> Array[String] {
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
-    let n = text.split("\"startTurnFor\"").length() - 1
-    // (turns.pion: the entry itself; plugin_hooks_door.pion: the hooks reading a write by its name, no call)
-    let allowed = if name == "turns.pion" || name == "plugin_hooks_door.pion" { 1 } else { 0 }
-    if n != allowed { out.push(name + ": " + n.to_string()) }
+    let said = fn(words : String) -> Int { text.split(words).length() - 1 }
+    // (turns.pion: the entry itself; turn_store.pion: the write, known by this name; plugin_hooks_door.pion: the hooks
+    // reading a write by its name, no call)
+    let allowed = if name == "turns.pion" || name == "turn_store.pion" || name == "plugin_hooks_door.pion" { 1 } else { 0 }
+    if said("\"startTurnFor\"") != allowed { out.push(name + ": " + said("\"startTurnFor\"").to_string()) }
+    // The write is made behind that name alone, asked for by `SessionEngine::store`.
+    let asked = if name == "turns.pion" || name == "turn_store.pion" { 1 } else { 0 }
+    if said("turn_store_write(") != asked { out.push(name + ": turn_store_write " + said("turn_store_write(").to_string()) }
+    let made = if name == "turn_store.pion" { 2 } else { 0 }
+    if said("keep_turn_start(") != made { out.push(name + ": keep_turn_start " + said("keep_turn_start(").to_string()) }
   }
   out
 }
@@ -245,7 +251,7 @@ test "what a running turn tells the sessions actor goes through tell_in_order: s
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
-    for told in ["LiveEvent", "Written", "Compacted", "Answer", "Ended", "FollowedEnded", "TurnGone", "RuntimeId", "WordsOut", "Read", "SteerReceipt", "SteerRejected", "ToolsLost", "WarmClosed"] {
+    for told in ["LiveEvent", "Written", "Compacted", "Answer", "Ended", "FollowedEnded", "TurnGone", "RuntimeId", "WordsOut", "Read", "SteerReceipt", "SteerRejected", "ToolsLost", "ExitWords", "WarmClosed"] {
       debug_assert(!text.contains("send(Request::" + told + "("), name + " sends " + told + " itself")
     }
   }

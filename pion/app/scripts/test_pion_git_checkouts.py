@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import contextlib
 from contextlib import redirect_stdout
 import io
+import json
 import os
 import re
 import shutil
@@ -484,8 +486,7 @@ class WorkflowTest(unittest.TestCase):
             phases = ["id: invar", "win_git_cache.py unpack-start invar", "win_git_cache.py start",
                       "id: git-cache", "win_git_cache.py unpack-start deps",
                       "id: src-hash", "ci_src_hash.py", "id: toolchain-cache",
-                      "id: cas-cache", "win_git_cache.py unpack-join invar", "win_git_cache.py unpack-join deps",
-                      "win_git_cache.py join",
+                      "id: cas-cache", "win_git_cache.py finish-warm",
                       'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app',
                       'pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui',
                       'left="$(LEFT)"', 'timeout "$left" sh pion/app/scripts/check-native-host.sh windows']
@@ -527,6 +528,335 @@ class WorkflowTest(unittest.TestCase):
         step = self.wf[verify:save]
         self.assertLess(step.index("prune_pion_git_cache.py"), step.index("fetch --locked --offline pion/app"))
         self.assertIn("fetch --locked --offline pion/ui", step)
+
+
+def _make_good_prefix(prefix: Path, exe: str = "") -> None:
+    for d in ("bin", "lib", "share/pion/runtime", "share/pion/std/proc"):
+        (prefix / d).mkdir(parents=True, exist_ok=True)
+    for name in ("pionc", "qbe"):
+        p = prefix / "bin" / f"{name}{exe}"
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(p, 0o755)
+    for rel in (
+        "lib/libpionrt.a",
+        "share/pion/runtime/pion_rt.c",
+        "share/pion/runtime/pion_rt.h",
+        *cache.DEFAULT_SIMD_FILES,
+    ):
+        (prefix / rel).write_bytes(b"ok\n")
+
+
+class FinishWarmAndPrefixTest(unittest.TestCase):
+    def test_prefix_ready_manifest_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            pfx = base / "pfx"
+            _make_good_prefix(pfx)
+            self.assertTrue(cache.prefix_ready(pfx))
+
+            # Empty 0-SIMD manifest is valid.
+            mf = pfx / "share/pion/runtime/.simd-files"
+            for rel in cache.DEFAULT_SIMD_FILES:
+                (pfx / rel).unlink()
+            mf.write_bytes(b"")
+            self.assertTrue(cache.prefix_ready(pfx))
+
+            # Single-line blank, CRLF, NUL, and lib-only are invalid.
+            for bad in (
+                b"\n",
+                b"lib/libpionrt_simd.a\r\nshare/pion/runtime/pion_simd.c\r\n",
+                b"lib/libpionrt_simd.a\x00\n",
+                b"lib/libpionrt_simd.a\n",
+            ):
+                mf.write_bytes(bad)
+                self.assertFalse(cache.prefix_ready(pfx), repr(bad))
+
+            # Missing libpionrt_simd.a/pion_simd.c fails when listed.
+            mf.write_bytes(b"lib/libpionrt_simd.a\nshare/pion/runtime/pion_simd.c\n")
+            self.assertFalse(cache.prefix_ready(pfx))
+            (pfx / "lib/libpionrt_simd.a").write_bytes(b"lib")
+            (pfx / "share/pion/runtime/pion_simd.c").write_bytes(b"c")
+            self.assertTrue(cache.prefix_ready(pfx))
+
+    def test_prefix_ready_handles_manifest_read_oserror(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pfx = Path(td) / "pfx"
+            _make_good_prefix(pfx)
+            (pfx / "share/pion/runtime/.simd-files").write_bytes(b"")
+            with patch.object(Path, "read_bytes", side_effect=OSError("unreadable")):
+                self.assertFalse(cache.prefix_ready(pfx))
+
+    def test_is_exec_nonempty_windows_semantics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            plain = base / "foo.txt"
+            plain.write_bytes(b"hello")
+            exe = base / "pionc.exe"
+            exe.write_bytes(b"not-checked-suffix")
+            bat = base / "tool.bat"
+            bat.write_bytes(b"@echo off\n")
+            shebang = base / "pionc"
+            shebang.write_bytes(b"#!/bin/sh\n")
+            mz = base / "qbe"
+            mz.write_bytes(b"MZ\x90\x00")
+            with patch.object(cache.os, "name", "nt"), patch.object(cache.os, "access", return_value=True):
+                self.assertFalse(cache._is_exec_nonempty(plain))
+                self.assertTrue(cache._is_exec_nonempty(exe))
+                self.assertTrue(cache._is_exec_nonempty(bat))
+                self.assertTrue(cache._is_exec_nonempty(shebang))
+                self.assertTrue(cache._is_exec_nonempty(mz))
+            with patch.object(cache.os, "name", "nt"), patch.object(cache.os, "access", return_value=False):
+                self.assertFalse(cache._is_exec_nonempty(exe))
+
+    def test_check_toolchain_windows_virtual_path_and_exec_semantics(self) -> None:
+        src = (HERE / "check-toolchain.sh").read_text(encoding="utf-8")
+        marker_start = src.index("MSYS_RE = re.compile")
+        marker_end = src.index("def read_pin(")
+        snippet = src[marker_start:marker_end]
+        ns: dict[str, object] = {"os": os, "re": re, "stat": __import__("stat"), "Path": Path}
+        exec(snippet, ns)
+        norm_path = ns["norm_path"]
+        is_exec_nonempty = ns["is_exec_nonempty"]
+
+        with patch.object(os, "name", "nt"):
+            with self.assertRaises(SystemExit) as ctx:
+                norm_path("/tmp/tmp.XXXXXX")
+            self.assertEqual(ctx.exception.code, 255)
+            with self.assertRaises(SystemExit) as ctx2:
+                norm_path("/usr/bin/env")
+            self.assertEqual(ctx2.exception.code, 255)
+            self.assertEqual(norm_path("/c/Users/runner").as_posix(), "C:/Users/runner")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            plain = base / "plain.txt"
+            plain.write_bytes(b"plain")
+            exe = base / "pionc.exe"
+            exe.write_bytes(b"data")
+            sh_bin = base / "qbe"
+            sh_bin.write_bytes(b"#!/bin/sh\n")
+            with patch.object(os, "name", "nt"), patch.object(os, "access", return_value=True):
+                self.assertFalse(is_exec_nonempty(plain))
+                self.assertTrue(is_exec_nonempty(exe))
+                self.assertTrue(is_exec_nonempty(sh_bin))
+
+    def test_finish_warm_returns_10_when_prefix_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            pfx = base / "incomplete"
+            pfx.mkdir()
+            env_file = base / "github_env"
+            with patch.dict(os.environ, {"RUNNER_TEMP": str(base)}, clear=False):
+                with (
+                    patch.object(cache, "unpack_join") as mock_uj,
+                    patch.object(cache, "join") as mock_j,
+                    patch.object(cache, "move") as mock_mv,
+                    patch.object(cache, "_write_github_env") as mock_env,
+                ):
+                    rc = cache.finish_warm([
+                        "--prefix", str(pfx),
+                        "--exe", ".exe",
+                        "--check-prefix",
+                        "--invar-hit", "true",
+                        "--deps-matched-key", "deps-key",
+                        "--github-env", str(env_file),
+                    ])
+            self.assertEqual(rc, cache.PREFIX_NOT_READY_RC)
+            mock_uj.assert_not_called()
+            mock_j.assert_not_called()
+            mock_mv.assert_not_called()
+            mock_env.assert_not_called()
+            self.assertFalse(env_file.exists())
+
+    def test_finish_warm_call_order_and_paths(self) -> None:
+        cases = [
+            ("warm_ready", True, True, "deps-k", True,
+             ["prefix_ready", "unpack_join:invar", "unpack_join:deps", "move:False", "write_env"]),
+            ("cold_no_deps", False, False, "", False,
+             ["join", "move:False", "write_env"]),
+            ("cold_with_deps", False, False, "deps-k", False,
+             ["unpack_join:deps", "join", "move:False", "write_env"]),
+            ("warm_not_ready", True, True, "deps-k", False,
+             ["prefix_ready"]),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            pfx = base / "pfx"
+            env_file = base / "gh_env"
+            for name, check_pfx, invar_hit, deps_key, pfx_ok, expected in cases:
+                with self.subTest(case=name):
+                    order: list[str] = []
+
+                    def rec_pfx(*_a, **_kw):
+                        order.append("prefix_ready")
+                        return pfx_ok
+
+                    def rec_uj(_t, target):
+                        order.append(f"unpack_join:{target}")
+
+                    def rec_j(_t):
+                        order.append("join")
+
+                    def rec_mv(_root, split):
+                        order.append(f"move:{split}")
+
+                    def rec_env(*_a, **_kw):
+                        order.append("write_env")
+
+                    argv = [
+                        "--prefix", str(pfx),
+                        "--exe", ".exe",
+                        "--invar-hit", "true" if invar_hit else "false",
+                        "--deps-matched-key", deps_key,
+                        "--github-env", str(env_file),
+                    ]
+                    if check_pfx:
+                        argv.append("--check-prefix")
+                    with (
+                        patch.dict(os.environ, {"RUNNER_TEMP": str(base)}, clear=False),
+                        patch.object(cache, "prefix_ready", side_effect=rec_pfx),
+                        patch.object(cache, "unpack_join", side_effect=rec_uj),
+                        patch.object(cache, "join", side_effect=rec_j),
+                        patch.object(cache, "move", side_effect=rec_mv),
+                        patch.object(cache, "_write_github_env", side_effect=rec_env),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        rc = cache.finish_warm(argv)
+                    self.assertEqual(rc, 0 if (not check_pfx or pfx_ok) else cache.PREFIX_NOT_READY_RC)
+                    self.assertEqual(order, expected)
+
+    def test_write_github_env_format_lf_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            env_file = base / "gh_env"
+            pfx = base / "tc"
+            cache._write_github_env(env_file, pfx, ".exe")
+            raw = env_file.read_bytes()
+            self.assertNotIn(b"\r", raw)
+            lines = raw.decode("utf-8").splitlines()
+            self.assertEqual(lines, [
+                f"PIONC={(pfx / 'bin/pionc.exe').as_posix()}",
+                f"PION_QBE={(pfx / 'bin/qbe.exe').as_posix()}",
+                f"PION_RT_LIB={(pfx / 'lib/libpionrt.a').as_posix()}",
+                f"PION_RT_SRC={(pfx / 'share/pion/runtime/pion_rt.c').as_posix()}",
+            ])
+
+
+class LinkStillfailOfflineFirstTest(unittest.TestCase):
+    def _make_fake_repo(
+        self, root: Path, log_path: Path, offline_rc: int, online_rc: int = 0
+    ) -> tuple[Path, Path]:
+        fake_scripts = root / "pion/app/scripts"
+        fake_host_pkg = root / "pion/app/packages/stillfail_host"
+        fake_station_scripts = root / "pion/station/scripts"
+        fake_scripts.mkdir(parents=True, exist_ok=True)
+        fake_host_pkg.mkdir(parents=True, exist_ok=True)
+        fake_station_scripts.mkdir(parents=True, exist_ok=True)
+        ensure_pionc = fake_station_scripts / "ensure-pionc.sh"
+        ensure_pionc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(ensure_pionc, 0o755)
+        link_script = fake_scripts / "link-stillfail.sh"
+        shutil.copy2(HERE / "link-stillfail.sh", link_script)
+        os.chmod(link_script, 0o755)
+        (fake_host_pkg / "pion.toml").write_text(
+            '[package]\nname = "stillfail_host"\n\n[dependencies]\n'
+            'host = { git = "https://example.invalid/invar.git", rev = "0000000000000000000000000000000000000000" }\n',
+            encoding="utf-8",
+        )
+        host_dir = root / "invar_host"
+        (host_dir / "compat").mkdir(parents=True, exist_ok=True)
+        (host_dir / "compat/moonbit.h").write_text("/* stub */\n", encoding="utf-8")
+        (host_dir / "pion.toml").write_text(
+            '[package]\nname = "host"\n\n[link.linux]\nlibs = ["m"]\n',
+            encoding="utf-8",
+        )
+        fetch_json = json.dumps({"packages": [{"name": "host", "dir": str(host_dir)}]})
+        fake = root / "fake_pionc.sh"
+        fake.write_text(
+            f"""#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "{log_path}"
+case "$*" in
+  *"--offline"*)
+    if [ "{offline_rc}" -eq 0 ]; then
+      printf '%s\\n' '{fetch_json}'
+      exit 0
+    fi
+    echo "offline miss" >&2
+    exit {offline_rc}
+    ;;
+  *)
+    if [ "{online_rc}" -eq 0 ]; then
+      printf '%s\\n' '{fetch_json}'
+      exit 0
+    fi
+    echo "online fail" >&2
+    exit {online_rc}
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        os.chmod(fake, 0o755)
+        return link_script, fake
+
+    def _run_export(
+        self, link_script: Path, fake_pionc: Path, out_dir: Path, work_dir: Path, extra_env: dict[str, str]
+    ) -> subprocess.CompletedProcess:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update({
+            "PIONC": str(fake_pionc),
+            "STILLFAIL_UI_WORK": str(work_dir),
+            "STILLFAIL_EXPORT_RT": "0",
+        })
+        env.update(extra_env)
+        return subprocess.run(
+            ["sh", str(link_script), "--export-prebuilt-meta", "linux", str(out_dir)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_offline_hit_skips_online_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log_path = root / "calls.log"
+            link_script, fake = self._make_fake_repo(root, log_path, offline_rc=0)
+            out_dir = root / "out"
+            work_dir = root / "work"
+            res = self._run_export(link_script, fake, out_dir, work_dir, {})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls, ["fetch --locked --offline pion/app"])
+            self.assertEqual((out_dir / "sys-args.txt").read_text(encoding="utf-8").splitlines(), ["-lm"])
+            self.assertTrue((out_dir / "compat/moonbit.h").is_file())
+
+    def test_offline_only_miss_fails_closed_without_online_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log_path = root / "calls.log"
+            link_script, fake = self._make_fake_repo(root, log_path, offline_rc=1)
+            out_dir = root / "out"
+            work_dir = root / "work"
+            res = self._run_export(link_script, fake, out_dir, work_dir, {"STILLFAIL_FETCH_OFFLINE_ONLY": "1"})
+            self.assertNotEqual(res.returncode, 0)
+            calls = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls, ["fetch --locked --offline pion/app"])
+            self.assertFalse((out_dir / "sys-args.txt").exists())
+
+    def test_serial_offline_miss_falls_back_to_online_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            log_path = root / "calls.log"
+            link_script, fake = self._make_fake_repo(root, log_path, offline_rc=1, online_rc=0)
+            out_dir = root / "out"
+            work_dir = root / "work"
+            res = self._run_export(link_script, fake, out_dir, work_dir, {"STILLFAIL_FETCH_OFFLINE_ONLY": "0"})
+            self.assertEqual(res.returncode, 0, res.stderr)
+            calls = log_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls, ["fetch --locked --offline pion/app", "fetch pion/app"])
+            self.assertEqual((out_dir / "sys-args.txt").read_text(encoding="utf-8").splitlines(), ["-lm"])
 
 
 if __name__ == "__main__":

@@ -249,6 +249,7 @@ test "generic ACP unavailable auto tier deletes unstarted session and forces fre
     explicit_runtime:"",explicit_model:"",ack:None,files_json:"",quoted:"",from_bot:false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(handle_connect_inbound_in_db(db,dir,Some("w1"),now + 1000L,ev,made=made,cfg_json=cfg).is_ok(),"inbound after delete")
   debug_assert(made.contains(skey),"next inbound message must enter fresh admission (made) instead of reviving old medium row")

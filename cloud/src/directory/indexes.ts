@@ -53,9 +53,12 @@ export const LATE_INDEXES: readonly LateIndex[] = [
   ["devices_by_user", "devices", "(sub)"],
   // stations.ts dropPush, a browser's subscription with every account: an entry each, none for an app's token.
   ["push_by_endpoint_alone", "push", "(endpoint) WHERE endpoint IS NOT NULL"],
-  // l4es.ts platform cloud station quota counts: workspace-level and account-level.
+  // l4es.ts platform cloud station quota counts and Hub platform-station lookups.
   ["managed_stations_platform_by_workspace", "managed_stations", "(workspace) WHERE pool = 'platform'"],
+  ["managed_stations_platform_by_station", "managed_stations", "(station) WHERE pool = 'platform' AND station IS NOT NULL"],
   ["workspaces_by_creator_cloud", "workspaces", "(created_by) WHERE cloud_stations IS NULL"],
+  // l4es.ts timed platform cloud station expiry sweep and alarm scheduling.
+  ["workspaces_cloud_expires", "workspaces", "(cloud_stations_expires_at) WHERE cloud_stations_expires_at IS NOT NULL"],
 ];
 
 /** What calls are given between two, in seconds: from the end of one, however long it took, to the start of the next. */

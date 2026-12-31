@@ -211,3 +211,145 @@ test "stationDiag: a pre-head transport failure identifies the route of the fail
     sdg_must(!copy.contains("Last route:") && (uid == "" || copy.contains("uid=" + uid)), "only the failed attempt's route: " + copy)
   }
 }
+
+test "stationDiag: direct cloud wake managed states (sleeping, woken, online, expiry, always_on)" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let station = OPS_WS + "/st1"
+  core.set_choose_host(fn(_a : String) -> Bool { false }, fn() -> Int64 { 1795161000000L })
+  core.utc_offset_min = 480
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"pool\":\"platform\",\"sleep_mode\":\"auto\",\"station\":\"st1\",\"created_at\":1}]}",
+    confirmed=Some(1000L),
+  )
+  // Auto-sleep platform station with link down reports sleeping.
+  let d1 = sdg_value(core, 10)
+  sdg_must(sdg_text(d1, "asleep") == "sleeping", "platform auto-sleep station should report sleeping: " + base_codec::json_stringify(d1))
+
+  // Marking direct_woken switches to woken until expiry or link_up.
+  core.note_direct_woken(station, rt.now() + 60000L)
+  let d2 = sdg_value(core, 11)
+  sdg_must(sdg_text(d2, "asleep") == "woken", "direct_woken should report woken: " + base_codec::json_stringify(d2))
+
+  // Expiry timer clears direct_woken and falls back to sleeping.
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  let d3 = sdg_value(core, 12)
+  sdg_must(sdg_text(d3, "asleep") == "sleeping", "expired direct_woken should fall back to sleeping: " + base_codec::json_stringify(d3))
+
+  // Coming online clears direct_woken and asleep is absent.
+  core.note_direct_woken(station, rt.now() + 60000L)
+  core.set_choose_host(fn(a : String) -> Bool { a == station }, fn() -> Int64 { 1795161000000L })
+  core.note_station_link(station, ConnectionState::Connected)
+  sdg_must(core.station_cards.direct_woken.get(station).is_none(), "link online clears direct_woken")
+  let d4 = sdg_value(core, 13)
+  sdg_must(sdg_text(d4, "asleep") == "", "online station should not report asleep: " + base_codec::json_stringify(d4))
+
+  // always_on station does not report sleeping when offline.
+  core.set_choose_host(fn(_a : String) -> Bool { false }, fn() -> Int64 { 1795161000000L })
+  core.note_station_link(station, ConnectionState::Disconnected("offline"))
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\",\"station\":\"st1\",\"created_at\":1}]}",
+    confirmed=Some(1001L),
+  )
+  let d5 = sdg_value(core, 14)
+  sdg_must(sdg_text(d5, "asleep") == "", "always_on station should not report sleeping: " + base_codec::json_stringify(d5))
+
+  // Workspace-pool managed station with a Hub route falls back to Hub semantics (not direct sleeping).
+  let fake_hub = FakeHub::new(rt=rt)
+  let pool = fake_hub.pool
+  let routes : Map[String, String] = Map::new()
+  routes.set(OPS_WS, "wss://hub.example/ws")
+  pool.configure(routes)
+  core.hub_connects.pool = Some(pool)
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"sleep_mode\":\"auto\",\"station\":\"st1\",\"created_at\":1}]}",
+    confirmed=Some(1002L),
+  )
+  let d6 = sdg_value(core, 15)
+  sdg_must(sdg_text(d6, "asleep") == "", "workspace-pool station with Hub route must not fall back to direct sleeping: " + base_codec::json_stringify(d6))
+
+  // Platform-pool station STILL reports sleeping even when the workspace has a Hub route.
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"pool\":\"platform\",\"sleep_mode\":\"auto\",\"station\":\"st1\",\"created_at\":1}]}",
+    confirmed=Some(1003L),
+  )
+  let d7 = sdg_value(core, 16)
+  sdg_must(sdg_text(d7, "asleep") == "sleeping", "platform station must report sleeping even with Hub route: " + base_codec::json_stringify(d7))
+  pool.close()
+}
+
+test "stationDiag: clear_direct_woken, drop_stations, and cloud_down flip refresh subscribed diagnostics" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let station = OPS_WS + "/st1"
+  core.set_choose_host(fn(_a : String) -> Bool { false }, fn() -> Int64 { 1795161000000L })
+  core.utc_offset_min = 480
+  let _ = store::upsert_workspace(
+    core.db,
+    OPS_WS,
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"pool\":\"platform\",\"sleep_mode\":\"auto\",\"station\":\"st1\",\"created_at\":1}]}",
+    confirmed=Some(1000L),
+  )
+  // Subscribe to stationDiag first.
+  let d0 = sdg_value(core, 20)
+  sdg_must(sdg_text(d0, "asleep") == "sleeping", "initial sleeping")
+
+  // clear_direct_woken cancels timer fiber and clears woken immediately.
+  core.note_direct_woken(station, rt.now() + 60000L)
+  sdg_must(core.station_cards.direct_woken_timers.contains(station), "timer fiber stored")
+  core.clear_direct_woken(station)
+  sdg_must(!core.station_cards.direct_woken.contains(station) && !core.station_cards.direct_woken_timers.contains(station), "clear_direct_woken removes entry and timer")
+  let d1 = sdg_value(core, 21)
+  sdg_must(sdg_text(d1, "asleep") == "sleeping", "cleared direct_woken falls back to sleeping")
+
+  // drop_stations clears direct_woken and timer fiber.
+  core.note_direct_woken(station, rt.now() + 60000L)
+  core.station_cards.drop_stations([station])
+  sdg_must(!core.station_cards.direct_woken.contains(station) && !core.station_cards.direct_woken_timers.contains(station), "drop_stations clears direct_woken and timer")
+
+  // cloud_down flip pushes stationDiag updates to active subscriber id=20 with exact asleep values.
+  let _ = ops_frames(core)
+  core.status_socket_down("down", 1795161005000L, sub="u-alice")
+  let down_frames = ops_frames(core)
+  let mut saw_down_diag = false
+  for f in down_frames {
+    match base_codec::json_get(f, "id") {
+      Some(base_codec::Json::Num(n, _)) if n == 20.0 =>
+      match base_codec::json_get(f, "value") {
+        Some(v) => {
+          sdg_must(sdg_text(v, "asleep") == "", "cloud_down=true must clear asleep: " + base_codec::json_stringify(v))
+          saw_down_diag = true
+        }
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  sdg_must(saw_down_diag, "cloud_down=true pushes stationDiag id=20")
+  core.status_socket_up(sub="u-alice")
+  let up_frames = ops_frames(core)
+  let mut saw_up_diag = false
+  for f in up_frames {
+    match base_codec::json_get(f, "id") {
+      Some(base_codec::Json::Num(n, _)) if n == 20.0 =>
+      match base_codec::json_get(f, "value") {
+        Some(v) => {
+          sdg_must(sdg_text(v, "asleep") == "sleeping", "cloud_down=false must restore sleeping: " + base_codec::json_stringify(v))
+          saw_up_diag = true
+        }
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  sdg_must(saw_up_diag, "cloud_down=false pushes stationDiag id=20")
+}

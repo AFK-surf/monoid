@@ -47,6 +47,34 @@ test "chooser_node: 1.0x and 1.3x keep exact 28pt; 2.0x scales height with zero 
 }
 
 ///|
+test "a choice that cannot be pressed: its words and its mark in off_ink, as a button's; at work as at rest" {
+  for c in [(false, false), (false, true), (true, false), (true, true)] {
+    let (comma, dark) = c
+    let tag = "comma=\{comma} dark=\{dark}"
+    let off = signals::signal(false, same=fn(a, b) { a == b })
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let t = bw_case(comma, 0, 1.0, 300.0, dark=dark, fn(col) {
+      capsule_chooser_node(col, fn() { "Carry on" }, fn() { [("on", "Carry on")] }, fn() { "on" }, fn(_) { }, disabled=fn() { off.get() }, busy=fn() { busy.get() }, loc="src/controls/chooser_node_wbtest.mbt@ui") |> ignore
+    })
+    let quiet = ui::style_ink(chooser_words)
+    let holds = fn(how : String, ink : Int64) {
+      t.run_for(past_button_ms)
+      let mark = match bw_icon(t, t.get(.Button, label="Carry on").rect) { Some(m) => m.2, Option::None => bw_spin_ink(t) }
+      if t.drawn_glyphs()[0].2 != ink || mark != ink { panic("\{tag}, \{how}: its words in \{t.drawn_glyphs()[0].2}, its mark in \{mark}, not \{ink}") }
+    }
+    holds("at rest", quiet)
+    off.set(true)
+    holds("not to be pressed", off_ink())
+    busy.set(true)
+    holds("at work", quiet)
+    busy.set(false)
+    off.set(false)
+    holds("at rest again", quiet)
+  }
+  bw_over()
+}
+
+///|
 test "iOS chooser tracks the opening finger and cancels outside the menu" {
   let picked = signals::ref_new("")
   let t = ui::Tester::new(fn(_) { }, platform=1, loc="src/controls/chooser_node_wbtest.mbt:61:11-61:50@ui")

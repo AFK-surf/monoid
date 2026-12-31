@@ -58,7 +58,7 @@ fn comma_cloud_op_k(sess : RuntimeSession, comma : CommaProvider, sub : String, 
       Ok(value) if after_write => answer_within_reread(sess, value, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         if sess.stopped { return }
         if still() { k(res) } else { k(Err(sync::signed_out_error(sess_lang(sess)))) }
-      }, fn(done : () -> Unit) -> Unit { comma_workspace_read_k(sess, comma, workspace, done) })
+      }, fn(done : () -> Unit) -> Unit { comma_workspace_read_k(sess, comma, workspace, done, sliced=false) })
       Ok(value) => k(Ok(value))
       Err((_, e)) => k(Err(e))
     }

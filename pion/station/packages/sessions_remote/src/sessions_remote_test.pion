@@ -523,10 +523,7 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
   let started_commands : Array[String] = []
   let mut dispatch = sessions_core::SessionDispatch::stub()
   dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: dispatch.mirror_actor,
-    live_event: dispatch.live_event,
-    live_end: dispatch.live_end,
-    live_called: dispatch.live_called,
+    ..dispatch,
     jobs_called_k: fn(method : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       if method == "startId" {
         let cmd = match sessions_core::str_of(Some(args[2])) { Some(s) => s; None => "" }
@@ -542,15 +539,9 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
     jstore_get_job_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    remote_called_k: dispatch.remote_called_k,
-    remote_changed_k: dispatch.remote_changed_k,
     queue_of_locked_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    agents_told: dispatch.agents_told,
-    agents_take: dispatch.agents_take,
-    handle_due: dispatch.handle_due,
-    is_stub: false,
   }
   let dirsync = make_fake_dirsync(sub_manifests, manifests_by_path, called_ops)
   let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
@@ -1031,7 +1022,6 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
   // Verify lanes & writing maps are completely drained and zero live tasks remain.
   assert(state.lanes.length() == 0)
   assert(state.writing.length() == 0)
-  assert(host.hub_timers.length() == 0)
   assert_holding_zero(host)
 }
 
@@ -1065,7 +1055,6 @@ test "sessions_remote: bounded_k normal, timeout active trajectory, and waiter-o
   // Watcher incremented active (+1), caller decremented (-1) => net active == 1
   assert(gen.counters.active == 1)
   assert(state.timers.length() == 1)
-  assert(host.hub_timers.length() == 0)
   let _ = d1.succeed(42)
   host.tick()
   assert(done1)
@@ -2598,7 +2587,6 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
   let _ = lane_gate2.succeed(())
   pump_all(host, gen, mem, fs, cur, rpc_handler)
   assert(state.timers.length() == 0)
-  assert(host.hub_timers.length() == 0)
   assert_holding_zero(host)
 }
 
@@ -2687,7 +2675,7 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   }
   ctx.push_out(task_id)
   pump_push()
-  assert(ask_count == 1 && state.timers.length() == 1 && host.hub_timers.length() == 0)
+  assert(ask_count == 1 && state.timers.length() == 1)
   // Fire 1000ms timer
   let tk1 = state.timers.keys()[0]
   assert(ctx.handle_due(tk1))
@@ -2749,7 +2737,6 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   assert(state.stopped)
   assert(state.timers.length() == 0)
   assert(!ctx.handle_due(pending_tid))
-  assert(host.hub_timers.length() == 0)
   assert_holding_zero(host)
 }
 
@@ -3117,25 +3104,16 @@ test "sessions_remote: FB-123 sync lease renewal, expiry in task.mirrors/clean, 
   let manifests_by_path : Map[String, base_codec::Json] = Map::new()
   let mut dispatch = sessions_core::SessionDispatch::stub()
   dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: dispatch.mirror_actor,
-    live_event: dispatch.live_event,
-    live_end: dispatch.live_end,
-    live_called: dispatch.live_called,
+    ..dispatch,
     jobs_called_k: fn(_m : String, _args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
     jstore_get_job_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    remote_called_k: dispatch.remote_called_k,
-    remote_changed_k: dispatch.remote_changed_k,
     queue_of_locked_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    agents_told: dispatch.agents_told,
-    agents_take: dispatch.agents_take,
-    handle_due: dispatch.handle_due,
-    is_stub: false,
   }
   let dirsync = make_fake_dirsync(sub_manifests, manifests_by_path, called_ops)
   let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)

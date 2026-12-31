@@ -102,6 +102,7 @@ struct FileSearchPreflight {
   pub max_depth : Int
   pub read_bytes : Int64
   pub hit_visit_cap : Bool
+  pub content_skipped : Bool
   pub spot_ms : Int64
   pub spot_only_ms : Int64
   pub spot_end_us : Int64
@@ -489,7 +490,7 @@ fn file_search_preflight_with(
       pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
       norm_protect: ImmArray::from_array([]), personal_on: false, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: false, cut: false,
-      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
       spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, used_spot: false,
     }
   }
@@ -519,7 +520,7 @@ fn file_search_preflight_with(
       home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
       norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: false, cut: hit_deadline,
-      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
       spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false,
     }
   }
@@ -532,7 +533,7 @@ fn file_search_preflight_with(
       home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
       norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
       raw_paths: ImmArray::from_array([]), left: cached_incomplete, cut: cached_incomplete,
-      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false,
+      visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
       spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, used_spot: false,
     }
   }
@@ -585,6 +586,7 @@ fn file_search_preflight_with(
   let mut max_depth = 0
   let mut read_bytes = 0L
   let mut hit_visit_cap = false
+  let mut content_skipped = false
   let mut spot_only_ms = 0L
   let mut spot_timed_out = false
   let use_spot = match use_spot_override {
@@ -634,6 +636,7 @@ fn file_search_preflight_with(
       tops, words, protect, 1000, walk_left(), now_fn, eff_tok,
       enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
       kept=Some(listable),
+      skip_content_if_named=if limit > 0 { Some(limit + 1) } else { None },
     )
     left = walked.left
     cut = walked.cut
@@ -642,6 +645,7 @@ fn file_search_preflight_with(
     read_bytes = walked.read_bytes
     searched = walked.roots_entered > 0
     hit_visit_cap = walked.hit_visit_cap
+    content_skipped = walked.content_skipped
     for p in walked.paths { raw_paths.push(p) }
   }
   // Release the file-search concurrency slot immediately before DB finishes so slow DB scans never block peers.
@@ -654,7 +658,7 @@ fn file_search_preflight_with(
     home, writer, pinned: ImmArray::from_array(pinned), protect: ImmArray::from_array(protect),
     norm_protect: ImmArray::from_array(norm_protect), personal_on, words: words_imm, limit,
     raw_paths: ImmArray::from_array(raw_paths), left, cut,
-    visited, max_depth, read_bytes, hit_visit_cap,
+    visited, max_depth, read_bytes, hit_visit_cap, content_skipped,
     spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, used_spot: use_spot,
   }
 }
@@ -724,8 +728,8 @@ fn file_search_finish_preflight(
     return (cached_opt, false, stats)
   }
   let combined_cancelled = host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok)
-  let (res, rank_deadline_hit) = if combined_cancelled {
-    (None, false)
+  let (res, rank_deadline_hit, content_skip_unverified) = if combined_cancelled {
+    (None, false, false)
   } else {
     let raw_paths = pre.raw_paths.to_array()
     for p in helper_paths { raw_paths.push(p) }
@@ -737,12 +741,14 @@ fn file_search_finish_preflight(
       let rest = deadline - now_ms()
       if rest <= 0L { 0L } else { rest }
     }
-    file_search_rank_group(pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer, raw_paths, pre.left || helper_left, listable, true, walk_left)
+    file_search_rank_group(pre.home, pinned, pre.words.to_array(), pre.limit, pre.writer, raw_paths, pre.left || helper_left, listable, true, walk_left, content_skipped=pre.content_skipped)
   }
   state.end_typing(pre.turn_id)
-  let incomplete = combined_cancelled || rank_deadline_hit || pre.cut || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap
-  if pre.searched && !combined_cancelled {
-    let result_json = match res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
+  let final_cancelled = combined_cancelled || host_runtime::cancelled(stop) || host_runtime::cancelled(pre.turn_tok)
+  let incomplete = final_cancelled || rank_deadline_hit || pre.cut || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified
+  let final_res = if final_cancelled { None } else { res }
+  if pre.searched && !final_cancelled && !content_skip_unverified {
+    let result_json = match final_res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
     file_search_store_cache(state, pre.key, pre.t_now, result_json, incomplete)
   }
   let stats = FileSearchStats::{
@@ -757,5 +763,5 @@ fn file_search_finish_preflight(
     hit_visit_cap: pre.hit_visit_cap,
     cut: pre.cut || helper_left,
   }
-  (res, rank_deadline_hit, stats)
+  (final_res, rank_deadline_hit, stats)
 }

@@ -191,7 +191,7 @@ test "s3_wave10h: copy_changed preserves vp.step for reuse while remote errors c
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Step 1: tail yield populates vp.step.
   match live_publish(level, rig.root, head_no_logs, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},

@@ -197,3 +197,78 @@ test "move-tool-stop: a notice told as the station settles its turns is kept for
   db.close()
   if kept.length() != 1 || kept[0].text != "station_move was let go" { panic("lost") }
 }
+
+fn mts_dispatch_case(w : World, s : Scope, dir : String, raw : String) -> MtsCase {
+  let c = MtsCase::{ h: MoveHandle::new_inert(dir), plane: host_mesh::PlaneInbox::new(), box: pas_box(), asked: Channel::new(16), told: Channel::new(4) }
+  mts_mesh(s, c.plane, c.asked)
+  c.h.dispatch_tool(w, s, host_upkeep::config_lang(w, dir), dir, c.plane, c.box, "s1", "ws1", raw, "1", host_http::Pending::waiting(c.told))
+  c
+}
+
+test "move-tool-stop: dispatch_tool waits for a local non-light move outcome instead of returning underWay" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-dispatch-move")
+  wt_setup_db(dir).close()
+  let mut said = ""
+  let mut got_turn = false
+  scope(w, fn(s : Scope) -> Unit {
+    let raw = "{\"action\":\"move\",\"to\":\"st-b\",\"module\":\"chats\",\"item\":\"s2\",\"withNeeds\":true}"
+    let c = mts_dispatch_case(w, s, dir, raw)
+    match c.h.turns.recv_timeout(10000L) {
+      Ok(Some(Go("st-b", _, "ws1", "chats", "s2", "s1", true, _, Some(end), _, _, _, false, _))) => {
+        got_turn = true
+        let _ = end.send("{\"done\":[{\"module\":\"chats\",\"id\":\"s2\"}],\"failed\":null}")
+      }
+      _ => ()
+    }
+    said = mts_told(c)
+    mts_end(c)
+  })
+  if !got_turn { panic("no Go turn with wait_done") }
+  if said.starts_with("failed") || !said.contains("outcome") || !said.contains("Moved to") || said.contains("underWay") { panic("told " + said) }
+}
+
+test "move-tool-stop: dispatch_tool waits for a local back outcome instead of returning underWay" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-dispatch-back")
+  wt_setup_db(dir).close()
+  let mut said = ""
+  let mut got_turn = false
+  scope(w, fn(s : Scope) -> Unit {
+    let raw = "{\"action\":\"back\",\"to\":\"st-b\",\"module\":\"chats\",\"item\":\"s2\"}"
+    let c = mts_dispatch_case(w, s, dir, raw)
+    match c.h.turns.recv_timeout(10000L) {
+      Ok(Some(Back("st-b", _, "ws1", "chats", "s2", "s1", _, Some(end), _, _))) => {
+        got_turn = true
+        let _ = end.send("{\"done\":[{\"module\":\"chats\",\"id\":\"s2\"}],\"failed\":null}")
+      }
+      _ => ()
+    }
+    said = mts_told(c)
+    mts_end(c)
+  })
+  if !got_turn { panic("no Back turn with wait_done") }
+  if said.starts_with("failed") || !said.contains("outcome") || !said.contains("Back here from") || said.contains("underWay") { panic("told " + said) }
+}
+
+test "move-tool-stop: dispatch_tool lets go of a local non-light move on stop with restarting true" (w : World) {
+  station_sys::set_world(w)
+  let dir = csl_dir("mts-dispatch-stop")
+  wt_setup_db(dir).close()
+  let mut said = ""
+  let mut got_turn = false
+  scope(w, fn(s : Scope) -> Unit {
+    let raw = "{\"action\":\"move\",\"to\":\"st-b\",\"module\":\"chats\",\"item\":\"s2\",\"withNeeds\":true}"
+    let c = mts_dispatch_case(w, s, dir, raw)
+    let turn = c.h.turns.recv_timeout(10000L)
+    if turn is Ok(Some(Go("st-b", _, "ws1", "chats", "s2", "s1", true, _, Some(_), _, _, _, false, _))) {
+      got_turn = true
+    }
+    host_runtime::cancel(c.h.leaving)
+    said = mts_told(c)
+    match turn { Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _, _))) => { let _ = end.send("{}") }; _ => () }
+    mts_end(c)
+  })
+  if !got_turn { panic("no Go turn with wait_done") }
+  if said.starts_with("failed") || !said.contains("\\\"restarting\\\":true") || !said.contains(MTS_UNSURE) { panic("told " + said) }
+}

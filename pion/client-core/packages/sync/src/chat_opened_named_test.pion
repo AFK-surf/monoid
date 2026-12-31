@@ -341,7 +341,7 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   // candidate or record of chat but its lineage's)
   om_must(again.opened_meta.hits > 20 && again.opened_meta.misses == 0 && again.opened_meta.held() == 0, "kept read, none of chat: " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
   // (nor of its own lineage, kept as the links are: `chat_lineage`)
-  om_must(co_ran(s, from2, store::sql_chat_named_many()) + co_ran(s, from2, store::sql_chat_opened_active_many()) + co_ran(s, from2, store::sql_chat_opened_fallback_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
+  om_must(co_ran(s, from2, store::sql_chat_named_many()) + co_ran(s, from2, store::sql_chat_opened_active_many()) + co_ran(s, from2, store::sql_chat_opened_active_columns_many()) + co_ran(s, from2, store::sql_chat_opened_fallback_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
   om_must(om_writes(s, from2).length() == 0, "nothing written")
   om_must(first == second, "the same list, byte for byte:\n" + first + "\n" + second)
   // (each kept is no more than what the list and the links read of it: a listed one's slim record, an archived one's
@@ -377,7 +377,7 @@ test "chat_opened_named: a write of one target's chat reads that target alone ag
     // (the one written read again by the links and by the list, at most a few of its keys each; the rest of what is kept)
     om_must(again.opened_meta.hits >= warm - 3 && again.opened_meta.misses <= 1, w.0 + ": the rest kept, the one read again: of " + warm.to_string() + ", " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
     let n_named = co_ran(s, from, store::sql_chat_named_many())
-    let n_active = co_ran(s, from, store::sql_chat_opened_active_many())
+    let n_active = co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_active_columns_many())
     let n_fallback = co_ran(s, from, store::sql_chat_opened_fallback_many())
     om_must(n_named + n_active <= OM_LINEAGE_READS + 2 && n_fallback <= 1 && co_ran(s, from, store::sql_chat_records_many()) <= again.opened_meta.misses, w.0 + ": one read of chat: " + n_named.to_string() + "/" + n_active.to_string() + "/" + n_fallback.to_string() + "/" + co_ran(s, from, store::sql_chat_records_many()).to_string() + "/" + again.opened_meta.misses.to_string())
     // (a column the list does not show, or a session it was found by its id anyway, shows the same)
@@ -482,7 +482,7 @@ test "chat_opened_named: a page's links read it as their columns, keeping a list
   let at = s.ran.length()
   let r = store::OpenedMetaPending::new()
   let m2 = links(r)
-  om_must(r.hits == 3 && co_ran(s, at, store::sql_chat_named_many()) == 1 && r.held() == 0, "three kept, one read: " + r.hits.to_string())
+  om_must(r.hits == 3 && co_ran(s, at, store::sql_chat_opened_active_columns_many()) == 1 && co_ran(s, at, store::sql_chat_opened_fallback_many()) == 1 && co_ran(s, at, store::sql_chat_named_many()) == 0 && r.held() == 0, "three kept, one read: " + r.hits.to_string())
   for k in ["sub-0", "gone", "amb"] {
     match (m1.get("ws/a\u{1}" + k), m2.get("ws/a\u{1}" + k)) {
       (Some(a), Some(b)) => om_must(a.json.is_none() && b.json.is_none() && a.id == b.id && a.title == b.title && a.thread == b.thread && a.archived == b.archived && a.marked == b.marked && a.mine == b.mine, k + ": the same columns, no record")

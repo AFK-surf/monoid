@@ -218,10 +218,11 @@ async function turn(first) {
 
 // What the station tells a chat of a request its agent made, by the request's id: the vault's `r_…` (host_vault
 // told.pion), a rig's or a device's `rq_…` (station_rig rigs_requests.pion), how a remote task went (pion/station's
-// sessions_remote remote_source.pion), and what a call moved to the background answered (`MOVED`).
+// sessions_remote remote_source.pion), what a call moved to the background answered (`MOVED`), and a job that ended or
+// came due (station_jobs jobs.pion, pion/station's job_runs schedule_store.pion).
 const GRANTED = /Granted: 「[^」]*」, grant (rq?_[\w-]+)/;
 const DENIED = /\(rq?_[\w-]+\) was (refused|let go)/;
-const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on |^#\d+ \([\w-]+\), moved to the background before, /m;
+const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on |^#\d+ \([\w-]+\), moved to the background before, |^Job "[^"]*" \(job_[\w-]+\) (?:ended\b|is due:)/m;
 
 // One message of a turn: what it posted.
 async function handle(text) {
@@ -361,9 +362,9 @@ async function handle(text) {
     record("assistant", [{ type: "text", text: started }]);
     said = await post(to, { text: words ?? name, kind: "all_done", done: "started the service that was asked for" });
   } else if (NOTICE.test(text)) {
-    // A rig or device grant, refusal or end, how a remote task went, or a moved call's answer (taken as it came): ended
-    // here with chat_state, since still.fail's fake answers it with no MCP call, which the station takes for its tools
-    // lost and restarts it mid-session.
+    // A rig or device grant, refusal or end, how a remote task went, a moved call's answer (taken as it came), or a
+    // job that ended or came due: ended here with chat_state, since still.fail's fake answers it with no MCP call,
+    // which the station takes for its tools lost and restarts it mid-session.
     said = await tool("chat_state", { kind: "all_done", done: "noted the station notice" });
   } else {
     // steps: a command and what it printed, an edit, then the answer

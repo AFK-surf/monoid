@@ -477,7 +477,7 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
         proc_vm += vm
       }
     }))
-    // Production stop order (`sessions_jobs_live/src/jobs.pion:2369`): getJob -> endLeftBehind -> jobEnded/update_job_state.
+    // Production stop order (`JobsCtx::job_stop_k`): getJob -> endLeftBehind -> jobEnded/update_job_state.
     let job_row = get_job_store_row(sdb, None, job_sandboxes, "old-job")
     debug_assert(field(job_row, "id") == "old-job" && field(job_row, "state") == "running", "getJob returned old-job")
     let mut done_s = 0

@@ -229,7 +229,7 @@ test "workspace channel: a full subscription queues with a live world, existing 
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", cfg.replace("\"other\"", "\"sonnet\"").to_bytes()), "idle now serves sonnet")
   pcx_ck(nac_run_deliver(w, db, owner, 4000L).length() == 1 && pcx_text(db, "SELECT profile AS v FROM sessions") == "idle", "retry uses the recovered account")
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{".to_bytes()), "unreadable bind")
-  pcx_ck(handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev, message_ts: "2" }), "an existing conversation does not read the bind")
+  pcx_ck(handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev, message_ts: "2", card_choices: [] }), "an existing conversation does not read the bind")
   let _ = station_store::open_plugin_identities(ws, [], [])
   pcx_ck(post().is_none(), "revoked channel cannot receive even a generic notice")
   db.close()

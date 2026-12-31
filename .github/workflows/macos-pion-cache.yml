@@ -571,7 +571,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -622,7 +622,7 @@ jobs:
           # 37 s more a job).
           compile_tests() {
             rm -f "$RUNNER_TEMP/tests-built.json"
-            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 2 \
               --write-reach "$RUNNER_TEMP/tests-built.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           }
@@ -827,7 +827,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1092,7 +1092,7 @@ jobs:
           if not isinstance(d, dict):
               print("not_object")
               sys.exit(1)
-          if d.get("format") != "reach-snap-v1":
+          if d.get("format") not in ("reach-snap-v1", "reach-snap-v2"):
               print(f"bad_format:{d.get('format')!r}")
               sys.exit(1)
           if d.get("verified") is not True:
@@ -1139,7 +1139,7 @@ jobs:
           }
           compile_tests() {
             rm -f "$RUNNER_TEMP/tests-built-macos.json"
-            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
+            PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 2 \
               --write-reach "$RUNNER_TEMP/tests-built-macos.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           }
@@ -1291,7 +1291,7 @@ jobs:
           import json, sys
           d = json.load(open(sys.argv[1]))
           assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("format") in ("reach-snap-v1", "reach-snap-v2"), f"bad format: {d.get('format')!r}"
           assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
           pkgs = d.get("packages")
           assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
@@ -1338,7 +1338,7 @@ jobs:
             python3 scripts/macos-pion-cache-cas-merge.py snapshot-manifest "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-sessions.json"
           fi
           rm -f "$RUNNER_TEMP/tests-built-sessions.json"
-          PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 8 \
+          PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 2 \
             --write-reach "$RUNNER_TEMP/tests-built-sessions.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
             { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           if [ "$NEED_BUILD" = "true" ]; then

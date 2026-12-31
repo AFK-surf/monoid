@@ -682,6 +682,8 @@ test "profile foreground: a making whose deferred commit is lost is made again, 
   let f = pf_open(2)
   unsafe { pion_rt_test_emitted_clear() }
   pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\"}}")
+  // Commit pf_open(2)'s setup overview before arming fail_commits; pc_flush_moved now stays inside soon_tx.
+  pf_must(f.sess.core.db.flush_soon() is sql::SqlResult::Ok(_), "flush setup overview")
   f.s.fail_commits = 1
   pf_quiet(f, "made")
   // (its writes in the account's deferred transaction: the commit refused as it comes due, all of it rolled back)

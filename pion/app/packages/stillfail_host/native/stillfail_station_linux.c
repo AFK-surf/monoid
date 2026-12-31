@@ -11,11 +11,13 @@
 // desktop's own app for them), and the station's installer (install.sh in sh, as the person would run it: with a token
 // a workspace joined, without one the station here brought up to date and run as the service).
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <glib/gstdio.h>
@@ -306,6 +308,7 @@ typedef struct {
                   // ended its exit ("move.<n>", 2 to 8: bin/stillfail says each; else "move:" and its last line)
   char *join;     // `join {…}`: its ask (station_install.h), NULL otherwise
   int open;       // `open`: this machine's station made to run (local_open), argv its service's start or NULL
+  int stopped_op; // <data>/stopped sentinel applied on local_thread after slot acquisition: 1 write, -1 clear, 0 none
   pid_t wait_pid; // a process argv stops (kill): waited for to end before the job is done, 0 none
 } local_job;
 
@@ -413,9 +416,43 @@ static char *local_join(local_job *j) {
   return code == 0 ? NULL : g_strdup("join");
 }
 
+// Remember a person's stop (<data>/stopped) so background auto-update self-heal leaves the station stopped until
+// they start, restart, or open it again. Follows a moved <data> symlink, never follows a symlink named `stopped`,
+// and never recursively removes a directory named `stopped`. Returns NULL on success (or absent/non-dir <data>).
+static char *local_stopped_write(const char *data) {
+  if (!data || !*data) return NULL;
+  struct stat st;
+  if (stat(data, &st) != 0) {
+    if (errno == ENOENT || errno == ENOTDIR) return NULL;
+    return g_strdup_printf("stopped: %s", g_strerror(errno));
+  }
+  if (!S_ISDIR(st.st_mode)) return NULL;
+  char *path = g_build_filename(data, "stopped", NULL);
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+  char *err = NULL;
+  if (fd < 0) err = g_strdup_printf("stopped: %s", g_strerror(errno));
+  else if (close(fd) != 0) err = g_strdup_printf("stopped: %s", g_strerror(errno));
+  g_free(path);
+  return err;
+}
+
+static char *local_stopped_clear(const char *data) {
+  if (!data || !*data) return NULL;
+  char *path = g_build_filename(data, "stopped", NULL);
+  char *err = NULL;
+  if (unlink(path) != 0 && errno != ENOENT && errno != ENOTDIR) {
+    err = g_strdup_printf("stopped: %s", g_strerror(errno));
+  }
+  g_free(path);
+  return err;
+}
+
 static gpointer local_thread(gpointer arg) {
   local_job *j = arg;
-  char *failed = j->join ? local_join(j) : j->open ? local_open(j) : local_run(j);
+  char *failed = NULL;
+  if (j->stopped_op > 0) failed = local_stopped_write(j->data);
+  else if (j->stopped_op < 0) failed = local_stopped_clear(j->data);
+  if (!failed) failed = j->join ? local_join(j) : j->open ? local_open(j) : local_run(j);
   // what it did looked at at once, on this thread, before it is said done (station_snap.h)
   station_snap_refresh();
   g_mutex_lock(&local_lock);
@@ -435,7 +472,7 @@ static gpointer local_thread(gpointer arg) {
 }
 
 // `verb` begun with `argv` (taken) on a thread of its own, unless something is being done already ("busy")
-static void local_begin_job(const char *verb, char **argv, const char *channel, const char *data, int move, int open, pid_t wait_pid, const char *join) {
+static void local_begin_job(const char *verb, char **argv, const char *channel, const char *data, int move, int open, pid_t wait_pid, const char *join, int stopped_op) {
   g_mutex_lock(&local_lock);
   if (local_doing[0]) {
     local_set(&local_failed, "busy");
@@ -454,13 +491,14 @@ static void local_begin_job(const char *verb, char **argv, const char *channel, 
   j->data = g_strdup(data);
   j->move = move;
   j->open = open;
+  j->stopped_op = stopped_op;
   j->join = g_strdup(join);
   j->wait_pid = wait_pid;
   g_thread_unref(g_thread_new("station", local_thread, j));
   station_changed();
 }
 
-static void local_begin(const char *verb, char **argv, const char *channel, const char *data) { local_begin_job(verb, argv, channel, data, 0, 0, 0, NULL); }
+static void local_begin(const char *verb, char **argv, const char *channel, const char *data) { local_begin_job(verb, argv, channel, data, 0, 0, 0, NULL, 0); }
 
 // 更改存储位置's folder chosen (the system's dialog): its data moved there by its release's own command
 static void local_move_picked(GObject *dialog, GAsyncResult *r, gpointer data) {
@@ -470,7 +508,7 @@ static void local_move_picked(GObject *dialog, GAsyncResult *r, gpointer data) {
     char **argv = g_new0(char *, 5);
     argv[0] = g_strdup("sh"), argv[1] = g_build_filename(data, "app", "bin", "stillfail", NULL);
     argv[2] = g_strdup("move"), argv[3] = folder;
-    local_begin_job("move", argv, NULL, data, 1, 0, 0, NULL);
+    local_begin_job("move", argv, NULL, data, 1, 0, 0, NULL, 0);
   }
   if (f) g_object_unref(f);
   g_object_unref(dialog);
@@ -538,7 +576,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
       local_fail("origin");
     }
   } else if (g_str_has_prefix(a, "join ")) {
-    local_begin_job("join", NULL, NULL, data, 0, 0, 0, a + 5);
+    local_begin_job("join", NULL, NULL, data, 0, 0, 0, a + 5, 0);
   } else if (!strcmp(a, "log") || !strcmp(a, "folder")) {
     // (the desktop's own app for it: its text editor, its file manager)
     char *path = !strcmp(a, "log") ? g_build_filename(data, "stillfail.log", NULL) : g_strdup(data);
@@ -574,11 +612,11 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
       argv[0] = g_strdup("systemctl"), argv[1] = g_strdup("--user"), argv[2] = g_strdup("enable");
       argv[3] = g_strdup("--now"), argv[4] = g_strdup(t.linux_unit);
     }
-    local_begin_job(a, argv, NULL, data, 0, 1, 0, NULL);
+    local_begin_job(a, argv, NULL, data, 0, 1, 0, NULL, -1);
   } else if (!strcmp(a, "start") || !strcmp(a, "stop") || !strcmp(a, "restart")) {
     if (local_service_of(t.linux_unit)) {
       // for good: stopped, it is disabled (no start at the next login); started, enabled again and no longer said
-      // taken away
+      // taken away or stopped (the stopped sentinel itself changes on local_thread after slot acquisition)
       if (strcmp(a, "stop")) {
         char *gone = g_build_filename(data, "uninstalled", NULL);
         g_unlink(gone);
@@ -590,7 +628,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
                          : !strcmp(a, "start") ? "systemctl --user enable --now \"$1\""
                                                : "systemctl --user enable \"$1\" && systemctl --user restart \"$1\"");
       argv[3] = g_strdup("sh"), argv[4] = g_strdup(t.linux_unit);
-      local_begin(a, argv, NULL, data);
+      local_begin_job(a, argv, NULL, data, 0, 0, 0, NULL, !strcmp(a, "stop") ? 1 : -1);
     } else {
       jv run = local_json(data, "run/station.json");
       double pid = jnum(&run, "pid", -1);
@@ -599,7 +637,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
       if (!strcmp(a, "stop") && local_alive(pid)) {
         char **argv = g_new0(char *, 3);
         argv[0] = g_strdup("kill"), argv[1] = g_strdup_printf("%d", (int)pid);
-        local_begin_job(a, argv, NULL, data, 0, 0, (pid_t)pid, NULL);
+        local_begin_job(a, argv, NULL, data, 0, 0, (pid_t)pid, NULL, 1);
       } else {
         local_fail(local_alive(pid) ? "byHand" : "noService");
       }

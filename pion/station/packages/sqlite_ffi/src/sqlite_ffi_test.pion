@@ -117,3 +117,15 @@ test "shared sql_fingerprints.json vectors match normalize_sql and fnv1a_hex" {
     expect(fp == v.2, "vector fp " + v.0 + " -> " + fp + " want " + v.2)
   }
 }
+
+test "preheat_chunk_want bounds aligned, non-aligned tail, small max_bytes, and 1 MiB clamp" {
+  expect(preheat_chunk_want(0L, 600000L, 262144) == 262144, "first full 256 KiB chunk")
+  expect(preheat_chunk_want(524288L, 600000L, 262144) == 75712, "non-aligned tail stops exactly at limit")
+  expect(preheat_chunk_want(0L, 12345L, 262144) == 12345, "small limit clamps first chunk")
+  expect(preheat_chunk_want(0L, 5000000L, 2097152) == 1048576, "chunk_bytes > 1 MiB clamped to 1 MiB")
+  expect(preheat_chunk_want(600000L, 600000L, 262144) == 0, "at limit returns 0")
+  expect(preheat_chunk_want(600001L, 600000L, 262144) == 0, "past limit returns 0")
+  expect(preheat_chunk_want(-1L, 600000L, 262144) == 0, "negative off returns 0")
+  expect(preheat_chunk_want(0L, 600000L, 0) == 0, "zero chunk_bytes returns 0")
+  expect(preheat_chunk_want(0L, 600000L, -1) == 0, "negative chunk_bytes returns 0")
+}

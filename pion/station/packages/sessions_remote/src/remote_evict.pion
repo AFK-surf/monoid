@@ -18,7 +18,7 @@ pub fn RemoteCtx::relieve_call_k(self : RemoteCtx, args : Array[base_codec::Json
 pub fn RemoteCtx::relieve_k(
   self : RemoteCtx,
   now : Double,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
   budget_over~ : Option[Array[Double]] = None,
   current~ : Option[() -> Bool] = None,
 ) -> Unit {

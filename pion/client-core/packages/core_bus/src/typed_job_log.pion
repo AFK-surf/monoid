@@ -67,49 +67,14 @@ pub struct TypedJobLogLine {
 }
 
 /// A job's output as `shared/shapes/history.ts` `JobLogView` defines it (no `BusJson` head); `None` fields are omitted.
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase", omit_default)
 pub struct TypedJobLogView {
   pub lines : Option[Rows[TypedJobLogLine]]
   pub output_at : Option[Int64]
   pub state : Option[String]
   pub last : Option[String]
   pub said : Option[String]
-}
-
-pub impl json::WriteJson for TypedJobLogView {
-  fn write_json(self : TypedJobLogView, sb : StringBuilder) -> Unit {
-    let start = sb.length() + 1
-    sb.write_char('{')
-    match self.lines { Some(ls) => { sb.write_string("\"lines\":"); ls.write_json(sb) }; None => () }
-    match self.output_at { Some(at) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"outputAt\":" + at.to_string()) }; None => () }
-    match self.state { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"state\":"); json::write_json_string(sb, s) }; None => () }
-    match self.last { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"last\":"); json::write_json_string(sb, s) }; None => () }
-    match self.said { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"said\":"); json::write_json_string(sb, s) }; None => () }
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedJobLogView {
-  fn read_json(r : json::Reader) -> Result[TypedJobLogView, json::DecodeError] {
-    r.begin_object()?
-    let mut lines : Option[Rows[TypedJobLogLine]] = None
-    let mut output_at : Option[Int64] = None
-    let mut state : Option[String] = None
-    let mut last : Option[String] = None
-    let mut said : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "lines" => lines = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
-        "outputAt" => output_at = if r.take_null() { None } else { Some(json::at_key(r.read_int_in(-9007199254740991L, 9007199254740991L, "I54"), k)?) }
-        "state" => state = json::at_key(json::read_option(r), k)?
-        "last" => last = json::at_key(json::read_option(r), k)?
-        "said" => said = json::at_key(json::read_option(r), k)?
-        _ => r.skip_value()?
-      }
-    }
-    Ok(TypedJobLogView::{ lines, output_at, state, last, said })
-  }
 }
 
 /// Whether two lines say the same: the same number and runs.

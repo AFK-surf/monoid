@@ -315,6 +315,11 @@ test "a sign-in on its card, made once as nodes: on screen, signin.self; 1Passwo
     } else {
       if !(named.length() == 1) { panic("assert_eq failed at message_signin_node_wbtest.mbt:347: " + c.0 + ": " + now.join(" | ")) }
       if !(named[0].starts_with(c.4 + " ")) { panic("assertion failed at message_signin_node_wbtest.mbt:348: " + c.0 + ": " + named[0]) }
+      // (a login kept or not as its menu says, a code alone saying nothing of it)
+      if c.4 == "signin.fill" {
+        let keep = if c.0.starts_with("a code") { "" } else if c.0.starts_with("not to keep") { "\"keep\":false" } else { "\"keep\":true" }
+        if named[0].contains("\"keep\"") != (keep != "") || !named[0].contains(keep) { panic("\{c.0}: \{named[0]}") }
+      }
     }
     (match card_audit(t, c.0, 0) { Ok(v2) => v2, Err(e) => panic((e).to_string()) })
   }
@@ -530,6 +535,32 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
   t2.run_for(ui::move_most_ms)
   if !(card_has(t2, "agent 已撤回登录 github.com")) { panic("assertion failed at message_signin_node_wbtest.mbt:566: expected true") }
   (match card_audit(t2, "withdrawn outcome", 0) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "a sign-in's code on its way, or its cancel: no code typed meanwhile, its field where it was, typed in again once that is refused; being cancelled, none of 1Password's logins picked" {
+  let code = signin_post_with(more=collections::ordered_map_from_array([("status", codec::Json::String("code"))]))
+  for press in ["继续", "取消登录"] {
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src : sfbase::Source = sfbase::Source::{ ..card_src("chat-signin"), call: fn(_, _, done) { answers.push(done) } }
+    let t = card_new(390.0, src, fn() { code }, begun=signin_host(.NoManager))
+    t.run_for(ui::move_most_ms)
+    let before = t.get(.TextField, label="验证码", disabled=false).rect
+    t.click(.TextField, label="验证码")
+    t.type_text("123456")
+    t.draw()
+    t.click(.Button, label=press)
+    t.draw()
+    if t.get(.TextField, label="验证码", disabled=true).rect != before { panic(press + ": its field moved") }
+    (answers[answers.length() - 1])(Err(codec::Json::String("no")))
+    t.draw()
+    t.get(.TextField, label="验证码", disabled=false) |> ignore
+  }
+  let t = card_new(390.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(.OnePassword(signin_two_logins, false, false)))
+  t.run_for(ui::move_most_ms)
+  signin_press(t, "用 1Password 登录")
+  signin_press_cancel(t)
+  t.get(.Button, label="GitHub · lin", disabled=true) |> ignore
 }
 
 ///|

@@ -36,7 +36,7 @@ fn ClientCore::recap_target(self : ClientCore, station : String) -> Option[Autod
   if slash <= 0 { return None }
   let ws = station.slice(0, slash)
   if ws == LOCAL_WORKSPACE || !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) { return None }
-  if !self.membership.known_workspaces().contains(ws) { return None }
+  if !self.membership.is_known_workspace(ws) { return None }
   if self.links_workspace_now(ws) && physical_equal(self.core_of_workspace(ws), self) && !self.trust_mode_of(ws).hub_only() { return None }
   let peer_id = station.slice(slash + 1, station.length())
   guard self.workspace_kept(ws) is sql::SqlResult::Ok(kept) else { return None }

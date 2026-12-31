@@ -225,6 +225,7 @@ fn slack_handle_events_api(
         from_bot: false,
         open_thread_id: "",
         message_position: "",
+        card_choices: [],
       }
       delivered_ok = inbound_taken(inbound, edit, stop)
     }
@@ -257,6 +258,7 @@ fn slack_handle_events_api(
             from_bot: ev_item.from_bot,
             open_thread_id: "",
             message_position: "",
+            card_choices: [],
           }
         } else {
           ev_item

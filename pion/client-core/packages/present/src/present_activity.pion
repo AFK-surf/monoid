@@ -546,10 +546,13 @@ fn act_basename(p : String) -> String {
 /// `told`: a call of still.fail's own tools said in words rather than by its name; none for any other.
 pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> Option[String] {
   let (name, parsed) = call_args(tool, input)
-  told_call(name, parsed, known, lang)
+  told_call(name, parsed, known, lang, raw=input)
 }
 
-fn told_call(name : String, parsed : Option[base_codec::Json], known : ActKnown, lang : String) -> Option[String] {
+fn told_call(name : String, parsed : Option[base_codec::Json], known : ActKnown, lang : String, raw~ : String = "") -> Option[String] {
+  if name == "sleep" {
+    return Some(sleep_told(parsed, raw, lang))
+  }
   if name.ends_with(" on Web") {
     let q = match parsed {
       Some(a) =>

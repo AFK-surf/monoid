@@ -6,7 +6,6 @@
 // - cold-cache `SQLITE_DBSTATUS_CACHE_MISS` comparison across 200 historical turns with 4 KB `entries` rows
 
 import "base_codec"
-import "sessions_actors"
 import "sql_db"
 import "sqlite_ffi"
 import "station_store"
@@ -218,7 +217,7 @@ test "net_tries_told fast path: short streaks use LIMIT 1 then LIMIT 8 and never
 }
 
 test "net_tries_told fast path: 8, 9, 152, and 155 consecutive retries escalate to LIMIT 152" (w : World) {
-  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let most = NET_RETRY_MOST + SILENT_RETRY_MOST
   debug_assert(most == 152, "expected most == 152, got " + most.to_string())
   let (dir, _, db) = ntf_open(w, "long")
 
@@ -366,7 +365,7 @@ test "net_tries_told fast path: synthetic cold-cache benchmark (200 turns + wide
   ntf_seed_streak(db, "bench-short", 2L, 1000L, 5000L, [false, true, false])
   db.close()
 
-  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let most = NET_RETRY_MOST + SILENT_RETRY_MOST
   let tail = ntf_tail_sql()
   let old_152_sql = "SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice" + tail + most.to_string()
   let step1_sql = "SELECT outcome,declared,detail" + tail + "1"

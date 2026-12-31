@@ -15,11 +15,10 @@ fn PasswordsService::record_use_err(
   host : String,
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  let db = match sql_db::Db::attach(self.db_path, wait_ms=2000) {
+  let db = match station_store::attach_writer(self.db_path) {
     Ok(d) => d
     Err(e) => return Err("audit db attach failed for " + id + ": " + e.message)
   }
-  let _ = db.set_writer_wal_pragmas()
   let res = append_use_entry_in_db(db, id, command, host, now_ms)
   db.close()
   match res {

@@ -298,7 +298,7 @@ test "pr5 R4 P1-3 & P1-4: strict malformed frames, dataless error, same-chunk en
   let home = dir + "/homes/p34"
   r4_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let cfg = pr5s_direct_cfg()
   let man = match direct_runtime_manifest(cfg) { Ok(m) => m; Err(e) => panic(e) }
 

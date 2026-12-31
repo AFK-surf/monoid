@@ -10,10 +10,11 @@ pub struct MeshError {
   pub message : String
   pub cause : String
   pub refused : Bool
+  pub kind : String
 }
 
-pub fn MeshError::new(code : String, message : String, cause : String = "", refused : Bool = false) -> MeshError {
-  MeshError::{ code: code, message: message, cause: cause, refused }
+pub fn MeshError::new(code : String, message : String, cause : String = "", refused : Bool = false, kind : String = "") -> MeshError {
+  MeshError::{ code: code, message: message, cause: cause, refused, kind }
 }
 
 /// Its words for people (`message`), never its constructor.
@@ -63,7 +64,12 @@ pub fn MeshError::to_effect_error(self : MeshError) -> effect::EffectError {
   encode_len_field(sb, self.code)
   encode_len_field(sb, self.message)
   encode_len_field(sb, self.cause)
-  if self.refused { sb.write_byte(49 as Byte) }
+  if self.kind != "" {
+    sb.write_byte((if self.refused { 49 } else { 48 }) as Byte)
+    encode_len_field(sb, self.kind)
+  } else if self.refused {
+    sb.write_byte(49 as Byte)
+  }
   effect::EffectError::Custom(sb.to_string())
 }
 
@@ -87,6 +93,13 @@ pub fn mesh_error_of(e : effect::EffectError) -> Option[MeshError] {
               Some(MeshError::new(code, message, cause))
             } else if p3 + 1 == raw.length() && raw.code_unit_at(p3) == 49 {
               Some(MeshError::new(code, message, cause, refused=true))
+            } else if p3 < raw.length() && (raw.code_unit_at(p3) == 48 || raw.code_unit_at(p3) == 49) {
+              let refused = raw.code_unit_at(p3) == 49
+              match decode_len_field(raw, p3 + 1) {
+                Some((kind, p4)) if p4 == raw.length() =>
+                Some(MeshError::new(code, message, cause, refused=refused, kind=kind))
+                _ => None
+              }
             } else {
               None
             }
@@ -192,6 +205,33 @@ pub fn unanswered(e : effect::EffectError) -> Bool {
   }
 }
 
+/// Whether `e` is a transient transport, link, or relay failure that a bounded read retry may clear.
+/// Peer refusals, protocol errors (`head_too_long`, `reply_no_status`, `reply_unreadable`), auth/credential
+/// failures, and local bind failures return `false`.
+pub fn is_transient(e : effect::EffectError) -> Bool {
+  if opening_timeout_full(e).is_some() {
+    return true
+  }
+  match mesh_error_of(e) {
+    Some(me) => {
+      if me.refused || me.code != "mesh" {
+        return false
+      }
+      if me.kind != "" {
+        return TRANSIENT_KEYS.contains(me.kind)
+      }
+      ["timeout_frozen", "timeout_onto", "timeout_hello", "timeout_dial"].contains(me.cause)
+    }
+    None => false
+  }
+}
+
+/// Canonical transient `MeshError.kind` keys (`failed`/`under`/`under_str`).
+let TRANSIENT_KEYS : ImmArray[String] = [
+  "cut", "unreached", "no_answer", "closed", "all_off",
+  "not_connected", "reply_cut", "no_reply", "timed_out",
+]
+
 /// The keys a failed opening is said in (`failed(key)`), told apart on a span by its bounded `cause`.
 let CONNECT_FAILED_KEYS : ImmArray[String] = ["all_off", "no_answer", "closed", "unreached", "cut"]
 
@@ -294,16 +334,16 @@ fn text_of(e : effect::EffectError) -> String {
 
 /// Failed in the mesh's own words.
 fn failed(key : String, args : Array[(String, String)] = []) -> effect::EffectError {
-  MeshError::new("mesh", say(key, args), "").to_effect_error()
+  MeshError::new("mesh", say(key, args), "", kind=key).to_effect_error()
 }
 
 /// Failed under the mesh (the shell's error, a parser's), said as `key`, keeping underlying text as cause.
 fn under(key : String, e : effect::EffectError) -> effect::EffectError {
-  MeshError::new("mesh", say(key), text_of(e)).to_effect_error()
+  MeshError::new("mesh", say(key), text_of(e), kind=key).to_effect_error()
 }
 
 fn under_str(key : String, cause : String) -> effect::EffectError {
-  MeshError::new("mesh", say(key), cause).to_effect_error()
+  MeshError::new("mesh", say(key), cause, kind=key).to_effect_error()
 }
 
 /// The connection failed once it was up.

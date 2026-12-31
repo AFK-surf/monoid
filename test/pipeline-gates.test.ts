@@ -467,6 +467,27 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(run, /^set -euo pipefail$/m, "test step fails loudly");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  for (const jobName of ["station-host-sessions", "station-host-macos", "station-host-macos-sessions"]) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const reachBudget = steps.find((s) => String(s.name ?? "").includes("reach save budget"))!;
+    const pyMatch = String(reachBudget.run ?? "").match(/python3 - "\$reach_out" <<'PY'[\s\S]*?\n([\s\S]*?)\nPY/);
+    assert.ok(pyMatch, `${jobName}: reach validator snippet present`);
+    const script = pyMatch[1]!;
+    const tmp = mkdtempSync(join(tmpdir(), "pl-reach-fmt-"));
+    try {
+      const checkFmt = (fmt: string | null) => {
+        const p = join(tmp, "reach.json");
+        writeFileSync(p, JSON.stringify({ format: fmt, verified: true, packages: [{ package: "host_sessions", env_fp: "a".repeat(64) }] }));
+        return spawnSync("python3", ["-c", script, p], { encoding: "utf8" }).status;
+      };
+      assert.equal(checkFmt("reach-snap-v1"), 0, `${jobName}: accepts reach-snap-v1`);
+      assert.equal(checkFmt("reach-snap-v2"), 0, `${jobName}: accepts reach-snap-v2`);
+      assert.notEqual(checkFmt("reach-snap-v3"), 0, `${jobName}: rejects reach-snap-v3`);
+      assert.notEqual(checkFmt(null), 0, `${jobName}: rejects null format`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
   assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
   assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
@@ -477,9 +498,11 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const macStep = macJob.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
   const macRun = String(macStep.run ?? "");
   assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
+  assert.match(macRun, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions caps build fork concurrency to 2 on 7 GiB macos-26 while keeping 8 test runners");
   assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
   assert.match(macRun, /if \[ "\$use_aff" -eq 1 \]; then\n\s+bash scripts\/host-sessions-guards\.sh "\$hs_out" "\$guards_out"/, "macOS guards follow every affected run");
   const guards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.match(guards, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions guards cap build fork concurrency to 2 while keeping 8 test runners");
   assert.equal((guards.match(/--filter "/g) ?? []).length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
   assert.match(guards, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
   assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");

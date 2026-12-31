@@ -96,50 +96,6 @@ test "live usage: a change of usage tells the followers the length again, and no
   debug_assert(n.tells.length() == tells, "nothing told of another")
 }
 
-test "live end: who waits for a turn's end goes on once its steps are cleared, and one ended before at once" {
-  let n = FakeNode::new()
-  let ctx = ls_ctx(n)
-  ls_follow(n, ctx)
-  ctx.live_called(3.0, "event", [
-    sessions_core::jstr("s"),
-    base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("x")), ("step", sessions_core::jstr("text"))]),
-  ])
-  n.pump()
-  let mark = ctx.live_end("s")
-  let mut went_on = 0
-  let wait = fn(at : Int) -> Unit {
-    ctx.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      ctx.live_ended_k(at, fn(ex : effect::Exit[Unit]) -> Unit {
-        if ex is effect::Exit::Succeeded(_) { went_on = went_on + 1 }
-        wk(ex)
-      })
-    })
-  }
-  wait(mark)
-  n.pump()
-  debug_assert(went_on == 0, "the transcript's last read is waited for")
-  let mut read = 0
-  n.drive_rpcs(fn(_a, f, _args) {
-    if f == "tailRead" { read = read + 1; return Ok(lf_tail_reply(lf_state("/t/a.jsonl", "claude", 20, 4), 3, ["last"])) }
-    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
-    Err("unexpected: " + f)
-  })
-  debug_assert(read >= 1 && went_on == 1, "read " + read.to_string() + ", went on " + went_on.to_string())
-  debug_assert(ctx.state.ends.length() == 0 && ctx.state.steps.get("s").is_none(), "nothing is left of the turn")
-  let msgs = lf_delivered(n, 1)
-  let mut last = -1
-  let mut clear = -1
-  for i in 0..<msgs.length() {
-    if sessions_core::text_of(msgs[i], "type") == "clear" { clear = i }
-    if lf_timeline_texts([msgs[i]]).contains("last") { last = i }
-  }
-  debug_assert(last >= 0 && last < clear, "its last words come before the clearing")
-  wait(mark)
-  n.pump()
-  debug_assert(went_on == 2, "an end already told is not waited for")
-  debug_assert(ctx.live_end("s") > mark, "each end has a number of its own")
-}
-
 test "live take-up: a reading handed over while the readers are asked is gone on from, once, if it is of the same files" {
   let n = FakeNode::new()
   let ctx = ls_ctx(n)

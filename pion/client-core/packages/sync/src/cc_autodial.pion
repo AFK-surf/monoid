@@ -31,7 +31,7 @@ pub fn is_station_endpoint_id(id : String) -> Bool {
   true
 }
 
-fn json_strs(j : base_codec::Json, key : String) -> Array[String] {
+pub fn json_strs(j : base_codec::Json, key : String) -> Array[String] {
   let out : Array[String] = []
   match base_codec::json_get(j, key) {
     Some(base_codec::Json::Arr(xs)) => {
@@ -176,6 +176,7 @@ pub fn ClientCore::linked_workspaces(self : ClientCore) -> Array[String] {
           self.can_read_workspace(ws) &&
           !self.membership.is_revoked(ws) &&
           !self.membership.has_pending_purge(ws) &&
+          !self.sso_required_in(ws) &&
           self.links_workspace(prefs, ws) {
             out.push(ws)
           }

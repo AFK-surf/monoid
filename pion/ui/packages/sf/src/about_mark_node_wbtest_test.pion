@@ -1,0 +1,268 @@
+import "collections"
+import "comma_tokens"
+import "comma_ui"
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+// Desktop mouse clicks, drags ending on the control, finger taps, hover-then-click,
+// keyboard/screen-reader Activate, and dark/light Comma & Classic rendering for about_mark_node.
+
+fn about_test_harness(
+  dark : Bool,
+  comma : Bool,
+  pass_tips : Bool,
+  clip_parent : Bool,
+  in_back_bar : Bool,
+  platform : Int,
+  comma_sample : Option[comma_tokens::Theme],
+) -> (ui::Tester, String, String, String) {
+  set_comma_look(comma)
+  set_comma_theme(comma_sample)
+  set_dark(Some(dark))
+  let about_text = "Manage the station on this Mac here, whether bundled or installed separately."
+  let marker = "Manage the station"
+  let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=720.0, dark=dark, platform=platform, loc="src/controls/about_mark_node_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    set_comma_theme(comma_sample)
+    set_dark(Some(dark))
+    let tips_layer = TipLayer::new(fn() { tips_at.v })
+    let make_body = fn(p : view::View) {
+      if in_back_bar {
+        bar_pill_group_node(p, fn(g) {
+          g.lends(back_bar_lent, true) |> ignore
+          about_mark_node(g, fn() { about_text }, fn() { t("web-main.about") }, tips_layer, loc="src/controls/about_mark_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/about_mark_node_wbtest_test.pion@ui")
+        |> ignore
+      } else if pass_tips {
+        page_node(
+          p,
+          fn() { "Local Station" },
+          fn() { [] },
+          fn(_, _) { },
+          on_back=fn() { },
+          width=fn() { 1280.0 },
+          tips=tips_layer,
+          about=fn() { about_text },
+        )
+      } else {
+        page_node(
+          p,
+          fn() { "Local Station" },
+          fn() { [] },
+          fn(_, _) { },
+          on_back=fn() { },
+          width=fn() { 1280.0 },
+          about=fn() { about_text },
+        )
+      }
+    }
+    if clip_parent {
+      root.box(fn(slot) {
+        slot.grow(.Is(1.0)).clips(.Is(true)) |> ignore
+        make_body(slot)
+      })
+      |> ignore
+    } else {
+      make_body(root)
+    }
+    if pass_tips || in_back_bar {
+      tips_at.v = Some(root.box(fn(l) { l.over(.Is(true)) |> ignore }))
+    }
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  (t, t("web-main.about"), about_text, marker)
+}
+
+fn about_reset() -> Unit {
+  set_dark(Option::None)
+  set_comma_theme(Option::None)
+  set_comma_look(false)
+}
+
+fn about_tip_count(t : ui::Tester) -> Int {
+  collections::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip && !s.hidden }).length()
+}
+
+fn about_channel_mean(c : Int64) -> Double {
+  (((c >> 24) & 0xFFL).to_double() + ((c >> 16) & 0xFFL).to_double() + ((c >> 8) & 0xFFL).to_double()) / 3.0
+}
+
+test "about_mark_node toggles on mouse click, drag past slop, hover-then-click, tap, and Activate" {
+  let fails : Array[String] = []
+  let check = fn(ok : Bool, msg : String) {
+    if !ok {
+      fails.push(msg)
+    }
+  }
+  let modes : Array[(String, Bool, Bool, Bool, Bool, Bool, Int, Option[comma_tokens::Theme])] = [
+    ("own_dark_comma", true, true, false, true, false, 0, Option::None),
+    ("own_light_comma", false, true, false, true, false, 0, Option::None),
+    ("own_dark_classic", true, false, false, true, false, 0, Option::None),
+    ("pass_dark_comma", true, true, true, true, false, 0, Option::None),
+    ("bar_dark_comma", true, true, true, false, true, 0, Option::None),
+  ]
+  for m in modes {
+    let (name, dark, comma, pass_tips, clip_parent, in_back_bar, platform, sample) = m
+    let (t, about_lbl, _about_text, marker) = about_test_harness(dark, comma, pass_tips, clip_parent, in_back_bar, platform, sample)
+    let btns = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label == about_lbl })
+    if btns.length() != 1 {
+      check(false, "\{name}: expected 1 about button, got \{btns.length()}")
+      t.dispose()
+      about_reset()
+      continue
+    }
+    let btn = btns[0]
+    let r = btn.rect
+    let cx = r.0 + r.2 / 2.0
+    let cy = r.1 + r.3 / 2.0
+
+    // 1. Desktop mouse click opens immediately (before hover delay) and stays open after moving away.
+    t.click(.Button, label=about_lbl)
+    t.run_for(tip_settled_ms)
+    check(about_tip_count(t) == 1, "\{name}: mouse click must open tip")
+    check(t.find(marker) is Some(_), "\{name}: mouse click must draw tooltip words")
+    t.move_to(900.0, 500.0)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 1, "\{name}: click-opened tip must stay open when pointer leaves")
+
+    // 2. Next tap outside closes it.
+    t.tap(900.0, 500.0)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 0, "\{name}: outside tap must close click-opened tip")
+
+    // 3. Clicking twice toggles open then closed.
+    t.click(.Button, label=about_lbl)
+    t.run_for(tip_settled_ms)
+    check(about_tip_count(t) == 1, "\{name}: reopen click must open tip")
+    t.click(.Button, label=about_lbl)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 0, "\{name}: second click must close tip")
+
+    // 4. Hover opens, then clicking pins it open instead of dismissing it.
+    t.move_to(900.0, 500.0)
+    t.run_for(motion::pop_out_ms * 2.0)
+    t.move_to(cx, cy)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    check(about_tip_count(t) == 1, "\{name}: hover must open tip")
+    t.click(.Button, label=about_lbl)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 1, "\{name}: hover-then-click must keep tip open")
+    t.move_to(900.0, 500.0)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 1, "\{name}: hover-then-click tip must stay pinned after pointer leaves")
+    t.tap(900.0, 500.0)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 0, "\{name}: outside tap must close pinned tip")
+
+    // 5. Mouse drag slightly past slop and released still inside the mark opens it,
+    // and the very next tap outside closes it.
+    let dx = if ui::touch_slop() + 2.0 < r.2 / 2.0 - 1.0 { ui::touch_slop() + 2.0 } else { r.2 / 2.0 - 1.0 }
+    if dx > ui::touch_slop() {
+      t.press_at(cx, cy)
+      t.move_to(cx + dx, cy)
+      t.release(cx + dx, cy)
+      t.run_for(tip_settled_ms)
+      check(about_tip_count(t) == 1, "\{name}: mouse drag ending inside mark must open tip")
+      t.tap(900.0, 500.0)
+      t.run_for(motion::pop_out_ms * 2.0)
+      check(about_tip_count(t) == 0, "\{name}: single outside tap must close drag-opened tip")
+    }
+
+    // 6. Screen-reader / keyboard Activate toggles open then closed.
+    t.act_on(btn, .Activate)
+    t.run_for(tip_settled_ms)
+    check(about_tip_count(t) == 1, "\{name}: Activate must open tip")
+    t.act_on(btn, .Activate)
+    t.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(t) == 0, "\{name}: second Activate must close tip")
+
+    t.dispose()
+    about_reset()
+  }
+
+  // 7. Finger tap on touch platform opens, stays open, and closes on second tap or outside tap.
+  let (tf, about_lbl_f, _about_text_f, marker_f) = about_test_harness(true, true, false, true, false, 1, Option::None)
+  let fbtns = collections::arr_filter(tf.semantics(), fn(s) { s.role == .Button && s.label == about_lbl_f })
+  if fbtns.length() != 1 {
+    check(false, "finger: expected 1 about button, got \{fbtns.length()}")
+  } else {
+    let fr = fbtns[0].rect
+    let fcx = fr.0 + fr.2 / 2.0
+    let fcy = fr.1 + fr.3 / 2.0
+    tf.tap(fcx, fcy)
+    tf.run_for(tip_settled_ms)
+    check(about_tip_count(tf) == 1, "finger: tap must open tip")
+    check(tf.find(marker_f) is Some(_), "finger: tap must draw tooltip words")
+    tf.tap(fcx, fcy)
+    tf.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(tf) == 0, "finger: second tap must close tip")
+    tf.tap(fcx, fcy)
+    tf.run_for(tip_settled_ms)
+    check(about_tip_count(tf) == 1, "finger: reopen tap must open tip")
+    tf.tap(900.0, 500.0)
+    tf.run_for(motion::pop_out_ms * 2.0)
+    check(about_tip_count(tf) == 0, "finger: outside tap must close tip")
+  }
+  tf.dispose()
+  about_reset()
+
+  if !fails.is_empty() {
+    panic("about_mark_node interactions: " + fails.join("; "))
+  }
+}
+
+test "about_mark_node tooltip keeps readable surface and ink in dark/light Comma and Classic" {
+  let fails : Array[String] = []
+  let cases : Array[(String, Bool, Bool, Option[comma_tokens::Theme])] = [
+    ("comma_dark_default", true, true, Option::None),
+    ("comma_dark_theme", true, true, Some(comma_ui::dark_theme())),
+    ("comma_signal_dark", true, true, Some(comma_ui::signal_dark_theme())),
+    ("comma_light_default", false, true, Option::None),
+    ("classic_dark", true, false, Option::None),
+  ]
+  for c in cases {
+    let (name, dark, comma, sample) = c
+    let (t, about_lbl, _about_text, marker) = about_test_harness(dark, comma, false, true, false, 0, sample)
+    t.click(.Button, label=about_lbl)
+    t.run_for(tip_settled_ms)
+    let tips = collections::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip && !s.hidden })
+    if tips.length() != 1 {
+      fails.push("\{name}: expected 1 tooltip, got \{tips.length()}")
+      t.dispose()
+      about_reset()
+      continue
+    }
+    let tr = tips[0].rect
+    let bg = panel_ground()
+    let ink = library_theme().p.text
+    let diff = (about_channel_mean(bg) - about_channel_mean(ink)).abs()
+    if diff < 120.0 {
+      fails.push("\{name}: low contrast bg=\{bg} ink=\{ink} diff=\{diff}")
+    }
+    if !(t.find(marker) is Some(_)) {
+      fails.push("\{name}: missing tooltip words")
+    }
+    if comma {
+      let rects = collections::arr_filter(t.drawn_rects(), fn(dr) { (dr.0 - tr.0).abs() < 4.0 && (dr.1 - tr.1).abs() < 4.0 })
+      if rects.is_empty() || rects[0].4 != bg {
+        fails.push("\{name}: expected Comma tooltip rect with panel_ground=\{bg}")
+      }
+    } else {
+      let glass = collections::arr_filter(t.drawn_glass(), fn(gr) { (gr.0 - tr.0).abs() < 4.0 && (gr.1 - tr.1).abs() < 4.0 })
+      if glass.is_empty() {
+        fails.push("\{name}: expected Classic tooltip glass surface")
+      }
+    }
+    t.dispose()
+    about_reset()
+  }
+  if !fails.is_empty() {
+    panic("about_mark_node surfaces: " + fails.join("; "))
+  }
+}

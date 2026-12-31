@@ -1708,7 +1708,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             None => ()
           }
           let user_err = if is_missing_or_disabled_profile_error(err) {
-            format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+            format_missing_profile_user_error_for_row(Some(w), owner, row, key, err)
           } else { err }
           if pressed != "" && key == pressed {
             if let Some(out) = pressed_outcome {

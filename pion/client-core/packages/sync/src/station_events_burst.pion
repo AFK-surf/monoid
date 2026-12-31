@@ -186,8 +186,8 @@ fn StationEvents::old_columns(self : StationEvents) -> views::CountRead {
 
 /// Record a tracked `chat` upsert in the active burst: accounts for the SQL `chat` write statement
 /// and notifies `tell_row` only when an unarchived row actually changed in SQLite.
-fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
-  self.touch_shared_slice(put.id)
+fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut, touch_slice~ : Bool = true) -> Unit {
+  if touch_slice { self.touch_shared_slice(put.id) }
   self.rows_told_chat_writes += put.chat_writes.to_int64()
   self.note_opened_put(put)
   if put.opened is Some(w) { self.rows_told_opened_named.note_write(put.id, w) }
@@ -205,7 +205,7 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
     self.woke.burst_marks_touched = true
   }
   if put.changed && !put.archived {
-    self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened, marks_noop=put.marks_noop && put.before.is_some(), find_last_active_moved=put.find_last_active_moved)
+    self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened, marks_noop=put.marks_noop && put.before.is_some(), find_last_active_moved=put.find_last_active_moved, touch_slice~)
   }
 }
 
@@ -232,10 +232,10 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
 }
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
-fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None, marks_noop : Bool = false, find_last_active_moved : Bool = false) -> Unit {
+fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None, marks_noop : Bool = false, find_last_active_moved : Bool = false, touch_slice~ : Bool = true) -> Unit {
   if !marks_noop || before.is_none() || after.is_none() { self.woke.burst_marks_touched = true }
   if find_last_active_moved { self.woke.committed_find_last_active_moved = true }
-  self.touch_shared_slice(id)
+  if touch_slice { self.touch_shared_slice(id) }
   if opened.is_none() { self.rows_told_opened_named.note_drop(id, before, after) }
   match self.rows_told_at.get(id) {
     Some(i) => {
@@ -1442,14 +1442,22 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
           base_codec::JsonParseResult::Ok(cj) => {
             if j_opt_bool(cj, field) == Some(flag_val) { continue }
             let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
-            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
+            let drop_named = field != "hidden" && field != "muted"
+            let stmt = if field == "hidden" {
+              "UPDATE chat SET json = ?1, hidden = " + store::chat_column_of("hidden", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"
+            } else if field == "muted" {
+              "UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"
+            } else {
+              store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4")
+            }
+            match put_chat_edit_named(b, self.station, cid, arch, updated, stmt, [
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),
-            ]) {
+            ], drop_named=drop_named) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
+              sql::SqlResult::Ok((_, dropped)) => {
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=dropped)
                 changed.push(cid)
               }
             }

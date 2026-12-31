@@ -172,6 +172,16 @@ pub fn MembershipAuthority::clear_revoked(self : MembershipAuthority, ws : Strin
   self.revoked.remove(ws)
 }
 
+/// O(1) membership check matching the exact four maps enumerated by `known_workspaces()`.
+pub fn MembershipAuthority::is_known_workspace(self : MembershipAuthority, ws : String) -> Bool {
+  ws.length() > 0 && (
+    self.ws_stations.contains(ws) ||
+    self.ws_roles.contains(ws) ||
+    self.pending_purges.contains(ws) ||
+    self.ws_bare_stations.contains(ws)
+  )
+}
+
 /// Known active (non-revoked) workspace IDs plus any workspaces with pending purges.
 pub fn MembershipAuthority::known_workspaces(self : MembershipAuthority) -> Array[String] {
   let out : Array[String] = []

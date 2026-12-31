@@ -794,7 +794,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
   if stmt_id == queries.q_sql_chat_active_id_session_by_thread || stmt_id == queries.q_sql_chat_thread_by_id ||
-  stmt_id == queries.q_sql_chat_thread_by_session || stmt_id == queries.q_sql_chat_thread_by_session_any || stmt_id == queries.q_sql_chat_thread_by_agent {
+  stmt_id == queries.q_sql_chat_thread_by_session || stmt_id == queries.q_sql_chat_thread_by_session_any || stmt_id == queries.q_sql_chat_thread_by_agent ||
+  stmt_id == queries.q_sql_chat_keys_by_agent || stmt_id == queries.q_sql_chat_keys_by_session ||
+  stmt_id == queries.q_sql_chat_keys_by_thread_member || stmt_id == queries.q_sql_chat_keys_remake_fallback {
     self.sim_chat_selector(stmt, p, rows)
   } else if stmt_id == queries.q_sql_window_end {
     let k = p_str(p, 0) + " " + p_str(p, 1)
@@ -3597,7 +3599,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt_id == queries.q_update_chat_set_json_where_station_and_archived || stmt_id == queries.q_sql_chat_json_put_station_2_and_archived {
+  } else if stmt_id == queries.q_update_chat_set_json_where_station_and_archived || stmt_id == queries.q_sql_chat_json_put_station_2_and_archived || stmt_id == queries.q_update_chat_json_hidden_made || stmt_id == queries.q_update_chat_json_made {
     let new_j = p_str(p, 0)
     let key = p_str(p, 1) + ":" + p_int(p, 2).to_string() + ":" + p_str(p, 3)
     match self.chats.get(key) {
@@ -4165,7 +4167,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt_id == queries.q_sql_chat_json_put_pinned_at_2_station {
+  } else if stmt_id == queries.q_sql_chat_json_put_pinned_at_2_station || stmt_id == queries.q_update_chat_json_pin_made {
     let pinned_at : Option[Int64] = match p[1] {
       base_codec::Json::Num(n, _) => Some(n.to_int64())
       _ => None
@@ -8018,7 +8020,11 @@ fn SimAccountDb::sim_chat_selector(self : SimAccountDb, stmt : String, p : Array
   let station = p_str(p, 0)
   let by_id = stmt == store::sql_chat_thread_by_id()
   let by_thread = stmt == store::sql_chat_active_id_session_by_thread()
-  let any_archive = stmt == store::sql_chat_thread_by_session_any()
+  let by_keys_agent = stmt == store::sql_chat_keys_by_agent()
+  let by_keys_session = stmt == store::sql_chat_keys_by_session()
+  let by_keys_thread_member = stmt == store::sql_chat_keys_by_thread_member()
+  let by_keys_remake = stmt == store::sql_chat_keys_remake_fallback()
+  let any_archive = stmt == store::sql_chat_thread_by_session_any() || by_keys_agent || by_keys_session || by_keys_thread_member || by_keys_remake
   if by_id {
     let key = station + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2)
     match self.chats.get(key) {
@@ -8033,7 +8039,7 @@ fn SimAccountDb::sim_chat_selector(self : SimAccountDb, stmt : String, p : Array
     if c.station != station || (!any_archive && c.archived != 0) { continue }
     if by_thread {
       if c.thread != Some(p_int(p, 1)) { continue }
-    } else if stmt == store::sql_chat_thread_by_agent() {
+    } else if by_keys_agent || stmt == store::sql_chat_thread_by_agent() {
       let mut found = false
       match base_codec::json_get(sim_shared_json(c.json), "agents") {
         Some(base_codec::Json::Arr(xs)) => {
@@ -8042,10 +8048,38 @@ fn SimAccountDb::sim_chat_selector(self : SimAccountDb, stmt : String, p : Array
         _ => ()
       }
       if found {
-        rows.push(base_codec::json_arr([
-          match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null },
-          base_codec::json_num(c.ord), base_codec::json_str(c.id),
-        ]))
+        if by_keys_agent {
+          rows.push(base_codec::json_arr([base_codec::json_int(c.archived), base_codec::json_str(c.id)]))
+        } else {
+          rows.push(base_codec::json_arr([
+            match c.thread { Some(t) => base_codec::json_int(t); None => base_codec::Json::Null },
+            base_codec::json_num(c.ord), base_codec::json_str(c.id),
+          ]))
+        }
+      }
+      continue
+    } else if by_keys_session {
+      if c.session == Some(p_str(p, 1)) {
+        rows.push(base_codec::json_arr([base_codec::json_int(c.archived), base_codec::json_str(c.id)]))
+      }
+      continue
+    } else if by_keys_thread_member {
+      match c.thread {
+        Some(t) => {
+          let mut hit = false
+          for m in self.thread_members.get(station + " " + t.to_string()).unwrap_or([]) {
+            if m == p_str(p, 1) { hit = true }
+          }
+          if hit {
+            rows.push(base_codec::json_arr([base_codec::json_int(c.archived), base_codec::json_str(c.id)]))
+          }
+        }
+        None => ()
+      }
+      continue
+    } else if by_keys_remake {
+      if (c.archived == 0 || c.archived == 1) && c.json.contains(p_str(p, 1)) {
+        rows.push(base_codec::json_arr([base_codec::json_int(c.archived), base_codec::json_str(c.id)]))
       }
       continue
     } else if c.session != Some(p_str(p, 1)) { continue }
@@ -8078,6 +8112,10 @@ struct SimAnswerQueries {
   q_sql_chat_thread_by_session : Int
   q_sql_chat_thread_by_session_any : Int
   q_sql_chat_thread_by_agent : Int
+  q_sql_chat_keys_by_agent : Int
+  q_sql_chat_keys_by_session : Int
+  q_sql_chat_keys_by_thread_member : Int
+  q_sql_chat_keys_remake_fallback : Int
   q_sql_window_end : Int
   q_select_n_from_entry_where_station_and_thread : Int
   q_select_n_from_entry_where_station_and_thread_2 : Int
@@ -8307,6 +8345,8 @@ struct SimAnswerQueries {
   q_select_archived_id_json_unread_from_chat_where : Int
   q_update_chat_set_json_where_station_and_archived : Int
   q_sql_chat_json_put_station_2_and_archived : Int
+  q_update_chat_json_hidden_made : Int
+  q_update_chat_json_made : Int
   q_select_min_i_max_i_count_from_transcript : Int
   q_select_select_i_from_transcript_where_station_1 : Int
   q_select_i_json_from_transcript_where_station_and : Int
@@ -8354,6 +8394,7 @@ struct SimAnswerQueries {
   q_select_hidden_known_muted_known_from_shared_meta : Int
   q_select_kind_k_v_from_shared_mark_where : Int
   q_sql_chat_json_put_pinned_at_2_station : Int
+  q_update_chat_json_pin_made : Int
   q_sql_search_chat_threads : Int
   q_sql_search_chat_threads_last_active : Int
   q_sql_chat_by_thread : Int
@@ -8404,6 +8445,10 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_sql_chat_thread_by_session: add(store::sql_chat_thread_by_session()),
       q_sql_chat_thread_by_session_any: add(store::sql_chat_thread_by_session_any()),
       q_sql_chat_thread_by_agent: add(store::sql_chat_thread_by_agent()),
+      q_sql_chat_keys_by_agent: add(store::sql_chat_keys_by_agent()),
+      q_sql_chat_keys_by_session: add(store::sql_chat_keys_by_session()),
+      q_sql_chat_keys_by_thread_member: add(store::sql_chat_keys_by_thread_member()),
+      q_sql_chat_keys_remake_fallback: add(store::sql_chat_keys_remake_fallback()),
       q_sql_window_end: add(store::sql_window_end()),
       q_select_n_from_entry_where_station_and_thread: add("SELECT n FROM entry WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.ts') = ? ORDER BY n LIMIT 1"),
       q_select_n_from_entry_where_station_and_thread_2: add("SELECT n FROM entry WHERE station = ? AND thread = ? AND n >= ? AND n <= ? ORDER BY n"),
@@ -8633,6 +8678,8 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_archived_id_json_unread_from_chat_where: add("SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?"),
       q_update_chat_set_json_where_station_and_archived: add("UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?"),
       q_sql_chat_json_put_station_2_and_archived: add(store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4")),
+      q_update_chat_json_hidden_made: add("UPDATE chat SET json = ?1, hidden = " + store::chat_column_of("hidden", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"),
+      q_update_chat_json_made: add("UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"),
       q_select_min_i_max_i_count_from_transcript: add("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?"),
       q_select_select_i_from_transcript_where_station_1: add("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)"),
       q_select_i_json_from_transcript_where_station_and: add("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i"),
@@ -8680,6 +8727,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_hidden_known_muted_known_from_shared_meta: add("SELECT hidden_known, muted_known FROM shared_meta WHERE station = ?"),
       q_select_kind_k_v_from_shared_mark_where: add("SELECT kind, k, v FROM shared_mark WHERE station = ?"),
       q_sql_chat_json_put_pinned_at_2_station: add(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5")),
+      q_update_chat_json_pin_made: add("UPDATE chat SET json = ?1, pinned_at = ?2, pin_folder = " + store::chat_column_of("pin_folder", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?3 AND archived = ?4 AND id = ?5"),
       q_sql_search_chat_threads: add(store::sql_search_chat_threads()),
       q_sql_search_chat_threads_last_active: add(store::sql_search_chat_threads_last_active()),
       q_sql_chat_by_thread: add(store::sql_chat_by_thread()),

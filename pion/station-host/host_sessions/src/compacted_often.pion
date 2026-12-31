@@ -169,11 +169,12 @@ fn said_wait(db : sql_db::Db, key : String, turn : String) -> Option[(Map[String
   }
 }
 
-/// The kind and the words of the turn that the wait `last` of `key` brings, where it is over for another reason than its time: the
-/// conversation asked for begins with it (`srow`, its chat's row: in none now), or what it waited on stopped with its process. A wait of a
-/// second for nothing, which no agent says itself, was such an ask: no new conversation is to begin any more, and it says how it stands.
-fn woken_with(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json]) -> Option[(String, String)] {
+/// The kind and the words of the turn that the wait `last` of `key`, `secs` long, brings, where it is over for another reason than its
+/// time: the conversation asked for begins with it (`srow`, its chat's row: in none now), or what it waited on stopped with its process. A
+/// wait of a second for nothing, which no agent says itself, was such an ask, no new conversation to begin any more, or its turn said no
+/// state where it could not be asked for one (nudge.pion `ask_later`): it says how it stands.
+fn woken_with(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64) -> Option[(String, String)] {
   if asks_for(last) != "" && text_column(srow, "runtime_session_id") == "" { return Some(("resume", GO_ON_AS_ASKED)) }
   if waited_on_stopped(owner, key) { return Some(("resume", station_drivers::BACKGROUND_STOPPED_WAITING)) }
-  if text_column(last, "wait_for") == "" && wait_seconds_of(last) == 1L { Some(("nudge", station_drivers::NUDGE)) } else { None }
+  if text_column(last, "wait_for") == "" && secs == 1L { Some(("nudge", station_drivers::NUDGE)) } else { None }
 }

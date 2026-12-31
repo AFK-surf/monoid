@@ -2834,3 +2834,148 @@ test "sink_get_ranges_s3 enforces ETag, size bounds, and mid-read error semantic
     _ => panic("expected Cancelled")
   }
 }
+
+test "BrokerClient::delete_retired splits batches by 1000 keys and 512 KiB payload cap" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "ws-batch",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+  ))
+  let pin = FencePin::{ owner: e2e_origin, epoch: 1L, revision: 1L, hash: crypto::sha256_hex("pin".to_bytes()), ledger: None }
+  let root = Some(crypto::sha256_hex("root".to_bytes()))
+
+  // 1. 1,005 keys -> 2 batches (1000 + 5), merged deleted and errors.
+  let keys_1005 : Array[String] = []
+  for i in 0..<1005 {
+    keys_1005.push("backup/base/objects/k" + i.to_string() + ".enc")
+  }
+  let mut call_count = 0
+  let batch_sizes : Array[Int] = []
+  let broker_count = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+      assert(m == "POST" && u == "https://broker.example.test/v1/replica/gc/delete")
+      assert(h.get("if-match") == Some("\"etag-1\""))
+      assert(h.get("x-sf-domain") == Some("ws-batch"))
+      call_count = call_count + 1
+      let j = match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(e) => panic("bad json: " + e) }
+      let items = match base_codec::json_get(j, "keys") { Some(base_codec::Json::Arr(a)) => a; _ => panic("missing keys") }
+      batch_sizes.push(items.length())
+      let deleted : Array[String] = []
+      let errors : Array[base_codec::Json] = []
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(k) => {
+            if call_count == 2 && i == 0 {
+              errors.push(base_codec::json_obj([
+                ("key", base_codec::json_str(k)),
+                ("code", base_codec::json_str("AccessDenied")),
+                ("message", base_codec::json_str("denied")),
+              ]))
+            } else {
+              deleted.push(k)
+            }
+          }
+          _ => panic("non-string key")
+        }
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("deleted", station_common::json_str_arr(deleted)),
+        ("errors", base_codec::json_arr(errors)),
+      ]))
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+  )
+  let res_1005 = e2e_ok(broker_count.delete_retired(FenceDeleteRequest::{
+    domain: e2e_origin,
+    base: "backup/base",
+    keys: keys_1005,
+    etag: "\"etag-1\"",
+    pin: pin,
+    root: root,
+  }))
+  assert(call_count == 2)
+  assert(batch_sizes.length() == 2 && batch_sizes[0] == 1000 && batch_sizes[1] == 5)
+  assert(res_1005.deleted.length() == 1004)
+  assert(res_1005.errors.length() == 1 && res_1005.errors[0].key == keys_1005[1000])
+
+  // 2. 100 long keys (~6 KiB each, ~600 KiB total) -> >= 2 batches, each payload <= 512 KiB.
+  let long_buf = StringBuilder::new()
+  for _ in 0..<6000 {
+    long_buf.write_string("a")
+  }
+  let long_pad = long_buf.to_string()
+  let long_keys : Array[String] = []
+  for i in 0..<100 {
+    long_keys.push("backup/base/objects/" + i.to_string() + "-" + long_pad + ".enc")
+  }
+  let mut byte_calls = 0
+  let broker_bytes = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+      byte_calls = byte_calls + 1
+      assert(b.length() <= 524288)
+      let j = match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(e) => panic("bad json: " + e) }
+      let items = match base_codec::json_get(j, "keys") { Some(base_codec::Json::Arr(a)) => a; _ => panic("missing keys") }
+      let deleted : Array[String] = []
+      for item in items {
+        match item { base_codec::Json::Str(k) => deleted.push(k); _ => () }
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("deleted", station_common::json_str_arr(deleted)),
+        ("errors", base_codec::json_arr([])),
+      ]))
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+  )
+  let res_bytes = e2e_ok(broker_bytes.delete_retired(FenceDeleteRequest::{
+    domain: e2e_origin,
+    base: "backup/base",
+    keys: long_keys,
+    etag: "\"etag-1\"",
+    pin: pin,
+    root: root,
+  }))
+  assert(byte_calls >= 2)
+  assert(res_bytes.deleted.length() == 100 && res_bytes.errors.length() == 0)
+
+  // 3. Non-200 on second batch returns HttpError.
+  let mut err_calls = 0
+  let broker_err = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+      err_calls = err_calls + 1
+      if err_calls == 2 {
+        return Ok(S3HttpResponse::{ status: 412, headers: Map::new(), body: "stale".to_bytes() })
+      }
+      let j = match base_codec::json_parse(b.to_string()) { Ok(v) => v; Err(e) => panic("bad json: " + e) }
+      let items = match base_codec::json_get(j, "keys") { Some(base_codec::Json::Arr(a)) => a; _ => panic("missing keys") }
+      let deleted : Array[String] = []
+      for item in items {
+        match item { base_codec::Json::Str(k) => deleted.push(k); _ => () }
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("deleted", station_common::json_str_arr(deleted)),
+        ("errors", base_codec::json_arr([])),
+      ]))
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: resp.to_bytes() })
+    },
+  )
+  match broker_err.delete_retired(FenceDeleteRequest::{
+    domain: e2e_origin,
+    base: "backup/base",
+    keys: keys_1005,
+    etag: "\"etag-1\"",
+    pin: pin,
+    root: root,
+  }) {
+    Err(S3ErrorKind::HttpError(412, _)) => ()
+    _ => panic("expected HttpError(412) when second batch fails")
+  }
+}

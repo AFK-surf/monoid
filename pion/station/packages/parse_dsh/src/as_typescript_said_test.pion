@@ -1,5 +1,5 @@
 // What the TypeScript station made of DeepSeek Harness' lines (station/test/reference/live.ts), written by
-// station/test/runtime-cases.ts. Do not edit: run `node test/runtime-cases.ts` in station/.
+// station/test/runtime-cases.ts, which went with that station: take a case out whole, never change one.
 
 fn steps_said_chunk_0(out : Array[(String, String, String, String, String)]) -> Unit {
   out.push(("{\"$new\":{}}", "[]", "false", "{\"busy\":false,\"prompted\":false,\"aborting\":false}", "{\"open\":[],\"calls\":[],\"phase\":null}"))
@@ -107,17 +107,5 @@ fn steps_said() -> Array[(String, String, String, String, String)] {
   steps_said_chunk_0(out)
   steps_said_chunk_1(out)
   steps_said_chunk_2(out)
-  out
-}
-
-fn replays_said_chunk_0(out : Array[(String, String)]) -> Unit {
-  out.push(("[{\"id\":\"open\",\"session\":\"s1\"},{\"ev\":\"event\",\"type\":\"turn/start\"},{\"ev\":\"stream\",\"frame\":{\"attemptId\":\"a\",\"type\":\"chunk\",\"chunk\":{\"type\":\"block-start\",\"index\":0,\"blockType\":\"text\"}}},{\"ev\":\"stream\",\"frame\":{\"attemptId\":\"a\",\"type\":\"chunk\",\"chunk\":{\"type\":\"text-delta\",\"index\":0,\"text\":\"hi\"}}}]", "{\"session\":\"s1\",\"turn\":{\"busy\":true,\"prompted\":false,\"aborting\":false},\"live\":{\"open\":[[\"a#0\",\"text\"]],\"calls\":[],\"phase\":\"responding\"}}"))
-  out.push(("[{\"id\":\"open\",\"session\":\"s1\"},{\"ev\":\"event\",\"type\":\"turn/start\"},{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{}},{\"id\":\"open\",\"session\":5}]", "{\"session\":\"s1\",\"turn\":{\"busy\":false,\"prompted\":false,\"aborting\":false},\"live\":{\"open\":[],\"calls\":[],\"phase\":null}}"))
-  out.push(("[]", "{\"session\":null,\"turn\":{\"busy\":false,\"prompted\":false,\"aborting\":false},\"live\":{\"open\":[],\"calls\":[],\"phase\":null}}"))
-}
-
-fn replays_said() -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  replays_said_chunk_0(out)
   out
 }

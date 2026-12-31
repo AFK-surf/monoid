@@ -95,7 +95,7 @@ test "a new chat of a connect that names no account goes to the least busy one, 
   let task = ctr_put(w, dir, db, owner, "4.1", "{}", "")
   debug_assert(task.starts_with("claude cc-2 "), "a Task: " + task)
   // A platform's message.
-  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("400.1"), connect_id: "sl1", workspace: "ws1" }
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("400.1"), connect_id: "sl1", workspace: "ws1", card_choices: [] }
   debug_assert(handle_connect_inbound(Some(w), db, owner, ev), "taken")
   let slack = ctr_row(db, "sl1:chan-1:400.1")
   debug_assert(slack.starts_with("claude cc-2 "), "a platform's message: " + slack)
@@ -106,7 +106,7 @@ test "a new chat of a connect that names no account goes to the least busy one, 
     Err(e) => panic(e)
   }
   // A chat another station handed on, whose connect is not this one's: its bind as said.
-  let away = host_connects::ConnectInboundEvent::{ ..cas_event("400.2"), connect_id: "elsewhere", workspace: "ws1" }
+  let away = host_connects::ConnectInboundEvent::{ ..cas_event("400.2"), connect_id: "elsewhere", workspace: "ws1", card_choices: [] }
   match connect_picked(Some(w), db, owner, cfg, Some("ws1"), Some("ws1"), away, None, said_bind=Some(s1_jp("{\"runtime\":\"claude\"}"))) {
     Some(run) => debug_assert(run.profile == "cc-2", "one handed on: " + run.profile)
     None => panic("one handed on is picked too")
@@ -124,7 +124,7 @@ test "a new chat of a connect runs on an API account of several runtimes, whiche
     Some(run) => debug_assert(run.runtime == "codex" && run.profile == "or-2", "the account it binds: " + run.runtime + " " + run.profile)
     None => panic("no account for its runtime")
   }
-  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("500.1"), connect_id: "sl1", workspace: "ws1" }
+  let ev = host_connects::ConnectInboundEvent::{ ..cas_event("500.1"), connect_id: "sl1", workspace: "ws1", card_choices: [] }
   debug_assert(handle_connect_inbound(Some(w), db, owner, ev), "taken")
   let row = ctr_row(db, "sl1:chan-1:500.1")
   debug_assert(row.starts_with("codex or-2 demo-model "), "its chat: " + row)

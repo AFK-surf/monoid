@@ -247,7 +247,7 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
-    } else if k == "org" || k == "ui_config" || k == "garden" || (is_non_manager && (k == "provision_keys" || k == "operator_provision" || k == "l4es" || k == "l4es_allowed" || k == "multi_workspace_warnings" || k == "station_memberships")) {
+    } else if k == "org" || k == "ui_config" || k == "garden" || k == "sso_required" || (is_non_manager && (k == "provision_keys" || k == "operator_provision" || k == "l4es" || k == "l4es_allowed" || k == "cloud_station" || k == "multi_workspace_warnings" || k == "station_memberships")) {
       ()
     } else if k == "emoji" {
       match me_emoji {
@@ -283,6 +283,10 @@ pub fn merge_me_summary_into_workspace_row(
   }
   match base_codec::json_get(me_ws_item, "garden") {
     Some(base_codec::Json::Obj(fs)) => out.push(("garden", base_codec::json_obj(fs)))
+    _ => ()
+  }
+  match base_codec::json_get(me_ws_item, "sso_required") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("sso_required", base_codec::json_obj(fs)))
     _ => ()
   }
   if is_demoted_member {

@@ -350,12 +350,21 @@ fn CloudSync::arm_me_transient_retry(
 }
 
 fn CloudSync::invoke_me_commit(self : CloudSync, batch : MeBatch, me : CloudMe, req_seq : Int64) -> Result[Bool, String] {
-  if batch.defer_followups {
+  let prev_user_asked = self.me_commit_user_asked
+  self.me_commit_user_asked = batch.user_asked
+  let out = if batch.defer_followups {
     match self.on_me_committed_only_res {
-      Some(cb) => return cb(me, req_seq)
-      None => ()
+      Some(cb) => cb(me, req_seq)
+      None => self.invoke_me_commit_inner(batch, me, req_seq)
     }
+  } else {
+    self.invoke_me_commit_inner(batch, me, req_seq)
   }
+  self.me_commit_user_asked = prev_user_asked
+  out
+}
+
+fn CloudSync::invoke_me_commit_inner(self : CloudSync, batch : MeBatch, me : CloudMe, req_seq : Int64) -> Result[Bool, String] {
   if !batch.full {
     match self.on_me_listed_res {
       Some(cb) => return cb(me, req_seq)
@@ -693,6 +702,9 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                 // Already retried once with a fresh token and still got 401: keep `pending` dirty
                 // without spinning a timer; token rotation / wake / events open can re-drive.
                 finish_batch_dirty(MeOutcome::Unauthorized(herr.message), Some(("unauthorized", herr.message)), false, false)
+              } else if herr.status == 403 && herr.code == "sso_required" {
+                // Terminal until user finishes SSO: end this batch without scheduling infinite backoff retries.
+                finish_batch_terminal(MeOutcome::Unauthorized(herr.message), Some(("sso_required", herr.message)))
               } else if is_transient_cloud_http_status(herr.status) {
                 finish_batch_dirty(MeOutcome::TransientError(herr.message), Some(("cloud_error", herr.message)), true, false)
               } else {

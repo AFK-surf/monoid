@@ -1,15 +1,22 @@
 // What turning a workspace's lock on would sign (`lockDraft`, `shared/shapes/lock.ts` `LockDraftView`), as the core
 // makes it and the app reads it, whole (`view_pipe.pion`). Field names and key order follow `shapes_gen.pion` 1:1:
-// `last_seen` stays snake_case and is validated as an exact `I54` integer via `read_exact_i64_key`; optional fields
-// (`time`, `version`, `stateText`) omit `None` on write and accept both omitted keys and explicit `null` on read.
-// Duplicate keys in `time` keep first-seen key order and last value in O(n) via `Map[String, Int]`.
+// `last_seen` stays snake_case and is validated as an exact `I54` integer (`typed_lock_draft_valid`); optional fields
+// (`time`, `version`, `stateText`) omit `None` on write via `strip_null_fields` and accept omitted or explicit `null` on read.
 
 import "json"
 
 let LD_I54_MIN : Int64 = -9007199254740991L
 let LD_I54_MAX : Int64 = 9007199254740991L
 
-#derive(Eq)
+pub fn typed_lock_draft_valid(v : TypedLockDraftView) -> Bool {
+  for d in v.devices.items {
+    if d.last_seen < LD_I54_MIN || d.last_seen > LD_I54_MAX { return false }
+  }
+  true
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockDraftMember {
   pub sub : String
   pub email : String
@@ -19,7 +26,8 @@ pub struct TypedLockDraftMember {
   pub role_text : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockDraftDevice {
   pub id : String
   pub person : String
@@ -27,6 +35,7 @@ pub struct TypedLockDraftDevice {
   pub label : String
   pub older : Bool
   pub current : Bool
+  #json(rename = "last_seen")
   pub last_seen : Int64
   pub on : Bool
   pub fixed : Bool
@@ -35,7 +44,8 @@ pub struct TypedLockDraftDevice {
   pub time : Option[Fields[TypedStampEntry]]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockDraftStation {
   pub id : String
   pub name : String
@@ -46,7 +56,8 @@ pub struct TypedLockDraftStation {
   pub state_text : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockDraftView {
   pub available : Bool
   pub loading : Bool
@@ -56,287 +67,4 @@ pub struct TypedLockDraftView {
   pub members : Rows[TypedLockDraftMember]
   pub devices : Rows[TypedLockDraftDevice]
   pub stations : Rows[TypedLockDraftStation]
-}
-
-fn ld_write_bool(sb : StringBuilder, b : Bool) -> Unit {
-  sb.write_string(if b { "true" } else { "false" })
-}
-
-fn ld_read_i54_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
-  let n = read_exact_i64_key(r, k)?
-  if n < LD_I54_MIN || n > LD_I54_MAX {
-    return Err(json::key_error(r.type_error("I54"), k))
-  }
-  Ok(n)
-}
-
-fn ld_read_stamp_fields(r : json::Reader) -> Result[Fields[TypedStampEntry], json::DecodeError] {
-  r.begin_object()?
-  let out : Array[TypedStampEntry] = []
-  let idx : Map[String, Int] = Map::new()
-  while r.next_key()? {
-    let name = r.key()
-    let entry : TypedStampEntry = json::at_key(TypedStampEntry::read_value(name, r), name)?
-    match idx.get(name) {
-      Some(i) => out[i] = entry
-      None => {
-        idx.set(name, out.length())
-        out.push(entry)
-      }
-    }
-  }
-  Ok(Fields::of(out))
-}
-
-pub impl json::WriteJson for TypedLockDraftMember {
-  fn write_json(self : TypedLockDraftMember, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"sub\":")
-    json::write_json_string(sb, self.sub)
-    sb.write_string(",\"email\":")
-    json::write_json_string(sb, self.email)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    sb.write_string(",\"role\":")
-    json::write_json_string(sb, self.role)
-    sb.write_string(",\"nameText\":")
-    json::write_json_string(sb, self.name_text)
-    sb.write_string(",\"roleText\":")
-    json::write_json_string(sb, self.role_text)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockDraftMember {
-  fn read_json(r : json::Reader) -> Result[TypedLockDraftMember, json::DecodeError] {
-    r.begin_object()?
-    let mut sub : Option[String] = None
-    let mut email : Option[String] = None
-    let mut name : Option[String] = None
-    let mut role : Option[String] = None
-    let mut name_text : Option[String] = None
-    let mut role_text : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "sub" => sub = Some(json::at_key(r.read_string(), k)?)
-        "email" => email = Some(json::at_key(r.read_string(), k)?)
-        "name" => name = Some(json::at_key(r.read_string(), k)?)
-        "role" => role = Some(json::at_key(r.read_string(), k)?)
-        "nameText" => name_text = Some(json::at_key(r.read_string(), k)?)
-        "roleText" => role_text = Some(json::at_key(r.read_string(), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let sub = match sub { Some(v) => v; None => return Err(r.missing_key("sub")) }
-    let email = match email { Some(v) => v; None => return Err(r.missing_key("email")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let role = match role { Some(v) => v; None => return Err(r.missing_key("role")) }
-    let name_text = match name_text { Some(v) => v; None => return Err(r.missing_key("nameText")) }
-    let role_text = match role_text { Some(v) => v; None => return Err(r.missing_key("roleText")) }
-    Ok(TypedLockDraftMember::{ sub, email, name, role, name_text, role_text })
-  }
-}
-
-pub impl json::WriteJson for TypedLockDraftDevice {
-  fn write_json(self : TypedLockDraftDevice, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"person\":")
-    json::write_json_string(sb, self.person)
-    sb.write_string(",\"kind\":")
-    json::write_json_string(sb, self.kind)
-    sb.write_string(",\"label\":")
-    json::write_json_string(sb, self.label)
-    sb.write_string(",\"older\":")
-    ld_write_bool(sb, self.older)
-    sb.write_string(",\"current\":")
-    ld_write_bool(sb, self.current)
-    sb.write_string(",\"last_seen\":")
-    self.last_seen.write_json(sb)
-    sb.write_string(",\"on\":")
-    ld_write_bool(sb, self.on)
-    sb.write_string(",\"fixed\":")
-    ld_write_bool(sb, self.fixed)
-    sb.write_string(",\"nameText\":")
-    json::write_json_string(sb, self.name_text)
-    sb.write_string(",\"howText\":")
-    json::write_json_string(sb, self.how_text)
-    match self.time {
-      Some(t) => {
-        sb.write_string(",\"time\":")
-        t.write_json(sb)
-      }
-      None => ()
-    }
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockDraftDevice {
-  fn read_json(r : json::Reader) -> Result[TypedLockDraftDevice, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut person : Option[String] = None
-    let mut kind : Option[String] = None
-    let mut label : Option[String] = None
-    let mut older : Option[Bool] = None
-    let mut current : Option[Bool] = None
-    let mut last_seen : Option[Int64] = None
-    let mut on : Option[Bool] = None
-    let mut fixed : Option[Bool] = None
-    let mut name_text : Option[String] = None
-    let mut how_text : Option[String] = None
-    let mut time : Option[Fields[TypedStampEntry]] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => id = Some(json::at_key(r.read_string(), k)?)
-        "person" => person = Some(json::at_key(r.read_string(), k)?)
-        "kind" => kind = Some(json::at_key(r.read_string(), k)?)
-        "label" => label = Some(json::at_key(r.read_string(), k)?)
-        "older" => older = Some(json::at_key(r.read_bool(), k)?)
-        "current" => current = Some(json::at_key(r.read_bool(), k)?)
-        "last_seen" => last_seen = Some(ld_read_i54_key(r, k)?)
-        "on" => on = Some(json::at_key(r.read_bool(), k)?)
-        "fixed" => fixed = Some(json::at_key(r.read_bool(), k)?)
-        "nameText" => name_text = Some(json::at_key(r.read_string(), k)?)
-        "howText" => how_text = Some(json::at_key(r.read_string(), k)?)
-        "time" => time = if r.take_null() { None } else { Some(json::at_key(ld_read_stamp_fields(r), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let person = match person { Some(v) => v; None => return Err(r.missing_key("person")) }
-    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
-    let label = match label { Some(v) => v; None => return Err(r.missing_key("label")) }
-    let older = match older { Some(v) => v; None => return Err(r.missing_key("older")) }
-    let current = match current { Some(v) => v; None => return Err(r.missing_key("current")) }
-    let last_seen = match last_seen { Some(v) => v; None => return Err(r.missing_key("last_seen")) }
-    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
-    let fixed = match fixed { Some(v) => v; None => return Err(r.missing_key("fixed")) }
-    let name_text = match name_text { Some(v) => v; None => return Err(r.missing_key("nameText")) }
-    let how_text = match how_text { Some(v) => v; None => return Err(r.missing_key("howText")) }
-    Ok(TypedLockDraftDevice::{ id, person, kind, label, older, current, last_seen, on, fixed, name_text, how_text, time })
-  }
-}
-
-pub impl json::WriteJson for TypedLockDraftStation {
-  fn write_json(self : TypedLockDraftStation, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    match self.version {
-      Some(v) => {
-        sb.write_string(",\"version\":")
-        json::write_json_string(sb, v)
-      }
-      None => ()
-    }
-    sb.write_string(",\"state\":")
-    json::write_json_string(sb, self.state)
-    sb.write_string(",\"on\":")
-    ld_write_bool(sb, self.on)
-    sb.write_string(",\"fixed\":")
-    ld_write_bool(sb, self.fixed)
-    match self.state_text {
-      Some(t) => {
-        sb.write_string(",\"stateText\":")
-        json::write_json_string(sb, t)
-      }
-      None => ()
-    }
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockDraftStation {
-  fn read_json(r : json::Reader) -> Result[TypedLockDraftStation, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut name : Option[String] = None
-    let mut version : Option[String] = None
-    let mut state : Option[String] = None
-    let mut on : Option[Bool] = None
-    let mut fixed : Option[Bool] = None
-    let mut state_text : Option[String] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => id = Some(json::at_key(r.read_string(), k)?)
-        "name" => name = Some(json::at_key(r.read_string(), k)?)
-        "version" => version = read_opt_str(r, k)?
-        "state" => state = Some(json::at_key(r.read_string(), k)?)
-        "on" => on = Some(json::at_key(r.read_bool(), k)?)
-        "fixed" => fixed = Some(json::at_key(r.read_bool(), k)?)
-        "stateText" => state_text = read_opt_str(r, k)?
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let state = match state { Some(v) => v; None => return Err(r.missing_key("state")) }
-    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
-    let fixed = match fixed { Some(v) => v; None => return Err(r.missing_key("fixed")) }
-    Ok(TypedLockDraftStation::{ id, name, version, state, on, fixed, state_text })
-  }
-}
-
-pub impl json::WriteJson for TypedLockDraftView {
-  fn write_json(self : TypedLockDraftView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"available\":")
-    ld_write_bool(sb, self.available)
-    sb.write_string(",\"loading\":")
-    ld_write_bool(sb, self.loading)
-    sb.write_string(",\"canSign\":")
-    ld_write_bool(sb, self.can_sign)
-    sb.write_string(",\"owner\":")
-    ld_write_bool(sb, self.owner)
-    sb.write_string(",\"ready\":")
-    ld_write_bool(sb, self.ready)
-    sb.write_string(",\"members\":")
-    self.members.write_json(sb)
-    sb.write_string(",\"devices\":")
-    self.devices.write_json(sb)
-    sb.write_string(",\"stations\":")
-    self.stations.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockDraftView {
-  fn read_json(r : json::Reader) -> Result[TypedLockDraftView, json::DecodeError] {
-    r.begin_object()?
-    let mut available : Option[Bool] = None
-    let mut loading : Option[Bool] = None
-    let mut can_sign : Option[Bool] = None
-    let mut owner : Option[Bool] = None
-    let mut ready : Option[Bool] = None
-    let mut members : Option[Rows[TypedLockDraftMember]] = None
-    let mut devices : Option[Rows[TypedLockDraftDevice]] = None
-    let mut stations : Option[Rows[TypedLockDraftStation]] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "available" => available = Some(json::at_key(r.read_bool(), k)?)
-        "loading" => loading = Some(json::at_key(r.read_bool(), k)?)
-        "canSign" => can_sign = Some(json::at_key(r.read_bool(), k)?)
-        "owner" => owner = Some(json::at_key(r.read_bool(), k)?)
-        "ready" => ready = Some(json::at_key(r.read_bool(), k)?)
-        "members" => members = Some(json::at_key(Rows::read_json(r), k)?)
-        "devices" => devices = Some(json::at_key(Rows::read_json(r), k)?)
-        "stations" => stations = Some(json::at_key(Rows::read_json(r), k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let available = match available { Some(v) => v; None => return Err(r.missing_key("available")) }
-    let loading = match loading { Some(v) => v; None => return Err(r.missing_key("loading")) }
-    let can_sign = match can_sign { Some(v) => v; None => return Err(r.missing_key("canSign")) }
-    let owner = match owner { Some(v) => v; None => return Err(r.missing_key("owner")) }
-    let ready = match ready { Some(v) => v; None => return Err(r.missing_key("ready")) }
-    let members = match members { Some(v) => v; None => return Err(r.missing_key("members")) }
-    let devices = match devices { Some(v) => v; None => return Err(r.missing_key("devices")) }
-    let stations = match stations { Some(v) => v; None => return Err(r.missing_key("stations")) }
-    Ok(TypedLockDraftView::{ available, loading, can_sign, owner, ready, members, devices, stations })
-  }
 }

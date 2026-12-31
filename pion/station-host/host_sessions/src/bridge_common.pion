@@ -54,6 +54,11 @@ fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
   }
 }
 
+fn StderrTail::reset(self : StderrTail) -> Unit {
+  self.buf = ""
+  self.truncated = false
+}
+
 fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) -> String {
   let clean_base = bridge_redact_str(base, redact)
   let tail = bridge_redact_str(self.buf.trim(), redact)
@@ -86,10 +91,12 @@ struct BridgeProcess {
   pending : Array[ScannedLine]
   // Whether a turn's prompt was given it and the turn has not ended (what a next station follows).
   mut busy : Bool
+  // How writes and echoed reads are named to the runner (written_marks.pion, Copilot).
+  mut names : RunnerNames
 }
 
 fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
-  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, taken: opened, session: "", model: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, taken: opened, session: "", model: "", opening: false, pending: [], busy: false, names: RunnerNames::none(), seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
 }
 
 // Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts

@@ -278,33 +278,49 @@ pub fn project_chat_row_of_record(
   let mut here_org = ""
   let mut here_keeps_in = false
   let others : Array[String] = []
-  match store::list_workspaces(db) {
-    sql::SqlResult::Ok(wrows) => {
-      for wi in 0..<wrows.length() {
-        let wr = wrows[wi]
-        let wj = parse_json_or_null(wr.json)
-        let org_id = match base_codec::json_get(wj, "org") {
-          Some(o) => j_str(o, "id")
-          None => ""
-        }
-        orgs.set(wr.id, org_id)
-        if wr.id == ws_id {
+  if places.is_some() {
+    if ws_id.length() > 0 {
+      match store::get_workspace(db, ws_id) {
+        sql::SqlResult::Ok(Some(wr)) => {
+          let wj = parse_json_or_null(wr.json)
           members = j_arr(wj, "members")
           match j_opt_str(wj, "role") {
             Some(r) => { ws_role = r }
             None => ()
           }
-          here_org = org_id
-          here_keeps_in = org_id != "" && (match base_codec::json_get(wj, "org") {
-            Some(o) => base_codec::json_get(o, "allow_external_xshare") is Some(base_codec::Json::Bool(false))
-            None => false
-          })
-        } else if places.is_none() && ws_id.length() > 0 && wr.id.length() > 0 {
-          others.push(wr.id)
         }
+        _ => ()
       }
     }
-    sql::SqlResult::Err(_) => ()
+  } else {
+    match store::list_workspaces(db) {
+      sql::SqlResult::Ok(wrows) => {
+        for wi in 0..<wrows.length() {
+          let wr = wrows[wi]
+          let wj = parse_json_or_null(wr.json)
+          let org_id = match base_codec::json_get(wj, "org") {
+            Some(o) => j_str(o, "id")
+            None => ""
+          }
+          orgs.set(wr.id, org_id)
+          if wr.id == ws_id {
+            members = j_arr(wj, "members")
+            match j_opt_str(wj, "role") {
+              Some(r) => { ws_role = r }
+              None => ()
+            }
+            here_org = org_id
+            here_keeps_in = org_id != "" && (match base_codec::json_get(wj, "org") {
+              Some(o) => base_codec::json_get(o, "allow_external_xshare") is Some(base_codec::Json::Bool(false))
+              None => false
+            })
+          } else if ws_id.length() > 0 && wr.id.length() > 0 {
+            others.push(wr.id)
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   match places {
     Some(ps) => {

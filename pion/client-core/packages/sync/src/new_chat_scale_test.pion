@@ -238,7 +238,7 @@ test "newchat scale: thirteen stations bound to a model, cold, asked again, and 
   ch_must(warm_sse.0 == 0 && warm_sse.1 == 0 && warm_sse.2 == 1, "warm-sse reads no station and makes 1 model list: " + warm_sse.0.to_string() + "/" + warm_sse.1.to_string() + "/" + warm_sse.2.to_string())
   let warm_page = ce_page(core, topic)
   // (no stream holding it, as at a start: batch-read cut to the model's fields, none parsed whole)
-  let cold = ns_measure("cold", rounds, core, dbs, topic, fn(_r : Int) -> Unit { ns_true_cold(core) })
+  let cold = ns_measure("cold", rounds, core, dbs, topic, fn(_r : Int) -> Unit { mt_run(core.db, "DELETE FROM station_model_head"); ns_true_cold(core) })
   ch_must(cold.0 == 1 && cold.1 == 0 && cold.2 == 1, "cold batch-reads all 13 stations cut in 1 query, parses none whole and makes 1 model list: " + cold.0.to_string() + "/" + cold.1.to_string() + "/" + cold.2.to_string())
   ch_must(present::cj_eq(ce_page(core, topic), warm_page), "the same page cold as of the streams")
   let warm = ns_measure("warm", rounds, core, dbs, topic, fn(_r : Int) -> Unit { () })
@@ -255,6 +255,7 @@ test "newchat scale: thirteen stations bound to a model, cold, asked again, and 
   ns_true_cold(core)
   ch_must(present::cj_eq(ce_page(core, topic), moved_page), "what the streams held after the moves is what the rows read")
   // A station whose stream holds nothing moved under it is read cut, alone.
+  mt_run(core.db, "DELETE FROM station_model_head")
   ce_unwarm(core)
   core.invalidate_overview_cache(pcs_address(7))
   let (_, one_reads, one_slim, one_parsed, one_runs, _) = ns_page_all(core, dbs, topic)
@@ -289,12 +290,14 @@ test "newchat: a station is decided once a page whether it runs the bound model,
   dbs.dispose()
 }
 
-/// The `station`-table overview reads asked from `start` on, whole or cut (`STATION_MODEL_OVERVIEW[_BATCH]_SQL`).
+/// Overview reads asked from `start` on, whole, cut (`STATION_MODEL_OVERVIEW[_BATCH]_SQL`), or kept head (`STATION_MODEL_HEAD_*_SQL`).
 fn ns_station_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
   let end = dbs.ran.length()
   overview_reads(dbs, start) +
   pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_SQL) +
-  pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL)
+  pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL) +
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_ONE_SQL) +
+  pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_BATCH_SQL)
 }
 
 fn ns_profile_by_id(ov : base_codec::Json, id : String) -> base_codec::Json {
@@ -378,7 +381,7 @@ test "model_overviews: read-only db auto-clears cache, observes external updates
   ch_must(dbs.sh.ask("sql.exec", args) is shell::AskResult::Ok(_), "external sql.exec update")
   let s2 = dbs.ran.length()
   let ov2 = core.choose_model_overview_or_null(addr)
-  ch_must(ns_station_reads(dbs, s2) == 1, "read-only second read re-queries SQLite")
+  ch_must(pcs_asked(dbs, s2, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1 && pcs_asked(dbs, s2, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 1 && overview_reads(dbs, s2) == 0, "read-only second read re-queries SQLite")
   ch_must(core.overview_cache.model_overviews.length() == 0, "read-only still keeps model_overviews empty")
   ch_must(present::cj_false(ov2, "schedulingEnforced"), "read-only observes external update")
 
@@ -386,7 +389,7 @@ test "model_overviews: read-only db auto-clears cache, observes external updates
   core.db.set_read_only(false)
   let s3 = dbs.ran.length()
   let ov3 = core.choose_model_overview_or_null(addr)
-  ch_must(ns_station_reads(dbs, s3) == 1, "writable switch-back re-reads after read-only reset")
+  ch_must(pcs_asked(dbs, s3, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1 && pcs_asked(dbs, s3, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 1 && overview_reads(dbs, s3) == 0, "writable switch-back re-reads after read-only reset")
   ch_must(present::cj_false(ov3, "schedulingEnforced"), "writable switch-back sees external update")
   ch_must(core.overview_cache.model_overviews.length() == 1, "writable switch-back caches fresh overview")
   dbs.dispose()
@@ -465,7 +468,7 @@ test "model_overviews: direct UPDATE station outside rows_account_step triggers 
   let _ = core.choose_model_overview_or_null(pcs_address(2))
   let _ = core.choose_model_overview_or_null(pcs_address(3))
   ch_must(present::cj_false(ov1, "schedulingEnforced"), "direct UPDATE observed on st1")
-  ch_must(ns_station_reads(dbs, s1) == 3, "unaccounted station table bump resets all 3 cached entries")
+  ch_must(pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 3 && pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1 && overview_reads(dbs, s1) == 0, "unaccounted station table bump resets all 3 cached entries")
   dbs.dispose()
 }
 
@@ -516,6 +519,7 @@ test "model_overviews: transient SqlResult::Err never caches None and recovers o
 test "model_overviews: KEPT_TEXT_BUDGET LRU eviction, hot-hit tick bump, and oversized station cap" {
   let (core, dbs, _) = ns_open(3)
   ce_unwarm(core)
+  mt_run(core.db, "DELETE FROM station_model_head")
   // (what each station's model overview is read cut of)
   let cut : Array[Int] = []
   for i in 1..<4 {
@@ -572,7 +576,7 @@ test "model_overviews: KEPT_TEXT_BUDGET LRU eviction, hot-hit tick bump, and ove
     ch_must(core.overview_cache.model.contains(pcs_address(1)), "oversized station cached in scoped model")
     ch_must(!core.overview_cache.model_overviews.contains(pcs_address(1)), "oversized station still excluded from model_overviews")
   })
-  ch_must(ns_station_reads(dbs, s_sc) == 1, "oversized station reused within scope")
+  ch_must(pcs_asked(dbs, s_sc, dbs.ran.length(), store::STATION_MODEL_HEAD_ONE_SQL) == 1 && pcs_asked(dbs, s_sc, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL) == 1 && overview_reads(dbs, s_sc) == 0, "oversized station reused within scope")
   ch_must(core.overview_cache.model_overviews.length() == 0, "model_overviews stays empty after scope")
 
   // 3) What a station's stream holds counts no text: kept whatever the budget, it alone shares what it is made of.

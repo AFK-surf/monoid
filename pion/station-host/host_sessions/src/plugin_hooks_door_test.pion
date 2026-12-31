@@ -72,12 +72,14 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
     hk_ck(engine.end_turn(id, status, base_codec::json_str("the model said: lin@example.com 4111"), declared, base_codec::json_null(), stop_key=Some("CHAT/hk")).is_ok(), "end " + id)
     said.copy()
   }
+  // (the first turn also asks what columns the store has, which its connection keeps)
+  let _ = turn("turn-first", "completed", base_codec::json_str("all_done"))
   // (not armed: as before; armed: the very same statements, nothing read for the hooks)
   let unarmed = turn("turn-0", "completed", base_codec::json_str("all_done"))
   let keys : Array[String] = []
   engine.hooks.arm(fn(k : String) -> Bool { keys.push(k); true }, "ws1")
   let armed = turn("turn-1", "completed", base_codec::json_str("need_human"))
-  hk_ck(unarmed.length() > 0 && armed == unarmed, "no statement of the hooks' on the actor: " + armed.join(" | "))
+  hk_ck(unarmed.length() > 0 && armed == unarmed, "no statement of the hooks' on the actor: " + armed.join(" | ") + "\nnot armed: " + unarmed.join(" | "))
   let evs = hk_take(engine.hooks, keys)
   hk_ck(evs.length() == 3, "started, completed, state: " + evs.length().to_string())
   hk_ck(evs[0].event == "turn.started" && evs[0].session == "CHAT/hk" && evs[0].turn == "turn-1" && evs[0].at_ms == 5000L, "started")

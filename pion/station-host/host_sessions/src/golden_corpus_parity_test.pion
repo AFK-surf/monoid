@@ -201,7 +201,7 @@ fn gc_normalize_events(events : Array[js_json::JValue]) -> Array[js_json::JValue
   out
 }
 
-fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_json::JValue], Bool) {
+fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_json::JValue]) {
   let inp = gc_jobj_val(c, "input")
   let flavor = gc_jstr(inp, "flavor")
   let kept = gc_jbool(inp, "kept")
@@ -211,25 +211,19 @@ fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_jso
   let events : Array[js_json::JValue] = []
   let after_inject : Array[js_json::JValue] = []
   let mut saw_inject = false
-  let mut resend_triggered = false
   let push_evs = fn(evs : Array[js_json::JValue]) -> Unit {
     for e in evs {
       events.push(e)
       if saw_inject { after_inject.push(e) }
-      if gc_jstr(e, "type") == "loadReplay" { resend_triggered = true }
     }
   }
   let now_fn = fn() -> Double { 1700000000000.0 }
   for step in gc_jarr(inp, "steps") {
     if gc_at(step, "$opened").is_some() {
-      let op = gc_jobj_val(step, "$opened")
-      s.opened(resumed=gc_jbool(op, "resumed"))
+      s.opened()
     } else if gc_at(step, "$prompt").is_some() {
       let pr = gc_jobj_val(step, "$prompt")
       push_evs(s.prompted(js_json::utf16_units(gc_jstr(pr, "owner")), js_json::utf16_units(gc_jstr(pr, "text"))))
-    } else if gc_at(step, "$resend").is_some() {
-      let rs = gc_jobj_val(step, "$resend")
-      push_evs(s.resent(js_json::utf16_units(gc_jstr(rs, "owner"))))
     } else if gc_at(step, "$inject").is_some() {
       let inj = gc_jobj_val(step, "$inject")
       saw_inject = true
@@ -241,7 +235,7 @@ fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_jso
       push_evs(said.events)
     }
   }
-  (gc_normalize_events(events), gc_normalize_events(after_inject), resend_triggered)
+  (gc_normalize_events(events), gc_normalize_events(after_inject))
 }
 
 test "parity(golden-corpus): sanitization gate across all corpus files and 11-runtime coverage gate" (w : World) {
@@ -318,7 +312,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
         }
       }
     }
-    let (events, after_inject, resend_triggered) = gc_run_acp_case(c)
+    let (events, after_inject) = gc_run_acp_case(c)
     let ended : Array[js_json::JValue] = []
     for e in events { if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) } }
     if gc_jbool(exp, "notCompleted") {
@@ -333,27 +327,6 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
     let want_outcomes = gc_jarr(exp, "outcomes")
     if want_outcomes.length() > 0 {
       gc_assert_outcomes(ended, want_outcomes, id)
-    }
-    if gc_jbool(exp, "resendTriggered") {
-      debug_assert(resend_triggered, id + ": ghost replay must trigger loadReplay")
-      let mut kept_users = 0
-      let kept_asst : Array[String] = []
-      for e in events {
-        if gc_jstr(e, "type") == "kept" {
-          let line = gc_jobj_val(e, "line")
-          if gc_jstr(line, "type") == "user" { kept_users += 1 }
-          if gc_jstr(line, "type") == "assistant" { kept_asst.push(gc_jstr(line, "text")) }
-        }
-      }
-      let want_kept_users = gc_jint(exp, "keptUserCount")
-      debug_assert(kept_users == want_kept_users, id + ": keptUserCount got=" + kept_users.to_string() + " want=" + want_kept_users.to_string())
-      let want_asst = gc_jarr(exp, "keptAssistantTexts")
-      debug_assert(kept_asst.length() == want_asst.length(), id + ": keptAssistantTexts len got=" + kept_asst.length().to_string() + " want=" + want_asst.length().to_string())
-      for i in 0..<want_asst.length() {
-        debug_assert(kept_asst[i] == gc_str_of(want_asst[i]), id + ": keptAssistantTexts[" + i.to_string() + "]")
-      }
-      debug_assert(ended.length() > 0, id + ": resend turnEnded")
-      debug_assert(gc_jstr(ended[ended.length() - 1], "kind") == gc_jstr(gc_jobj_val(exp, "turnEnded"), "kind"), id + ": resend turnEnded.kind")
     }
     let want_phases = gc_jarr(exp, "phasesAfterInject")
     if want_phases.length() > 0 {
@@ -376,7 +349,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
   for c in gc_load_jsonl("station/test/golden-corpus/acp-other.jsonl") {
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
-    let (events, _, _) = gc_run_acp_case(c)
+    let (events, _) = gc_run_acp_case(c)
     let ended : Array[js_json::JValue] = []
     for e in events { if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) } }
     let want_outcomes = gc_jarr(exp, "outcomes")
@@ -530,7 +503,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
   for c in gc_load_jsonl("station/test/golden-corpus/cursor-copilot.jsonl") {
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
-    let s = parse_cursor::Session::new(parse_cursor::Turn::of_json(js_json::JValue::Null), parse_cursor::Live::new())
+    let s = parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new())
     let events : Array[js_json::JValue] = []
     for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
       if gc_at(step, "$prompt").is_some() {
@@ -556,7 +529,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
   for c in gc_load_jsonl("station/test/golden-corpus/dsh.jsonl") {
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
-    let s = parse_dsh::Session::new(parse_dsh::Turn::of_json(js_json::JValue::Null), parse_dsh::Live::new())
+    let s = parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new())
     let events : Array[js_json::JValue] = []
     for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
       if gc_at(step, "$prompt").is_some() {

@@ -57,6 +57,7 @@ fn ssl_mk_stop_ev(connect_id : String, ts : String) -> host_connects::ConnectInb
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -214,13 +215,13 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   let run2 = ssl_mk_running("turn-start-2", 1L, "1700000002.200000")
   owner.active.set("cl-s:C1:1700000000.000100", run2)
   let mut killed_newer = 0
-  let ev_same_sec_old = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.100000"), text: "1700000003000" }
+  let ev_same_sec_old = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.100000"), text: "1700000003000", card_choices: [] }
   let ok_old = apply_slack_stop_in_db(db, owner, ev_same_sec_old, "ws1", fn(_sk : String) -> Bool {
     killed_newer += 1
     true
   })
   debug_assert(ok_old && killed_newer == 0 && !host_runtime::cancelled(run2.stop), "same-second stop older than trigger_ts must not kill newer turn even with later localAt")
-  let ev_same_sec_new = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.300000"), text: "1700000002300" }
+  let ev_same_sec_new = host_connects::ConnectInboundEvent::{ ..ssl_mk_stop_ev("cl-s", "1700000002.300000"), text: "1700000002300", card_choices: [] }
   let ok_new = apply_slack_stop_in_db(db, owner, ev_same_sec_new, "ws1", fn(sk : String) -> Bool {
     killed_newer += 1
     stop_session_at(db, owner, sk, jobs, 1700000002300L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok()

@@ -406,6 +406,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     deferred_superseded: false,
     drained_previous_pin: "",
     forbid_remote_leaf_reads: false,
+    leaf_cache_root: self.leaf_cache_root,
     last_stats: CatalogCommitStats::new(),
   }
   snap.ensure_warm_loaded_capacity()
@@ -427,6 +428,8 @@ fn catalog_prewrite_upload_tracked(
   Ok(w)
 }
 
+let CATALOG_PREWRITE_EARLY_STOP : String = "__catalog_prewrite_early_stop__"
+
 fn catalog_prewrite_split_page(
   sink : station_replica::ReplicaSink,
   client : station_replica::S3Client,
@@ -444,6 +447,8 @@ fn catalog_prewrite_split_page(
   children : Array[(String, String)],
   paths : Array[String],
   clear_on_split : Bool = true,
+  leaf_cache_root : String = "",
+  should_abort : () -> Bool = fn() { false },
 ) -> Result[Unit, String] {
   if rows.length() == 0 { return Ok(()) }
   if !oversized && catalog_leaf_fits(rows) {
@@ -451,12 +456,14 @@ fn catalog_prewrite_split_page(
     if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
       before_put()
       if stop() { return Err(stopped_err) }
+      if should_abort() { return Err(CATALOG_PREWRITE_EARLY_STOP) }
       let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: "catalog/P1" }
       let body = station_replica::sfb1_seal(key, ctx, wire, ca_nonce()?)?
       let hash = host_shim::sha256_hex(body)
       let path = base + "/idx/" + hash + ".enc"
       track_path(path)
       let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
+      if leaf_cache_root != "" { catalog_leaf_cache_put(leaf_cache_root, catalog_leaf_cache_key(client.target, path), body) }
       children.push((prefix, hash))
       paths.push(path)
       return Ok(())
@@ -480,7 +487,8 @@ fn catalog_prewrite_split_page(
     catalog_prewrite_split_page(
       sink, client, key, ws, origin, base, p, child, unchanged,
       track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=true,
+      clear_on_split=true, leaf_cache_root=leaf_cache_root,
+      should_abort=should_abort,
     )?
   }
   Ok(())
@@ -496,6 +504,7 @@ fn Catalog::prewrite_dirty_leaves(
   before_put : () -> Unit = fn() {},
   on_abort : () -> Unit = fn() {},
   on_abort_err : (String) -> Unit = fn(_) {},
+  should_abort : () -> Bool = fn() { false },
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
@@ -503,6 +512,7 @@ fn Catalog::prewrite_dirty_leaves(
   for p in dirty_prefixes {
     before_put()
     if stop() { return Err(stopped_err) }
+    if should_abort() { return Ok(out) }
     let src = match self.loaded.get(p) {
       Some(m) => m
       None => continue
@@ -515,7 +525,8 @@ fn Catalog::prewrite_dirty_leaves(
     let res = catalog_prewrite_split_page(
       self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
       track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=false,
+      clear_on_split=false, leaf_cache_root=self.leaf_cache_root,
+      should_abort=should_abort,
     )
     match res {
       Ok(_) => {
@@ -530,6 +541,7 @@ fn Catalog::prewrite_dirty_leaves(
           })
         }
       }
+      Err(e) if e == CATALOG_PREWRITE_EARLY_STOP => return Ok(out)
       Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
       Err(e) => {
         on_abort()

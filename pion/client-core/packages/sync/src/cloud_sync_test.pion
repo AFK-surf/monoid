@@ -123,7 +123,7 @@ test "CloudSync fetch_me, fetch_workspace, and credential caching/refresh" {
   let _ = rt.run_ready()
   cloud_sync_must(pending.length() == 1, "1 fetch pending")
   let (id0, op0, args0) = pending[0]
-  cloud_sync_must(op0 == "fetch" && j_str(args0, "url") == "https://cloud.example/v1/me", "GET /v1/me")
+  cloud_sync_must(op0 == "fetch" && (j_str(args0, "url") == "https://cloud.example/v1/me" || j_str(args0, "url") == "https://cloud.example/v1/me?sso=1"), "GET /v1/me")
   sh.answer(
     id0,
     base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
@@ -281,7 +281,7 @@ test "CloudSync /v1/events WebSocket event refresh and virtual-clock exponential
     if cop == "ws.open" {
       ws_opens += 1
     }
-    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
+    if cop == "fetch" && (j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" || j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me?sso=1") {
       fallback_me_id = cid
     }
   }
@@ -308,7 +308,7 @@ test "CloudSync /v1/events WebSocket event refresh and virtual-clock exponential
   let mut next_id1 = 0.to_int64()
   for i in calls_after_open2..<calls.length() {
     let (cid, cop, cargs) = calls[i]
-    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" {
+    if cop == "fetch" && (j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" || j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me?sso=1") {
       saw_initial_me = true
     }
     if cop == "ws.next" {
@@ -1943,7 +1943,7 @@ test "cloud: a signed-out bearer asks the cloud nothing, from a reconcile or an 
   for i in 1..<calls.length() {
     let (cid, cop, cargs) = calls[i]
     if cop == "ws.next" { next_id = cid }
-    if cop == "fetch" && j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" { me_live += 1 }
+    if cop == "fetch" && (j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me" || j_str(cargs, "url") == "http://127.0.0.1:8080/v1/me?sso=1") { me_live += 1 }
   }
   cloud_sync_must(me_live == 1 && next_id > 0.to_int64(), "signed in: the socket's open reconciles /v1/me once")
 

@@ -9,7 +9,7 @@ import "sql_db"
 import "station_drivers"
 import "station_sys"
 
-let WO_RUNTIMES : Array[String] = ["codex", "mar", "vibe"]
+let WO_RUNTIMES : Array[String] = ["codex", "copilot", "mar", "vibe"]
 
 // A station whose `runtime` was written "unread words" in its turn "t": what its runner's thread was given to write.
 fn wo_steered(w : World, tag : String, runtime : String) -> (String, sql_db::Db, TurnOwner, Running, String) {
@@ -33,7 +33,7 @@ fn wo_text(line : String) -> String {
 // The same, and what the runner keeps as the write's mark.
 fn wo_written(w : World, tag : String, runtime : String) -> (String, sql_db::Db, TurnOwner, Running, String) {
   let (dir, db, owner, run, line) = wo_steered(w, tag, runtime)
-  (dir, db, owner, run, mark_known(steer_mark(line), "41", text=if runtime == "codex" { codex_text_name(wo_text(line)) } else { "" }))
+  (dir, db, owner, run, mark_known(steer_mark(line), "41", text=if runtime == "codex" || runtime == "copilot" { codex_text_name(wo_text(line)) } else { "" }))
 }
 
 // The next station on the same process, before its runner said what it took.

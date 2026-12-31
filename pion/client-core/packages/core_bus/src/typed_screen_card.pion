@@ -3,7 +3,15 @@
 
 import "json"
 
-#derive(Eq)
+fn sc_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
+}
+
+pub fn typed_screen_card_valid(v : TypedScreenCardView) -> Bool {
+  sc_is_u32(v.width) && sc_is_u32(v.height)
+}
+
+#derive(Eq, Json)
 pub struct TypedScreenCardView {
   pub kind : String
   pub title : String
@@ -13,75 +21,4 @@ pub struct TypedScreenCardView {
   pub peek : Bool
   pub width : Int64
   pub height : Int64
-}
-
-pub impl json::WriteJson for TypedScreenCardView {
-  fn write_json(self : TypedScreenCardView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"kind\":")
-    json::write_json_string(sb, self.kind)
-    sb.write_string(",\"title\":")
-    json::write_json_string(sb, self.title)
-    sb.write_string(",\"line\":")
-    json::write_json_string(sb, self.line)
-    sb.write_string(",\"link\":")
-    json::write_json_string(sb, self.link)
-    sb.write_string(",\"gone\":")
-    sb.write_string(if self.gone { "true" } else { "false" })
-    sb.write_string(",\"peek\":")
-    sb.write_string(if self.peek { "true" } else { "false" })
-    sb.write_string(",\"width\":")
-    self.width.write_json(sb)
-    sb.write_string(",\"height\":")
-    self.height.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-fn sc_read_u32(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
-  let d = json::at_key(r.read_double(), k)?
-  if !d.is_finite() || d != d.floor() || d < 0.0 || d > 4294967295.0 {
-    return Err(json::key_error(r.type_error("u32 integer"), k))
-  }
-  let v = d.to_int64()
-  if v < 0L || v > 4294967295L {
-    return Err(json::key_error(r.type_error("u32 integer"), k))
-  }
-  Ok(v)
-}
-
-pub impl json::FromJson for TypedScreenCardView {
-  fn read_json(r : json::Reader) -> Result[TypedScreenCardView, json::DecodeError] {
-    r.begin_object()?
-    let mut kind : Option[String] = None
-    let mut title : Option[String] = None
-    let mut line : Option[String] = None
-    let mut link : Option[String] = None
-    let mut gone : Option[Bool] = None
-    let mut peek : Option[Bool] = None
-    let mut width : Option[Int64] = None
-    let mut height : Option[Int64] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "kind" => kind = Some(json::at_key(r.read_string(), k)?)
-        "title" => title = Some(json::at_key(r.read_string(), k)?)
-        "line" => line = Some(json::at_key(r.read_string(), k)?)
-        "link" => link = Some(json::at_key(r.read_string(), k)?)
-        "gone" => gone = Some(json::at_key(r.read_bool(), k)?)
-        "peek" => peek = Some(json::at_key(r.read_bool(), k)?)
-        "width" => width = Some(sc_read_u32(r, k)?)
-        "height" => height = Some(sc_read_u32(r, k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
-    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
-    let line = match line { Some(v) => v; None => return Err(r.missing_key("line")) }
-    let link = match link { Some(v) => v; None => return Err(r.missing_key("link")) }
-    let gone = match gone { Some(v) => v; None => return Err(r.missing_key("gone")) }
-    let peek = match peek { Some(v) => v; None => return Err(r.missing_key("peek")) }
-    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
-    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
-    Ok(TypedScreenCardView::{ kind, title, line, link, gone, peek, width, height })
-  }
 }

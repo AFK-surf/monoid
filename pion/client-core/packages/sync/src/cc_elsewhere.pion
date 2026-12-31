@@ -695,13 +695,27 @@ pub fn ClientCore::chat_reads_touched(
   }
   // (one opened by its session with no thread yet, an archived one's: its detail come names it)
   let has_thread = topic.param_num("thread").is_some()
-  if !has_thread {
+  if !has_thread && sessions.length() > 0 {
     let tst = topic_text(topic, "station")
+    let norm_tst = self.page_station(tst)
     let sess = topic_text(topic, "session")
     let tsess = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
     if tsess.length() > 0 {
       for pair in sessions {
-        if pair.0 == tst && pair.1 == tsess { return true }
+        if pair.1 == tsess && (pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst) { return true }
+      }
+      // Fail-open for `new:...` before `answer_chat_view` populates `chat_agents` via `sent_elsewhere_of`.
+      if agents.length() == 0 && tsess.starts_with("new:") {
+        match self.resolve_pending_station(norm_tst, tsess) {
+          Some(eff_st) =>
+          if self.resolve_made_pending_session(eff_st, tsess) is Some((made_key, _)) {
+            let norm_eff = self.page_station(eff_st)
+            for pair in sessions {
+              if pair.1 == made_key && (pair.0 == eff_st || pair.0 == norm_eff || self.page_station(pair.0) == norm_eff) { return true }
+            }
+          }
+          None => ()
+        }
       }
     }
   }
@@ -885,8 +899,7 @@ fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec
     }
     if store::session_listed_owners_cached(db, g.gens[0], st) is Some((rev_tag, owners)) {
       g.gens[0] = rev_tag
-      if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-      cache.set(st, ListedOwners::{ db, guard_: g, owners })
+      map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
       return owners
     }
   }
@@ -894,8 +907,7 @@ fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec
     sql::SqlResult::Err(_) => store::sessions_listed(db, st)
     sql::SqlResult::Ok((entries, owners)) => {
       if guard_ok && physical_equal(db, self.db) && g.is_current(db) {
-        if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-        cache.set(st, ListedOwners::{ db, guard_: g, owners })
+        map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
         store::session_listed_owners_store(db, g.gens[0], st, entries)
       }
       owners

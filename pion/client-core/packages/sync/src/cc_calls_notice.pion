@@ -301,17 +301,34 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
     None => {
       // (a chat not held yet: found in its session's detail, its threads)
       let cut = self.revision_cut(st)
+      let ev_opt = self.station_events(st)
+      let head : Array[Option[String]] = [None]
+      let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
+      let tok = match ev_opt { Some(ev) => ev.detail_left_begin(session); None => 0L }
+      let end_left = fn() -> DetailLeft {
+        if tok == 0L { return DetailLeft::Unchanged }
+        match ev_opt { Some(ev) => ev.detail_left_end(session, tok); None => DetailLeft::Stale }
+      }
       let sent = self.station_get_k(
         st,
         history_session_path(session),
         "session",
         fn(got : StationGot) -> Unit {
+          let left = end_left()
           if call.over {
             return
           }
           run.active = None
+          if left is DetailLeft::Stale {
+            self.notice_bring_finish(call, run, "stale", self.notice_stale(id))
+            return
+          }
           let said = match got {
             StationGot::Answered(status, body) => {
+              let body = match (ev_opt, left) {
+                (Some(ev), DetailLeft::Told(l)) => ev.detail_as_told(body, Some(l), head[0])
+                _ => body
+              }
               self.session_detail_took(st, session, status, body, cut=cut)
               if status >= 200 && status < 300 { body } else { base_codec::json_null() }
             }
@@ -335,10 +352,15 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
             None => self.notice_bring_finish(call, run, "ok", protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
           }
         },
-        on_drop=fn() -> Unit { self.notice_bring_finish(call, run, "stale", self.notice_stale(id)) },
+        on_drop=fn() -> Unit {
+          let _ = end_left()
+          self.notice_bring_finish(call, run, "stale", self.notice_stale(id))
+        },
         may=fn() -> Bool { !call.over },
+        on_headers=Some(headers),
         on_request=Some(fn(h : RequestHandle) -> Unit {
           if call.over {
+            let _ = end_left()
             h.cancel()
           } else {
             run.active = Some(h)
@@ -348,6 +370,7 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
       if sent {
         None
       } else {
+        let _ = end_left()
         done
       }
     }

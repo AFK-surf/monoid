@@ -433,6 +433,9 @@ struct HistorySidecarWorkerState {
   mut multi_unidx_heal_done : Bool
   // Bounded delayed retry queue: (path, runtime, due_ms, force_rebuild, attempts).
   racy_retry : Array[(String, String, Int64, Bool, Int)]
+  mut racy_evict_rescan_due_ms : Int64
+  mut racy_evict_rescan_attempts : Int
+  mut racy_evict_saw_in_scan : Bool
   // Persistent permanent-error cache keyed by path -> (file_id, size, mtime_ns, is_zst).
   mut perm_errors_data : String
   mut perm_errors_loaded : Bool
@@ -511,6 +514,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     multi_unidx_heal_max_fid: 0L,
     multi_unidx_heal_done: false,
     racy_retry: [],
+    racy_evict_rescan_due_ms: 0L,
+    racy_evict_rescan_attempts: 0,
+    racy_evict_saw_in_scan: false,
     perm_errors_data: "",
     perm_errors_loaded: false,
     perm_errors_dirty: false,
@@ -547,23 +553,16 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
 }
 
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
-  self.scan_initialized = false
-  self.scan_done = false
+  self.reset_scan_keep_seal()
   self.startup_seal_checked = false
-  self.logged_scan_err = false
-  self.scan_sessions = []
-  self.scan_sess_idx = 0
-  self.scan_paths = []
-  self.scan_path_idx = 0
-  self.scan_profiles = []
-  self.scan_profiles_loaded = false
-  self.scan_finder = None
-  self.scan_seen_paths.clear()
 }
 
 fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {
   if self.scan_done && builders_search::history_sidecar_urgent_pending() > 0 {
     return false
+  }
+  if builders_search::has_history_sidecar_urgent_overflow() || (self.scan_done && self.racy_evict_rescan_due_ms > 0L) {
+    return true
   }
   !self.scan_done && self.scan_path_idx >= self.scan_paths.length()
 }

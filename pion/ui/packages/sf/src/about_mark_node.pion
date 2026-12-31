@@ -65,9 +65,14 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
       }
     }
     press_ref.v = toggle
+    let on_it = fn(d : view::Drag) { v.finger_target(d.wx, d.wy) }
     v.gesture(ui::touch_slop(), tap=fn(d) {
-      if ui::pointing() is .Finger && v.finger_target(d.wx, d.wy) {
+      if on_it(d) {
         toggle(true)
+      }
+    }, drag=fn(d) {
+      if d.kind == view::DragIs::Up && ui::pointing() is .Mouse && on_it(d) {
+        toggle(false)
       }
     })
     |> ignore
