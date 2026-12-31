@@ -10,6 +10,7 @@ import "form"
 import "i18n"
 import "lock"
 import "vault_core"
+import "views"
 
 /// The grants taken back here (id → when they would have ended), kept on the device (`REVOKED_KEY`).
 let ADB_REVOKED_KEY : String = "adb-revoked"
@@ -425,36 +426,6 @@ fn adb_grant_chat(g : base_codec::Json) -> String {
     Some(i) => i
     None => ""
   }
-}
-
-/// The fields of a grant the `adbShare` topic shows (`shapes/devices.ts` `AdbGrant`), in their order: what only the core
-/// reads (`signed`) or the shape does not name left out.
-fn adb_grant_fields() -> Array[String] {
-  [
-    "station", "id", "session", "chat", "chatTitle", "reason", "status", "scope", "exp", "at", "lastUsedAt", "time", "sub",
-    "unsigned", "join", "oldStation", "held",
-  ]
-}
-
-/// A grant as its row shows it, `more` set over what the station said (`grants`'s `{...shown, ...}`), absent fields and
-/// `null`s of optional ones left out.
-fn adb_grant_row(g : base_codec::Json, more : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let names = adb_grant_fields()
-  let out : Array[(String, base_codec::Json)] = []
-  for i in 0..<names.length() {
-    let name = names[i]
-    let mut v = base_codec::json_get(g, name)
-    for j in 0..<more.length() {
-      if more[j].0 == name {
-        v = Some(more[j].1)
-      }
-    }
-    match v {
-      Some(base_codec::Json::Null) | None => ()
-      Some(x) => out.push((name, x))
-    }
-  }
-  base_codec::json_obj(out)
 }
 
 /// `g` with `station` among its fields (`{...g, station}`).

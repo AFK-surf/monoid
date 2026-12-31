@@ -38,13 +38,6 @@ enum RequestState {
 
 /// Read only the original request's source. A rig and a phone name the station by address, a vault by id.
 fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], stations : Option[ImmArray[core_bus::TypedStationRow]]) -> RequestState {
-  let matches = fn(row : codec::Json) {
-    let item = Some(row)
-    let station = settings::text(item, "station")
-    settings::text(item, "id") == r.request &&
-    (station == r.station || (r.kind == "vault" && (station == "" || station == settings::station_name(r.station)))) &&
-    (settings::text(item, "session") == "" || settings::text(item, "session") == r.chat.session)
-  }
   let mut online = false
   match stations {
     Some(rows) => {
@@ -81,10 +74,10 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
     // A missing request is inconclusive until this device can sign and has published its box key.
     return if !v.set_up || !v.can_sign { .ReturnChecking } else { .ReturnMissing }
   } else {
-    for row in settings::items(value, "grants") {
-      if matches(row) {
-        if settings::text(Some(row), "status") != "pending" { return .ReturnGone }
-        return if online { .ReturnPending } else { .ReturnChecking }
+    guard sfbase::adb_share_view_of(value) is Some(v) else { return .ReturnGone }
+    for row in v.grants.items {
+      if row.id == r.request && row.station == r.station && (row.session == "" || row.session == r.chat.session) {
+        return if row.status != "pending" { .ReturnGone } else if online { .ReturnPending } else { .ReturnChecking }
       }
     }
   }

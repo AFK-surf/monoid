@@ -6668,17 +6668,21 @@ fn fx_resources() -> codec::Json {
 ///|
 /// The core's `adbShare` for fx_adb: lent to Willow (ws1/st1) and how its adb holds the phone, the ports the app found.
 fn fx_adb_share() -> codec::Json {
+  let z = codec::Json::Number(0.0, Option::None)
+  let one = codec::Json::Number(1.0, Option::None)
+  let e = str("")
   let lent = fn(adb : String, fields : Array[(String, codec::Json)]) {
-    obj({ let target = [("sharing", codec::Json::True), ("station", str("ws1/st1")), ("phase", str("offered")), ("serial", str("127.0.0.1:37762")), ("adb", str(adb)), ("tunnels", codec::Json::Number(0.0, Option::None)), ("connectPort", codec::Json::Number(41239.0, Option::None))]; target.extend(fields); target })
+    obj({ let target = [("sharing", codec::Json::True), ("station", str("ws1/st1")), ("phase", str("offered")), ("serial", str("127.0.0.1:37762")), ("adb", str(adb)), ("tunnels", z), ("connectPort", codec::Json::Number(41239.0, Option::None))]; target.extend(fields); target })
 
   }
   // lent for a chat's grant (the station's adb as `adb` holds the phone), as a core of grants says it: the first lending
   // at its top, each in `lends`
   let granted = fn(adb : String, fields : Array[(String, codec::Json)]) {
-    lent(adb, ({ let out : Array[(String, codec::Json)] = []; out.push(("on", codec::Json::True)); out.push(("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str(adb)), ("serial", str("127.0.0.1:37762")), ("tunnels", codec::Json::Number(0.0, Option::None))])]))); out.push(("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("session", str("s-c1")), ("chatTitle", str("通知权限检查")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat"))])]))); let src : Array[(String, codec::Json)] = fields; for x in src { out.push(x) }; out }))
+    lent(adb, ({ let out : Array[(String, codec::Json)] = []; out.push(("on", codec::Json::True)); out.push(("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str(adb)), ("serial", str("127.0.0.1:37762")), ("tunnels", z)])]))); out.push(("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("session", str("s-c1")), ("chat", str("ws1/st1/s-c1")), ("chatTitle", str("通知权限检查")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat")), ("at", z)])]))); let src : Array[(String, codec::Json)] = fields; for x in src { out.push(x) }; out }))
   }
   // a device on the person's own lock
   let device = fn(key : String, label : String, me : Bool) { obj([("key", str(key)), ("label", str(label)), ("me", (if me { codec::Json::True } else { codec::Json::False }))]) }
+  let g_row = fn(st : String, id : String, sc : String, r : String) { obj([("station", str(st)), ("id", str(id)), ("session", e), ("chat", e), ("reason", str(r)), ("status", str("granted")), ("scope", str(sc)), ("at", z)]) }
   match fx_adb.v {
     // the person's own lock on 共享调试: this device on it (its devices listed, two), or to be approved by one
     // the person's own lock on 共享调试: this device on it (its devices listed, two), or to be approved by one
@@ -6694,11 +6698,11 @@ fn fx_adb_share() -> codec::Json {
     // typing the code a trusted device of theirs shows (the page is that step alone)
     "gate-none" => lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("none")), ("devices", codec::Json::Array([]))])]))])
     "gate-code" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("untilText", str("14:05 前有效")), ("showing", codec::Json::Array([str("MacBook Pro")]))]))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("code")), ("devices", one), ("untilText", str("14:05 前有效")), ("showing", codec::Json::Array([str("MacBook Pro")]))]))])]))])
     // (the code typed being checked, the device showing it asking its person there)
     // (the code typed being checked, the device showing it asking its person there)
     "gate-checking" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("checking")), ("devices", codec::Json::Number(1.0, Option::None)), ("untilText", str("14:05 前有效")), ("checkingText", str("请在显示安全码的设备上完成身份验证")), ("showing", codec::Json::Array([str("MacBook Pro")]))]))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("checking")), ("devices", one), ("untilText", str("14:05 前有效")), ("checkingText", str("请在显示安全码的设备上完成身份验证")), ("showing", codec::Json::Array([str("MacBook Pro")]))]))])]))])
     // (none of their devices known to ask: 发送批准请求 and 我的其它设备都不在了 at once, the core's `personal_unheld`)
     // (none of their devices known to ask: 发送批准请求 and 我的其它设备都不在了 at once, the core's `personal_unheld`)
     "lock-outside-none" =>
@@ -6706,13 +6710,13 @@ fn fx_adb_share() -> codec::Json {
     "lock-outside" =>
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false))])]))])
     "lock-outside-hint" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("none")), ("devices", codec::Json::Number(0.0, Option::None))])), ("restartAppHintText", str("没连上你的 monoid，打开 monoid 后重试。")), ("restartAppDialogLeadText", str("先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("none")), ("devices", z)])), ("restartAppHintText", str("没连上你的 monoid，打开 monoid 后重试。")), ("restartAppDialogLeadText", str("先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"))])]))])
     "lock-finding" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", codec::Json::Number(0.0, Option::None))]))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", z)]))])]))])
     // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
     // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
     "lock-member-code" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("untilText", str("14:05 前有效")), ("showing", codec::Json::Array([str("林的 MacBook Pro · still.fail 桌面版")])), ("unverifiedText", str("这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"))]))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("member")), ("devices", codec::Json::Array([device("ed25519:aa", "iPhone 16", true)])), ("pair", obj([("state", str("code")), ("devices", one), ("untilText", str("14:05 前有效")), ("showing", codec::Json::Array([str("林的 MacBook Pro · still.fail 桌面版")])), ("unverifiedText", str("这些设备名称来自 station，尚未核实：只输入你面前那台设备上显示的安全码"))]))])]))])
     "lock-replaced" => lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("replaced")), ("devices", codec::Json::Array([]))])]))])
     // two accounts signed in here: another's lock has this device on it, the workspace's account (u1) is to be approved
     // on its own (`multi`), or set it up again elsewhere (`multi-replaced`); or the other way round (`multi-member`)
@@ -6734,38 +6738,38 @@ fn fx_adb_share() -> codec::Json {
     // holding the phone, failing
     "unpaired" => granted("unpaired", [])
     "pairing" => granted("unpaired", [("pairPort", codec::Json::Number(37115.0, Option::None))])
-    "connected" => granted("connected", [("tunnels", codec::Json::Number(1.0, Option::None))])
+    "connected" => granted("connected", [("tunnels", one)])
     "failed" =>
     granted("failed", [// (the phone's own words, as a station says them: station/src/adb/link.ts Refused)
       ("message", str("无法连接手机上的 adb：Connection refused (os error 111)")), ("refusedPort", codec::Json::Number(41239.0, Option::None))])
     // settings' 共享调试, its switch off: nothing granted
     // settings' 共享调试, its switch off: nothing granted
-    "idle" => obj([("sharing", codec::Json::False), ("phase", str("off")), ("on", codec::Json::False), ("tunnels", codec::Json::Number(0.0, Option::None))])
+    "idle" => obj([("sharing", codec::Json::False), ("phase", str("off")), ("on", codec::Json::False), ("tunnels", z)])
     // lent for chats' grants to two stations: Willow's adb holds the phone, the other's waits to be paired with it (as
     // a core from before it said the one it names at its top: the first)
     // lent for chats' grants to two stations: Willow's adb holds the phone, the other's waits to be paired with it (as
     // a core from before it said the one it names at its top: the first)
     "second" =>
-    lent("connected", [("on", codec::Json::True), ("pairPort", codec::Json::Number(37115.0, Option::None)), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("serial", str("127.0.0.1:37762")), ("tunnels", codec::Json::Number(1.0, Option::None))]), obj([("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str("unpaired")), ("serial", str("127.0.0.1:37715")), ("tunnels", codec::Json::Number(0.0, Option::None))])])), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat"))]), obj([("station", str("ws1/st2")), ("id", str("p-2")), ("reason", str("录一段登录流程的视频")), ("status", str("granted")), ("scope", str("hour"))])]))])
+    lent("connected", [("on", codec::Json::True), ("pairPort", codec::Json::Number(37115.0, Option::None)), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("serial", str("127.0.0.1:37762")), ("tunnels", one)]), obj([("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str("unpaired")), ("serial", str("127.0.0.1:37715")), ("tunnels", z)])])), ("grants", codec::Json::Array([g_row("ws1/st1", "p-1", "chat", "装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"), g_row("ws1/st2", "p-2", "hour", "录一段登录流程的视频")]))])
     // The length and mix of reasons people see in the grants list, including one from before use times were recorded
     // (desk: the same seen on a computer, which lends no adb of its own)
     // The length and mix of reasons people see in the grants list, including one from before use times were recorded
     // (desk: the same seen on a computer, which lends no adb of its own)
     "chats-long" | "desk" =>
-    obj([("sharing", codec::Json::True), ("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("tunnels", codec::Json::Number(1.0, Option::None))])])), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-long-1")), ("session", str("s-c1")), ("chatTitle", str("键盘升起卡顿排查")), ("reason", str("在开发版里打开对话，让键盘升起再收起，记录每一帧的时间和显示时刻，量完就停")), ("status", str("granted")), ("scope", str("chat")), ("time", obj([("lastUsedAt", stamp_of("3 分钟前"))]))]), obj([("station", str("ws1/st1")), ("id", str("p-long-2")), ("session", str("s-c2")), ("chatTitle", str("客户端卡顿排查")), ("reason", str("量整页重搭那一帧实际跑多久，CPU 跑在什么频率，并比较改动前后的差别")), ("status", str("granted")), ("scope", str("chat")), ("time", obj([("lastUsedAt", stamp_of("2 小时前"))]))]), obj([("station", str("ws1/st1")), ("id", str("p-long-3")), ("session", str("s-c3")), ("chatTitle", str("检查登录页面")), ("reason", str("检查登录页面")), ("status", str("granted")), ("scope", str("hour"))])]))])
+    obj([("sharing", codec::Json::True), ("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("on", codec::Json::True), ("tunnels", z), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("tunnels", one)])])), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-long-1")), ("session", str("s-c1")), ("chat", e), ("chatTitle", str("键盘升起卡顿排查")), ("reason", str("在开发版里打开对话，让键盘升起再收起，记录每一帧的时间和显示时刻，量完就停")), ("status", str("granted")), ("scope", str("chat")), ("at", z), ("time", obj([("lastUsedAt", stamp_of("3 分钟前"))]))]), obj([("station", str("ws1/st1")), ("id", str("p-long-2")), ("session", str("s-c2")), ("chat", e), ("chatTitle", str("客户端卡顿排查")), ("reason", str("量整页重搭那一帧实际跑多久，CPU 跑在什么频率，并比较改动前后的差别")), ("status", str("granted")), ("scope", str("chat")), ("at", z), ("time", obj([("lastUsedAt", stamp_of("2 小时前"))]))]), obj([("station", str("ws1/st1")), ("id", str("p-long-3")), ("session", str("s-c3")), ("chat", e), ("chatTitle", str("检查登录页面")), ("reason", str("检查登录页面")), ("status", str("granted")), ("scope", str("hour")), ("at", z)])]))])
     // a grant from before the person's own lock: signed by no device on it, so the phone
     // lends nothing on it; no reason given, and its station not lent yet
     // a grant from before the person's own lock: signed by no device on it, so the phone
     // lends nothing on it; no reason given, and its station not lent yet
     "unsigned" =>
-    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("toConfirm", codec::Json::Number(1.0, Option::None)), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chatTitle", str("定时 · 每 15 分钟审 Pion 三条线")), ("status", str("granted")), ("scope", str("chat")), ("held", codec::Json::False)])]))])
+    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", z), ("toConfirm", one), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chat", e), ("chatTitle", str("定时 · 每 15 分钟审 Pion 三条线")), ("reason", e), ("status", str("granted")), ("scope", str("chat")), ("at", z), ("held", codec::Json::False)])]))])
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb
     // holding the phone and the other's waiting to be paired
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb
     // holding the phone and the other's waiting to be paired
     "chats" | "chats-off" =>
-    obj([("sharing", codec::Json::True), ("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str(if fx.motion == 0 { "unpaired" } else { "connected" })), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("tunnels", codec::Json::Number(1.0, Option::None))]), obj([("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str(if fx.motion == 0 { "unpaired" } else { "connected" })), ("tunnels", codec::Json::Number(0.0, Option::None))])])), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-1")), ("reason", str("装上刚编好的测试包，看首屏在折叠屏展开时排得对不对")), ("status", str("granted")), ("scope", str("chat"))]), obj([("station", str("ws1/st2")), ("id", str("p-2")), ("reason", str("录一段登录流程的视频")), ("status", str("granted")), ("scope", str("hour"))]), obj([("station", str("ws1/st1")), ("id", str("p-3")), ("session", str("s-c1")), ("chatTitle", str("通知权限检查")), ("reason", str("看通知权限弹窗的文案")), ("status", str("pending"))])]))])
-    _ => obj([("sharing", codec::Json::False), ("phase", str("idle")), ("tunnels", codec::Json::Number(0.0, Option::None))])
+    obj([("sharing", codec::Json::True), ("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str(if fx.motion == 0 { "unpaired" } else { "connected" })), ("on", codec::Json::True), ("tunnels", z), ("lends", codec::Json::Array([obj([("station", str("ws1/st1")), ("phase", str("offered")), ("adb", str("connected")), ("tunnels", one)]), obj([("station", str("ws1/st2")), ("phase", str("offered")), ("adb", str(if fx.motion == 0 { "unpaired" } else { "connected" })), ("tunnels", z)])])), ("grants", codec::Json::Array([g_row("ws1/st1", "p-1", "chat", "装上刚编好的测试包，看首屏在折叠屏展开时排得对不对"), g_row("ws1/st2", "p-2", "hour", "录一段登录流程的视频"), obj([("station", str("ws1/st1")), ("id", str("p-3")), ("session", str("s-c1")), ("chat", e), ("chatTitle", str("通知权限检查")), ("reason", str("看通知权限弹窗的文案")), ("status", str("pending")), ("at", z)])]))])
+    _ => obj([("sharing", codec::Json::False), ("phase", str("idle")), ("tunnels", z)])
   }
 }
 

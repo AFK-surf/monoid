@@ -1,0 +1,97 @@
+// This phone's adb as lent to stations' agents (`adbShare`), matching `shared/shapes/devices.ts` (`AdbShareView`) and
+// sync wire extras. Reuses `TypedLockApprover`, `TypedLockPair`, `TypedLockPending`, and `TypedStampEntry`.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedAdbLend {
+  pub station : String
+  pub phase : String
+  pub adb : Option[String]
+  pub serial : Option[String]
+  pub message : Option[String]
+  pub tunnels : Int64
+  pub refused_port : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedAdbGrant {
+  pub station : String
+  pub id : String
+  pub session : String
+  pub chat : String
+  pub chat_title : Option[String]
+  pub reason : String
+  pub status : String
+  #json(rename = "scope")
+  pub grant_scope : Option[String]
+  pub exp : Option[Int64]
+  pub at : Int64
+  pub last_used_at : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+  pub sub : Option[String]
+  pub unsigned : Option[Bool]
+  pub join : Option[Bool]
+  pub old_station : Option[Bool]
+  pub held : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedAdbPersonalDevice {
+  pub key : String
+  pub label : String
+  pub me : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedAdbPersonal {
+  pub sub : String
+  pub email : String
+  pub standing : String
+  #json(default = Rows::of([]))
+  pub devices : Rows[TypedAdbPersonalDevice]
+  #json(default = Rows::of([]))
+  pub approvers : Rows[TypedLockApprover]
+  pub approvers_unverified_text : Option[String]
+  pub pair : Option[TypedLockPair]
+  #json(default = Rows::of([]))
+  pub pending : Rows[TypedLockPending]
+  pub pending_text : Option[String]
+  pub restart_app_hint_text : Option[String]
+  pub restart_app_dialog_lead_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedAdbShareView {
+  pub sharing : Bool
+  pub station : Option[String]
+  pub phase : String
+  pub serial : Option[String]
+  pub adb : Option[String]
+  pub message : Option[String]
+  pub until : Option[Int64]
+  pub tunnels : Int64
+  pub connect_port : Option[Int64]
+  pub pair_port : Option[Int64]
+  pub refused_port : Option[Int64]
+  #json(default = false)
+  pub on : Bool
+  #json(default = Rows::of([]))
+  pub grants : Rows[TypedAdbGrant]
+  #json(default = Rows::of([]))
+  pub wanted : Rows[String]
+  #json(default = false)
+  pub known : Bool
+  #json(default = Rows::of([]))
+  pub lends : Rows[TypedAdbLend]
+  #json(default = Rows::of([]))
+  pub screens : Rows[String]
+  #json(default = Rows::of([]))
+  pub personal : Rows[TypedAdbPersonal]
+  #json(default = 0L)
+  pub to_confirm : Int64
+}

@@ -1248,162 +1248,97 @@ fn ClientCore::adb_workspace_dropped(self : ClientCore, ws : String) -> Unit {
 /// The person's own lock as this device has it, of the account mounted (`personal.view(sub)` with its email; the
 /// `adbShare` topic's `personal`). Another account signed in here is read by its own core, each said in turn by the
 /// primary's (`adb_value`).
-fn ClientCore::adb_personal(self : ClientCore, pre_standing~ : Option[String] = None, pre_devices~ : Option[Option[form::OrderedMap[lock::PersonDevice]]] = None) -> Array[base_codec::Json] {
+fn ClientCore::adb_personal(self : ClientCore, pre_standing~ : Option[String] = None, pre_devices~ : Option[Option[form::OrderedMap[lock::PersonDevice]]] = None) -> Option[core_bus::TypedAdbPersonal] {
   let sub = self.membership.effective_sub()
   if sub.length() == 0 || self.membership.is_unauthenticated() {
-    return []
+    return None
   }
   let my = self.personal_key()
-  let devices : Array[base_codec::Json] = []
-  let dev_opt = match pre_devices { Some(d) => d; None => self.adb_devices_of(sub) }
-  match dev_opt {
-    Some(ds) => {
-      let vs = ds.values()
-      for i in 0..<vs.length() {
-        devices.push(base_codec::json_obj([
-          ("key", base_codec::json_str(vs[i].key)),
-          ("label", base_codec::json_str(vs[i].label)),
-          ("me", base_codec::json_bool(my == Some(vs[i].key))),
-        ]))
-      }
+  let devices : Array[core_bus::TypedAdbPersonalDevice] = []
+  if (match pre_devices { Some(d) => d; None => self.adb_devices_of(sub) }) is Some(ds) {
+    for d in ds.values() {
+      devices.push(core_bus::TypedAdbPersonalDevice::{ key: d.key, label: d.label, me: my == Some(d.key) })
     }
-    None => ()
   }
   // (whom a try dials, as it began, and whether they are the stations' word alone; with no try, as this device would
   // ask now: `personalApprovers`)
   let standing = match pre_standing { Some(s) => s; None => self.personal_standing() }
   let pair = self.personal_pair_state()
-  let approvers : Array[base_codec::Json] = []
+  let approvers : Array[core_bus::TypedLockApprover] = []
   if standing == "outside" {
     let showing_ids : Array[String] = []
     if pair is Some(p) && p.approvers is Some(xs) {
       for a in xs.items { if a.showing { showing_ids.push(a.id) } }
     }
-    let ds = self.personal_dialled()
     let seen_ids : Array[String] = []
-    for i in 0..<ds.length() {
-      if seen_ids.contains(ds[i].id) {
-        continue
-      }
-      seen_ids.push(ds[i].id)
-      let label = ds[i].label
-      let lower = ascii_lower(label)
-      let (name, named_phone) = match views::lock_named_device_parts(label, self.lang, self.cloud_origin) {
+    for d in self.personal_dialled() {
+      if seen_ids.contains(d.id) { continue }
+      seen_ids.push(d.id)
+      let lower = ascii_lower(d.label)
+      let (name_text, named_phone) = match views::lock_named_device_parts(d.label, self.lang, self.cloud_origin) {
         Some((_, app, machine, phone)) => (machine + " · " + app, phone)
-        None => (self.lock_device_text("app", label, false), false)
+        None => (self.lock_device_text("app", d.label, false), false)
       }
       let kind = if named_phone || lower.starts_with("android ") || lower.starts_with("ios ") { "phone" } else { "computer" }
-      approvers.push(base_codec::json_obj([
-        ("id", base_codec::json_str(ds[i].id)),
-        ("showing", base_codec::json_bool(showing_ids.contains(ds[i].id))),
-        ("kind", base_codec::json_str(kind)),
-        ("nameText", base_codec::json_str(name)),
-      ]))
+      approvers.push(core_bus::TypedLockApprover::{
+        id: d.id, showing: showing_ids.contains(d.id), kind, name_text,
+        app_text: None, owner_text: None, last_seen: None,
+      })
     }
   }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedLockPending] = []
   let queue = self.personal_pending_queue(views::LockPendingQueue::new())
-  for i in 0..<queue.items.length() {
-    let p = queue.items[i]
+  for p in queue.items {
     // (the person's own rows by their own ids: `adb.personalPendingDismiss`)
     let id = if p.id.starts_with("own:") { p.id.slice(4, p.id.length()) } else { p.id }
-    let r = views::pending_row_typed(views::PendingLockEntry::{
+    rows.push(views::pending_row_typed(views::PendingLockEntry::{
       id, entry: p.entry, act: p.act, name: p.name, role: p.role, names: [],
       at_ms: p.at_ms, state: p.state, what: p.what, why: p.why, shown_as: p.shown_as,
-    }, self.lang)
-    let rf : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(r.id)),
-      ("state", base_codec::json_str(r.state)),
-      ("text", base_codec::json_str(r.text)),
-      ("stations", base_codec::json_arr([])),
-    ]
-    if r.why is Some(w) { rf.push(("why", base_codec::json_str(w))) }
-    if r.dismiss_text is Some(d) { rf.push(("dismissText", base_codec::json_str(d))) }
-    rows.push(base_codec::json_obj(rf))
+    }, self.lang))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("sub", base_codec::json_str(sub)),
-    ("email", base_codec::json_str(self.events.viewer_email)),
-    ("standing", base_codec::json_str(standing)),
-    ("devices", base_codec::json_arr(devices)),
-    ("approvers", base_codec::json_arr(approvers)),
-    ("pending", base_codec::json_arr(rows)),
-  ]
-  match pair {
+  let unverified_msg = if self.personal_unverified_in() { Some(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified")) } else { None }
+  let approvers_unverified_text = if approvers.length() > 0 { unverified_msg } else { None }
+  let pending_text = if rows.length() > 0 { Some(i18n::tr(self.lang, "core-misc.lock.pending.header")) } else { None }
+  let mut restart_app_hint_text : Option[String] = None
+  let mut restart_app_dialog_lead_text : Option[String] = None
+  let typed_pair = match pair {
     Some(p) => {
-      out.push(("pair", self.adb_personal_pair_json(p)))
       if standing == "outside" && (p.state == "none" || p.state == "failed") {
-        match self.restart_old_app(self.personal_dialled()) {
-          Some(old) => {
-            if p.state == "none" {
-              out.push(("restartAppHintText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)]))))
-            }
-            out.push(("restartAppDialogLeadText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)]))))
+        if self.restart_old_app(self.personal_dialled()) is Some(old) {
+          if p.state == "none" {
+            restart_app_hint_text = Some(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)]))
           }
-          None => ()
+          restart_app_dialog_lead_text = Some(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)]))
         }
       }
+      Some(self.adb_personal_pair(p, unverified_msg))
     }
-    None => out.push(("pair", base_codec::json_null()))
+    None => None
   }
-  if approvers.length() > 0 && self.personal_unverified_in() {
-    out.push(("approversUnverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified"))))
-  }
-  if rows.length() > 0 {
-    out.push(("pendingText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.pending.header"))))
-  }
-  [base_codec::json_obj(out)]
+  Some(core_bus::TypedAdbPersonal::{
+    sub, email: self.events.viewer_email, standing,
+    devices: core_bus::Rows::of(devices), approvers: core_bus::Rows::of(approvers),
+    approvers_unverified_text, pair: typed_pair, pending: core_bus::Rows::of(rows), pending_text,
+    restart_app_hint_text, restart_app_dialog_lead_text,
+  })
 }
 
-fn ClientCore::adb_personal_pair_json(self : ClientCore, p : core_bus::TypedLockPair) -> base_codec::Json {
+fn ClientCore::adb_personal_pair(self : ClientCore, p : core_bus::TypedLockPair, unverified_msg : Option[String]) -> core_bus::TypedLockPair {
   let person = lock::person_ws(self.membership.effective_sub())
   let known : Map[String, String] = Map::new()
   for d in self.personal_dialled() { known.set(d.id, self.lock_device_text("app", d.label, false)) }
-  let showing : Array[base_codec::Json] = []
+  let showing : Array[String] = []
   if self.pair.trying is Some(y) {
     for m in y.met_list() {
-      if m.workspaces.contains(person) {
-        if known.get(m.id) is Some(n) && n.length() > 0 { showing.push(base_codec::json_str(n)) }
-      }
+      if m.workspaces.contains(person) && known.get(m.id) is Some(n) && n.length() > 0 { showing.push(n) }
     }
   }
-  let fs : Array[(String, base_codec::Json)] = [
-    ("state", base_codec::json_str(p.state)),
-    ("devices", base_codec::json_int64(p.devices)),
-  ]
-  if p.left is Some(l) { fs.push(("left", base_codec::json_int64(l))) }
-  if p.error is Some(e) { fs.push(("error", base_codec::json_str(e))) }
-  if p.until is Some(u) { fs.push(("until", base_codec::json_int64(u))) }
-  if p.until_text is Some(ut) { fs.push(("untilText", base_codec::json_str(ut))) }
-  if p.checking_text is Some(ct) { fs.push(("checkingText", base_codec::json_str(ct))) }
-  if p.approvers is Some(xs) {
-    let rows : Array[base_codec::Json] = []
-    for a in xs.items {
-      let af : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(a.id)),
-        ("showing", base_codec::json_bool(a.showing)),
-        ("kind", base_codec::json_str(a.kind)),
-        ("nameText", base_codec::json_str(a.name_text)),
-        ("lastSeen", match a.last_seen { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }),
-      ]
-      if a.app_text is Some(t) { af.push(("appText", base_codec::json_str(t))) }
-      if a.owner_text is Some(t) { af.push(("ownerText", base_codec::json_str(t))) }
-      rows.push(base_codec::json_obj(af))
-    }
-    fs.push(("approvers", base_codec::json_arr(rows)))
-  }
-  if p.approvers_unverified_text is Some(t) { fs.push(("approversUnverifiedText", base_codec::json_str(t))) }
-  if p.this_device_code is Some(t) { fs.push(("thisDeviceCode", base_codec::json_str(t))) }
-  if p.this_device_text is Some(t) { fs.push(("thisDeviceText", base_codec::json_str(t))) }
-  fs.push(("showing", base_codec::json_arr(showing)))
-  if self.personal_unverified_in() && showing.length() > 0 {
-    fs.push(("unverifiedText", base_codec::json_str(i18n::tr(self.lang, "core-misc.personal.elsewhereUnverified"))))
-  }
-  base_codec::json_obj(fs)
+  let unverified_text = if showing.length() > 0 { unverified_msg } else { None }
+  core_bus::TypedLockPair::{ ..p, showing: Some(core_bus::Rows::of(showing)), unverified_text }
 }
 
 fn ClientCore::evaluate_adb_share_topic(self : ClientCore, id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  Some(protocol::CoreEvent::Value(id, self.adb_value(), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::AdbShare(self.adb_value())))
 }
 
 /// The `adbCard` topic (`Adb.card`): on a core that cannot lend, that only the Android app can.

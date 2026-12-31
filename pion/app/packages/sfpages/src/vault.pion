@@ -1913,11 +1913,9 @@ fn vault_archived_node(b : view::View, v : () -> Option[core_bus::TypedVaultsVie
 fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[core_bus::TypedVaultsView], many_ws? : Bool) -> Unit {
   let many_ws = if many_ws is Some(x) { x } else { false }
   let ws = fn() { here().workspace }
-  let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
-  // (this account's alone: another signed in here may be asking for its own)
   let sub = fn() { here().sub }
   let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin"], [("sub", sub())]) }
-  let mine = settings::pair_held(sub, fn() { settings::personal_lock_step(adb(), sub()) }, doing_join)
+  let mine = settings::pair_held(sub, fn() { settings::personal_lock_step(settings::adb_share_of(core), sub()) }, doing_join)
   let can_recover = fn() { v() is Some(vv) && vv.can_recover_replaced == Some(true) }
   let legacy = fn() { vv_strs(v(), fn(x) { x.legacy_stations }) }
   let blocked = fn() { vv_strs(v(), fn(x) { x.blocked_stations }) }
@@ -2309,11 +2307,9 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
   let target_view = if target_view is Some(x) { x } else { fn(_) { signals::untracked(view) } }
   let reset_ws_names = if reset_ws_names is Some(x) { x } else { fn() { [] } }
   let ws = fn() { here().workspace }
-  let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
-  // (this account's alone: another signed in here may be asking for its own)
   let sub = fn() { here().sub }
   let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin"], [("sub", sub())]) }
-  let mine = settings::pair_held(sub, fn() { settings::personal_lock_step(adb(), sub()) }, doing_join)
+  let mine = settings::pair_held(sub, fn() { settings::personal_lock_step(settings::adb_share_of(core), sub()) }, doing_join)
   let notice = signals::computed(fn(_) { vv_text(view(), fn(x) { x.security_notice_text }) }, loc="src/sfpages/vault.pion@stillfail")
   let approve_label = fn() { sf::t("web-pages.vault.approveOnOtherDevice") }
   let recover_label = fn() { sf::t("web-pages.vault.unlockWithRecovery") }
@@ -2382,8 +2378,8 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
 /// Under the card of a vault this device may not open: its approval by another of the account's devices, as far as it
 /// got (`mine`: the account's step, @settings.pair_held), and 取消 while it can be given up. While it is asked for again
 /// (`asking`) the step before stands, 取消 waiting with the card's other ways.
-fn vault_join_node(b : view::View, core : settings::Core, mine : () -> Option[codec::Json], asking : () -> Bool) -> Unit {
-  let state = fn() { settings::text(settings::field(mine(), "pair"), "state") }
+fn vault_join_node(b : view::View, core : settings::Core, mine : () -> Option[core_bus::TypedAdbPersonal], asking : () -> Bool) -> Unit {
+  let state = fn() { settings::adb_pair_of(mine()).state }
   b.show(fn() { state() != "" && state() != "done" }, fn(j) {
     sf::style_node(j, fn() { vault_elsewhere_join() }, loc="src/sfpages/vault.pion@stillfail")
     settings::personal_join_node(j, core, mine, asking)
