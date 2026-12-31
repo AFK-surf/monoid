@@ -224,8 +224,10 @@ fn Db::lock_bound_begun(self : Db) -> Bool {
   }
 }
 
-// `ms`, or what is left of the bound where that is less.
+// `ms`, or what is left of the bound where that is less. A bound begins here too: what is done under the wait may go
+// straight to SQLite, asking no statement's clock (a checkpoint, a backup, the settings of a store).
 fn Db::lock_most(self : Db, ms : Int) -> Int {
+  let _ = self.lock_bound_begun()
   if self.lock_left >= 0L && ms.to_int64() > self.lock_left { self.lock_left.to_int() } else { ms }
 }
 

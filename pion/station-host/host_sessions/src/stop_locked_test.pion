@@ -74,6 +74,22 @@ test "stop_locked: from when it is told on, a connection waits so long in all fo
   db.close()
 }
 
+test "stop_locked: a step that waits for less is held to a bound that has begun, whatever it does first" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("lock-step-first"))
+  debug_assert(db.set_busy_timeout_ms(60).is_ok())
+  let at = clock_monotonic_us()
+  let asked = [0]
+  db.lock_waits_most(0L, fn() -> Int64 { asked[0] += 1; at })
+  let r = station_store::try_now_db(db, fn() -> Result[(Int, Int64), sql_db::SqlError] {
+    let before = asked[0]
+    Ok((before, sl_timeout(db)))
+  }, wait_ms=40)
+  debug_assert(r is Ok((1, 0L)), "a checkpoint or a backup begun there waits for all of the step's time")
+  debug_assert(sl_timeout(db) == 0L && asked[0] == 1, "nor does what is put back")
+  db.close()
+}
+
 test "stop_locked: a wait under way as it is told counts only from then" (w : World) {
   station_sys::set_world(w)
   let db = wt_setup_db(scratch("lock-under-way"))
