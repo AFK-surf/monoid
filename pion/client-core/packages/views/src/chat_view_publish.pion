@@ -64,6 +64,7 @@ pub struct PublishProjectStepper {
   messages : Array[core_bus::TypedChatMessage]
   kept : Map[Int, ShownMessage]
   md_later : Array[MdLater]
+  extra_md_texts : Array[String]
   times_kept : Map[Int, MessageMade]
   confirmed_cks : Map[String, Int]
   written : Map[String, Array[Int]]
@@ -433,6 +434,7 @@ pub fn PublishProjectStepper::new(
     messages: [],
     kept: Map::new(),
     md_later: [],
+    extra_md_texts: [],
     times_kept: Map::new(),
     confirmed_cks: Map::new(),
     written: Map::new(),
@@ -647,6 +649,16 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     Some(base_codec::Json::Obj(fs)) => {
       let (card_t, opts_opt) = project_card(base_codec::Json::Obj(fs), lang=self.lang)
       self.has_any_card = true
+      if let Some(ctx) = card_t.context {
+        if ctx != "" { self.extra_md_texts.push(ctx) }
+      }
+      if let Some(qs) = card_t.questions {
+        for q in qs.items {
+          if let Some(qctx) = q.context {
+            if qctx != "" { self.extra_md_texts.push(qctx) }
+          }
+        }
+      }
       (Some(card_t), opts_opt)
     }
     _ => (None, None)
@@ -667,6 +679,10 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     msg_install = ni
     msg_reportable = nrep
     self.has_any_notice = true
+    if self.apart.is_none() {
+      self.extra_md_texts.push(nn.words)
+      if let Some(said) = nn.said { self.extra_md_texts.push(said) }
+    }
     if msg_install.is_some() { self.has_any_install = true }
     match code {
       Some(c) if author_kind != "system" && fields.ts.is_some() &&
@@ -972,7 +988,7 @@ pub fn PublishProjectStepper::step(self : PublishProjectStepper, yield_now : () 
         return sql::SqlResult::Ok(None)
       }
     }
-    self.stage = if self.md_later.length() > 0 { 1 } else { 2 }
+    self.stage = if self.md_later.length() > 0 || self.extra_md_texts.length() > 0 { 1 } else { 2 }
     if self.stage == 1 && yield_now() {
       return sql::SqlResult::Ok(None)
     }
@@ -990,6 +1006,12 @@ pub fn PublishProjectStepper::step(self : PublishProjectStepper, yield_now : () 
       for i in self.md_idx..<preload_end {
         let t = self.md_later[i].text
         if self.md_batch <= 0 || !self.md_cache.contains(t) { texts.push(t) }
+      }
+      if preload_end == self.md_later.length() && self.extra_md_texts.length() > 0 {
+        for t in self.extra_md_texts {
+          if self.md_batch <= 0 || !self.md_cache.contains(t) { texts.push(t) }
+        }
+        self.extra_md_texts.clear()
       }
       if texts.length() > 0 { md_preload_texts(self.md_store, texts) }
       self.md_preloaded_to = preload_end

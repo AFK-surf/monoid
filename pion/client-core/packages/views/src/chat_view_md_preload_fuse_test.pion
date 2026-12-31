@@ -1,0 +1,714 @@
+// Deterministic regression tests and optional ABBA benchmark (`CHAT_FUSE_MD_BENCH=1`) verifying that
+// `PublishProjectStepper` fuses message body Markdown, notice `words`/`said`, and decision card
+// `context`/`questions[].context` into Stage 1's `md_preload_texts` batch on real WAL SQLite (`4 KiB` pages, `mmap=0`).
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "json"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn cmf_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn cmf_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn cmf_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn cmf_rmdir(path : Ptr) -> Int = "rmdir"
+extern "C" fn cmf_puts(line : Ptr) -> Int = "puts"
+extern "C" fn cmf_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn cmf_fwrite(ptr : Ptr, size : Int, n : Int, fp : Ptr) -> Int = "fwrite"
+extern "C" fn cmf_fclose(fp : Ptr) -> Int = "fclose"
+
+fn cmf_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = unsafe { cmf_getenv(str_data_ptr(held)) }
+  if ptr_is_null(p) { "" } else { unsafe { cstr_to_str(p) } }
+}
+
+fn cmf_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { cmf_puts(str_data_ptr(held)) }
+}
+
+fn cmf_write_file(path : String, body : String) -> Unit {
+  let p = path + "\u{0}"
+  let m = "wb\u{0}"
+  let fp = unsafe { cmf_fopen(str_data_ptr(p), str_data_ptr(m)) }
+  if ptr_is_null(fp) { panic("cmf: fopen failed for " + path) }
+  let raw = body.to_bytes()
+  if raw.length() > 0 {
+    let wrote = unsafe { cmf_fwrite(bytes_data_ptr(raw), 1, raw.length(), fp) }
+    if wrote != raw.length() {
+      let _ = unsafe { cmf_fclose(fp) }
+      panic("cmf: fwrite failed for " + path)
+    }
+  }
+  let _ = unsafe { cmf_fclose(fp) }
+}
+
+fn cmf_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("cmf: " + msg) }
+}
+
+fn cmf_ok[T](r : sql::SqlResult[T], msg : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("cmf sql (" + msg + "): " + e.message)
+  }
+}
+
+fn cmf_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String, String) {
+  let mut root = cmf_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { cmf_mkdtemp(bytes_data_ptr(tmpl)) }) { panic("cmf: mkdtemp") }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
+  let path = dir + "/account.db"
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(tag, path)
+  let db = cmf_ok(store::open_account_db(s.sh, tag), "open").db
+  let _ = cmf_ok(store::ensure_md_kept_counted(db), "ensure md_kept")
+  let _ = cmf_ok(db.exec("PRAGMA mmap_size = 0"), "mmap_size=0")
+  let ps = sql::col_int(cmf_ok(db.all("PRAGMA page_size"), "page_size")[0], 0)
+  let jm = sql::col_text(cmf_ok(db.all("PRAGMA journal_mode"), "journal_mode")[0], 0)
+  let mm = sql::col_int64(cmf_ok(db.all("PRAGMA mmap_size"), "mmap_size")[0], 0)
+  let ver = sql::col_text(cmf_ok(db.all("SELECT sqlite_version()"), "sqlite_version")[0], 0)
+  cmf_must(ps == 4096, "expected 4096 page_size, got " + ps.to_string())
+  cmf_must(jm == "wal", "expected wal journal_mode, got " + jm)
+  cmf_must(mm == 0L, "expected mmap_size=0, got " + mm.to_string())
+  (s, db, dir, path, ver)
+}
+
+fn cmf_wal_close(s : sqlite_shell::SqliteShell, db : sql::Sql, dir : String, path : String) -> Unit {
+  db.close()
+  s.dispose()
+  let _ = unsafe { cmf_unlink((path + "\u{0}").as_cstr()) }
+  let _ = unsafe { cmf_unlink((path + "-wal\u{0}").as_cstr()) }
+  let _ = unsafe { cmf_unlink((path + "-shm\u{0}").as_cstr()) }
+  let _ = unsafe { cmf_rmdir((dir + "\u{0}").as_cstr()) }
+}
+
+struct CmfMdCounts {
+  many : Int
+  one : Int
+  prefixes : Int
+}
+
+fn cmf_count_md_sql(ran : Array[String], from : Int) -> CmfMdCounts {
+  let mut many = 0
+  let mut one = 0
+  let mut prefixes = 0
+  for i in from..<ran.length() {
+    let q = ran[i]
+    if q == store::sql_md_many() { many += 1 }
+    else if q == store::sql_md_one() { one += 1 }
+    else if q == store::sql_md_reading_prefixes() { prefixes += 1 }
+  }
+  CmfMdCounts::{ many, one, prefixes }
+}
+
+fn cmf_seed_md(db : sql::Sql, st : String, texts : Array[String], reading_override : Option[Int] = None) -> Unit {
+  let _ = cmf_ok(db.exec("BEGIN"), "seed begin")
+  let seen : Map[String, Bool] = Map::new()
+  for t in texts {
+    let base_k = store::md_key(t)
+    let k = match reading_override {
+      Some(r) => {
+        let dot = base_k.index_of(".")
+        r.to_string() + base_k.slice(dot, base_k.length())
+      }
+      None => base_k
+    }
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    let tree_json = match reading_override {
+      Some(_) => base_codec::json_stringify(parse_md_ast("older reading for " + t))
+      None => base_codec::json_stringify(parse_md_ast(t))
+    }
+    let _ = cmf_ok(
+      db.run_typed(
+        "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:7', ?, 1000, ?)",
+        params=[
+          sql::SqlParam::Text(st),
+          sql::SqlParam::Text(k),
+          sql::SqlParam::Int(tree_json.length()),
+          sql::SqlParam::Text(tree_json),
+        ],
+      ),
+      "seed md row",
+    )
+  }
+  let _ = cmf_ok(db.exec("COMMIT"), "seed commit")
+}
+
+fn cmf_agent_msg(n : Int, text : String, card : Option[base_codec::Json] = None) -> (Int, base_codec::Json) {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)),
+    ("thread", base_codec::json_int(7)),
+    ("ts", base_codec::json_str("100." + n.to_string())),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("sess-a")),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ]
+  match card {
+    Some(c) => fs.push(("card", c))
+    None => ()
+  }
+  (n, base_codec::json_obj(fs))
+}
+
+fn cmf_coded_notice(n : Int) -> (Int, base_codec::Json) {
+  let code = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.failed")),
+    ("failed", base_codec::json_bool(true)),
+  ])
+  let fs : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)),
+    ("thread", base_codec::json_int(7)),
+    ("ts", base_codec::json_str("100." + n.to_string())),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("station")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("fallback notice text")),
+    ("code", code),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ]
+  (n, base_codec::json_obj(fs))
+}
+
+fn cmf_quoted_notice(n : Int, said : String) -> (Int, base_codec::Json) {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("n", base_codec::json_int(n)),
+    ("thread", base_codec::json_int(7)),
+    ("ts", base_codec::json_str("100." + n.to_string())),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("station")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("⚠️ Failed: boom\n\n> " + said)),
+    ("at", base_codec::json_int64(1000L + n.to_int64())),
+  ]
+  (n, base_codec::json_obj(fs))
+}
+
+fn cmf_options_card(title : String, context : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("title", base_codec::json_str(title)),
+    ("context", base_codec::json_str(context)),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("Ship"))]),
+      base_codec::json_obj([("label", base_codec::json_str("Hold"))]),
+    ])),
+  ])
+}
+
+fn cmf_questions_card(title : String, card_ctx : String, q_ctxs : Array[String]) -> base_codec::Json {
+  let qs : Array[base_codec::Json] = []
+  for qi in 0..<q_ctxs.length() {
+    let qfs : Array[(String, base_codec::Json)] = [
+      ("question", base_codec::json_str("Q" + qi.to_string() + "?")),
+      ("context", base_codec::json_str(q_ctxs[qi])),
+      ("options", base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("Yes"))]),
+        base_codec::json_obj([("label", base_codec::json_str("No"))]),
+      ])),
+    ]
+    qs.push(base_codec::json_obj(qfs))
+  }
+  base_codec::json_obj([
+    ("type", base_codec::json_str("questions")),
+    ("title", base_codec::json_str(title)),
+    ("context", base_codec::json_str(card_ctx)),
+    ("questions", base_codec::json_arr(qs)),
+  ])
+}
+
+fn cmf_build_rich_page() -> (Array[(Int, base_codec::Json)], Array[String]) {
+  let entries : Array[(Int, base_codec::Json)] = []
+  let seed_texts : Array[String] = []
+  let mut seq = 1
+  // 5 agent messages with rich Markdown (code blocks, tables, mentions, links, CJK, emoji)
+  let body0 = "Check `foo()` and [plan](https://example.com/plan) 中文 😀\n\n| A | B |\n| - | - |\n| 1 | 2 |"
+  let body1 = "```pion\nlet x = 1\n```\n\nReview with @lin"
+  let body2 = "Shared duplicate **text** across body and card"
+  let bodies = [body0, body1, body2, "**Fourth** reply", "Fifth reply with *emphasis*"]
+  for b in bodies {
+    entries.push(cmf_agent_msg(seq, b))
+    seed_texts.push(b)
+    seq += 1
+  }
+  // 10 options cards with context (includes duplicate, whitespace-only, empty, trimmed, rich MD)
+  for i in 0..<10 {
+    let raw_ctx = match i {
+      0 => body2
+      1 => "   "
+      2 => ""
+      3 => "  Trimmed **opt** context [docs](https://example.com/docs)  "
+      4 => "```sh\necho hi\n```\nOption card " + i.to_string()
+      5 => "| k | v |\n| - | - |\n| opt | " + i.to_string() + " |"
+      6 => "Duplicate opt ctx"
+      7 => "Duplicate opt ctx"
+      _ => "Options card " + i.to_string() + " context 中文 😀"
+    }
+    entries.push(cmf_agent_msg(seq, "Card prompt " + i.to_string(), card=Some(cmf_options_card("Opt " + i.to_string(), raw_ctx))))
+    seed_texts.push("Card prompt " + i.to_string())
+    let tr = raw_ctx.trim()
+    if tr != "" { seed_texts.push(tr) }
+    seq += 1
+  }
+  // 3 multi-question cards with card context + per-question contexts (incl. empty/whitespace/duplicate)
+  for qi in 0..<3 {
+    let cctx = "Questions card " + qi.to_string() + " overview [spec](https://example.com/spec/" + qi.to_string() + ")"
+    let qctxs = [
+      "Q0 ctx for card " + qi.to_string() + " `code`",
+      "   \t  ",
+      if qi == 0 { body2 } else { "Q2 ctx for card " + qi.to_string() + " | x | y |\n| - | - |\n| 1 | 2 |" },
+    ]
+    entries.push(cmf_agent_msg(seq, "Questions prompt " + qi.to_string(), card=Some(cmf_questions_card("Qs " + qi.to_string(), cctx, qctxs))))
+    seed_texts.push("Questions prompt " + qi.to_string())
+    seed_texts.push(cctx)
+    for qc in qctxs {
+      let tr = qc.trim()
+      if tr != "" { seed_texts.push(tr) }
+    }
+    seq += 1
+  }
+  // 1 coded notice + 1 quoted notice with `said`
+  entries.push(cmf_coded_notice(seq))
+  seq += 1
+  let said_text = "Quoted **agent** line with [ref](https://example.com/ref)"
+  entries.push(cmf_quoted_notice(seq, said_text))
+  seed_texts.push(said_text)
+  (entries, seed_texts)
+}
+
+fn cmf_build_questions_heavy_page() -> (Array[(Int, base_codec::Json)], Array[String]) {
+  let entries : Array[(Int, base_codec::Json)] = []
+  let seed_texts : Array[String] = []
+  let mut seq = 1
+  for i in 0..<10 {
+    let msg = "Msg " + i.to_string() + " with **markdown** and `code`"
+    let cctx = "Card " + i.to_string() + " **context** [link](https://example.com/c/" + i.to_string() + ")"
+    let qctxs = [
+      "Q0 card " + i.to_string() + " context",
+      "Q1 card " + i.to_string() + " **context**",
+      "Q2 card " + i.to_string() + " `inline` context",
+    ]
+    entries.push(cmf_agent_msg(seq, msg, card=Some(cmf_questions_card("Decision " + i.to_string(), cctx, qctxs))))
+    seed_texts.push(msg)
+    seed_texts.push(cctx)
+    for qc in qctxs { seed_texts.push(qc) }
+    seq += 1
+  }
+  entries.push(cmf_coded_notice(seq))
+  (entries, seed_texts)
+}
+
+fn cmf_build_no_cards_page(empty_ctx_cards : Bool) -> (Array[(Int, base_codec::Json)], Array[String]) {
+  let entries : Array[(Int, base_codec::Json)] = []
+  let seed_texts : Array[String] = []
+  for i in 0..<15 {
+    let msg = "Plain agent reply " + i.to_string() + " **bold**"
+    let card = if empty_ctx_cards && i < 10 {
+      Some(cmf_options_card("Opt " + i.to_string(), if i % 2 == 0 { "" } else { "   " }))
+    } else {
+      None
+    }
+    entries.push(cmf_agent_msg(i + 1, msg, card~))
+    seed_texts.push(msg)
+  }
+  (entries, seed_texts)
+}
+
+fn cmf_seed_notice_words(db : sql::Sql, st : String, entries : Array[(Int, base_codec::Json)]) -> Unit {
+  let md = store::MdStore::new(db, st)
+  let view = cmf_ok(
+    project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en"),
+    "discover notice words",
+  )
+  let words : Array[String] = []
+  for m in view.messages.items {
+    if let Some(n) = m.notice {
+      words.push(n.words)
+      if let Some(said) = n.said {
+        if said != "" { words.push(said) }
+      }
+    }
+  }
+  cmf_seed_md(db, st, words)
+}
+
+fn cmf_view_json_str(v : core_bus::TypedChatView) -> String {
+  core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)
+}
+
+fn cmf_verify_view_md(v : core_bus::TypedChatView, ref_db : sql::Sql, st : String) -> Unit {
+  let ref_md = store::MdStore::new(ref_db, st)
+  let mut checked_cards = 0
+  let mut checked_q_ctxs = 0
+  let mut checked_notices = 0
+  for m in v.messages.items {
+    if m.author_kind == "agent" && m.text.length() > 0 {
+      let want = base_codec::json_stringify(md_of_kept(ref_md, m.text, 7, 2000L).0)
+      match m.md {
+        Some(md) => cmf_must(md.raw == want, "msg seq=" + m.seq.to_string() + " md mismatch")
+        None => panic("missing msg md seq=" + m.seq.to_string())
+      }
+    }
+    if let Some(c) = m.card {
+      match c.context {
+        Some(ctx) if ctx != "" => {
+          let want = base_codec::json_stringify(md_of_kept(ref_md, ctx, 7, 2000L).0)
+          match c.context_md {
+            Some(md) => cmf_must(md.raw == want, "card ctx md mismatch seq=" + m.seq.to_string())
+            None => panic("missing card context_md seq=" + m.seq.to_string())
+          }
+          checked_cards += 1
+        }
+        _ => cmf_must(c.context_md is None, "empty card context must keep context_md None")
+      }
+      if let Some(qs) = c.questions {
+        for q in qs.items {
+          match q.context {
+            Some(qctx) if qctx != "" => {
+              let want = base_codec::json_stringify(md_of_kept(ref_md, qctx, 7, 2000L).0)
+              match q.context_md {
+                Some(md) => cmf_must(md.raw == want, "question ctx md mismatch seq=" + m.seq.to_string())
+                None => panic("missing question context_md seq=" + m.seq.to_string())
+              }
+              checked_q_ctxs += 1
+            }
+            _ => cmf_must(q.context_md is None, "empty question context must keep context_md None")
+          }
+        }
+      }
+    }
+    if let Some(n) = m.notice {
+      let want_w = base_codec::json_stringify(md_of_kept(ref_md, n.words, 7, 2000L).0)
+      match n.md {
+        Some(md) => cmf_must(md.raw == want_w, "notice md mismatch seq=" + m.seq.to_string())
+        None => panic("missing notice md seq=" + m.seq.to_string())
+      }
+      if let Some(said) = n.said {
+        if said != "" {
+          let want_s = base_codec::json_stringify(md_of_kept(ref_md, said, 7, 2000L).0)
+          match n.said_md {
+            Some(md) => cmf_must(md.raw == want_s, "notice said_md mismatch seq=" + m.seq.to_string())
+            None => panic("missing notice said_md seq=" + m.seq.to_string())
+          }
+        }
+      }
+      checked_notices += 1
+    }
+  }
+  cmf_must(checked_cards == 11, "expected 11 non-empty card contexts, got " + checked_cards.to_string())
+  cmf_must(checked_q_ctxs == 6, "expected 6 non-empty question contexts, got " + checked_q_ctxs.to_string())
+  cmf_must(checked_notices == 2, "expected 2 notices, got " + checked_notices.to_string())
+}
+
+fn cmf_stale_cb() -> Option[(String, Int, String, String, String) -> Unit] {
+  Some(fn(_st : String, _th : Int, _text : String, _key : String, _old : String) -> Unit {})
+}
+
+test "chat:make fuses msg, notice, and card context md_preload into 1 sql_md_many (cold & warm md_kept)" {
+  let (s, db, dir, path, ver) = cmf_wal_open("cmf-fuse")
+  let (s_ref, db_ref, dir_ref, path_ref, _) = cmf_wal_open("cmf-ref")
+  let st = "ws/a"
+  let (entries, seed_texts) = cmf_build_rich_page()
+
+  // 1. Cold DB (md_kept empty, MdTrees cold): both on_stale=None and on_stale=Some (no older readings).
+  for with_stale in [false, true] {
+    let md = store::MdStore::new(db, st, on_stale=if with_stale { cmf_stale_cb() } else { None })
+    let mark = s.ran.length()
+    let view = cmf_ok(
+      project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en"),
+      "cold project_chat",
+    )
+    let cnt = cmf_count_md_sql(s.ran, mark)
+    cmf_must(
+      cnt.many == 1 && cnt.one == 0,
+      "cold with_stale=" + with_stale.to_string() + " sqlite=" + ver + " expected sql_md_many=1 one=0, got many=" + cnt.many.to_string() + " one=" + cnt.one.to_string(),
+    )
+    cmf_verify_view_md(view, db_ref, st)
+  }
+
+  // 2. Warm md_kept / cold MdTrees: seed messages, card contexts, question contexts, and notice words/said.
+  cmf_seed_md(db, st, seed_texts)
+  cmf_seed_notice_words(db, st, entries)
+  for with_stale in [false, true] {
+    let md = store::MdStore::new(db, st, on_stale=if with_stale { cmf_stale_cb() } else { None })
+    let mark = s.ran.length()
+    let view = cmf_ok(
+      project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en"),
+      "warm project_chat",
+    )
+    let cnt = cmf_count_md_sql(s.ran, mark)
+    cmf_must(
+      cnt.many == 1 && cnt.one == 0,
+      "warm with_stale=" + with_stale.to_string() + " expected sql_md_many=1 one=0, got many=" + cnt.many.to_string() + " one=" + cnt.one.to_string(),
+    )
+    cmf_verify_view_md(view, db_ref, st)
+  }
+
+  // 3. Stepped PublishProjectStepper (md_batch=PROJECT_CHAT_MD_BATCH) yielding every call.
+  let md_step = store::MdStore::new(db, st, on_stale=cmf_stale_cb())
+  let mark_step = s.ran.length()
+  let stepper = cmf_ok(
+    PublishProjectStepper::new(db, md_step, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en", md_batch=PROJECT_CHAT_MD_BATCH),
+    "stepper new",
+  )
+  let always_yield = fn() -> Bool { true }
+  let mut steps = 0
+  let mut stepped_view : Option[core_bus::TypedChatView] = None
+  while stepped_view.is_none() {
+    steps += 1
+    cmf_must(steps < 200, "stepper did not terminate")
+    stepped_view = cmf_ok(stepper.step(always_yield), "stepper step")
+  }
+  let cnt_step = cmf_count_md_sql(s.ran, mark_step)
+  cmf_must(
+    cnt_step.many == 1 && cnt_step.one == 0,
+    "stepped expected sql_md_many=1 one=0, got many=" + cnt_step.many.to_string() + " one=" + cnt_step.one.to_string(),
+  )
+  match stepped_view {
+    Some(v) => cmf_verify_view_md(v, db_ref, st)
+    None => panic("missing stepped view")
+  }
+
+  // 4. md_later empty (all agent messages warm in memo) + cards + coded notices -> still 1 sql_md_many (not 2).
+  let only_cards_and_notices : Array[(Int, base_codec::Json)] = [
+    entries[5], // options card
+    entries[15], // questions card
+    entries[18], // coded notice
+    entries[19], // quoted notice
+  ]
+  // Build a memo containing only plain agent messages (no cards/notices) and verify cards+notices fuse into 1 batch.
+  let memo_only = ChatMessages::new()
+  let plain_msgs = [entries[0], entries[1]]
+  let _ = cmf_ok(
+    project_chat(db, store::MdStore::new(db, st), st, 7, "lin@example.com", 2000L, page_entries=Some(plain_msgs), message_memo=Some(memo_only), lang="en"),
+    "prime plain memo",
+  )
+  let combined_memo_page : Array[(Int, base_codec::Json)] = [
+    entries[0],
+    entries[1],
+    cmf_coded_notice(20),
+    cmf_quoted_notice(21, "Only notice said text"),
+  ]
+  // Wait: also include a card with empty text so md_later stays empty!
+  let card_empty_text = cmf_agent_msg(22, "", card=Some(cmf_options_card("Empty body card", "Only card **context**")))
+  combined_memo_page.push(card_empty_text)
+  let md_no_later = store::MdStore::new(db, st)
+  let mark_nl = s.ran.length()
+  let stepper_nl = cmf_ok(
+    PublishProjectStepper::new(db, md_no_later, st, 7, "lin@example.com", 2000L, page_entries=Some(combined_memo_page), message_memo=Some(memo_only), lang="en", md_batch=PROJECT_CHAT_MD_BATCH),
+    "no-later stepper",
+  )
+  let mut nl_view : Option[core_bus::TypedChatView] = None
+  while nl_view.is_none() {
+    nl_view = cmf_ok(stepper_nl.step(always_yield), "no-later step")
+  }
+  let cnt_nl = cmf_count_md_sql(s.ran, mark_nl)
+  cmf_must(
+    cnt_nl.many == 1 && cnt_nl.one == 0,
+    "md_later=0 with cards+notices expected sql_md_many=1 one=0, got many=" + cnt_nl.many.to_string() + " one=" + cnt_nl.one.to_string(),
+  )
+  match nl_view {
+    Some(v) => cmf_must(v.messages.items.length() == combined_memo_page.length(), "no-later message count")
+    None => panic("missing no-later view")
+  }
+
+  // 5. apart=Some(0L) skips notice_md; only msgs + card contexts are preloaded in 1 batch and notice.md stays None.
+  let md_apart = store::MdStore::new(db, st)
+  let mark_ap = s.ran.length()
+  let ap_view = cmf_ok(
+    project_chat(db, md_apart, st, 7, "lin@example.com", 2000L, page_entries=Some(only_cards_and_notices), lang="en", apart=Some(0L)),
+    "apart project_chat",
+  )
+  let cnt_ap = cmf_count_md_sql(s.ran, mark_ap)
+  cmf_must(cnt_ap.many == 1 && cnt_ap.one == 0, "apart expected sql_md_many=1 one=0, got many=" + cnt_ap.many.to_string())
+  for m in ap_view.messages.items {
+    if let Some(n) = m.notice {
+      cmf_must(n.md is None && n.said_md is None, "apart notice must not render md")
+    }
+  }
+
+  cmf_wal_close(s_ref, db_ref, dir_ref, path_ref)
+  cmf_wal_close(s, db, dir, path)
+}
+
+test "chat:make keeps 0 extra sql_md_many with no cards, empty/whitespace contexts, older readings, >200 msgs, >512 keys, and MdTrees LRU eviction" {
+  let (s, db, dir, path, _) = cmf_wal_open("cmf-edge")
+  let st = "ws/a"
+
+  // 1. No cards and empty/whitespace contexts: 1 batch with md_later, 0 batches when md_later empty.
+  let (no_cards, _) = cmf_build_no_cards_page(false)
+  let (empty_ctx, _) = cmf_build_no_cards_page(true)
+  for page in [no_cards, empty_ctx] {
+    let md = store::MdStore::new(db, st)
+    let mark = s.ran.length()
+    let _ = cmf_ok(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(page), lang="en"), "empty/no-card")
+    let cnt = cmf_count_md_sql(s.ran, mark)
+    cmf_must(cnt.many == 1 && cnt.one == 0, "no-card/empty-ctx expected many=1 one=0, got " + cnt.many.to_string())
+  }
+  let md_zero = store::MdStore::new(db, st)
+  let mark_z = s.ran.length()
+  let _ = cmf_ok(
+    project_chat(db, md_zero, st, 7, "lin@example.com", 2000L, page_entries=Some([cmf_agent_msg(1, "", card=Some(cmf_options_card("Blank", "   ")))]), lang="en"),
+    "zero-sql blank card",
+  )
+  let cnt_z = cmf_count_md_sql(s.ran, mark_z)
+  cmf_must(cnt_z.many == 0 && cnt_z.one == 0, "blank body+context expected 0 md sql, got many=" + cnt_z.many.to_string())
+
+  // 2. Stepped >200 messages (220 msgs + 10 cards = 230 unique): 2 batches (200 + 30), never 3.
+  let big_page : Array[(Int, base_codec::Json)] = []
+  for i in 0..<220 {
+    big_page.push(cmf_agent_msg(i + 1, "Big msg " + i.to_string()))
+  }
+  for i in 0..<10 {
+    big_page.push(cmf_agent_msg(221 + i, "", card=Some(cmf_options_card("Big card " + i.to_string(), "Big ctx " + i.to_string()))))
+  }
+  let md_big = store::MdStore::new(db, st)
+  let mark_big = s.ran.length()
+  let big_stepper = cmf_ok(
+    PublishProjectStepper::new(db, md_big, st, 7, "lin@example.com", 2000L, page_entries=Some(big_page), lang="en", md_batch=PROJECT_CHAT_MD_BATCH),
+    "big stepper",
+  )
+  let never = fn() -> Bool { false }
+  let mut big_view : Option[core_bus::TypedChatView] = None
+  while big_view.is_none() {
+    big_view = cmf_ok(big_stepper.step(never), "big step")
+  }
+  let cnt_big = cmf_count_md_sql(s.ran, mark_big)
+  cmf_must(cnt_big.many == 2 && cnt_big.one == 0, "230 unique stepped expected many=2 one=0, got " + cnt_big.many.to_string())
+
+  // 3. > MD_KEY_MEMO_MOST (512): 505 unique msgs + 15 unique card contexts = 520 unique keys -> ceil(520/200)=3, 0 extra in finish().
+  let memo_over : Array[(Int, base_codec::Json)] = []
+  for i in 0..<505 {
+    memo_over.push(cmf_agent_msg(i + 1, "Memo over msg " + i.to_string()))
+  }
+  for i in 0..<15 {
+    memo_over.push(cmf_agent_msg(506 + i, "", card=Some(cmf_options_card("Over " + i.to_string(), "Over ctx " + i.to_string()))))
+  }
+  let md_over = store::MdStore::new(db, st, on_stale=cmf_stale_cb())
+  let mark_over = s.ran.length()
+  let _ = cmf_ok(project_chat(db, md_over, st, 7, "lin@example.com", 2000L, page_entries=Some(memo_over), lang="en"), "memo over")
+  let cnt_over = cmf_count_md_sql(s.ran, mark_over)
+  cmf_must(cnt_over.many == 3 && cnt_over.one == 0, "520 unique expected many=3 one=0, got " + cnt_over.many.to_string())
+
+  // 4. MdTrees LRU eviction (> 2,000,000 chars): card context duplicates msg 0 which is evicted before finish().
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<120000 { pad_sb.write_string("a") }
+  let pad = pad_sb.to_string()
+  let huge_page : Array[(Int, base_codec::Json)] = []
+  let first_huge = "HUGE0 " + pad
+  for i in 0..<10 {
+    let body = if i == 0 { first_huge } else { "HUGE" + i.to_string() + " " + pad }
+    huge_page.push(cmf_agent_msg(i + 1, body))
+  }
+  huge_page.push(cmf_agent_msg(11, "", card=Some(cmf_options_card("Huge dup", first_huge))))
+  let md_huge = store::MdStore::new(db, st)
+  let mark_huge = s.ran.length()
+  let huge_view = cmf_ok(project_chat(db, md_huge, st, 7, "lin@example.com", 2000L, page_entries=Some(huge_page), lang="en"), "huge lru")
+  let cnt_huge = cmf_count_md_sql(s.ran, mark_huge)
+  cmf_must(cnt_huge.many == 1 && cnt_huge.one == 0, "huge LRU eviction expected many=1 one=0, got " + cnt_huge.many.to_string())
+  match huge_view.messages.items[10].card {
+    Some(c) => cmf_must(c.context_md is Some(_), "huge dup card context_md populated")
+    None => panic("missing huge dup card")
+  }
+
+  // 5. Older reading present in md_kept with on_stale=Some: 1 current batch + 1 older batch = 2 (never 4-6).
+  let (rich, rich_seed) = cmf_build_rich_page()
+  cmf_seed_md(db, st, rich_seed, reading_override=Some(store::md_reading() - 1))
+  let md_old = store::MdStore::new(db, st, on_stale=cmf_stale_cb())
+  let mark_old = s.ran.length()
+  let old_view = cmf_ok(project_chat(db, md_old, st, 7, "lin@example.com", 2000L, page_entries=Some(rich), lang="en"), "older reading")
+  let cnt_old = cmf_count_md_sql(s.ran, mark_old)
+  cmf_must(cnt_old.many == 2 && cnt_old.one == 0, "older reading expected many=2 one=0, got " + cnt_old.many.to_string())
+  cmf_must(old_view.messages.items.length() == rich.length(), "older reading message count")
+
+  cmf_wal_close(s, db, dir, path)
+}
+
+fn cmf_bench_one(
+  s : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  st : String,
+  name : String,
+  entries : Array[(Int, base_codec::Json)],
+  iters : Int,
+) -> Unit {
+  let mark = s.ran.length()
+  let md0 = store::MdStore::new(db, st)
+  let _ = cmf_ok(project_chat(db, md0, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en"), "bench count")
+  let cnt = cmf_count_md_sql(s.ran, mark)
+  let t0 = store::md_now_us()
+  let mut sink = 0
+  for _ in 0..<iters {
+    let md = store::MdStore::new(db, st)
+    let v = cmf_ok(project_chat(db, md, st, 7, "lin@example.com", 2000L, page_entries=Some(entries), lang="en"), "bench run")
+    sink += v.messages.items.length()
+  }
+  let us = store::md_now_us() - t0
+  let per_us = us.to_double() / iters.to_double()
+  let whole = (per_us * 10.0).round().to_int64()
+  cmf_say(
+    "CMF_BENCH scene=" + name + " iters=" + iters.to_string() +
+    " total_us=" + us.to_string() +
+    " us_per_op=" + (whole / 10L).to_string() + "." + (whole % 10L).abs().to_string() +
+    " sql_md_many=" + cnt.many.to_string() +
+    " sql_md_one=" + cnt.one.to_string() +
+    " sink=" + sink.to_string(),
+  )
+}
+
+test "chat:make fuse md preload bench (CHAT_FUSE_MD_BENCH=1)" {
+  let dump = cmf_env("CHAT_FUSE_MD_DUMP")
+  let bench = cmf_env("CHAT_FUSE_MD_BENCH") == "1"
+  if dump == "" && !bench { return }
+  let (s, db, dir, path, ver) = cmf_wal_open("cmf-bench")
+  let st = "ws/a"
+  let (rich, rich_seed) = cmf_build_rich_page()
+  let (qheavy, qheavy_seed) = cmf_build_questions_heavy_page()
+  let (nocards, nocards_seed) = cmf_build_no_cards_page(false)
+  let (emptyctx, emptyctx_seed) = cmf_build_no_cards_page(true)
+
+  if dump != "" {
+    // Dump cold rich view before seeding, then warm rich view after seeding.
+    let md_cold = store::MdStore::new(db, st)
+    let mark_c = s.ran.length()
+    let v_cold = cmf_ok(project_chat(db, md_cold, st, 7, "lin@example.com", 2000L, page_entries=Some(rich), lang="en"), "dump cold")
+    let cnt_c = cmf_count_md_sql(s.ran, mark_c)
+    cmf_write_file(dump + ".cold.json", cmf_view_json_str(v_cold))
+    cmf_seed_md(db, st, rich_seed)
+    cmf_seed_notice_words(db, st, rich)
+    let md_warm = store::MdStore::new(db, st)
+    let mark_w = s.ran.length()
+    let v_warm = cmf_ok(project_chat(db, md_warm, st, 7, "lin@example.com", 2000L, page_entries=Some(rich), lang="en"), "dump warm")
+    let cnt_w = cmf_count_md_sql(s.ran, mark_w)
+    cmf_write_file(dump + ".warm.json", cmf_view_json_str(v_warm))
+    cmf_say("CMF_DUMP sqlite=" + ver + " cold_many=" + cnt_c.many.to_string() + " warm_many=" + cnt_w.many.to_string())
+  }
+  if bench {
+    cmf_say("CMF_BENCH sqlite=" + ver + " page_size=4096 journal=wal mmap=0")
+    let iters = 300
+    cmf_bench_one(s, db, st, "rich_cold", rich, iters)
+    cmf_bench_one(s, db, st, "qheavy_cold", qheavy, iters)
+    // Seed for warm md_kept / cold MdTrees scenes.
+    cmf_seed_md(db, st, rich_seed)
+    cmf_seed_notice_words(db, st, rich)
+    cmf_seed_md(db, st, qheavy_seed)
+    cmf_seed_notice_words(db, st, qheavy)
+    cmf_seed_md(db, st, nocards_seed)
+    cmf_seed_md(db, st, emptyctx_seed)
+    cmf_bench_one(s, db, st, "rich_warm", rich, iters)
+    cmf_bench_one(s, db, st, "qheavy_warm", qheavy, iters)
+    cmf_bench_one(s, db, st, "nocards_warm", nocards, iters)
+    cmf_bench_one(s, db, st, "emptyctx_warm", emptyctx, iters)
+  }
+  cmf_wal_close(s, db, dir, path)
+}
