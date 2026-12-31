@@ -710,11 +710,7 @@ export class CoreDirectory extends DurableObject<Env> {
     for (const [table, rows] of Object.entries(tables)) {
       if (!/^[a-z0-9_]+$/.test(table)) throw new Error(`move: invalid table ${table}`);
       if (!MOVE_TABLES.has(table) || !here.has(table)) {
-        if (table === "lock_aside" || MOVE_SKIPPED.has(table)) {
-          counts[table] = 0;
-          continue;
-        }
-        if (rows.length > 0) throw new Error(`move: refusing non-empty retired table ${table} (${rows.length} rows)`);
+        if (rows.length > 0) throw new Error(`move: refusing non-empty retired or skipped table ${table} (${rows.length} rows)`);
         counts[table] = 0;
         continue;
       }
@@ -742,6 +738,18 @@ export class CoreDirectory extends DurableObject<Env> {
       prepared.push({ table, rows: cleanRows });
     }
     this.#db.ctx.storage.transactionSync(() => {
+      // Refuse wiping any target table that still holds non-null data in a legacy column outside the public allowlist.
+      for (const { table } of prepared) {
+        const allowed = new Set(MOVE_COLUMNS[table]!);
+        const dropped = MOVE_DROPPED_COLUMNS[table];
+        for (const col of this.#db.rows(`PRAGMA table_info("${table}")`)) {
+          const name = col.name as string;
+          if (allowed.has(name) || dropped?.has(name)) continue;
+          if (this.#db.one(`SELECT 1 AS hit FROM "${table}" WHERE "${name}" IS NOT NULL LIMIT 1`)) {
+            throw new Error(`move: refusing to clear target table ${table} with non-null legacy column ${name}`);
+          }
+        }
+      }
       // Clear every target table before inserting any rows so ON DELETE triggers
       // (e.g. station_caps_delete, activity_push_left) cannot wipe freshly inserted child rows.
       for (const { table } of prepared) {

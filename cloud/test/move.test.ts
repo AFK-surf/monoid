@@ -587,6 +587,28 @@ test("move/export and move/import enforce MOVE_COLUMNS strictly, drop legacy his
     });
     assert.equal(emptyRowRes.status >= 400, true, "users: [{}] must fail closed");
     assert.equal((await intoDir.sqlRows("SELECT sub FROM users")).length, 1, "existing target user must survive empty row rejection");
+
+    // 5. Target DB with non-null legacy column data must refuse an import that omits that column without clearing target rows.
+    await intoDir.sqlRows("UPDATE workspaces SET l4es_enabled = 1 WHERE id = ?", ws);
+    const wipeLegacyRes = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+      body: JSON.stringify(exported),
+    });
+    assert.equal(wipeLegacyRes.status >= 400, true, "target non-null legacy column must prevent clearing target table");
+    assert.deepEqual(await intoDir.sqlRows("SELECT l4es_enabled FROM workspaces WHERE id = ?", ws), [{ l4es_enabled: 1 }]);
+    await intoDir.sqlRows("UPDATE workspaces SET l4es_enabled = NULL WHERE id = ?", ws);
+
+    // 6. Non-empty skipped tables (outbox, lock_aside) must fail closed before any DELETE.
+    for (const skipped of ["outbox", "lock_aside"] as const) {
+      const badSkipRes = await into.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers: { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ directory: { [skipped]: [{ id: 1 }] }, accounts: {} }),
+      });
+      assert.equal(badSkipRes.status >= 400, true, `non-empty ${skipped} must fail closed`);
+      assert.equal((await intoDir.sqlRows("SELECT sub FROM users")).length, 1, `existing target user must survive non-empty ${skipped} rejection`);
+    }
   } finally {
     await from.close();
     await into.close();

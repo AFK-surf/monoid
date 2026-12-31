@@ -1,9 +1,9 @@
-// still.fail cloud's API (the Worker stillfail-cloud): accounts and sign-in, workspaces and their stations, the operator's
-// console API, and installing a station. It answers only the paths routed to it (wrangler.jsonc) on PUBLIC_ORIGIN's
-// and ADMIN_ORIGIN's hosts; the web apps are static Workers of their own on those hosts' Custom Domains (routes take
+// still.fail cloud's open-source API (the Worker stillfail-cloud): accounts and sign-in, workspaces and their stations,
+// basic relay registration, and installing a station. It answers only the paths routed to it (wrangler.jsonc) on
+// PUBLIC_ORIGIN's hosts; the web apps are static Workers of their own on those hosts' Custom Domains (routes take
 // precedence over them), and the relay is a Worker of its own (relay-worker.ts), so deploying this one drops no relay
-// connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
-// *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
+// connection and serves no page. Each host has an old name too (ember.3720.org: PUBLIC_ORIGIN_ALIASES, compat.ts),
+// answered the same; links, and signing in with Google, use the new ones.
 import { DurableObject } from "cloudflare:workers";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import rulesWasm from "../../pion/rules/js/rules.wasm";
@@ -60,29 +60,11 @@ import { CLASSIC_SWITCH_IDS } from "./types";
 
 /** The minute of each hour the models' catalog is made afresh (`scheduled`). */
 const MODELS_MINUTE = 7;
-/** The minute of each hour Classic mode adoption telemetry is reported (`scheduled`). */
-const CLASSIC_ADOPTION_MINUTE = 17;
 
-/**
- * How long a call nobody traced (no recorded traceparent), a socket's opening and a scheduled task take before they are
- * slow: a trace of its own then (`observe`, `runCron`), so the slow ones are found without tracing every call.
- */
-const SLOW_HTTP_MS = 1_500;
-const SLOW_WS_MS = 1_000;
-const SLOW_CRON_MS = 10_000;
-
-/** The sockets the cloud keeps (a device's events, a station's presence): their openings are watched (`observe`). */
+/** The sockets the cloud keeps (a device's events, a station's presence). */
 const SOCKETS = new Set(["/v1/events", "/v1/stations/connect"]);
 /** A socket's refusal's WARN line's fields, by the note of its span each is (api.ts). */
 const WHY_REFUSED = { reason: "stillfail.ws.reason", skewSec: "stillfail.ws.skew_sec", station: "stillfail.station", version: "stillfail.version" } as const;
-
-// The admin's console has a host of its own, ADMIN_ORIGIN: its /v1/ calls come here too — the calls its client core
-// makes to sign in and stay signed in (the core talks to the page's origin), and the console's API; nothing else. A
-// sign-in starts on PUBLIC_ORIGIN all the same: the login's cookie belongs to the host that starts it, and Google
-// calls back to PUBLIC_ORIGIN, which then sends the browser on to the console's /auth/callback. Its core keeps its events
-// socket there too (the console's lists read again when told: `admin`, `relays`), and a review account signs in with
-// its password there as anywhere.
-const CONSOLE_CALLS = new Set(["/v1/auth/methods", "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password", "/v1/me", "/v1/events"]);
 
 const notFound = () => new Response("Not found", { status: 404 });
 
