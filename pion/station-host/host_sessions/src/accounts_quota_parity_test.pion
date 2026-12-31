@@ -459,14 +459,14 @@ test "Kiro quota keeps profile usable while active bonus, trial, or overage cred
   let parsed_bonus = station_drivers::parse_stored_profile_quota(bonus_s)
   debug_assert(station_drivers::quota_used_max(parsed_bonus, now) == 5 && station_drivers::quota_within_windows(parsed_bonus, now), "bonus pool is within windows")
 
-  // Base exhausted with active trial credits remaining: poolExpiries expires cached snapshot without downgrading on unanswered refresh.
+  // Base exhausted with active trial credits remaining: poolExpiries expires cached snapshot with matching balance without downgrading on unanswered refresh.
   let trial_body = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":1000.0,\"nextDateReset\":1798900000.0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\",\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":100.0,\"freeTrialExpiry\":1798750000.0}}]}") {
     Ok(j) => j
     Err(_) => panic("trial json")
   }
   let trial_q = parse_kiro_quota(trial_body, words, now)
   let trial_s = base_codec::json_stringify(trial_q)
-  debug_assert(trial_s.contains("\"usedPercent\":73") && trial_s.contains("\"balance\":\"400 / 1500\"") && !trial_s.contains("\"kind\":\"trial\"") && trial_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}]"), "base + active trial combine with poolExpiries: " + trial_s)
+  debug_assert(trial_s.contains("\"usedPercent\":73") && trial_s.contains("\"balance\":\"400 / 1500\"") && !trial_s.contains("\"kind\":\"trial\"") && trial_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100,\"balance\":\"0 / 1000\"}]"), "base + active trial combine with poolExpiries: " + trial_s)
   let parsed_trial = station_drivers::parse_stored_profile_quota(trial_s)
   let trial_health = station_drivers::ProfileHealth::{
     check: Some(station_drivers::ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: now }),
@@ -481,15 +481,23 @@ test "Kiro quota keeps profile usable while active bonus, trial, or overage cred
   debug_assert(quota_keep_standing(Some(trial_q), false, true, 1_798_750_000_000L, stands_ms=100_000_000L), "unanswered refresh keeps standing ok snapshot so poolExpiries enforces exhaustion instead of downgrading to unavailable")
   debug_assert(station_drivers::profile_usable(trial_health, 1_798_900_000_000L) && station_drivers::quota_used_max(parsed_trial, 1_798_900_000_000L) == 0, "recovers once monthly reset passes")
 
-  // Partial bucket expiry: base 99% used + expiring bonus keeps 1% remaining after bonus expires.
+  // Partial bucket expiry: base 99% used + expiring bonus keeps 1% remaining and updated balance after bonus expires.
   let partial_body = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":990.0,\"nextDateReset\":1798900000.0,\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":1000.0,\"currentUsage\":0.0,\"expiresAt\":1798750000.0}]}]}") {
     Ok(j) => j
     Err(_) => panic("partial json")
   }
   let partial_s = base_codec::json_stringify(parse_kiro_quota(partial_body, words, now))
-  debug_assert(partial_s.contains("\"usedPercent\":50") && partial_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":99}]"), "partial expiry records 99% step: " + partial_s)
+  debug_assert(partial_s.contains("\"usedPercent\":50") && partial_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":99,\"balance\":\"10 / 1000\"}]"), "partial expiry records 99% step and balance: " + partial_s)
   let parsed_partial = station_drivers::parse_stored_profile_quota(partial_s)
   debug_assert(station_drivers::quota_used_max(parsed_partial, 1_798_750_000_000L) == 99, "partial expiry evaluates to 99% used")
+
+  // Two exhausted bonus pools expiring sequentially emit both 100% steps with updated balances.
+  let seq_bonus = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0.0,\"currentUsage\":0.0,\"bonuses\":[{\"status\":\"ACTIVE\",\"usageLimit\":100.0,\"currentUsage\":100.0,\"expiresAt\":1798750000.0},{\"status\":\"ACTIVE\",\"usageLimit\":200.0,\"currentUsage\":200.0,\"expiresAt\":1798800000.0}]}]}") {
+    Ok(j) => j
+    Err(_) => panic("seq_bonus json")
+  }
+  let seq_bonus_s = base_codec::json_stringify(parse_kiro_quota(seq_bonus, words, now))
+  debug_assert(seq_bonus_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100,\"balance\":\"0 / 200\"},{\"at\":1798800000000,\"usedPercent\":100,\"balance\":\"0 / 0\"}]"), "sequential exhausted bonuses keep intermediate step: " + seq_bonus_s)
 
   // Zero-base account whose trial/bonus expired returns explicit exhausted or overage ok state instead of unavailable.
   let zero_exp_no_ov = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimit\":0.0,\"currentUsage\":0.0,\"freeTrialInfo\":{\"freeTrialStatus\":\"ACTIVE\",\"usageLimitWithPrecision\":500.0,\"currentUsageWithPrecision\":100.0,\"freeTrialExpiry\":1798700000.0}}]}") {
@@ -527,7 +535,7 @@ test "Kiro quota keeps profile usable while active bonus, trial, or overage cred
     Err(_) => panic("multi bonus json")
   }
   let multi_s = base_codec::json_stringify(parse_kiro_quota(multi_bonus, words, now))
-  debug_assert(multi_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100}]"), "poolExpiries hits 100% when remaining bonus expires: " + multi_s)
+  debug_assert(multi_s.contains("\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100,\"balance\":\"0 / 1300\"},{\"at\":1798800000000,\"usedPercent\":100,\"balance\":\"0 / 1000\"}]"), "poolExpiries hits 100% when remaining bonus expires and updates balance: " + multi_s)
 
   // Near-exhausted pool with positive remaining credits must not round up to 100%.
   let near_body = match base_codec::json_parse("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":21500.0,\"currentUsageWithPrecision\":21450.0,\"nextDateReset\":1798761600.0}]}") {

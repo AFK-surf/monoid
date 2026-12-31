@@ -58,5 +58,11 @@ test "limit_shown_on respects overage credits and Kiro poolExpiries" (w : World)
   debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_745_000_000L) is None, "partial expiry at 99% does not report limit")
   debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_750_000_000L) == Some(""), "expired bonus/trial pool reports limit before monthly reset")
   debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_900_000_000L) is None, "monthly reset clears expired pool limit")
+  // Exhausted one-shot bonus-only account stays attributed as limited across sequential expiries.
+  let seq_bonus = "{\"state\":\"ok\",\"poolExpiries\":[{\"at\":1798750000000,\"usedPercent\":100,\"balance\":\"0 / 200\"},{\"at\":1798800000000,\"usedPercent\":100,\"balance\":\"0 / 0\"}],\"windows\":[{\"label\":\"赠送\",\"kind\":\"bonus\",\"usedPercent\":100,\"resetsAt\":1798750000000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 300\"},\"checkedAt\":1798700000000}"
+  debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile,quota_json) VALUES('k1',?1)", [base_codec::json_str(seq_bonus)]).is_ok(), "sequential bonus quota")
+  debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_740_000_000L) == Some(""), "exhausted bonus reports limit before T1")
+  debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_760_000_000L) == Some(""), "exhausted bonus stays limited between T1 and T2")
+  debug_assert(limit_shown_on(Some(w), db, owner, "s-ov", "k1", 1_798_850_000_000L) == Some(""), "exhausted bonus stays limited after T2")
   db.close()
 }

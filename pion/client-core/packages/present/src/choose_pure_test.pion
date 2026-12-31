@@ -396,8 +396,8 @@ test "sort_model_order matches pairwise compare_model_order and preserves stabil
   cpt_must(cj_eq(shared_obj, shared_obj), "cj_eq shared ref")
 }
 
-test "present reflects Kiro poolExpiries and suppresses fake refill on non-recurring trial/bonus" {
-  let q_monthly = cpj("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":99},{\"at\":3000,\"usedPercent\":100}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"}}")
+test "present reflects Kiro poolExpiries, stepped credits, kept rows, and suppresses fake refill on non-recurring trial/bonus" {
+  let q_monthly = cpj("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":99,\"balance\":\"10 / 1000\"},{\"at\":3000,\"usedPercent\":100,\"balance\":\"0 / 1000\"}],\"windows\":[{\"label\":\"每月\",\"kind\":\"monthly\",\"usedPercent\":50,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"500 / 1000\"}}")
   // quota_known + quota_line reflect partial (1% left) and full (0% left) pool expiry.
   let q_at_2000 = quota_known(q_monthly, 2000L)
   cpt_must(base_codec::json_stringify(quota_line(q_at_2000, "zh")).contains("1%"), "partial expiry shows 1% left")
@@ -405,17 +405,29 @@ test "present reflects Kiro poolExpiries and suppresses fake refill on non-recur
   let q_at_3000 = quota_known(q_monthly, 3000L)
   cpt_must(base_codec::json_stringify(quota_line(q_at_3000, "zh")).contains("0%"), "full expiry shows 0% left")
   cpt_must(spent_until(q_monthly, 3000L) == Some(5000.0), "spent_until points to monthly reset")
-  // present_times updates TypedQuota left/level after poolExpiries.
+  // present_times updates TypedQuota left/level AND stepped credits/creditsText after poolExpiries.
   let timed_3000 = present_times(q_monthly, PresentClock::{ now: 3000L, offset_min: 0, lang: "en", origin: "" })
   match quota_of(Some(timed_3000)) {
     Some(tq) => {
       let ws = tq.windows.items
       cpt_must(ws.length() == 1 && ws[0].left == 0L && ws[0].used_percent == 100.0, "present_times + quota_of reflect expired pool")
+      cpt_must(tq.credits_text.unwrap_or("").contains("0 / 1000"), "stepped creditsText clears stale positive balance: " + tq.credits_text.unwrap_or(""))
+      cpt_must(match tq.credits { Some(c) => !c.has_credits && c.balance == Some("0 / 1000"); None => false }, "stepped credits object updates balance and hasCredits")
     }
     None => panic("expected TypedQuota")
   }
-  // Exhausted non-recurring trial does not report expiry as refill time and is not dropped after expiry.
-  let q_trial = cpj("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"}}")
+  // Kept profile row built at now=0 preserves poolExpiries, kept_window_at & kept_quota_credits_text update at wall clock,
+  // and profile_clock_valid_before clamps to the upcoming poolExpiries boundary.
+  let row_q = wp_row_quota(q_monthly, PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" })
+  cpt_must(cj_arr(row_q, "poolExpiries").length() == 2, "wp_row_quota preserves poolExpiries at clock 0")
+  let kw_after = kept_window_at(row_q, cj_arr(row_q, "windows")[0], PresentClock::{ now: 3000L, offset_min: 0, lang: "en", origin: "" })
+  cpt_must(cj_num(kw_after, "left") == Some(0.0) && cj_string(kw_after, "level") == Some("red"), "kept_window_at updates left/level after expiry")
+  cpt_must(kept_quota_credits_text(row_q, PresentClock::{ now: 3000L, offset_min: 0, lang: "en", origin: "" }).unwrap_or("").contains("0 / 1000"), "kept_quota_credits_text updates after expiry")
+  let valid_lim = profile_clock_valid_before(base_codec::json_obj([("quota", row_q)]), PresentClock::{ now: 1500L, offset_min: 0, lang: "en", origin: "" }, 60000L)
+  cpt_must(valid_lim == 2000L, "profile_clock_valid_before clamps to upcoming poolExpiries boundary: " + valid_lim.to_string())
+
+  // Exhausted non-recurring trial does not report expiry as refill time (in both detail and kept list rows) and is not dropped after expiry.
+  let q_trial = cpj("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100,\"balance\":\"0 / 0\"}],\"windows\":[{\"label\":\"试用\",\"kind\":\"trial\",\"usedPercent\":100,\"resetsAt\":2000}],\"credits\":{\"hasCredits\":false,\"unlimited\":false,\"balance\":\"0 / 500\"}}")
   cpt_must(spent_until(q_trial, 1900L) == Some(CH_FOREVER), "exhausted trial does not fake refill before expiry")
   let q_trial_after = quota_known(q_trial, 2500L)
   cpt_must(cj_arr(q_trial_after, "windows").length() == 1, "expired non-recurring trial is not dropped as refilled")
@@ -427,4 +439,7 @@ test "present reflects Kiro poolExpiries and suppresses fake refill on non-recur
     }
     None => panic("expected TypedQuota for trial")
   }
+  let row_trial = wp_row_quota(q_trial, PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" })
+  let kw_trial = kept_window_at(row_trial, cj_arr(row_trial, "windows")[0], PresentClock::{ now: 1900L, offset_min: 0, lang: "en", origin: "" })
+  cpt_must(cj_string(kw_trial, "refills") is None && cj_string(kw_trial, "refillShort") is None, "kept_window_refills omits refills/refillShort on one-shot trial")
 }

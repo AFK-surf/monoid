@@ -76,8 +76,14 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
   }
   let fields = wp_shown_fields(q, ["state", "detail", "limitHitAt", "limitRefreshState", "limitScope"], c)
   let credits = cj_at(q, "credits")
+  let pool_exp = cj_at(q, "poolExpiries")
+  let has_pool_exp = match pool_exp {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => true
+    _ => false
+  }
   if seen && cj_get(q, "state").is_some() && cj_is_obj(credits) {
-    fields.push(("creditsText", base_codec::json_str(views::credits_text(wp_present_leaf_or_walk(credits, c), c.lang))))
+    let eff_credits = quota_apply_pool_credits(q, wp_present_leaf_or_walk(credits, c), c.now)
+    fields.push(("creditsText", base_codec::json_str(views::credits_text(eff_credits, c.lang))))
   } else {
     match cj_get(q, "creditsText") {
       Some(x) => fields.push(("creditsText", wp_present_leaf_or_walk(x, c)))
@@ -91,11 +97,21 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
     }
     fields.push(("windows", value))
   }
+  if has_pool_exp {
+    fields.push(("poolExpiries", pool_exp))
+    if cj_is_obj(credits) {
+      fields.push(("credits", credits))
+    }
+  }
   // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
   let last = cj_at(q, "last")
   if cj_is_obj(last) {
     let kept = wp_picked(last, ["checkedAt"])
     kept.push(("windows", wp_used_windows(quota_apply_pool_expiries(last, cj_arr(last, "windows"), c.now), cj_arr(last, "scoped"), c.lang)))
+    match cj_at(last, "poolExpiries") {
+      base_codec::Json::Arr(xs) if xs.length() > 0 => kept.push(("poolExpiries", base_codec::Json::Arr(xs)))
+      _ => ()
+    }
     fields.push(("last", base_codec::json_obj(kept)))
   }
   base_codec::json_obj(fields)

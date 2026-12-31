@@ -300,6 +300,7 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
   }
   let pool_expiries : Array[base_codec::Json] = []
   let mut prev_pct = used_pct
+  let mut prev_bal = format_kiro_credit(remaining) + " / " + format_kiro_credit(total_limit)
   for t in exp_times {
     let mut lim_t = bl
     let mut used_t = base_u
@@ -313,13 +314,17 @@ pub fn parse_kiro_quota(body : base_codec::Json, words : host_upkeep::Words, now
         used_t = used_t + b.1
       }
     }
+    let rem_t = if lim_t > used_t { lim_t - used_t } else { 0.0 }
     let pct_t = kiro_pool_pct(lim_t, used_t)
-    if pct_t != prev_pct || (bl <= 0.0 && lim_t <= 0.0 && pct_t == 100) {
+    let bal_t = format_kiro_credit(rem_t) + " / " + format_kiro_credit(lim_t)
+    if pct_t != prev_pct || bal_t != prev_bal || (bl <= 0.0 && pct_t == 100) {
       pool_expiries.push(base_codec::json_obj([
         ("at", base_codec::json_int64(t)),
         ("usedPercent", base_codec::json_int(pct_t)),
+        ("balance", base_codec::json_str(bal_t)),
       ]))
       prev_pct = pct_t
+      prev_bal = bal_t
     }
   }
   let fs = make_quota("ok", windows, None, now)

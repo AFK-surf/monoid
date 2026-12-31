@@ -170,6 +170,9 @@ pub fn reauth_short(reauth_at : Double, c : PresentClock) -> String {
 
 /// `refillsOf`: the live part of a window already named and marked in a kept profile row.
 pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  if quota_window_non_recurring(w) {
+    return cj_with(w, "refills", base_codec::Json::Null)
+  }
   match cj_num(w, "resetsAt") {
     Some(at) => {
       let out = cj_with(w, "refills", base_codec::json_str(refills_in(at, c.now, c.lang)))
@@ -1086,7 +1089,13 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {
-        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }), 2 + st_extra)
+        let raw_c = base_codec::Json::Obj(cf)
+        let eff_c = if (mode & PT_FIT) != 0 { raw_c } else { quota_apply_pool_credits(obj, raw_c, c.now) }
+        if !physical_equal(eff_c, raw_c) {
+          fields = pt_with(fields, owned, "credits", eff_c, 2 + st_extra)
+          owned = true
+        }
+        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(eff_c, c.lang) }), 2 + st_extra)
         owned = true
       }
       _ => ()
