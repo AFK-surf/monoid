@@ -855,7 +855,8 @@ fn handle_connect_inbound_in_db(
             let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?
             extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
           }
-          (existing_n, extra_files)
+          handoff_connect_fill_missing_attachments_in_tx(t, tid, existing_n, final_attachments, now)?
+          (existing_n, handoff_connect_merge_files_json(extra_files, ev.files_json))
         }
         None => {
           fresh.push(tid)

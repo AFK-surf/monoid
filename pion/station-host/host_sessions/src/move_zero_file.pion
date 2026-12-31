@@ -90,7 +90,27 @@ fn with_files_said(args : base_codec::Json, light : Bool) -> base_codec::Json {
   if light { with_key(args, "files", base_codec::json_str("without")) } else { args }
 }
 
+/// Returns an error message when a reply indicates source retirement is still pending recovery (202, `pendingRecovery: true`, or `ok: false`).
+fn light_move_pending_recovery(rep : host_http::Reply) -> Option[String] {
+  if rep.status == 202 {
+    return match base_codec::json_parse(rep.body) {
+      Ok(j) if field(j, "error") != "" => Some(field(j, "error"))
+      _ => Some(if rep.body != "" { rep.body } else { "source retirement pending recovery" })
+    }
+  }
+  if rep.status >= 200 && rep.status < 300 {
+    return match base_codec::json_parse(rep.body) {
+      Ok(j) if (prop(j, "pendingRecovery") is Bool(true)) || (prop(j, "ok") is Bool(false)) => {
+        Some(if field(j, "error") != "" { field(j, "error") } else { "source retirement pending recovery" })
+      }
+      _ => None
+    }
+  }
+  None
+}
+
 fn light_move_error(rep : host_http::Reply) -> Option[String] {
+  if let Some(err) = light_move_pending_recovery(rep) { return Some(err) }
   if rep.status >= 200 && rep.status < 300 { return None }
   match base_codec::json_parse(rep.body) {
     Ok(j) if field(j, "error") != "" => Some(field(j, "error"))
@@ -239,17 +259,20 @@ fn run_light_move_outcome(
   }
   let sent = send()
   let out = match sent {
-    Replied(rep) => match light_move_error(rep) {
-      Some(e) => {
-        if stopping() {
-          settled(e, LightMoveOutcome::Stopped)
-        } else {
-          // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
-          let failed = LightMoveOutcome::Failed(failed_words(e))
-          if rep.status >= 500 { settled(e, failed) } else { failed }
+    Replied(rep) => match light_move_pending_recovery(rep) {
+      Some(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))
+      None => match light_move_error(rep) {
+        Some(e) => {
+          if stopping() {
+            settled(e, LightMoveOutcome::Stopped)
+          } else {
+            // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
+            let failed = LightMoveOutcome::Failed(failed_words(e))
+            if rep.status >= 500 { settled(e, failed) } else { failed }
+          }
         }
+        None => LightMoveOutcome::Moved
       }
-      None => LightMoveOutcome::Moved
     }
     Failed(e) => settled(e, if stopping() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(failed_words(e)) })
     Unknown(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))

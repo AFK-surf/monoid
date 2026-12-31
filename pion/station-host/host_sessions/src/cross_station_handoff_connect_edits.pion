@@ -238,7 +238,7 @@ fn handoff_connect_edit_same(a : base_codec::Json, tid : Int64, ts : String, aut
   handoff_json_i64(a, "eventAt", 0L) == event_at
 }
 
-fn handoff_connect_edit_json(tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String, delivered_by : String, event_at : Int64, edit_id~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, local_received~ : Bool = false) -> base_codec::Json {
+fn handoff_connect_edit_json(tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String, delivered_by : String, event_at : Int64, edit_id~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, local_received~ : Bool = false, from_pending~ : Bool = false) -> base_codec::Json {
   base_codec::json_obj([
     ("editId", base_codec::json_str(edit_id)), ("tid", sql_db::int64_to_json(tid)),
     ("ts", base_codec::json_str(ts)), ("author", base_codec::json_str(author)),
@@ -246,10 +246,11 @@ fn handoff_connect_edit_json(tid : Int64, ts : String, author : String, text : S
     ("eventAt", sql_db::int64_to_json(event_at)), ("originHop", base_codec::json_str(origin_hop)),
     ("deliveredBy", base_codec::json_str(delivered_by)), ("verStream", base_codec::json_str(ver_stream)),
     ("verSeq", sql_db::int64_to_json(ver_seq)), ("localReceived", base_codec::json_bool(local_received)),
+    ("fromPending", base_codec::json_bool(from_pending)),
   ])
 }
 
-fn handoff_connect_export_edit_json(tid : Int64, ts : String, ed : base_codec::Json, origin_hop : String) -> base_codec::Json {
+fn handoff_connect_export_edit_json(tid : Int64, ts : String, ed : base_codec::Json, origin_hop : String, from_pending~ : Bool = false) -> base_codec::Json {
   base_codec::json_obj([
     ("editId", base_codec::json_str(field(ed, "editId"))), ("sourceThreadId", sql_db::int64_to_json(tid)),
     ("ts", base_codec::json_str(ts)), ("author", prop(ed, "author")), ("text", prop(ed, "text")),
@@ -258,6 +259,7 @@ fn handoff_connect_export_edit_json(tid : Int64, ts : String, ed : base_codec::J
     ("originHop", base_codec::json_str(origin_hop)),
     ("verStream", base_codec::json_str(field(ed, "verStream"))),
     ("verSeq", sql_db::int64_to_json(handoff_json_i64(ed, "verSeq", 0L))),
+    ("fromPending", base_codec::json_bool(from_pending)),
   ])
 }
 
@@ -279,6 +281,7 @@ fn handoff_connect_stash_edit_in_tx(
   ver_stream~ : String = "",
   ver_seq~ : Int64 = 0L,
   local_received~ : Bool = false,
+  from_pending~ : Bool = false,
 ) -> Result[Unit, sql_db::SqlError] {
   let ekey = handoff_connect_edit_key(handoff_id)
   let prev = match station_store::handed_in(t, ekey)? {
@@ -306,7 +309,7 @@ fn handoff_connect_stash_edit_in_tx(
   }
   let eff_id = if edit_id != "" { edit_id } else if origin_hop == "" { "e:" + station_sys::random_hex(8).unwrap_or(handoff_id + ":" + at.to_string() + ":" + prev.length().to_string()) } else { "" }
   let eff_deliv = if delivered_by != "" { delivered_by } else { origin_hop }
-  prev.push(handoff_connect_edit_json(tid, ts, author, text, at, origin_hop, eff_deliv, event_at, edit_id=eff_id, ver_stream~, ver_seq~, local_received~))
+  prev.push(handoff_connect_edit_json(tid, ts, author, text, at, origin_hop, eff_deliv, event_at, edit_id=eff_id, ver_stream~, ver_seq~, local_received~, from_pending~))
   station_store::handed_in_keep(t, ekey, session_key, HANDOFF_CONNECT_EDIT_STATE, record=base_codec::json_obj([("edits", base_codec::json_arr(prev))]))
 }
 
@@ -335,7 +338,7 @@ fn handoff_connect_read_staged_edits(db : sql_db::Db, session_key : String) -> R
           let ts = field(rec, "ts")
           if tid <= 0L || ts == "" { continue }
           for ed in values(prop(rec, "edits")) {
-            out.push(handoff_connect_export_edit_json(tid, ts, ed, field(ed, "verHop")))
+            out.push(handoff_connect_export_edit_json(tid, ts, ed, field(ed, "verHop"), from_pending=true))
           }
         }
       }
@@ -353,7 +356,7 @@ fn handoff_connect_read_staged_edits(db : sql_db::Db, session_key : String) -> R
       let tid = handoff_json_i64(ed, "tid", 0L)
       let ts = field(ed, "ts")
       if tid <= 0L || ts == "" { continue }
-      out.push(handoff_connect_export_edit_json(tid, ts, ed, field(ed, "originHop")))
+      out.push(handoff_connect_export_edit_json(tid, ts, ed, field(ed, "originHop"), from_pending=(prop(ed, "fromPending") is Bool(true))))
     }
   }
   Ok(out)
@@ -441,7 +444,7 @@ fn handoff_connect_ingest_prepare_staged_edits_in_tx(
     if dst_tid <= 0L { continue }
     let orig_hop = field(ed, "originHop")
     let eff_hop = if orig_hop != "" { orig_hop } else { rec_hid }
-    ix(handoff_connect_stash_edit_in_tx(t, rec_hid, session_key, dst_tid, field(ed, "ts"), field(ed, "author"), field(ed, "text"), handoff_json_i64(ed, "at", 0L), origin_hop=eff_hop, delivered_by=rec_hid, event_at=handoff_json_i64(ed, "eventAt", 0L), edit_id=field(ed, "editId"), ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L)))?
+    ix(handoff_connect_stash_edit_in_tx(t, rec_hid, session_key, dst_tid, field(ed, "ts"), field(ed, "author"), field(ed, "text"), handoff_json_i64(ed, "at", 0L), origin_hop=eff_hop, delivered_by=rec_hid, event_at=handoff_json_i64(ed, "eventAt", 0L), edit_id=field(ed, "editId"), ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), from_pending=(prop(ed, "fromPending") is Bool(true))))?
   }
   Ok(())
 }
@@ -505,7 +508,7 @@ fn handoff_connect_apply_activate_staged_edits_in_tx(
       if same { dup = true; break }
     }
     if !dup {
-      kept.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, arrived_hid, ea, edit_id=eid, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L)))
+      kept.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, arrived_hid, ea, edit_id=eid, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), from_pending=(prop(ed, "fromPending") is Bool(true))))
     }
   }
   let sorted = handoff_connect_sort_edits(rec_after, kept)
@@ -588,7 +591,7 @@ fn handoff_connect_reclaim_own_out_edits_in_tx(
       }
     }
     if !dup {
-      cur_edits.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, out_hid, ea, edit_id=eid, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L)))
+      cur_edits.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, out_hid, ea, edit_id=eid, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), from_pending=(prop(ed, "fromPending") is Bool(true))))
       changed = true
     }
   }

@@ -90,12 +90,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let mut next_text = text
   let cur_text = text_column(last.unwrap_or(row), "text")
   let cur_q = match as_edited(row, last, "quotes") { Str(s) => s; _ => "" }
-  if cur_q != "" && cur_text.starts_with("> ") && !text.starts_with("> ") {
-    let qp = handoff_connect_leading_quote_prefix(cur_text)
-    if qp != "" && station_store::message_number_at(t, tid, cur_q)?.is_none() {
-      next_text = qp + "\n\n" + text
-    }
-  }
+  next_text = handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, text)?
   if event_at > 0L && msg_ts != "" {
     let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
@@ -355,6 +350,11 @@ fn record_deferred_files_in_tx(
             Some(_) => continue
             None => ()
           }
+        } else if url != "" {
+          match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(url)])? {
+            Some(_) => continue
+            None => ()
+          }
         }
         let name = optional(field(f, "name")).unwrap_or("file")
         let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
@@ -368,5 +368,55 @@ fn record_deferred_files_in_tx(
     }
     _ => ()
   }
+  Ok(())
+}
+
+/// Merges two deferred `filesJson` arrays deduplicating by `id`, or by `url` when `id` is empty.
+fn handoff_connect_merge_files_json(a : String, b : String) -> String {
+  if a == "" || a == "[]" { return b }
+  if b == "" || b == "[]" { return a }
+  let xs = match base_codec::json_parse(a) { Ok(Arr(v)) => v; _ => [] }
+  let ys = match base_codec::json_parse(b) { Ok(Arr(v)) => v; _ => [] }
+  if xs.length() == 0 { return b }
+  if ys.length() == 0 { return a }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[base_codec::Json] = []
+  let push_one = fn(f : base_codec::Json) -> Unit {
+    let fid = field(f, "id")
+    let url = field(f, "url")
+    let k = if fid != "" { "id:" + fid } else if url != "" { "url:" + url } else { "raw:" + base_codec::json_stringify(f) }
+    if !seen.contains(k) { seen.set(k, true); out.push(f) }
+  }
+  for f in xs { push_one(f) }
+  for f in ys { push_one(f) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+/// Merges two `deferredItems` arrays deduplicating on JSON representation.
+fn handoff_connect_merge_deferred_items(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  if a.length() == 0 { return b }
+  if b.length() == 0 { return a }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[base_codec::Json] = []
+  for it in a { let k = base_codec::json_stringify(it); if !seen.contains(k) { seen.set(k, true); out.push(it) } }
+  for it in b { let k = base_codec::json_stringify(it); if !seen.contains(k) { seen.set(k, true); out.push(it) } }
+  out
+}
+
+/// Fills missing immediate `attachments` on an existing entry without touching text, quotes, or `connect_edit_ver`.
+fn handoff_connect_fill_missing_attachments_in_tx(t : sql_db::Db, tid : Int64, entry_n : Int64, att_opt : Option[String], at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let att = match att_opt { Some(s) if s != "" && s != "[]" => s; _ => return Ok(()) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(entry_n)
+  let orig = match t.first("SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_j])? {
+    Some(r) => r
+    None => return Ok(())
+  }
+  let last = last_edit(t, tid_j, n_j)?
+  let has = as_edited(orig, last, "attachments")
+  let merged = handoff_merge_attachments_json(has, base_codec::json_str(att))
+  if handoff_connect_same_opt_val(has, merged) { return Ok(()) }
+  let kind = { let s = text_column(orig, "author_kind"); if s != "" { s } else { "person" } }
+  let _ = insert_edit_entry_in_tx(t, tid, entry_n, kind, text_column(orig, "author"), text_column(last.unwrap_or(orig), "text"), merged, as_edited(orig, last, "quotes"), at)?
   Ok(())
 }

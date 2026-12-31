@@ -173,6 +173,71 @@ fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String
   Ok(out)
 }
 
+/// Walks the destination thread's original row (PK) and `kind='edit'` chain (`entries_edits` partial index)
+/// to separate real text edits (incl. reversion to orig) from meta-only attachment or quote-wrap edits.
+fn handoff_connect_edit_chain_summary_in_tx(
+  t : sql_db::Db,
+  tid_j : base_codec::Json,
+  tgt_n : Int64,
+) -> Result[(String, String, String, Bool, Int64, Int64, Int64), String] {
+  let tgt_j = sql_db::int64_to_json(tgt_n)
+  let orig = match t.first("SELECT n, text, quotes, author, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, tgt_j]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(("", "", "", false, -1L, 0L, 0L))
+    Err(e) => return Err(e.message)
+  }
+  let orig_text = text_column(orig, "text")
+  let mut prev_text = orig_text
+  let mut cur_author = text_column(orig, "author")
+  let mut has_real_edit = false
+  let mut last_real_n = -1L
+  let mut last_real_at = 0L
+  let mut last_ed_at = 0L
+  let rows = match t.all(
+    "SELECT n, text, quotes, author, at FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit' ORDER BY n ASC",
+    [tid_j, tgt_j],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for r in rows {
+    let cur_n = int_column(r, "n")
+    let cur_t = text_column(r, "text")
+    let cur_q = text_column(r, "quotes")
+    let cur_at = int_column(r, "at")
+    let is_quote_wrap = cur_q != "" && !prev_text.starts_with("> ") && cur_t.starts_with("> ") && (cur_t.ends_with("\n\n" + prev_text) || (prev_text == "" && handoff_connect_leading_quote_prefix(cur_t) == cur_t))
+    if cur_t != prev_text && !is_quote_wrap {
+      has_real_edit = true
+      last_real_n = cur_n
+      last_real_at = cur_at
+    }
+    let a = text_column(r, "author")
+    if a != "" { cur_author = a }
+    last_ed_at = cur_at
+    prev_text = cur_t
+  }
+  Ok((orig_text, prev_text, cur_author, has_real_edit, last_real_n, last_real_at, last_ed_at))
+}
+
+/// Returns false when a pre-handoff `pending_edit` backlog entry is older than the message's latest
+/// real text edit or `connect_edit_ver` (while deferring to `edit_message_in_tx` when both carry platform versions).
+fn handoff_connect_backlog_edit_allowed_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  orig_n : Int64,
+  ts : String,
+  ed_at : Int64,
+  ed_ea : Int64,
+) -> Result[Bool, String] {
+  let (cv, _, _, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
+  if ed_ea > 0L && cv > 0L { return Ok(true) }
+  let (_, _, _, has_real, _, last_real_at, _) = handoff_connect_edit_chain_summary_in_tx(t, sql_db::int64_to_json(tid), orig_n)?
+  let real_ts = if has_real { last_real_at } else { 0L }
+  let base_ts = if real_ts > cv { real_ts } else { cv }
+  let eff_ts = if ed_ea > 0L { ed_ea } else { ed_at }
+  Ok(!(base_ts > 0L && eff_ts > 0L && eff_ts < base_ts))
+}
+
 /// Aligns `merged` text on every active/home thread of `session_key` with its recorded winning
 /// `connect_edit_ver` text (appending an edit row via `edit_message_in_tx` so attachments/quotes stay intact).
 fn handoff_connect_reconcile_edit_versions_in_tx(
@@ -193,26 +258,32 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
     }
     for r in rows {
       let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
-      if !(prop(rec, "hasText") is Bool(true)) || handoff_json_i64(rec, "ver", 0L) <= 0L { continue }
+      let ver = handoff_json_i64(rec, "ver", 0L)
+      if !(prop(rec, "hasText") is Bool(true)) || ver <= 0L { continue }
       let tid = handoff_json_i64(rec, "tid", 0L)
       let ts = field(rec, "ts")
       if tid <= 0L || ts == "" { continue }
-      let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes, at FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
+      let tid_j = sql_db::int64_to_json(tid)
+      let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes, at FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [tid_j, base_codec::json_str(ts)]))? {
         Some(mr) => mr
         None => continue
       }
-      let eff_now = if now_ms > 0L { now_ms } else { int_column(orig, "at") }
-      let mut win_text = field(rec, "text")
       let orig_n = ix(row_id(orig, "n"))?
-      let last = ix(last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)))?
+      let win_text = field(rec, "text")
+      let (_, cur_real_text, cur_real_author, has_real_edit, _, last_real_at, _) = handoff_connect_edit_chain_summary_in_tx(t, tid_j, orig_n)?
+      if has_real_edit && last_real_at > ver {
+        if cur_real_text != win_text {
+          ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, cur_real_text, cur_real_author, bump_rev=true))?
+        }
+        continue
+      }
+      let eff_now = if now_ms > 0L { now_ms } else { int_column(orig, "at") }
+      let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
       let cur_text = text_column(last.unwrap_or(orig), "text")
       let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
-      if cur_q != "" && cur_text.starts_with("> ") && !win_text.starts_with("> ") {
-        let qp = handoff_connect_leading_quote_prefix(cur_text)
-        if qp != "" { win_text = qp + "\n\n" + win_text }
-      }
+      let eff_win = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q, cur_text, win_text))?
       let win_author = field(rec, "author")
-      if ix(edit_message_in_tx(t, tid, orig, win_text, eff_now, author=win_author, event_at=0L, bump_local_rev=false))? {
+      if ix(edit_message_in_tx(t, tid, orig, eff_win, eff_now, author=win_author, event_at=0L, bump_local_rev=false))? {
         if !touched.contains(tid) { touched.push(tid) }
       }
     }
@@ -311,8 +382,12 @@ fn stash_pending_edit_in_tx(
         } else {
           item_up && !ex_up
         }
+      } else if item_up != ex_up {
+        let eff_item = if event_at > 0L { event_at } else { at }
+        let eff_ex = if ex_ea > 0L { ex_ea } else { handoff_json_i64(ex, "at", 0L) }
+        if eff_item > 0L && eff_ex > 0L && eff_item != eff_ex { eff_item < eff_ex } else { item_up && !ex_up }
       } else {
-        item_up && !ex_up
+        false
       }
       if before { sorted.push(item); inserted = true }
     }
@@ -358,10 +433,8 @@ fn handoff_connect_inherit_edit_meta_in_tx(t : sql_db::Db, tid : Int64, row : ba
     out = with_key(out, "quotes", cur_q)
   }
   let row_text = field(out, "text")
-  if cur_q_str != "" && cur_text.starts_with("> ") && !row_text.starts_with("> ") {
-    let qp = handoff_connect_leading_quote_prefix(cur_text)
-    if qp != "" { out = with_key(out, "text", base_codec::json_str(qp + "\n\n" + row_text)) }
-  }
+  let eff_text = ix(handoff_connect_preserve_missing_quote_in_tx(t, tid, cur_q_str, cur_text, row_text))?
+  if eff_text != row_text { out = with_key(out, "text", base_codec::json_str(eff_text)) }
   Ok(out)
 }
 
@@ -379,10 +452,18 @@ fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, en
     Some(r) => r
     None => return Ok(false)
   }
+  let (base_cv, _, _, _, _, _, _) = load_connect_edit_ver_meta_in_tx(t, tid, ts)?
+  let (base_has_real, base_real_at) = match handoff_connect_edit_chain_summary_in_tx(t, sql_db::int64_to_json(tid), entry_n) {
+    Ok((_, _, _, hr, _, lra, _)) => (hr, lra)
+    Err(_) => (false, 0L)
+  }
+  let base_ts = { let rt = if base_has_real { base_real_at } else { 0L }; if rt > base_cv { rt } else { base_cv } }
   let mut applied = false
   for ed in edits {
     let ea = handoff_json_i64(ed, "eventAt", 0L)
     let ed_at = handoff_json_i64(ed, "at", 0L)
+    let eff_ts = if ea > 0L { ea } else { ed_at }
+    if !(ea > 0L && base_cv > 0L) && base_ts > 0L && eff_ts > 0L && eff_ts < base_ts { continue }
     let eff_now = if ed_at > 0L { ed_at } else { now }
     let vh = field(ed, "verHop")
     let ed_text = field(ed, "text")

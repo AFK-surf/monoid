@@ -197,6 +197,17 @@ fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err
   }
 }
 
+/// Builds a 202 reply when routes switched to the target station but local retirement failed and is recovering.
+fn handoff_pending_recovery_reply(to : String, target_session : String, target_link : String, handoff_id : String, err : String) -> host_http::Reply {
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(false)), ("pendingRecovery", base_codec::json_bool(true)),
+    ("station", base_codec::json_str(to)), ("session", base_codec::json_str(target_session)),
+    ("link", base_codec::json_str(target_link)), ("handoffId", base_codec::json_str(handoff_id)),
+    ("error", base_codec::json_str("source retirement pending recovery: " + handoff_outcome_log_err(err))),
+  ]))
+  reply(202, body)
+}
+
 /// On the sessions actor: retires connect session `key` (`handoff_connect_finalize_source_db`), ends its wait and warm
 /// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
 /// every client drops it from its lists at once. Returns `Err(e)` if the DB retirement fails so callers retain

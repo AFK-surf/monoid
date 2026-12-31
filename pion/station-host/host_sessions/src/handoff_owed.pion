@@ -373,24 +373,26 @@ fn handoff_threads_go(
         let id = [field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author")].join("\u{0000}")
         if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
       }
-      if again { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
-      for m in handoff_owed(t, key, waiting_only=again || stopped || field(rec, "reason") == "model_change")? { keep(m) }
+      let db_retired = match handoff_ws_of(t, key)? { Some(at) => handoff_ws_is_inactive(at); None => true }
+      let carry_prev = again && db_retired
+      if carry_prev { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
+      for m in handoff_owed(t, key, waiting_only=carry_prev || stopped || field(rec, "reason") == "model_change")? { keep(m) }
       let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
       if preserve_session {
-        let prev_de = if again { values(prop(rec, "deltaEntries")) } else { [] }
-        let prev_dl = if again { values(prop(rec, "deltaLetters")) } else { [] }
-        let prev_df = if again { values(prop(rec, "deltaDeferredFiles")) } else { [] }
+        let prev_de = if carry_prev { values(prop(rec, "deltaEntries")) } else { [] }
+        let prev_dl = if carry_prev { values(prop(rec, "deltaLetters")) } else { [] }
+        let prev_df = if carry_prev { values(prop(rec, "deltaDeferredFiles")) } else { [] }
         let (de, dl, ddf, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl, prev_deferred=prev_df)?
         next = with_key(with_key(next, "deltaEntries", base_codec::json_arr(de)), "deltaLetters", base_codec::json_arr(dl))
         next = with_key(next, "deltaDeferredFiles", base_codec::json_arr(ddf))
         next = with_key(with_key(next, "deltaWatermarks", base_codec::json_arr(delta_wms)), "deltaPending", base_codec::json_bool(delta_pending))
-        let delta_edits = if again { values(prop(rec, "deltaStagedEdits")) } else { [] }
+        let delta_edits = if carry_prev { values(prop(rec, "deltaStagedEdits")) } else { [] }
         for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
         next = with_key(next, "deltaStagedEdits", base_codec::json_arr(delta_edits))
-        let delta_vers = if again { values(prop(rec, "deltaEditVersions")) } else { [] }
+        let delta_vers = if carry_prev { values(prop(rec, "deltaEditVersions")) } else { [] }
         for dv in handoff_connect_read_edit_versions_in_tx(t, key)? { delta_vers.push(dv) }
         next = with_key(next, "deltaEditVersions", base_codec::json_arr(delta_vers))
-        let delta_live = if again { values(prop(rec, "deltaLiveEdits")) } else { [] }
+        let delta_live = if carry_prev { values(prop(rec, "deltaLiveEdits")) } else { [] }
         for le in handoff_connect_read_live_edits(t, key)? { delta_live.push(le) }
         next = with_key(next, "deltaLiveEdits", base_codec::json_arr(delta_live))
         let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? {

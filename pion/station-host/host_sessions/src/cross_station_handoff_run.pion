@@ -1006,9 +1006,10 @@ fn handle_cross_station_handoff_done(
       let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
       handoff_schedule_recover_backoff(owner, owner.mono_ms())
     }
-    match outcome.pending_reply {
-      Some(done) if outcome.reason == "model_change" => { let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.target_session,outcome.target_link,outcome.handoff_id)) }
-      Some(done) => {
+    match (outcome.pending_reply, gone) {
+      (Some(done), Err(err)) => { let _ = done.send(handoff_pending_recovery_reply(outcome.to, outcome.target_session, outcome.target_link, outcome.handoff_id, err)) }
+      (Some(done), Ok(_)) if outcome.reason == "model_change" => { let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.target_session,outcome.target_link,outcome.handoff_id)) }
+      (Some(done), Ok(_)) => {
         let body = base_codec::json_stringify(base_codec::json_obj([
           ("ok", base_codec::json_bool(true)), ("station", base_codec::json_str(outcome.to)),
           ("session", base_codec::json_str(outcome.target_session)), ("link", base_codec::json_str(outcome.target_link)),
@@ -1016,7 +1017,7 @@ fn handle_cross_station_handoff_done(
         ]))
         let _ = done.send(reply(200, body))
       }
-      None => ()
+      (None, _) => ()
     }
     return
   }

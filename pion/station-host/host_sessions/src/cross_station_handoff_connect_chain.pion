@@ -103,6 +103,7 @@ fn handoff_connect_compose_hop_n_map(
   let floor_key = dst_prefix + "_floor"
   let src_max_key = dst_prefix + "_src_max"
   let bf_max_key = dst_prefix + "_bf_max"
+  let bf_last_dst_key = dst_prefix + "_bf_last_dst"
   let last_dst_key = dst_prefix + "_last_dst"
   if let Some(fv) = dst_map.get(floor_key) { out.set(floor_key, fv) }
   if let Some(lv) = dst_map.get(last_dst_key) { out.set(last_dst_key, lv) }
@@ -118,10 +119,24 @@ fn handoff_connect_compose_hop_n_map(
           if b_n > out.get(src_max_key).unwrap_or(0L) { out.set(src_max_key, b_n) }
         } else if suffix == "_bf_max" {
           if b_n > out.get(bf_max_key).unwrap_or(0L) { out.set(bf_max_key, b_n) }
+        } else if suffix == "_bf_last_dst" {
+          let c_bf = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
+          if c_bf > out.get(bf_last_dst_key).unwrap_or(0L) { out.set(bf_last_dst_key, c_bf) }
         } else if suffix == "_floor" {
           let c_floor = dst_map.get(floor_key).unwrap_or(b_n)
           let best = if b_n > c_floor { b_n } else { c_floor }
           if best > out.get(floor_key).unwrap_or(0L) { out.set(floor_key, best) }
+        } else if suffix.starts_with("_ed_src:") {
+          let bt = suffix.slice(8, suffix.length())
+          let ct = dst_map.get(dst_prefix + bt).unwrap_or(bt.to_int64().unwrap_or(0L))
+          if ct > 0L { out.set(dst_prefix + "_ed_src:" + ct.to_string(), b_n) }
+        } else if suffix.starts_with("_ed_dst:") || suffix.starts_with("_ed_imp:") {
+          let bt = suffix.slice(8, suffix.length())
+          let ct = dst_map.get(dst_prefix + bt).unwrap_or(bt.to_int64().unwrap_or(0L))
+          if ct > 0L {
+            let cv = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
+            out.set(dst_prefix + suffix.slice(0, 8) + ct.to_string(), cv)
+          }
         } else if !suffix.starts_with("_") {
           let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           out.set(dst_prefix + suffix, c_n)
@@ -146,7 +161,7 @@ fn handoff_connect_compose_hop_n_map(
   for k in resolved.keys() {
     if !k.starts_with(dst_prefix) { continue }
     if let Some(v) = resolved.get(k) {
-      if k == floor_key || k == src_max_key || k == bf_max_key || k == last_dst_key {
+      if k == floor_key || k == src_max_key || k == bf_max_key || k == bf_last_dst_key || k == last_dst_key {
         if v > out.get(k).unwrap_or(0L) { out.set(k, v) }
       } else {
         out.set(k, v)
@@ -241,6 +256,8 @@ fn handoff_connect_apply_deltas_in_tx(
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
+  let ins_e_by_dst : Map[Int64, Array[Int64]] = Map::new()
+  let ins_l_by_dst : Map[Int64, Array[Int64]] = Map::new()
   let resolve_pair = fn(item : base_codec::Json) -> Result[(Int64, Int64), String] {
     let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
     if !use_chain_lookup {
@@ -277,7 +294,7 @@ fn handoff_connect_apply_deltas_in_tx(
         e_map = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(hop, "entryNMap"), dst_e_map, dst, mid)
         for k in cur_e.keys() {
           if let Some(v) = cur_e.get(k) {
-            if k.ends_with(":_floor") || k.ends_with(":_src_max") || k.ends_with(":_bf_max") || k.ends_with(":_last_dst") { if v > e_map.get(k).unwrap_or(0L) { e_map.set(k, v) } }
+            if k.ends_with(":_floor") || k.ends_with(":_src_max") || k.ends_with(":_bf_max") || k.ends_with(":_bf_last_dst") || k.ends_with(":_last_dst") { if v > e_map.get(k).unwrap_or(0L) { e_map.set(k, v) } }
             else { e_map.set(k, v) }
           }
         }
@@ -290,8 +307,8 @@ fn handoff_connect_apply_deltas_in_tx(
         }
       }
     }
-    let ins_e : Array[Int64] = []
-    let ins_l : Array[Int64] = []
+    let ins_e = match ins_e_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_e_by_dst.set(dst, xs); xs } }
+    let ins_l = match ins_l_by_dst.get(dst) { Some(xs) => xs; None => { let xs : Array[Int64] = []; ins_l_by_dst.set(dst, xs); xs } }
     handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~, is_delta=(table == "entries" || table == "letters"))?
     cur_e = e_map
     cur_l = l_map
