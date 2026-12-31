@@ -1245,7 +1245,14 @@ fn file_search_rank_group(
   has_deadline : Bool,
   walk_left : () -> Int64,
   content_skipped : Bool = false,
+  is_cancelled : Option[() -> Bool] = None,
 ) -> (Option[base_codec::Json], Bool, Bool) {
+  let cancelled_now = fn() -> Bool {
+    match is_cancelled { Some(f) => f(); None => false }
+  }
+  if cancelled_now() {
+    return (None, false, false)
+  }
   let mut left = init_left
   let mut deadline_hit = false
   let mut checked_first = false
@@ -1261,6 +1268,9 @@ fn file_search_rank_group(
   let first_word = station_common::ascii_lower(words[0])
   let cands : Array[FileRankCand] = []
   for p in raw_paths {
+    if cancelled_now() {
+      return (None, false, false)
+    }
     let named = station_common::ascii_lower(file_search_basename(p)).contains(first_word)
     let mut is_app = false
     if p.ends_with(".app") {
@@ -1273,6 +1283,9 @@ fn file_search_rank_group(
       depth: p.split("/").length(),
     })
   }
+  if cancelled_now() {
+    return (None, false, false)
+  }
   sort_file_rank_cands(cands)
   let seen : Map[String, Bool] = Map::new()
   let ranked : Array[FileRanked] = []
@@ -1283,6 +1296,9 @@ fn file_search_rank_group(
     let cur_rank = cands[idx].rank
     let cur_depth = cands[idx].depth
     while idx < cands.length() && cands[idx].rank == cur_rank && cands[idx].depth == cur_depth {
+      if cancelled_now() {
+        return (None, false, false)
+      }
       // Past the deadline: the paths not yet looked at are more.
       if has_deadline {
         if checked_first {
@@ -1294,10 +1310,16 @@ fn file_search_rank_group(
           break
         }
       }
+      if cancelled_now() {
+        return (None, false, false)
+      }
       let cand = cands[idx]
       idx += 1
       let p = cand.path
       if seen.contains(p) || !listable(p) { continue }
+      if cancelled_now() {
+        return (None, false, false)
+      }
       seen.set(p, true)
       let raw_stat = match station_sys::stat_raw_err(p) {
         Ok(s) => s.split("|")
@@ -1328,9 +1350,15 @@ fn file_search_rank_group(
       finding_more = true
     }
   }
+  if cancelled_now() {
+    return (None, false, false)
+  }
   sort_ranked_files(ranked)
   let proved_more = ranked.length() > limit || witness_found || (ranked.length() >= limit && init_left)
   let content_skip_unverified = content_skipped && !deadline_hit && !proved_more
+  if cancelled_now() {
+    return (None, false, false)
+  }
   let group = file_search_build_group_json(home, pinned, writer, ranked, limit, left, content_skip_unverified)
   (group, deadline_hit, content_skip_unverified)
 }
@@ -1740,7 +1768,7 @@ fn file_search_query(
             from_cache: false,
             cached_incomplete: false,
             spot_ms: if used_spot { spot_ms } else { 0L },
-            spot_deadline_hit: false,
+            spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
             hit_visit_cap,
             cut,
           },
@@ -1749,17 +1777,18 @@ fn file_search_query(
       } else {
         let (ranked_group, rank_deadline_hit, content_skip_unverified, saved_canons) = if used_verified_hits {
           let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
-          let (g, dhit, csu, cs) = file_search_rank_verified_group(home, pinned, words, limit, writer, raw_hits, left, listable_verified, until_ms.is_some(), walk_left, content_skipped=content_skipped)
+          let (g, dhit, csu, cs) = file_search_rank_verified_group(home, pinned, words, limit, writer, raw_hits, left, listable_verified, until_ms.is_some(), walk_left, content_skipped=content_skipped, is_cancelled=Some(combined_cancelled))
           (g, dhit, csu, Some(cs))
         } else {
-          let (g, dhit, csu) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left, content_skipped=content_skipped)
+          let (g, dhit, csu) = file_search_rank_group(home, pinned, words, limit, writer, raw_paths, left, listable, until_ms.is_some(), walk_left, content_skipped=content_skipped, is_cancelled=Some(combined_cancelled))
           (g, dhit, csu, None)
         }
-        let spot_deadline_hit = !rank_deadline_hit && !cut && until_ms.is_some() && walk_left() <= 0L
-        let inc = rank_deadline_hit || cut || walk_read_err || spot_deadline_hit || hit_visit_cap || content_skip_unverified
+        let rank_cancelled = combined_cancelled()
+        let spot_deadline_hit = !rank_cancelled && !rank_deadline_hit && !cut && until_ms.is_some() && walk_left() <= 0L
+        let inc = rank_cancelled || rank_deadline_hit || cut || walk_read_err || spot_deadline_hit || hit_visit_cap || content_skip_unverified
         (
-          ranked_group,
-          searched && !content_skip_unverified,
+          if rank_cancelled { None } else { ranked_group },
+          !rank_cancelled && searched && !content_skip_unverified,
           inc,
           FileSearchStats::{
             visited,
@@ -1773,7 +1802,7 @@ fn file_search_query(
             hit_visit_cap,
             cut,
           },
-          saved_canons,
+          if rank_cancelled { None } else { saved_canons },
         )
       }
     }()

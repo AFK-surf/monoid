@@ -640,6 +640,28 @@ int upkeep_reap(int pid, int cancel) {
     return 0;
 }
 
+int upkeep_reap_handle_later(int64_t handle, int notify_fd) {
+    (void)handle;
+    (void)notify_fd;
+    return 0;
+}
+
+int upkeep_pipe_cloexec(int *out_rfd, int *out_wfd) {
+    (void)out_rfd;
+    (void)out_wfd;
+    return -1;
+}
+
+int upkeep_poll_byte(int rfd, int timeout_ms) {
+    (void)rfd;
+    (void)timeout_ms;
+    return -1;
+}
+
+void upkeep_close_fd(int fd) {
+    (void)fd;
+}
+
 #else
 #define _GNU_SOURCE
 #include <errno.h>
@@ -739,6 +761,92 @@ int upkeep_reap(int pid, int cancel) {
     }
     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
     return 0;
+}
+
+/* Declared in std/proc/csrc/proc_posix.c, linked into every host_upkeep binary on POSIX. */
+extern int32_t pion_proc_wait(int64_t h, int32_t block, int32_t *out_kind, int32_t *out_code,
+                              char *err_buf, int32_t err_cap);
+extern void pion_proc_close(int64_t h);
+
+struct reap_handle_arg {
+    int64_t handle;
+    int notify_fd;
+};
+
+static void *reap_handle_later(void *arg) {
+    struct reap_handle_arg *ra = (struct reap_handle_arg *)arg;
+    int64_t h = ra->handle;
+    int notify_fd = ra->notify_fd;
+    free(ra);
+    int32_t kind = 0;
+    int32_t code = 0;
+    char err[64];
+    (void)pion_proc_wait(h, 1, &kind, &code, err, (int32_t)sizeof(err));
+    pion_proc_close(h);
+    if (notify_fd >= 0) {
+        char done = 1;
+        while (write(notify_fd, &done, 1) < 0 && errno == EINTR) {}
+        close(notify_fd);
+    }
+    return NULL;
+}
+
+/* Hands a still-running std/proc child handle to a detached thread that calls blocking
+   pion_proc_wait and then pion_proc_close. Avoids double-waitpid and PID-reuse races
+   because PionProc owns the handle until waitid(WNOWAIT)+waitpid marks it reaped.
+   If notify_fd >= 0, writes 1 byte and closes notify_fd after pion_proc_close finishes.
+   Returns 1 if handed off to the detached thread, else 0 (notify_fd left open for caller). */
+int upkeep_reap_handle_later(int64_t handle, int notify_fd) {
+    if (handle == 0) return 0;
+    struct reap_handle_arg *ra = (struct reap_handle_arg *)malloc(sizeof(*ra));
+    if (!ra) return 0;
+    ra->handle = handle;
+    ra->notify_fd = notify_fd;
+    pthread_t t;
+    if (pthread_create(&t, NULL, reap_handle_later, ra) == 0) {
+        pthread_detach(t);
+        return 1;
+    }
+    free(ra);
+    return 0;
+}
+
+/* Minimal O_CLOEXEC pipe helpers for event-driven waiting in tests without sleep_ms. */
+int upkeep_pipe_cloexec(int *out_rfd, int *out_wfd) {
+    if (!out_rfd || !out_wfd) return -1;
+    int fds[2];
+    if (make_cloexec_pipe(fds) != 0) return -1;
+    *out_rfd = fds[0];
+    *out_wfd = fds[1];
+    return 0;
+}
+
+int upkeep_poll_byte(int rfd, int timeout_ms) {
+    if (rfd < 0) return -1;
+    int64_t until = timeout_ms >= 0 ? mono_ms() + (int64_t)timeout_ms : -1;
+    struct pollfd pfd;
+    pfd.fd = rfd;
+    pfd.events = POLLIN;
+    for (;;) {
+        int wait_ms = -1;
+        if (until >= 0) {
+            int64_t rem = until - mono_ms();
+            if (rem <= 0) return 0;
+            wait_ms = rem > INT_MAX ? INT_MAX : (int)rem;
+        }
+        pfd.revents = 0;
+        int n = poll(&pfd, 1, wait_ms);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        char b = 0;
+        ssize_t r = read(rfd, &b, 1);
+        if (r < 0 && errno == EINTR) continue;
+        return r == 1 ? 1 : -1;
+    }
+}
+
+void upkeep_close_fd(int fd) {
+    if (fd >= 0) close(fd);
 }
 
 // argv entries are NUL-terminated inside a length-delimited buffer.
