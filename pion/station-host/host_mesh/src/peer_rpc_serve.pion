@@ -113,19 +113,28 @@ fn hex_of(s : String) -> String {
   sb.to_string()
 }
 
+fn bind_elapsed_ms(bind_asked : Int64, now : Int64) -> Int64 {
+  if bind_asked > 0L && now >= bind_asked { now - bind_asked } else { -1L }
+}
+
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
   let n=self.net
   let value=decoded(d.json)
   let handle=read_handle(value)
-  if take_late(n.bind_late,d.id) {
-    match late_bind(n.endpoint,n.binding,handle,self.front.is_some()) {
-      LateTaken => n.binding=d.id
-      LateDropped => return true
-      LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
+  match take_late(n.bind_late,d.id) {
+    Some(asked) => {
+      match late_bind(n.endpoint,n.binding,handle,self.front.is_some()) {
+        LateTaken => { n.binding=d.id; n.bind_diag_asked=asked }
+        LateDropped => return true
+        LateClosed => { let _=self.issue(mesh_door::direct_iroh_close(handle)); return true }
+      }
     }
+    None => ()
   }
   if n.binding!=0L && d.id==n.binding {
     n.binding=0L
+    let bind_ms=bind_elapsed_ms(n.bind_diag_asked,self.hub.now_ms(now))
+    n.bind_diag_asked=0L
     n.endpoint=handle
     self.mesh_ops_bound()
     if handle<0L { self.bind_failed(if d.error!="" { d.error } else { "no endpoint: "+d.json },now); return true }
@@ -140,7 +149,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
       }
       self.set_bound_sockets(sockets)
-      self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
+      self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets)+(if bind_ms >= 0L { " bindMs="+bind_ms.to_string() } else { "" }))
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)
       // (what waited for the mesh asks now: the parts watching the rosters look again, the locks are brought level)
