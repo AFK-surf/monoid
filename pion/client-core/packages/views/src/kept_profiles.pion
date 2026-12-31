@@ -295,7 +295,7 @@ fn kept_profiles_stmt(db : sql::Sql, briefed : Bool, ranged : Bool, rows : Bool,
   (if briefed { "WHEN b.brief_rev IS NOT NULL THEN NULL " } else { "" }) + "ELSE " + of_overview(part_of("sj.json")) + " END," +
   (if rows { "r.rows" } else { "r.address" }) + ",CASE WHEN r.meta IS NULL THEN " + profiled + " END," +
   "coalesce(r.profiled_rev," + of_part("profiled_rev") + "),r.profiled," +
-  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,NULL" }) +
+  (if briefed { "b.brief,coalesce(r.meta," + of_part(profiled_meta_of("profiled")) + ")" } else { "NULL,r.meta" }) +
   ",CASE WHEN " + whole + " THEN " + store::overview_fields_json_sql(db) + " END" +
   // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read;
   // skip slot placeholders when `profile_item` is unverified so a failed upgrade or legacy handle falls back to source)
