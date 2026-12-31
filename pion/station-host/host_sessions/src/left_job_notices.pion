@@ -15,9 +15,6 @@ let LEFT_JOB_WAKE_DONE_METHOD : String = "session.job.wakeDone"
 let LEFT_JOBS_LIST_METHOD : String = "session.leftJobs.list"
 let LEFT_JOBS_CONTROL_METHOD : String = "session.leftJobs.control"
 let REMOTE_RUN_PREFIX : String = "remote:"
-// What a schedule's agent is told of a failure has a name of its own (`failure_named`) in place of a run, the same at every
-// station that its chat comes to, and one of its own each time.
-let FAILED_RUN : String = "failed:"
 let LEFT_JOB_NOTICE_BATCH : Int = 16
 
 let LEFT_JOB_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS left_job_notices(id TEXT PRIMARY KEY, session TEXT NOT NULL, ws TEXT NOT NULL, job_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'job', text TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, acked_at INTEGER)"
@@ -221,10 +218,6 @@ fn has_unacked_left_job_notices(db : sql_db::Db, session : String) -> Result[Boo
   }
 }
 
-fn failure_named(job_id : String) -> String {
-  FAILED_RUN + job_id + ":" + station_sys::random_hex(8).unwrap_or(host_shim::wall_ms().to_string())
-}
-
 /// Encodes / decodes remote schedule run tag stored in `InboxNotice.run` / `station_notices.run`.
 fn encode_remote_run(source_station : String, ws : String, run_id : String) -> String {
   if source_station == "" || run_id == "" { return "" }
@@ -292,8 +285,6 @@ fn enqueue_left_job_notice_in_tx(
   let origin_id = if here != "" { here } else { "local" }
   let eff_id = if notice_id != "" {
     notice_id
-  } else if run_id.starts_with(FAILED_RUN) {
-    run_id
   } else if run_id != "" {
     origin_id + ":run:" + run_id
   } else {
@@ -608,7 +599,7 @@ fn peer_job_notice_at(
   if !(sql_db::row_val(srow, "archived_at") is Null) {
     return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("archived", base_codec::json_bool(true))]), false))
   }
-  let remote_tag = if run_id.starts_with(FAILED_RUN) { run_id } else { encode_remote_run(source_station, ws, run_id) }
+  let remote_tag = if run_id != "" { encode_remote_run(source_station, ws, run_id) } else { "" }
   let inserted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     ensure_left_job_tables(t)?
     let n = t.run(

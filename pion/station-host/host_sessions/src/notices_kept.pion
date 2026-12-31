@@ -10,8 +10,7 @@
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
 // - The store is never waited for here: what it takes no note of now is in memory as it stands, and written once it does
 //   (`save_kept`). Only what is written with something else waits as long as that, and a stop, after which nobody could.
-// - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`). But what it was told
-//   of its schedules' failures and has not read goes after it, each under its name (`failures_go_in_tx`).
+// - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`).
 import "base_codec"
 import "host_shim"
 import "job_runs"
@@ -651,22 +650,6 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
   let _ = self.pending.remove(key)
   let _ = self.given.remove(key)
   self.drop_notes(notes)
-}
-
-/// What chat `key` was told of its schedules' failures goes after it to another station, in the write that hands it over: what
-/// no turn has, and what turn `cut` has, held to go with it and ended here. It is told of each once, wherever its schedules are.
-fn failures_go_in_tx(t : sql_db::Db, home_ws : String, key : String, cut~ : String = "") -> Result[Unit, sql_db::SqlError] {
-  // (a store locked as it was opened may lack it yet)
-  if !t.has_schema("table", "station_notices")? { return Ok(()) }
-  ensure_left_job_tables(t)?
-  let told = "SELECT at,run,text FROM station_notices WHERE session=?1 AND run LIKE '" + FAILED_RUN + "%' AND (turn IS NULL OR turn=?2) ORDER BY id"
-  for r in t.all(told, [base_codec::json_str(key), base_codec::json_str(cut)])? {
-    let name = text_column(r, "run")
-    // (it came here, or went from here, once before: this time it goes, and may come, all the same)
-    for had in ["received_job_notices WHERE notice_id=?1", "left_job_notices WHERE id=?1"] { let _ = t.run("DELETE FROM " + had, [base_codec::json_str(name)])? }
-    let _ = enqueue_left_job_notice_in_tx(t, "", home_ws, key, text_column(r, "text"), int_column(r, "at"), name, kind="move")?
-  }
-  Ok(())
 }
 
 /// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is

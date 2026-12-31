@@ -386,12 +386,11 @@ fn hub_handover_in_with(
   Ok(Some((req.with_request(body), hub_rows.length() > 0, station_rows.length() > 0)))
 }
 
-/// What goes with a hand-over's chats, and switches the routes of their threads as they go, also where it goes on after a restart. What is said in a thread whose route
+/// What switches the routes of a hand-over's threads as its chats go, also where it goes on after a restart. What is said in a thread whose route
 /// is this station's own goes where its chat is from the step that says it gone, though that station keeps the rest of the move waiting.
 fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> host_upkeep::HandRoutes {
   // (asked before that step: nothing waits on another thread within it)
   let home = here_of(plane).1
-  let went = fn(out : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { for key in out.keys { ix(failures_go_in_tx(t, if out.home != "" { out.home } else { home }, key))? }; Ok(()) }
   let own = fn(out : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(out, t, if out.home != "" { out.home } else { home }) }
   let others = fn(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
     let stop = host_runtime::CancelToken::new()
@@ -411,7 +410,7 @@ fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> host_upkeep::HandRoutes
       },
     )
   }
-  host_upkeep::HandRoutes::{ went, own, others }
+  host_upkeep::HandRoutes::{ own, others }
 }
 
 /// The routes of a hand-over's threads that this station keeps itself, switched to where its chats go.

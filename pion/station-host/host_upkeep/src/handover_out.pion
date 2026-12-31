@@ -571,7 +571,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         let vault_owners = match station_store::session_vault_owners_json(t, k)? { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
         let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners, handoff) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners,base_codec::json_str(o.id)])?
       }
-      match (match routes { Some(r) => (r.went)(o,t); None => Ok(()) }) { Ok(_) => Ok(()); Err(e) => Err(sql_db::sql_error(-1,e)) }
+      Ok(())
     })
     let _ = db.set_synchronous_normal()
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
