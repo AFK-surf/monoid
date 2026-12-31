@@ -9,7 +9,9 @@ import "base_codec"
 import "host_connects"
 import "host_plugins"
 import "host_runtime"
+import "host_upkeep"
 import "plugin_proto" as proto
+import "station_connects"
 import "station_sys"
 
 fn r4_tg_ck(cond : Bool, msg : String) -> Unit {
@@ -265,4 +267,97 @@ test "builtin telegram r4: legacy ws, startup err, token reconnect, drain close,
   tcp_close(w, tk_lfd)
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
   let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+}
+
+// P2-12: verify a 10-item 42.5KB batch (10 x max 4096-byte Telegram text) completes cleanly inside 100M fuel,
+// and oversized 10-item batches (~240KB) fall back to `limit: 1` instead of trapping out of fuel.
+test "builtin telegram r4: 10-item batch fuel guard (42.5KB ok, 240KB falls back to limit=1)" (w : World) {
+  station_sys::set_world(w)
+  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b; Err(e) => panic("wasm load: " + e) }
+  let sha = crypto::sha256_hex(wasm)
+  let wasm_imm = wasm.to_imm()
+  for pad_len in [4096, 23800] {
+    let d_big = tgdiff_mkdata("fuel-" + pad_len.to_string(), ["9001"], cid="tg-fuel")
+    let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, "tg-fuel")
+    let stop = host_runtime::CancelToken::new()
+    let inbox = host_plugins::ConnectInbox::new()
+    let drained : Channel[String] = Channel::new(1)
+    let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(8)
+    let sb_pad = StringBuilder::new()
+    for _ in 0..<pad_len { sb_pad.write_string("a") }
+    let pad = sb_pad.to_string()
+    let sb = StringBuilder::new()
+    sb.write_string("{\"ok\":true,\"result\":[")
+    for i in 0..<10 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"update_id\":")
+      sb.write_string((500 + i).to_string())
+      sb.write_string(",\"message\":{\"message_id\":")
+      sb.write_string((100 + i).to_string())
+      sb.write_string(",\"date\":1,\"chat\":{\"id\":9001,\"type\":\"private\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"L\"},\"text\":\"")
+      sb.write_string(pad)
+      sb.write_string("\"}}")
+    }
+    sb.write_string("]}")
+    let big_body = sb.to_string()
+    let seen_events = AtomicInt::new(0)
+    let mut next_body = ""
+    let mut saw_poll2 = false
+    let t0 = clock_monotonic_us() / 1000L
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        let m = match proto::parse_manifest(BUILTIN_TG_MANIFEST) { Ok(v) => v; Err(xs) => panic(xs[0].message) }
+        let net = host_plugins::Net::{
+          via: fn(_u) { "" },
+          resolve: fn(_h, _ms) { Ok(["149.154.167.220"]) },
+          send: fn(_ask, _ms) {
+            let bytes = "{\"ok\":true,\"result\":{\"id\":4204,\"username\":\"fuel_bot\"}}".to_bytes()
+            let mut sent = false
+            Ok(host_plugins::HttpAnswer::{
+              head: fn(_ms : Int) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) },
+              read: fn(_ms : Int) { if sent { Ok(None) } else { sent = true; Ok(Some(bytes)) } },
+              read_poll: fn(_ms : Int) { if sent { Ok(None) } else { sent = true; Ok(Some(bytes)) } },
+              close: fn() { () },
+            })
+          },
+        }
+        let drv = host_plugins::ConnectDriver::new(
+          host_plugins::PluginTools::new(d_big, host_plugins::SyncBox::new()),
+          TGDIFF_WS, BUILTIN_TG_PLUGIN_ID, m, sha, wasm_imm.to_bytes(),
+          host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+          host_plugins::CallEnv::{
+            secret: fn(_p, k, h) { if k == "bot_token" && h == "api.telegram.org" { Ok(host_plugins::Secret::{ value: "1:TOK", active: fn() { true } }) } else { Err(proto::policy_err("denied", "")) } },
+            net, stop, now_ms: 10000L, clock: fn() { 10000L },
+          },
+          fn(_m) { () },
+          instance_id="tg-fuel-" + pad_len.to_string(),
+          config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("9001")])), ("pairing", proto::js("host"))]),
+          on_event=Some(fn(ev) { if ev.event_type == "message" { let _ = seen_events.fetch_add(1) }; Ok(()) }),
+          async_transport=Some(async_ch),
+          kv_hook=Some(builtin_tg_kv_hook(d_big, bot_key)),
+        )
+        drv.run(inbox, stop, drained)
+      })
+      let j1 = match async_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("missing poll 1") }
+      host_plugins::finish_async_http_job(j1, [proto::AsyncResult::HttpResponse(j1.requests[0].id, 200, [], big_body)], [].to_imm())
+      match async_ch.recv_timeout(5000L) {
+        Ok(Some(j2)) => {
+          saw_poll2 = j2.requests[0].url.contains("getUpdates")
+          next_body = match j2.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
+        }
+        _ => ()
+      }
+      host_runtime::cancel(stop)
+      inbox.nudge()
+      let _ = drained.recv()
+    })
+    let ms = clock_monotonic_us() / 1000L - t0
+    io_eprintln(w, "fuel guard pad=" + pad_len.to_string() + " bytes=" + big_body.length().to_string() + " saw_poll2=" + saw_poll2.to_string() + " seen=" + seen_events.load().to_string() + " off=" + host_connects::telegram_state_offset(d_big, bot_key).unwrap_or(-1L).to_string() + " ms=" + ms.to_string())
+    r4_tg_ck(saw_poll2, "poll 2 issued for pad=" + pad_len.to_string())
+    if pad_len == 4096 {
+      r4_tg_ck(seen_events.load() == 10 && host_connects::telegram_state_offset(d_big, bot_key) == Some(510L), "42.5KB batch delivered all 10 and advanced offset to 510")
+    } else {
+      r4_tg_ck(seen_events.load() == 0 && next_body.contains("\"limit\":1"), "240KB batch fell back to limit=1 without trapping out of fuel")
+    }
+  }
 }
