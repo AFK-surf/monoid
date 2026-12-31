@@ -1400,7 +1400,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.woke.missed_in_stream = false
   self.woke.sql_failed_in_stream = false
   self.woke.sql_replay_wait_ms = 0
-  self.woke.user_send_wake_pending = false; self.woke.on_user_send_sleeping = None
+  woke_clear_user_send_wake(self.woke)
   self.link.forget()
   self.note_back_state()
   self.paused_for_admission = false
@@ -1432,7 +1432,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   }
   self.clear_shared_reconciliation()
   self.stopped = true
-  self.woke.user_send_wake_pending = false; self.woke.on_user_send_sleeping = None
+  woke_clear_user_send_wake(self.woke)
   self.mirror.on_stream_sql_fail = None
   self.clear_overview_fetch()
   self.clear_handover()

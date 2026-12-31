@@ -97,6 +97,10 @@ fn FirstSends::new() -> FirstSends {
   FirstSends::{ all: Map::new(), at: OutboxOrder::new(), station_hub_sleeping: fn(_st : String) -> Bool { false } }
 }
 
+fn FirstSends::reset_for_db(self : FirstSends) -> FirstSends {
+  FirstSends::{ all: Map::new(), at: OutboxOrder::new(), station_hub_sleeping: self.station_hub_sleeping }
+}
+
 fn FirstSends::get(self : FirstSends, key : String) -> Option[FirstChatSends] {
   match self.all.get(key) { Some(slot) => Some(slot.value); None => None }
 }
@@ -275,6 +279,25 @@ fn LocalOutbox::first_sends_failed(self : LocalOutbox, first : FirstChatSends, r
   match self.keep_first_sends(failed) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => self.publish_first_sends(failed)
+  }
+}
+
+/// Fail any first sends for `station` parked waiting on a sleeping station (`making == true`,
+/// no thread yet, no in-flight request) so a failed wake surfaces the reason and offers retry.
+pub fn LocalOutbox::fail_waiting_first_sends(
+  self : LocalOutbox,
+  station : String,
+  reason : String,
+  code~ : Option[base_codec::Json] = None,
+) -> Unit {
+  self.load_first_station(station)
+  for key in self.first_sends.keys_at(station) {
+    if self.in_flight_pending.get(key).is_some() { continue }
+    match self.first_sends.get(key) {
+      Some(first) if first.station == station && first.making && first.thread.is_none() =>
+      self.first_sends_failed(first, reason, code=code)
+      _ => ()
+    }
   }
 }
 

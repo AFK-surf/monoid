@@ -691,6 +691,15 @@ fn asleep_answered(dev : RuntimeSession, asleep : String, call : AsleepCall, fai
   if dev.stopped {
     return
   }
+  match failed {
+    Some((_, key)) if call.station_addr.length() > 0 && !call.owner.stopped && call.owner_epoch == call.owner.core.account_epoch => {
+      call.owner.core.fail_waiting_first_sends(call.station_addr, i18n::tr(sess_lang(call.owner), key))
+      if !physical_equal(call.owner, dev) {
+        let _ = drain_and_emit(call.owner)
+      }
+    }
+    _ => ()
+  }
   for w in call.waiters {
     answer_asleep_waiter(dev, w, failed)
   }

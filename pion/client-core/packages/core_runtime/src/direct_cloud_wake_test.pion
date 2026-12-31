@@ -829,3 +829,47 @@ test "direct cloud wake: EOF -> user send (direct_woken active) -> late closed w
   let _ = h.rt.run_ready()
   runtime_integration_must(!ev.is_sleeping(), "EOF after running wake does not re-enter sleeping state")
 }
+
+test "direct cloud wake: failed wake settles sleeping-blocked first send into retryable failed state" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let st1 = IT_WS1 + "/st1"
+  let reqs : Array[String] = []
+  let tr = sync::StationTransport::{
+    request_k: fn(_ : String, p : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      reqs.push(p)
+      k(effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  sess.core.attach_station_transport(st1, tr, workspace=IT_WS1)
+  let ev = match sess.core.station_events(st1) { Some(e) => e; None => panic("missing station events") }
+  ev.start(h.rt)
+  let _ = h.rt.run_ready()
+  ev.note_station_sleeping(11)
+
+  let saved_first = [""]
+  h.extra_sql.push(fn(sql_text : String, params : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if sql_text.starts_with("INSERT INTO first") && params.length() >= 3 {
+      saved_first[0] = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+      return None
+    }
+    if sql_text.starts_with("SELECT json FROM first") && saved_first[0] != "" {
+      return Some([base_codec::json_arr([base_codec::json_str(saved_first[0])])])
+    }
+    None
+  })
+  // Queue first send to an existing session with no thread via explicit chat.send (by session).
+  send(h, sess, "{\"id\":501,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st1 + "\",\"session\":\"sess-wake-fail\",\"text\":\"hello asleep\"}}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(reqs.length() == 0, "sleeping first send deferred until wake")
+  let before = saved_first[0]
+  runtime_integration_must(before.contains("\"making\":true") && before.contains("\"failed\":null"), "first send stays making=true while wake is in flight: " + before)
+
+  // Cloud wake fails with 403 -> parked first send settles to making=false with failure reason (retryable).
+  let req = dcw_take(h, "st1")
+  h.reply(req, 403, "{\"error\":\"forbidden\"}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let after = saved_first[0]
+  runtime_integration_must(after.contains("\"making\":false") && !after.contains("\"failed\":null"), "failed wake must settle first send to retryable failed state: " + after)
+}

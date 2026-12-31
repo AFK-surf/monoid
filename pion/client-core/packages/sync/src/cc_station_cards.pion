@@ -107,6 +107,10 @@ pub fn ClientCore::clear_station_sleeping(self : ClientCore, st : String) -> Uni
   }
 }
 
+pub fn ClientCore::fail_waiting_first_sends(self : ClientCore, st : String, reason : String) -> Unit {
+  self.local_outbox.fail_waiting_first_sends(st, reason)
+}
+
 /// Trigger a deduped direct cloud wake when the user explicitly sends a message to a sleeping or offline
 /// platform/Hub-less serverless station. Never called by background queue flushes or autodial.
 fn ClientCore::maybe_wake_for_user_send(self : ClientCore, st : String) -> Unit {

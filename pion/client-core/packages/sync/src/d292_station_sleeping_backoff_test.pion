@@ -488,3 +488,40 @@ test "d292: late 200 headers with serving_link_getter returning uid 0 abort as E
   d284_must(ev.woke.hub_sleeping, "late headers with uid 0 must not clear hub_sleeping")
   d284_must(match ev.handoff.previous { Some((why, _)) => why == "open_failed"; None => false }, "aborted before opening")
 }
+
+test "d292: switch_account_db preserves first_sends.station_hub_sleeping gate" {
+  let rt = effect::Runtime::new()
+  let sim_a = SimAccountDb::new(rt)
+  let sim_b = SimAccountDb::new(rt)
+  let db_b = match sql::Sql::open(sim_b.sh, "acct-bob-sleep") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open bob failed")
+  }
+  let st = OPS_WS + "/st-switch-sleep"
+  let reqs : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, p : String, _ : Array[(String, String)], _ : Bytes, _ : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      reqs.push(p)
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, _ : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+  let core = ops_core(rt, sim_a, HeldStation::new())
+  match core.switch_account_db(db_b, "u-alice", emit_auth_boundary=false) {
+    Ok(_) => ()
+    Err(e) => panic("switch_account_db failed: " + e)
+  }
+  core.set_online(true)
+  core.attach_station_transport(st, tr, workspace=OPS_WS)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("missing station events") }
+  ev.note_station_sleeping(42)
+  d284_must(core.station_is_sleeping(st), "station marked sleeping after switch_account_db")
+  core.local_outbox.may_dispatch_first = fn(_s : String) -> Bool { true }
+  let msg = base_codec::json_obj([("text", base_codec::json_str("after switch"))])
+  d284_must(core.local_outbox.queue_first_send(rt, st, "sess-sw", "m-sw", msg, fn() -> Unit {}) is sql::SqlResult::Ok(_), "queued first send after switch")
+  let _ = rt.run_ready()
+  d284_must(reqs.length() == 0, "sleeping gate survived switch_account_db")
+  match core.local_outbox.first_sends.get(first_sends_key(st, "sess-sw")) {
+    Some(f) => d284_must(f.making && f.failed.is_none(), "first send kept making=true after switch_account_db")
+    None => panic("missing queued first send after switch")
+  }
+}
