@@ -130,7 +130,7 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
     let local_cid = plugin_connect_id(id, iid)
     if plugin_connect_run(job.want_ws, id, instance_id=iid).is_some() {
       if let Some(edit_ts) = eff_edit_ts {
-        return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, surface=surf) {
+        return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, thread_id=out_thread_id, surface=surf) {
           Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
           Err(e) => refused(e)
         }
@@ -157,7 +157,7 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
   if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
   if holder == here {
     if let Some(edit_ts) = eff_edit_ts {
-      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text) {
+      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text, thread_id=out_thread_id) {
         Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
         Err(e) => refused(e)
       }
@@ -263,13 +263,17 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
         (field_or_str(arg(1)), field_or_str(arg(2)))
       }
       if msg_id == "" { return Err("edit requires message ts") }
-      plugin_connect_edit(ws, cid, channel, msg_id, edit_text, surface=surf)?
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      plugin_connect_edit(ws, cid, channel, msg_id, edit_text, thread_id=thread_id, surface=surf)?
       base_codec::json_bool(true)
     }
     "delete" => {
       let msg_id = field(target, "ts")
       if msg_id == "" { return Err("delete requires message ts") }
-      plugin_connect_delete(ws, cid, channel, msg_id, surface=surf)?
+      let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
+      let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
+      plugin_connect_delete(ws, cid, channel, msg_id, thread_id=thread_id, surface=surf)?
       base_codec::json_bool(true)
     }
     "typing" => {
@@ -512,56 +516,10 @@ fn record_plugin_thread_route_db(data : String, route_id : String, channel : Str
   }
 }
 
-fn record_plugin_msg_route_db(db : sql_db::Db, route_id : String, channel : String, message_ts : String, routed_ts : String) -> Unit {
-  if route_id == "" || channel == "" || message_ts == "" || routed_ts == "" { return }
-  let _ = db.run(
-    "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,?2,?3,?4) ON CONFLICT(connect,channel,thread_ts) DO UPDATE SET station=excluded.station",
-    [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(routed_ts)],
-  )
-}
-
 /// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
 /// station judges again, else the channel's, but for a sender claimed here, whose chat is this station's.
-fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent, home_ws~ : String = "") -> (String, String) {
+fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> (String, String) {
   let none = ("", ev.thread_ts)
-  let route_id = host_upkeep::plugin_route_id(ws, id)
-  let eff_home = if home_ws != "" { home_ws } else { ws }
-  if ev.kind == "plugin-edit" && ev.author == "" {
-    // Step A: exact \x01msg mapping.
-    if ev.message_ts != "" {
-      if let Ok(Some(r)) = db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)]) {
-        let raw = text_column(r, "station")
-        let sep = raw.index_of("\u{1}")
-        let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
-        if routed != "" {
-          return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(routed)]) {
-            Ok(Some(tr)) => (text_column(tr, "station"), routed); _ => none
-          }
-        }
-      }
-    }
-    // Step B: local non-handed-over message stays here instead of falling back to an old remote station.
-    if plugin_local_edit_message_exists(db, ws, eff_home, id, route_id, ev.channel, ev.message_ts) { return none }
-    // Step C: explicit non-channel threadId never falls back across threads.
-    if ev.thread_ts != "" && ev.thread_ts != ev.channel {
-      return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)]) {
-        Ok(Some(r)) => (text_column(r, "station"), ev.thread_ts); _ => none
-      }
-    }
-    // Step D: bounded single-station fallback only when no local un-handed-over thread exists in this channel.
-    if plugin_local_channel_thread_exists(db, ws, eff_home, id, route_id, ev.channel) { return none }
-    return match db.all("SELECT DISTINCT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND station != '' LIMIT 2", [base_codec::json_str(route_id), base_codec::json_str(ev.channel)]) {
-      Ok(rs) if rs.length() == 1 && text_column(rs[0], "station") != "" => {
-        let st = text_column(rs[0], "station")
-        let pick_ts = match db.first("SELECT thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND station=?3 AND thread_ts=?4 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(st), base_codec::json_str(ev.thread_ts)]) {
-          Ok(Some(_)) => ev.thread_ts
-          _ => match db.first("SELECT thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND station=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(st)]) { Ok(Some(r)) => text_column(r, "thread_ts"); _ => ev.thread_ts }
-        }
-        (st, pick_ts)
-      }
-      _ => none
-    }
-  }
   let prefix = "plugin:" + id + ":"
   let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return none }
   if ev.thread_ts == station_store::WORKSPACE_THREAD {
@@ -670,15 +628,6 @@ fn plugin_routes_kept(db : sql_db::Db, data : String, here : String, peer : Stri
   let route_id = host_upkeep::plugin_route_id(ws, id)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for x in values(threads) {
-      if field(x, "kind") == "msg" {
-        let ch = field(x, "channel")
-        let mts = field(x, "messageTs")
-        let raw = field(x, "routedTs")
-        let sep = raw.index_of("\u{1}")
-        let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
-        if ch != "" && mts != "" && routed != "" { record_plugin_msg_route_db(t, route_id, ch, mts, routed) }
-        continue
-      }
       if field(x, "channel") == "" || field(x, "threadTs") == "" { continue }
       match route_connect_thread_db(t, here, route_id, field(x, "channel"), field(x, "threadTs"), Some(field(x, "station"))) { Ok(_) => (); Err(e) => return Err(reject(e)) }
     }

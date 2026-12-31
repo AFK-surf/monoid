@@ -317,9 +317,10 @@ pub fn sweep_orphan_outbound_media(media_dir : String, now_ms : Int64, max_age_m
   }
 }
 
-/// Normalizes outbound thread id so threadless conversations (`shared`, empty, or `channel`) always pass `""` (P1-09).
+/// Normalizes outbound thread id so threadless conversations (`shared`, empty, `channel`, or host synthetic `@...`
+/// addresses such as `WORKSPACE_THREAD` and claimed-member `@<uid>/<email>`) always pass `""` (P1-09).
 fn plugin_outbound_thread_id(channel : String, thread_ts : String, shared : Bool) -> String {
-  if shared || thread_ts == "" || thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD {
+  if shared || thread_ts == "" || thread_ts == channel || thread_ts.starts_with("@") {
     ""
   } else {
     thread_ts

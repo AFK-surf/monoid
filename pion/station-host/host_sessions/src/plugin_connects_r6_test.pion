@@ -249,19 +249,20 @@ test "R6 #7: withdraw_card uses home_ws on NULL ws and refuses answered/supersed
   db.close()
 }
 
-test "R6 #8 & #9: authorless edit message routing, pluginThreadId route export, and fallback msg_id round-trip" {
+test "R6 #8 & #9: authored edit routing, pluginThreadId route export, and fallback msg_id round-trip" {
   let db = r6_db()
   let rid = host_upkeep::plugin_route_id("ws_1", "acme.chat")
   // Claimed route -> st-a AND ordinary route -> st-c coexist in room-1
   r6_ck(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@u1/a@example.com','st-a'),(?1,'room-1','room-1','st-c')", [base_codec::json_str(rid)]) is Ok(_), "routes")
-  record_plugin_msg_route_db(db, rid, "room-1", "m-claimed-1", "@u1/a@example.com")
   let ev_edit = host_connects::ConnectInboundEvent::{
     kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
-    channel: "room-1", thread_ts: "room-1", message_ts: "m-claimed-1", author: "", text: "edited",
+    channel: "room-1", thread_ts: "room-1", message_ts: "m-claimed-1", author: "plugin:acme.chat:u1", text: "edited",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
   }
-  r6_ck(plugin_thread_station(db, "ws_1", "acme.chat", ev_edit) == ("st-a", "@u1/a@example.com"), "authorless edit routes via message route to st-a (not st-c)")
+  r6_ck(plugin_thread_station(db, "ws_1", "acme.chat", ev_edit) == ("st-a", "@u1/a@example.com"), "authored edit routes to claimed user's st-a (not st-c)")
+  let ev_no_author = host_connects::ConnectInboundEvent::{ ..ev_edit, author: "" }
+  r6_ck(plugin_thread_station(db, "ws_1", "acme.chat", ev_no_author).0 == "", "authorless edit no longer cross-station routed")
 
   // Fallback message IDs (`local-99` and 201-char) are site-independent and round-trip in `threads.links.pluginMsgIds`
   let mut long_id = ""

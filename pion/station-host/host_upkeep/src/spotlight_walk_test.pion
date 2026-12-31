@@ -1,0 +1,751 @@
+// Always-on (release-safe) tests for handle-based Spotlight fallback walking, trusted alias
+// link binding, `VerifiedFileHit` ranking/caching without `real()`, entry dedup, `content_truncated`,
+// mid-read cancellation, and TOCTOU swap defense.
+
+import "base_codec"
+import "fs"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+fn spw_has_complete_cache(state : FileSearchState) -> Bool {
+  state.found.with_lock(fn(f_map) {
+    for k in f_map.keys() {
+      if !f_map[k].incomplete { return true }
+    }
+    false
+  })
+}
+
+test "spotlight walk enforces handle identity, alias binding, dedup, truncation, read cut, and TOCTOU defense" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let base = rf_tmp("spot-walk")
+  let home = base + "/home"
+  let lc_doc = rf_mkfile(home + "/documents/secret.txt", "tccword")
+  let uc_desk = rf_mkfile(home + "/DESKTOP/secret.txt", "tccword")
+  let ok_work = rf_mkfile(home + "/work/tccword.txt", "ok")
+  let cfg_file = rf_mkfile(home + "/work/config.md", "ok")
+  let resolved_home = real(home).unwrap_or(home)
+  let never_cut = fn() -> Bool { false }
+  let (home_segs, home_id, home_links) = match resolve_home_with_aliases(w, home, resolved_home, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve home failed")
+  }
+  let home_vroot = VerifiedRoot::{
+    orig: home,
+    canon: resolved_home,
+    base_segs: home_segs,
+    base_id: home_id,
+    alias_links: home_links,
+    rel_segs: [],
+    dir_id: home_id,
+  }
+  let stop = host_runtime::CancelToken::new()
+  let disabled_probe = fn(_ms : Int) -> Result[String, String] {
+    Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+  }
+
+  // 1) Handle walk blocks case-variant TCC dirs, flags identity mismatch as read_err, and aborts on is_cut.
+  let wf_tcc = walk_verified_roots_nofollow(
+    w, [home_vroot], ["tccword"], [], 100, None, fn(_p, _c) { true }, None, home, resolved_home, home_id, never_cut,
+  )
+  spt_assert(
+    wf_tcc.paths.contains(ok_work) && !wf_tcc.paths.contains(lc_doc) && !wf_tcc.paths.contains(uc_desk) && !wf_tcc.read_err,
+    "handle walk blocks case-variant TCC dirs",
+  )
+  let stale_vroot = VerifiedRoot::{
+    orig: home + "/work",
+    canon: resolved_home + "/work",
+    base_segs: home_segs,
+    base_id: home_id,
+    alias_links: home_links,
+    rel_segs: ["work"],
+    dir_id: (home_id.0, home_id.1 + 999999L),
+  }
+  let wf_changed = walk_verified_roots_nofollow(
+    w, [stale_vroot], ["tccword"], [], 100, None, fn(_p, _c) { true }, None, home, resolved_home, home_id, never_cut,
+  )
+  spt_assert(wf_changed.read_err && wf_changed.left && wf_changed.paths.length() == 0, "handle walk sets read_err on identity mismatch")
+  let wf_cut = walk_verified_roots_nofollow(
+    w, [home_vroot], ["tccword"], [], 100, None, fn(_p, _c) { true }, None, home, resolved_home, home_id, fn() -> Bool { true },
+  )
+  spt_assert(wf_cut.cut && wf_cut.left, "handle walk aborts immediately on is_cut")
+
+  // 2) `read_open_file_if_le` mid-read `is_cut` returns `Aborted`.
+  let rd_file = rf_mkfile(home + "/work/readcut.txt", "hello world content")
+  let open_d = match fs::open_dir(w, resolved_home + "/work") { Ok(d) => d; Err(e) => panic(e.to_string()) }
+  let open_f = match fs::dir_open_file(w, open_d, "readcut.txt", VW_RO_OPTS) { Ok(f) => f; Err(e) => panic(e.to_string()) }
+  let _ = fs::dir_close(w, open_d)
+  let rd_calls = [0]
+  let rd_res = read_open_file_if_le(w, open_f, VW_MAX_CONTENT_BYTES, fn() -> Bool {
+    rd_calls[0] = rd_calls[0] + 1
+    rd_calls[0] >= 3
+  })
+  spt_assert(rd_res is ReadOpenFile::Aborted && rd_calls[0] == 3, "read_open_file_if_le aborts before read_at")
+  let open_d2 = match fs::open_dir(w, resolved_home + "/work") { Ok(d) => d; Err(e) => panic(e.to_string()) }
+  let open_f2 = match fs::dir_open_file(w, open_d2, "readcut.txt", VW_RO_OPTS) { Ok(f) => f; Err(e) => panic(e.to_string()) }
+  let _ = fs::dir_close(w, open_d2)
+  let rd_calls2 = [0]
+  let rd_res2 = read_open_file_if_le(w, open_f2, VW_MAX_CONTENT_BYTES, fn() -> Bool {
+    rd_calls2[0] = rd_calls2[0] + 1
+    rd_calls2[0] >= 4
+  })
+  spt_assert(rd_res2 is ReadOpenFile::Aborted && rd_calls2[0] == 4, "read_open_file_if_le aborts immediately after first read_at")
+  spt_assert(rd_file != "", "readcut fixture exists")
+
+  // 3) Alias dedup (`[alias_work/, alias_work]` -> 1; `[alias_work/, home/work]` -> 2 roots, 1 E2E hit) + symlinked home.
+  let alias_home = base + "/alias-home"
+  spt_assert(station_sys::symlink(resolved_home, alias_home, true), "create alias_home symlink")
+  let alias_work = alias_home + "/work"
+  let canon_work = resolved_home + "/work"
+  let same_prefix_mode = file_search_resolve_spot_mode(
+    FileSearchState::new(), Some(w), [alias_work + "/", alias_work], false, stop,
+    fn() -> Int64 { 1000L }, fn() -> Int64 { 4000L }, true, true, None, false,
+    Some(spf_deps(run_probe=Some(disabled_probe), privacy_home=Some(alias_home))),
+  )
+  spt_assert(same_prefix_mode.safe_open_pinned.length() == 1, "same display prefix with trailing slash merges to 1")
+  let dup_mode = file_search_resolve_spot_mode(
+    FileSearchState::new(), Some(w), [alias_work + "/", home + "/work"], false, stop,
+    fn() -> Int64 { 1000L }, fn() -> Int64 { 4000L }, true, true, None, false,
+    Some(spf_deps(run_probe=Some(disabled_probe), privacy_home=Some(alias_home))),
+  )
+  let mut found_alias_hop = false
+  if dup_mode.safe_open_pinned.length() >= 1 {
+    for lnk in dup_mode.safe_open_pinned[0].alias_links {
+      if lnk.name == "alias-home" && lnk.expected_target == resolved_home {
+        found_alias_hop = true
+      }
+    }
+  }
+  spt_assert(
+    dup_mode.safe_open_pinned.length() == 2 &&
+    dup_mode.safe_open_pinned[0].orig == alias_work &&
+    dup_mode.safe_open_pinned[0].canon == canon_work &&
+    found_alias_hop,
+    "safe_open_pinned keeps distinct display prefixes and binds alias-home hop",
+  )
+  // Direct `resolved_home/work` root matching only `canon_rpriv` must NOT inherit `alias-home` alias_links.
+  match verify_safe_reader_root(
+    w, resolved_home + "/work", alias_home, resolved_home,
+    dup_mode.safe_open_pinned[0].base_segs, dup_mode.safe_open_pinned[0].base_id,
+    dup_mode.safe_open_pinned[0].alias_links, never_cut,
+  ) {
+    ReaderRootCheck::Safe(direct_vr) => spt_assert(direct_vr.alias_links.length() == 0, "resolved_priv match does not attach home_alias_links")
+    _ => panic("expected Safe for direct resolved_home/work")
+  }
+  let dup_data = base + "/dup-data"
+  let _ = rf_mkfile(dup_data + "/config.json", "{\"drive\":{\"roots\":[\"" + alias_work + "/\",\"" + home + "/work\"]}}")
+  let dup_state = FileSearchState::new()
+  let dup_reader = spf_viewer(["read"])
+  let (dup_r1, dup_s1) = match search_files_group_stats(
+    w, dup_data, dup_reader, ["config"], 10, stop, 5000L,
+    state=dup_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(alias_home),
+    spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([base + "/no-apps"]))),
+  ) { Ok(v) => v; Err(e) => panic("dup root search failed: " + e) }
+  let dup_paths1 = fs_hit_paths(dup_r1)
+  spt_assert(dup_paths1.length() == 1 && dup_paths1[0] == alias_work + "/config.md" && dup_s1.complete, "physical dedup returns single alias_work/config.md")
+  match dup_r1 {
+    Some(g) => match base_codec::json_get(g, "hits") {
+      Some(Arr(items)) => {
+        for item in items {
+          for field in ["path", "root", "rel"] {
+            match base_codec::json_get(item, field) {
+              Some(Str(sv)) => spt_assert(!sv.contains("//"), "no double slash in " + field + ": " + sv)
+              _ => ()
+            }
+          }
+          spt_assert(base_codec::json_get(item, "path") is Some(Str(pv)) && pv == alias_work + "/config.md", "exact handle-built path")
+          spt_assert(base_codec::json_get(item, "root") is Some(Str(rv)) && rv == alias_work + "/", "root attributed to first configured pin")
+          spt_assert(base_codec::json_get(item, "rel") is Some(Str(lv)) && lv == "config.md", "exact rel")
+        }
+      }
+      _ => panic("dup root missing hits array")
+    }
+    None => panic("dup root expected result")
+  }
+  let (dup_r2, dup_s2) = match search_files_group_stats(
+    w, dup_data, dup_reader, ["config"], 10, stop, 5000L,
+    state=dup_state, clock=Some(FileSearchClock::new(2000L)), home_override=Some(alias_home),
+    spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([base + "/no-apps"]))),
+  ) { Ok(v) => v; Err(e) => panic("dup root cached search failed: " + e) }
+  spt_assert(dup_s2.from_cache, "dup root second query hits cache")
+  spf_assert_same_paths("dup root cached parity", fs_hit_paths(dup_r2), dup_paths1)
+  spt_assert(cfg_file != "", "cfg_file exists")
+
+  // 4) Nested alias dedup: `[alias_home, home + "/work"]` with limit=1 + content hit must not double-count
+  //    or spuriously set content_skipped; content hit is preserved and only first display path is returned.
+  let na_base = base + "/nested"
+  let na_home = na_base + "/home"
+  let na_named = rf_mkfile(na_home + "/work/dedupword-name.txt", "x")
+  let na_body = rf_mkfile(na_home + "/work/body.txt", "dedupword")
+  let na_alias = na_base + "/alias-nested"
+  spt_assert(station_sys::symlink(na_home, na_alias, true), "create na_alias symlink")
+  let na_res = real(na_home).unwrap_or(na_home)
+  let (na_segs, na_hid, na_links) = match resolve_home_with_aliases(w, na_alias, na_res, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve na_alias failed")
+  }
+  let na_r1 = VerifiedRoot::{ orig: na_alias, canon: na_res, base_segs: na_segs, base_id: na_hid, alias_links: na_links, rel_segs: [], dir_id: na_hid }
+  let (na_wsegs, na_wid, na_wlinks) = match resolve_home_with_aliases(w, na_home, na_res, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve na_home failed")
+  }
+  let na_wdir = match open_dir_chain_from_root(w, vw_push_seg(na_wsegs, "work"), false, "", "", na_hid, never_cut) {
+    OpenVerifiedDir::Opened(d, id) => { let _ = fs::dir_close(w, d); id }
+    _ => panic("open na_home/work failed")
+  }
+  let na_r2 = VerifiedRoot::{
+    orig: na_home + "/work", canon: na_res + "/work",
+    base_segs: na_wsegs, base_id: na_wid, alias_links: na_wlinks, rel_segs: ["work"], dir_id: na_wdir,
+  }
+  let na_walk = walk_verified_roots_nofollow(
+    w, [na_r1, na_r2], ["dedupword"], [], 10, Some(2), fn(_p, _c) { true }, Some(2),
+    na_alias, na_res, na_hid, never_cut,
+  )
+  spt_assert(!na_walk.content_skipped, "nested aliases must not double-count into content_skipped")
+  spt_assert(na_walk.paths.length() == 2, "nested aliases emit exactly one named hit and one content hit")
+  spt_assert(na_walk.paths.contains(na_named) && na_walk.paths.contains(na_body), "BFS visits na_home/work before na_alias/work and keeps first-visited path")
+  let na_eq_r1 = VerifiedRoot::{ orig: na_alias + "/work", canon: na_res + "/work", base_segs: na_segs, base_id: na_hid, alias_links: na_links, rel_segs: ["work"], dir_id: na_wdir }
+  let na_eq_walk = walk_verified_roots_nofollow(
+    w, [na_eq_r1, na_r2], ["dedupword"], [], 10, Some(2), fn(_p, _c) { true }, Some(2),
+    na_alias, na_res, na_hid, never_cut,
+  )
+  spt_assert(!na_eq_walk.content_skipped && na_eq_walk.paths.length() == 2, "equal-depth aliases dedup cleanly without content_skipped")
+  spt_assert(
+    na_eq_walk.paths.contains(na_alias + "/work/dedupword-name.txt") &&
+    na_eq_walk.paths.contains(na_alias + "/work/body.txt") &&
+    !na_eq_walk.paths.contains(na_named),
+    "equal-depth alias dedup keeps first root display path",
+  )
+
+  // 5) Exact `most=1` fill with pending content hit reports `content_truncated` via `left == true && !cut`.
+  //    Place `notes.txt` at depth 1 and `truncword.txt` at depth 2 so BFS deterministically queues
+  //    `notes.txt` in `cand_files` before filling `most=1` with `truncword.txt`.
+  let ct_home = base + "/ct-home"
+  let _ = rf_mkfile(ct_home + "/notes.txt", "truncword")
+  let _ = rf_mkfile(ct_home + "/z_sub/truncword.txt", "ok")
+  let ct_res = real(ct_home).unwrap_or(ct_home)
+  let (ct_segs, ct_hid, ct_links) = match resolve_home_with_aliases(w, ct_home, ct_res, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve ct_home failed")
+  }
+  let ct_root = VerifiedRoot::{ orig: ct_home, canon: ct_res, base_segs: ct_segs, base_id: ct_hid, alias_links: ct_links, rel_segs: [], dir_id: ct_hid }
+  let ct_walk = walk_verified_roots_nofollow(
+    w, [ct_root], ["truncword"], [], 1, None, fn(_p, _c) { true }, Some(2), ct_home, ct_res, ct_hid, never_cut,
+  )
+  spt_assert(ct_walk.paths.length() == 1 && ct_walk.left && !ct_walk.cut, "exact most=1 fill with pending content reports left=true && !cut")
+
+  // 6) Strengthened TOCTOU swap defense (serial & parallel): exact `[sw_good]`, zero complete cache.
+  let run_swap_test = fn(label : String, parallel : Bool) -> Unit {
+    let sw_base = base + "/swap-" + label
+    let sw_home = sw_base + "/home"
+    let sw_good = rf_mkfile(sw_home + "/good/swapword.txt", "ok")
+    let sw_doc = rf_mkfile(sw_home + "/Documents/swapword.txt", "secret")
+    let sw_dir = sw_home + "/swapdir"
+    let _ = rf_mkfile(sw_dir + "/swapword.txt", "stale")
+    let sw_data = sw_base + "/data"
+    let _ = rf_mkfile(sw_data + "/config.json", "{\"drive\":{\"roots\":[\"" + sw_home + "/good\",\"" + sw_dir + "\"]}}")
+    let sw_state = FileSearchState::new()
+    let sw_reader = spf_viewer(["read"])
+    let sw_probe = fn(_ms : Int) -> Result[String, String] {
+      let _ = remove_tree_under_root(station_sys::tmpdir(), sw_dir)
+      spt_assert(fs::lstat(w, sw_dir).is_err(), label + ": swapdir removed")
+      spt_assert(station_sys::symlink(sw_home + "/Documents", sw_dir, true), label + ": swapdir symlinked to Documents")
+      match fs::lstat(w, sw_dir) {
+        Ok(m) => spt_assert(m.kind is fs::FileKind::Symlink, label + ": swapdir is now symlink")
+        Err(_) => panic(label + ": swapdir lstat failed after symlink")
+      }
+      Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+    }
+    let sw_deps = Some(spf_deps(run_probe=Some(sw_probe), apps_dirs=Some([sw_base + "/no-apps"])))
+    let (r1, s1) = if parallel {
+      let g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+      let pre = file_search_preflight_with(
+        w, sw_data, sw_reader, ImmArray::from_array(["swapword"]), 10, stop, 5000L, None, false, g,
+        state=sw_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(sw_home), spot_deps=sw_deps,
+      )
+      let _ = g.recv()
+      let (res, _, st) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=sw_state)
+      (res, st)
+    } else {
+      match search_files_group_stats(
+        w, sw_data, sw_reader, ["swapword"], 10, stop, 5000L,
+        state=sw_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(sw_home), spot_deps=sw_deps,
+      ) { Ok(v) => v; Err(e) => panic(label + " swap failed: " + e) }
+    }
+    let p1 = fs_hit_paths(r1)
+    spf_assert_same_paths(label + ": exact swap hits", p1, [sw_good])
+    spt_assert(!p1.contains(sw_doc) && !s1.complete && !s1.cut, label + ": swap !complete && !cut")
+    spt_assert(!spw_has_complete_cache(sw_state), label + ": swap has no complete cache entry")
+  }
+  run_swap_test("serial", false)
+  run_swap_test("parallel", true)
+
+  // 7) Tampering `alias_home` during probe while original `home` still exists is rejected by `verify_alias_links`.
+  let ah_base = base + "/ah-swap"
+  let ah_home = ah_base + "/home"
+  let ah_other = ah_base + "/other"
+  let _ = rf_mkfile(ah_home + "/work/ahword.txt", "ok")
+  let _ = rf_mkfile(ah_other + "/Documents/ahword.txt", "secret")
+  let ah_link = ah_base + "/alias-home"
+  spt_assert(station_sys::symlink(ah_home, ah_link, true), "create ah_link")
+  let ah_data = ah_base + "/data"
+  let _ = rf_mkfile(ah_data + "/config.json", "{\"drive\":{\"roots\":[\"" + ah_link + "/work\"]}}")
+  let ah_state = FileSearchState::new()
+  let ah_probe = fn(_ms : Int) -> Result[String, String] {
+    let _ = fs::remove_file(w, ah_link)
+    spt_assert(fs::lstat(w, ah_link).is_err(), "ah_link removed before retarget")
+    spt_assert(station_sys::symlink(ah_other, ah_link, true), "retarget ah_link to ah_other")
+    Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+  }
+  let (ah_r, ah_s) = match search_files_group_stats(
+    w, ah_data, spf_viewer(["read"]), ["ahword"], 10, stop, 5000L,
+    state=ah_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(ah_link),
+    spot_deps=Some(spf_deps(run_probe=Some(ah_probe), apps_dirs=Some([ah_base + "/no-apps"]))),
+  ) { Ok(v) => v; Err(e) => panic("ah swap failed: " + e) }
+  spt_assert(fs_hit_paths(ah_r).length() == 0 && !ah_s.complete && !ah_s.cut && !spw_has_complete_cache(ah_state), "alias_home swap rejected with 0 leaks and no complete cache")
+
+  // 8) Replacing a matched file with a symlink to Documents between parallel preflight and finish
+  //    never reads Documents because finish ranks solely from `verified_hits`.
+  //    Use a symlinked `pf_home` so display path and `verified_canons` are genuinely distinct on all POSIX OSes.
+  let pf_base = base + "/pf-swap"
+  let pf_real_home = pf_base + "/real-home"
+  let pf_home = pf_base + "/alias-home"
+  let pf_real_hit = rf_mkfile(pf_real_home + "/work/pfword.txt", "ok")
+  let pf_hit = pf_home + "/work/pfword.txt"
+  let pf_doc = rf_mkfile(pf_real_home + "/Documents/secret.txt", "secret")
+  let pf_resolved_home = real(pf_real_home).unwrap_or(pf_real_home)
+  spt_assert(station_sys::symlink(pf_resolved_home, pf_home, true), "create pf_home alias symlink")
+  let pf_data = pf_base + "/data"
+  let _ = rf_mkfile(pf_data + "/config.json", "{\"drive\":{\"roots\":[\"" + pf_home + "/work\"]}}")
+  let pf_state = FileSearchState::new()
+  let pf_g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pf_pre = file_search_preflight_with(
+    w, pf_data, spf_viewer(["read"]), ImmArray::from_array(["pfword"]), 10, stop, 5000L, None, false, pf_g,
+    state=pf_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(pf_home),
+    spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([pf_base + "/no-apps"]))),
+  )
+  let _ = pf_g.recv()
+  spt_assert(pf_pre.darwin_spot_fallback && pf_pre.verified_hits.length() == 1, "preflight captures verified_hits")
+  let _ = fs::remove_file(w, pf_real_hit)
+  spt_assert(station_sys::symlink(pf_doc, pf_real_hit, false), "swap matched file to Documents symlink")
+  let (pf_res, _, pf_stats) = file_search_finish_preflight(pf_pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=pf_state)
+  spt_assert(fs_hit_paths(pf_res).contains(pf_hit) && !fs_hit_paths(pf_res).contains(pf_doc) && pf_stats.complete, "finish consumes verified_hits without following symlink")
+  let pf_expected_canon = real(pf_home).unwrap_or(pf_home) + "/work/pfword.txt"
+  let pf_stored_opt : Option[ImmArray[String]] = pf_state.found.with_lock(fn(f_map) {
+    match f_map.get(pf_pre.key) {
+      Some(entry) => entry.verified_canons
+      None => panic("pf_swap missing cache entry for pf_pre.key")
+    }
+  })
+  let pf_stored = match pf_stored_opt {
+    Some(cs) => {
+      let arr = cs.to_array()
+      spt_assert(arr.length() == 1 && arr[0] == pf_expected_canon, "stored verified_canons exact match")
+      cs
+    }
+    None => panic("pf_swap expected Some(verified_canons) in pf_state.found")
+  }
+  spt_assert(file_search_cached_has_protected(pf_res, [pf_expected_canon], [], verified_canons=Some(pf_stored)), "canon-only protect returns true")
+  spt_assert(file_search_cached_has_protected(pf_res, [pf_hit], [], verified_canons=Some(pf_stored)), "display-only protect returns true")
+  spt_assert(!file_search_cached_has_protected(pf_res, [pf_home + "/Documents"], [pf_home + "/Documents"], verified_canons=Some(pf_stored)), "Documents protect returns false")
+  let (pf_r2, pf_s2) = match search_files_group_stats(
+    w, pf_data, spf_viewer(["read"]), ["pfword"], 10, stop, 5000L,
+    state=pf_state, clock=Some(FileSearchClock::new(2000L)), home_override=Some(pf_home),
+    spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([pf_base + "/no-apps"]))),
+  ) { Ok(v) => v; Err(e) => panic("pf cached re-query failed: " + e) }
+  spt_assert(pf_s2.from_cache && fs_hit_paths(pf_r2).contains(pf_hit) && !fs_hit_paths(pf_r2).contains(pf_doc), "end-to-end cached re-query hits cache without following swapped symlink")
+
+  // 9) Partial subdirectory failure & unreadable content file (`read_err`) keep sibling good hit,
+  //    mark !complete && !cut, and write no complete cache entry (serial & parallel, POSIX non-root only).
+  if station_sys::os_name() != "win32" && station_sys::getuid() != 0 {
+    let run_unreadable_test = fn(label : String, parallel : Bool) -> Unit {
+      let ur_base = base + "/unread-" + label
+      let ur_home = ur_base + "/home"
+      let ur_good = rf_mkfile(ur_home + "/good/urword.txt", "ok")
+      let ur_bad = ur_home + "/good/bad_sub"
+      let _ = rf_mkfile(ur_bad + "/urword.txt", "hidden")
+      let ur_data = ur_base + "/data"
+      let _ = rf_mkfile(ur_data + "/config.json", "{\"drive\":{\"roots\":[\"" + ur_home + "/good\"]}}")
+      let ur_state = FileSearchState::new()
+      let ur_probe = fn(_ms : Int) -> Result[String, String] {
+        spt_assert(station_sys::chmod(ur_bad, 0), label + ": chmod 000 bad_sub")
+        Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+      }
+      let ur_deps = Some(spf_deps(run_probe=Some(ur_probe), apps_dirs=Some([ur_base + "/no-apps"])))
+      let (ur_r, ur_s) = if parallel {
+        let g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+        let pre = file_search_preflight_with(
+          w, ur_data, spf_viewer(["read"]), ImmArray::from_array(["urword"]), 10, stop, 5000L, None, false, g,
+          state=ur_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(ur_home), spot_deps=ur_deps,
+        )
+        let _ = g.recv()
+        let (res, _, st) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=ur_state)
+        (res, st)
+      } else {
+        match search_files_group_stats(
+          w, ur_data, spf_viewer(["read"]), ["urword"], 10, stop, 5000L,
+          state=ur_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(ur_home), spot_deps=ur_deps,
+        ) { Ok(v) => v; Err(e) => panic(label + " unreadable failed: " + e) }
+      }
+      let _ = station_sys::chmod(ur_bad, 493)
+      spf_assert_same_paths(label + ": unreadable preserves good hit", fs_hit_paths(ur_r), [ur_good])
+      spt_assert(!ur_s.complete && !ur_s.cut && !spw_has_complete_cache(ur_state), label + ": unreadable marks !complete && !cut and skips complete cache")
+    }
+    run_unreadable_test("serial", false)
+    run_unreadable_test("parallel", true)
+
+    let run_unreadable_content = fn(label : String, parallel : Bool) -> Unit {
+      let uc_base = base + "/unread-file-" + label
+      let uc_home = uc_base + "/home"
+      let uc_good = rf_mkfile(uc_home + "/good/needle.txt", "ok")
+      let uc_bad = rf_mkfile(uc_home + "/good/notes.txt", "needle")
+      let uc_data = uc_base + "/data"
+      let _ = rf_mkfile(uc_data + "/config.json", "{\"drive\":{\"roots\":[\"" + uc_home + "/good\"]}}")
+      let uc_state = FileSearchState::new()
+      let uc_probe = fn(_ms : Int) -> Result[String, String] {
+        spt_assert(station_sys::chmod(uc_bad, 0), label + ": chmod 000 notes.txt")
+        Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+      }
+      let uc_deps = Some(spf_deps(run_probe=Some(uc_probe), apps_dirs=Some([uc_base + "/no-apps"])))
+      let (uc_r, uc_s) = if parallel {
+        let g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+        let pre = file_search_preflight_with(
+          w, uc_data, spf_viewer(["read"]), ImmArray::from_array(["needle"]), 10, stop, 5000L, None, false, g,
+          state=uc_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(uc_home), spot_deps=uc_deps,
+        )
+        let _ = g.recv()
+        let (res, _, st) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=uc_state)
+        (res, st)
+      } else {
+        match search_files_group_stats(
+          w, uc_data, spf_viewer(["read"]), ["needle"], 10, stop, 5000L,
+          state=uc_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(uc_home), spot_deps=uc_deps,
+        ) { Ok(v) => v; Err(e) => panic(label + " unreadable content failed: " + e) }
+      }
+      let _ = station_sys::chmod(uc_bad, 420)
+      spf_assert_same_paths(label + ": unreadable content preserves needle.txt", fs_hit_paths(uc_r), [uc_good])
+      spt_assert(!uc_s.complete && !uc_s.cut && !spw_has_complete_cache(uc_state), label + ": unreadable content !complete && !cut and no complete cache")
+    }
+    run_unreadable_content("serial", false)
+    run_unreadable_content("parallel", true)
+  }
+
+  // 10) Rejected first prefix must not shadow allowed second prefix (name + dir descent + content),
+  //     and `content_checked` avoids re-reading non-matching files across allowed prefixes.
+  let kp_base = base + "/kept-first"
+  let kp_real = kp_base + "/real"
+  let kp_named = rf_mkfile(kp_real + "/work/kpword.txt", "x")
+  let kp_body = rf_mkfile(kp_real + "/work/notes.txt", "kpword")
+  let _ = rf_mkfile(kp_real + "/work/kpword_dir/deep.txt", "kpword")
+  let _ = rf_mkfile(kp_real + "/work/miss.txt", "no-match-bytes-123")
+  let kp_alias_dir = kp_base + "/target/alias"
+  spf_mkdir(w, kp_base + "/target")
+  let kp_res = real(kp_real).unwrap_or(kp_real)
+  spt_assert(station_sys::symlink(kp_res, kp_alias_dir, true), "create noisy target alias symlink")
+  let (kp_a_segs, kp_a_id, kp_a_links) = match resolve_home_with_aliases(w, kp_alias_dir, kp_res, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve kp_alias_dir failed")
+  }
+  let (kp_r_segs, kp_r_id, kp_r_links) = match resolve_home_with_aliases(w, kp_real, kp_res, never_cut) {
+    ResolveHomeAliases::Resolved(segs, hid, links) => (segs, hid, links)
+    _ => panic("resolve kp_real failed")
+  }
+  let kp_w_id = match open_dir_chain_from_root(w, vw_push_seg(kp_r_segs, "work"), false, "", "", kp_r_id, never_cut) {
+    OpenVerifiedDir::Opened(d, id) => { let _ = fs::dir_close(w, d); id }
+    _ => panic("open kp_real/work failed")
+  }
+  let kp_vr1 = VerifiedRoot::{ orig: kp_alias_dir + "/work", canon: kp_res + "/work", base_segs: kp_a_segs, base_id: kp_a_id, alias_links: kp_a_links, rel_segs: ["work"], dir_id: kp_w_id }
+  let kp_vr2 = VerifiedRoot::{ orig: kp_real + "/work", canon: kp_res + "/work", base_segs: kp_r_segs, base_id: kp_r_id, alias_links: kp_r_links, rel_segs: ["work"], dir_id: kp_w_id }
+  let kp_walk = walk_verified_roots_nofollow(
+    w, [kp_vr1, kp_vr2], ["kpword"], [], 20, Some(10),
+    fn(p : String, _c : String) -> Bool { !p.starts_with(kp_alias_dir) },
+    Some(10), kp_alias_dir, kp_res, kp_a_id, never_cut,
+  )
+  spt_assert(
+    kp_walk.paths.contains(kp_named) &&
+    kp_walk.paths.contains(kp_body) &&
+    kp_walk.paths.contains(kp_real + "/work/kpword_dir") &&
+    kp_walk.paths.contains(kp_real + "/work/kpword_dir/deep.txt") &&
+    !kp_walk.paths.contains(kp_alias_dir + "/work/kpword.txt"),
+    "kept-first allows second prefix name, dir descent, and content hits",
+  )
+  // Both prefixes allowed -> `miss.txt` (18 B) + `notes.txt` (6 B) + `deep.txt` (6 B) = 30 B read once.
+  let kp_dup_walk = walk_verified_roots_nofollow(
+    w, [kp_vr1, kp_vr2], ["kpword"], [], 20, Some(10),
+    fn(_p : String, _c : String) -> Bool { true },
+    Some(10), kp_alias_dir, kp_res, kp_a_id, never_cut,
+  )
+  spt_assert(kp_dup_walk.read_bytes == 30L, "content_checked avoids duplicate disk read across allowed prefixes")
+  let run_kept_e2e = fn(label : String, parallel : Bool) -> Unit {
+    let ke_data = kp_base + "/data-" + label
+    let _ = rf_mkfile(ke_data + "/config.json", "{\"drive\":{\"roots\":[\"" + kp_alias_dir + "/work\",\"" + kp_real + "/work\"]}}")
+    let ke_state = FileSearchState::new()
+    let ke_deps = Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([kp_base + "/no-apps"])))
+    let (ke_r, ke_s) = if parallel {
+      let g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+      let pre = file_search_preflight_with(
+        w, ke_data, spf_viewer(["read"]), ImmArray::from_array(["kpword"]), 10, stop, 5000L, None, false, g,
+        state=ke_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(kp_alias_dir), spot_deps=ke_deps,
+      )
+      let _ = g.recv()
+      let (res, _, st) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L }, state=ke_state)
+      (res, st)
+    } else {
+      match search_files_group_stats(
+        w, ke_data, spf_viewer(["read"]), ["kpword"], 10, stop, 5000L,
+        state=ke_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(kp_alias_dir), spot_deps=ke_deps,
+      ) { Ok(v) => v; Err(e) => panic(label + " kept e2e failed: " + e) }
+    }
+    let ke_paths = fs_hit_paths(ke_r)
+    spt_assert(
+      ke_s.complete && ke_paths.contains(kp_named) && ke_paths.contains(kp_body) &&
+      !ke_paths.contains(kp_alias_dir + "/work/kpword.txt") && !ke_paths.contains(kp_alias_dir + "/work/notes.txt"),
+      label + ": e2e keeps second prefix name and content hits when first prefix rejected",
+    )
+  }
+  run_kept_e2e("serial", false)
+  run_kept_e2e("parallel", true)
+
+  // 11) Single-hit deadline re-check after ranking (direct, parallel, and serial).
+  //     (a) Direct: clock expires inside `listable_verified` so build/sort checks pass, hit is kept,
+  //         and only the final post-assembly check sets `deadline_hit = true`.
+  let sh_expired = [false]
+  let sh_hit = VerifiedFileHit::{ path: ok_work, canon: resolved_home + "/work/tccword.txt", dir: false, size: 2L, at: 10L, parent_id: home_id, entry: "tccword.txt" }
+  let (sh_g, sh_dhit, _, _) = file_search_rank_verified_group(
+    home, [], ["tccword"], 10, true, [sh_hit], false,
+    fn(_p, _c) { sh_expired[0] = true; true },
+    true,
+    fn() -> Int64 { if sh_expired[0] { 0L } else { 100L } },
+  )
+  spt_assert(sh_dhit && fs_hit_paths(sh_g) == [ok_work], "single-hit rank_verified_group returns hit and catches post-assembly deadline expiration")
+  let sh_base = base + "/single-dl"
+  let sh_home = sh_base + "/home"
+  let sh_file = rf_mkfile(sh_home + "/work/shword.txt", "ok")
+  let sh_data = sh_base + "/data"
+  let _ = rf_mkfile(sh_data + "/config.json", "{\"drive\":{\"roots\":[\"" + sh_home + "/work\"]}}")
+  //     (b) Parallel: first 4 clock reads pass inside `rank_verified_group`, 5th read in `finish_preflight` expires.
+  let shp_state = FileSearchState::new()
+  let shp_g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let shp_pre = file_search_preflight_with(
+    w, sh_data, spf_viewer(["read"]), ImmArray::from_array(["shword"]), 10, stop, 5000L, None, false, shp_g,
+    state=shp_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(sh_home),
+    spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([sh_base + "/no-apps"]))),
+  )
+  let _ = shp_g.recv()
+  let shp_clk = [0]
+  let (shp_res, shp_dhit, shp_stats) = file_search_finish_preflight(
+    shp_pre, [], false, stop, 1500L,
+    fn() -> Int64 { shp_clk[0] = shp_clk[0] + 1; if shp_clk[0] <= 4 { 1000L } else { 1600L } },
+    state=shp_state,
+  )
+  let shp_no_complete = shp_state.found.with_lock(fn(f_map) {
+    match f_map.get(shp_pre.key) {
+      Some(e) => e.incomplete
+      None => true
+    }
+  })
+  spt_assert(
+    shp_clk[0] == 5 && shp_dhit && !shp_stats.complete && !shp_stats.cut &&
+    fs_hit_paths(shp_res) == [sh_file] && shp_no_complete,
+    "parallel single-hit post-rank deadline returns hit, marks incomplete (!cut), and skips complete cache",
+  )
+  //     (c) Serial: calibrated to expire strictly on the very last clock read (`total`).
+  let shs_asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["read"], typist: None, again: false }
+  let shs_deps = Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([sh_base + "/no-apps"]), privacy_home=Some(sh_home)))
+  let shs_base_clk = FileSearchClock::new(1000L)
+  let shs_total = [0]
+  let (shs_base_res, shs_base_stats) = file_search_query(
+    FileSearchState::new(), sh_home, [], [sh_home + "/work"], false, ["shword"], shs_asker, 10, stop,
+    fn() -> Int64 { shs_total[0] = shs_total[0] + 1; shs_base_clk.get() },
+    until_ms=Some(10_000L), world=Some(w), auto_spotlight=true, spot_deps=shs_deps, probe_clock=Some(shs_base_clk),
+  )
+  spt_assert(shs_base_stats.complete && !shs_base_stats.cut && shs_base_stats.visited > 0 && fs_hit_paths(shs_base_res) == [sh_file] && shs_total[0] >= 5, "baseline single-hit query completes")
+  let shs_state = FileSearchState::new()
+  let shs_clk = FileSearchClock::new(1000L)
+  let shs_n = [0]
+  let (shs_res, shs_stats) = file_search_query(
+    shs_state, sh_home, [], [sh_home + "/work"], false, ["shword"], shs_asker, 10, stop,
+    fn() -> Int64 { shs_n[0] = shs_n[0] + 1; if shs_n[0] >= shs_total[0] { shs_clk.set(1600L) }; shs_clk.get() },
+    until_ms=Some(1500L), world=Some(w), auto_spotlight=true, spot_deps=shs_deps, probe_clock=Some(shs_clk),
+  )
+  spt_assert(
+    shs_n[0] == shs_total[0] && shs_stats.visited > 0 && !shs_stats.cut && !shs_stats.complete &&
+    fs_hit_paths(shs_res) == [sh_file] && !spw_has_complete_cache(shs_state),
+    "serial single-hit last-tick deadline returns hit, marks incomplete (!cut), and skips complete cache",
+  )
+
+  // 12) Stale preflight `req_seq` must never overwrite a newer complete entry, its `verified_canons`,
+  //     or evict a newer key whose `at` is ahead of the stale preflight's `t_now`.
+  if station_sys::os_name() != "win32" && station_sys::getuid() != 0 {
+    let rq_base = base + "/req-seq"
+    let rq_home = rq_base + "/home"
+    let rq_good = rf_mkfile(rq_home + "/good/needle.txt", "ok")
+    let rq_note = rf_mkfile(rq_home + "/good/notes.txt", "needle")
+    let rq_data = rq_base + "/data"
+    let _ = rf_mkfile(rq_data + "/config.json", "{\"drive\":{\"roots\":[\"" + rq_home + "/good\"]}}")
+    let rq_state = FileSearchState::new()
+    let rq_reader = spf_viewer(["read"])
+    let rq_a_probe = fn(_ms : Int) -> Result[String, String] {
+      spt_assert(station_sys::chmod(rq_note, 0), "req-seq: chmod 000 notes.txt")
+      Ok("/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n")
+    }
+    let rq_g : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let rq_pre_a = file_search_preflight_with(
+      w, rq_data, rq_reader, ImmArray::from_array(["needle"]), 10, stop, 5000L, None, false, rq_g,
+      state=rq_state, clock=Some(FileSearchClock::new(1000L)), home_override=Some(rq_home),
+      spot_deps=Some(spf_deps(run_probe=Some(rq_a_probe), apps_dirs=Some([rq_base + "/no-apps"]))),
+    )
+    let _ = rq_g.recv()
+    let _ = station_sys::chmod(rq_note, 420)
+    spt_assert(rq_pre_a.read_err && rq_pre_a.req_seq > 0L, "req-seq: stale preflight A has read_err and req_seq")
+    let (rq_b_res, rq_b_stats) = match search_files_group_stats(
+      w, rq_data, rq_reader, ["needle"], 10, stop, 5000L,
+      state=rq_state, clock=Some(FileSearchClock::new(1001L)), home_override=Some(rq_home),
+      spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([rq_base + "/no-apps"]))),
+    ) { Ok(v) => v; Err(e) => panic("req-seq B failed: " + e) }
+    let rq_b_paths = fs_hit_paths(rq_b_res)
+    spt_assert(rq_b_stats.complete && rq_b_paths.contains(rq_good) && rq_b_paths.contains(rq_note), "req-seq: B completes with both hits")
+    let rq_key2 = "req-seq-newer-key2"
+    file_search_store_cache(rq_state, rq_key2, 1001L, Some("{\"kind\":\"file\"}"), false)
+    let (rq_b_seq, rq_b_canons, rq_b_text) = rq_state.found.with_lock(fn(f_map) {
+      match f_map.get(rq_pre_a.key) {
+        Some(e) => (e.seq, e.verified_canons, e.result)
+        None => panic("req-seq: B cache entry missing")
+      }
+    })
+    spt_assert(rq_b_seq > rq_pre_a.req_seq, "req-seq: B seq > A req_seq")
+    // Finish stale A at t=1002 with t_now=1000 < key2.at=1001; B and key2 must stay intact.
+    let _ = file_search_finish_preflight(rq_pre_a, [], false, stop, 5000L, fn() -> Int64 { 1002L }, state=rq_state)
+    rq_state.found.with_lock(fn(f_map) {
+      match f_map.get(rq_pre_a.key) {
+        Some(e) => {
+          spt_assert(!e.incomplete && e.seq == rq_b_seq && e.result == rq_b_text, "req-seq: A must not overwrite B entry")
+          match (e.verified_canons, rq_b_canons) {
+            (Some(got_c), Some(want_c)) => spf_assert_same_paths("req-seq: verified_canons preserved", got_c.to_array(), want_c.to_array())
+            _ => panic("req-seq: verified_canons missing or mismatched")
+          }
+        }
+        None => panic("req-seq: B entry evicted by A")
+      }
+      spt_assert(f_map.contains(rq_key2), "req-seq: newer key2 must not be evicted by stale A")
+    })
+    let (rq_r2, rq_s2) = match search_files_group_stats(
+      w, rq_data, rq_reader, ["needle"], 10, stop, 5000L,
+      state=rq_state, clock=Some(FileSearchClock::new(1003L)), home_override=Some(rq_home), again=true,
+      spot_deps=Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([rq_base + "/no-apps"]))),
+    ) { Ok(v) => v; Err(e) => panic("req-seq again failed: " + e) }
+    spt_assert(rq_s2.from_cache && rq_s2.complete && fs_hit_paths(rq_r2).contains(rq_good) && fs_hit_paths(rq_r2).contains(rq_note), "req-seq: again=true reuses B complete cache")
+  }
+
+  // 13) Final pure-content hit crossing `walk_deadline` after `read_at` sets `cut=true && !complete`
+  //     and writes no complete cache entry.
+  let lc_base = base + "/last-content-cut"
+  let lc_home = lc_base + "/home"
+  let lc_file = rf_mkfile(lc_home + "/work/notes.txt", "lastcutword")
+  let lc_asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["read"], typist: None, again: false }
+  let lc_deps = Some(spf_deps(run_probe=Some(disabled_probe), apps_dirs=Some([lc_base + "/no-apps"]), privacy_home=Some(lc_home)))
+  let lc_base_clk = FileSearchClock::new(1000L)
+  let lc_total = [0]
+  let (lc_base_res, lc_base_stats) = file_search_query(
+    FileSearchState::new(), lc_home, [], [lc_home + "/work"], false, ["lastcutword"], lc_asker, 10, stop,
+    fn() -> Int64 { lc_total[0] = lc_total[0] + 1; lc_base_clk.get() },
+    walk_ms=200L, until_ms=None, world=Some(w), auto_spotlight=true, spot_deps=lc_deps, probe_clock=Some(lc_base_clk),
+  )
+  spt_assert(lc_base_stats.complete && !lc_base_stats.cut && lc_base_stats.read_bytes > 0L && fs_hit_paths(lc_base_res) == [lc_file], "last-content baseline completes")
+  let lc_state = FileSearchState::new()
+  let lc_clk = FileSearchClock::new(1000L)
+  let lc_n = [0]
+  let (lc_res, lc_stats) = file_search_query(
+    lc_state, lc_home, [], [lc_home + "/work"], false, ["lastcutword"], lc_asker, 10, stop,
+    fn() -> Int64 { lc_n[0] = lc_n[0] + 1; if lc_n[0] >= lc_total[0] { lc_clk.set(1500L) }; lc_clk.get() },
+    walk_ms=200L, until_ms=None, world=Some(w), auto_spotlight=true, spot_deps=lc_deps, probe_clock=Some(lc_clk),
+  )
+  spt_assert(
+    lc_stats.cut && !lc_stats.complete && lc_stats.read_bytes > 0L &&
+    fs_hit_paths(lc_res) == [lc_file] && !spw_has_complete_cache(lc_state),
+    "last pure-content hit crossing walk_deadline after read_at reports cut=true && !complete with hit kept and no complete cache",
+  )
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), base)
+}
+
+test "file search cache req_seq preserves newer entries across lookup and capacity eviction" (_w : World) {
+  let asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["read"], typist: None, again: true }
+  // 1) Stale lookup with negative age misses without deleting higher-seq entries or verified_canons.
+  let lk_state = FileSearchState::new()
+  let seq_a = lk_state.next_found_seq()
+  let b_json = "{\"kind\":\"file\",\"hits\":[],\"more\":false}"
+  let b_canons = ImmArray::from_array(["/Users/alice/work/needle.txt"])
+  file_search_store_cache(lk_state, "k-same", 1001L, Some(b_json), false, verified_canons=Some(b_canons))
+  file_search_store_cache(lk_state, "k-other", 1001L, Some("{\"kind\":\"file\"}"), false)
+  let (_, _, lk_hit) = file_search_lookup_cache(lk_state, "k-same", 1000L, asker, [], [], req_seq=seq_a)
+  spt_assert(!lk_hit, "stale lookup with negative age must miss")
+  lk_state.found.with_lock(fn(f_map) {
+    match f_map.get("k-same") {
+      Some(e) => {
+        spt_assert(!e.incomplete && e.result == Some(b_json), "stale lookup preserves B complete entry")
+        match e.verified_canons {
+          Some(cs) => spf_assert_same_paths("stale lookup preserves verified_canons", cs.to_array(), ["/Users/alice/work/needle.txt"])
+          None => panic("stale lookup dropped verified_canons")
+        }
+      }
+      None => panic("stale lookup deleted higher-seq k-same")
+    }
+    spt_assert(f_map.contains("k-other"), "stale lookup preserves higher-seq k-other")
+  })
+
+  // 2a) Non-full store: stale req_seq inserts new key_a without evicting newer key2.
+  let nf_state = FileSearchState::new()
+  let nf_seq_a = nf_state.next_found_seq()
+  file_search_store_cache(nf_state, "key2", 1001L, Some("{\"kind\":\"file\"}"), false)
+  file_search_store_cache(nf_state, "key_a", 1000L, Some("{\"kind\":\"file\"}"), false, req_seq=nf_seq_a)
+  nf_state.found.with_lock(fn(f_map) {
+    spt_assert(f_map.contains("key2") && f_map.contains("key_a"), "non-full stale store keeps key2 and writes key_a")
+  })
+
+  // 2b) Full store (128 newer entries): stale req_seq refuses write and keeps all 128 newer entries.
+  let full_state = FileSearchState::new()
+  let full_seq_a = full_state.next_found_seq()
+  for i in 0..<FILE_SEARCH_FOUND_CAP {
+    file_search_store_cache(full_state, "k-" + i.to_string(), 1001L + i.to_int64(), Some("{\"kind\":\"file\"}"), false)
+  }
+  file_search_store_cache(full_state, "key_a", 1000L, Some("{\"kind\":\"file\"}"), false, req_seq=full_seq_a)
+  file_search_store_cache(full_state, "key_a_inc", 1000L, None, true, req_seq=full_seq_a)
+  full_state.found.with_lock(fn(f_map) {
+    spt_assert(f_map.length() == FILE_SEARCH_FOUND_CAP, "full stale store preserves exact 128 cap")
+    spt_assert(!f_map.contains("key_a") && !f_map.contains("key_a_inc"), "full stale store skips old key_a writes")
+    spt_assert(f_map.contains("k-0"), "full stale store does not evict earliest newer entry t=1001")
+  })
+
+  // 3) Negative-age higher-seq entry must stay hidden from `visible_kept` so `again=false`
+  //    does not spuriously set `guessed=true` and suppress cancelling the typist's prior search.
+  let tp_state = FileSearchState::new()
+  let tp_asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["read"], typist: Some("T"), again: false }
+  let _ = file_search_lookup_cache(tp_state, "k-typist", 900L, tp_asker, [], [])
+  let (pla_id, pla_tok) = tp_state.begin_typing(Some("T"), "pla")
+  let tp_seq_a = tp_state.next_found_seq()
+  let tp_canons = ImmArray::from_array(["/Users/alice/work/plan.txt"])
+  file_search_store_cache(tp_state, "k-typist", 1001L, Some(b_json), false, verified_canons=Some(tp_canons))
+  let (_, tp_guessed, tp_hit) = file_search_lookup_cache(tp_state, "k-typist", 1000L, tp_asker, [], [], req_seq=tp_seq_a)
+  spt_assert(!tp_hit && !tp_guessed, "negative-age higher-seq entry must report !hit && !guessed")
+  tp_state.found.with_lock(fn(f_map) {
+    match f_map.get("k-typist") {
+      Some(e) => {
+        spt_assert(!e.incomplete && e.result == Some(b_json), "typist lookup preserves B complete entry")
+        match e.verified_canons {
+          Some(cs) => spf_assert_same_paths("typist lookup preserves verified_canons", cs.to_array(), ["/Users/alice/work/plan.txt"])
+          None => panic("typist lookup dropped verified_canons")
+        }
+      }
+      None => panic("typist lookup deleted higher-seq k-typist")
+    }
+  })
+  let eff_tp = if tp_asker.again || tp_guessed { None } else { tp_asker.typist }
+  let (plan_id, _) = tp_state.begin_typing(eff_tp, "plan")
+  spt_assert(host_runtime::cancelled(pla_tok), "prior prefix search pla must be cancelled when guessed=false")
+  tp_state.end_typing(plan_id)
+  tp_state.end_typing(pla_id)
+}

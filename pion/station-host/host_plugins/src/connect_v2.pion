@@ -573,7 +573,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
     }
     _ => ""
   }
-  if author != "" && !self.within_rate(author) {
+  if !self.within_rate(author) {
     (self.said)("a connect's users posted more than they may a minute (" + MAX_EMITS_PER_USER.to_string() + " each, " + MAX_EMITS_PER_CONNECT.to_string() + " in all): refused")
     return failed("rate_limited", "at most " + MAX_EMITS_PER_USER.to_string() + " messages a minute from one user, " + MAX_EMITS_PER_CONNECT.to_string() + " from all")
   }
@@ -662,7 +662,7 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
 }
 
 /// Edits an external message (`OP_CONNECT_EDIT`), gated on connect capability `edit`.
-pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : String, text : String, bg~ : Option[Scope] = None) -> Result[Unit, String] {
+pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : String, text : String, thread_id~ : String = "", bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
     return Err("auth_stopped: connect stopped after authentication failure")
   }
@@ -672,13 +672,17 @@ pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : 
   if !self.is_v2() || !proto::connect_has_capability(self.m, "edit") {
     return Err("capability_missing: connect does not declare `edit`")
   }
-  let msg = proto::obj([("thread", proto::js(channel)), ("messageId", proto::js(message_id)), ("text", proto::js(text))])
+  let msg_fields : Array[(String, proto::Json)] = [("thread", proto::js(channel)), ("messageId", proto::js(message_id)), ("text", proto::js(text))]
+  if thread_id != "" {
+    msg_fields.push(("threadId", proto::js(thread_id)))
+  }
+  let msg = proto::obj(msg_fields)
   let _ = self.op_v2(proto::OP_CONNECT_EDIT, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
 
 /// Deletes an external message (`OP_CONNECT_DELETE`), gated on connect capability `delete`.
-pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id : String, bg~ : Option[Scope] = None) -> Result[Unit, String] {
+pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id : String, thread_id~ : String = "", bg~ : Option[Scope] = None) -> Result[Unit, String] {
   if self.auth_stopped {
     return Err("auth_stopped: connect stopped after authentication failure")
   }
@@ -688,7 +692,11 @@ pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id 
   if !self.is_v2() || !proto::connect_has_capability(self.m, "delete") {
     return Err("capability_missing: connect does not declare `delete`")
   }
-  let msg = proto::obj([("thread", proto::js(channel)), ("messageId", proto::js(message_id))])
+  let msg_fields : Array[(String, proto::Json)] = [("thread", proto::js(channel)), ("messageId", proto::js(message_id))]
+  if thread_id != "" {
+    msg_fields.push(("threadId", proto::js(thread_id)))
+  }
+  let msg = proto::obj(msg_fields)
   let _ = self.op_v2(proto::OP_CONNECT_DELETE, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }

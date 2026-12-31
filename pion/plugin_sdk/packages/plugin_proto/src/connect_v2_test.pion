@@ -380,7 +380,8 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ])
   ck(check_connect_event(m, msg_ok).is_ok(), "valid message event")
   ck(check_connect_event(m, obj([("type", js("status")), ("state", js("connected")), ("detail", js("ok"))])).is_ok(), "valid status event")
-  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited without externalUid ok")
+  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited with externalUid ok")
+  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_err(), "message.edited requires externalUid")
   let card_ok = obj([
     ("type", js("card.answered")),
     ("channel", js("room-1")),

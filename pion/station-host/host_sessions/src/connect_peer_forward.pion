@@ -457,7 +457,7 @@ fn maybe_forward_connect_inbound(
       base_codec::json_str(ev.thread_ts),
     ],
   )) {
-    (Some(id), _) => plugin_thread_station(db, ws, id, ev, home_ws=home_str)
+    (Some(id), _) => plugin_thread_station(db, ws, id, ev)
     (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
     (None, _) if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" => {
       match db.first(
@@ -886,10 +886,6 @@ fn settle_connect_route_in_actor(
     match on_delivered { Some(f) => f(w, s); None => () }
   }
   let expected_station = take_settled_drop_station(route_key)
-  match take_settled_plugin_msg_route(route_key) {
-    Some((mr_cid, mr_ch, mr_mts, mr_routed)) => record_plugin_msg_route_db(db, mr_cid, mr_ch, mr_mts, mr_routed)
-    None => ()
-  }
   // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
   let placed = take_settled_local_job(route_key)
   settle_connect_route_core(
