@@ -164,10 +164,10 @@ fn tgdiff_run_inbound(
           let req_off = tgdiff_offset_of(body)
           let mut found = ""
           for u in ups_imm {
-          match proto::parse_json(u) {
-            Ok(j) if proto::jint_or(j, "update_id", 0L) >= req_off => { found = u; break }
-            _ => ()
-          }
+            match proto::parse_json(u) {
+              Ok(j) if proto::jint_or(j, "update_id", 0L) >= req_off => { found = u; break }
+              _ => ()
+            }
           }
           if found != "" {
             tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + found + "]}")
@@ -436,9 +436,9 @@ test "builtin telegram differential: native vs plugin (7 scenarios)" (w : World)
       }
     }
     tgdiff_ck(got_after_pair, "user 8888 spoke immediately after pairing with zero restart")
-  let mut bad_7777 = 0
-  for p in pair_seen { if p.0 == "telegram-pair" && p.1 == "7777" { bad_7777 = bad_7777 + 1 } }
-  tgdiff_ck(bad_7777 == 5, "5-miss limit blocked 6th pairing attempt from 7777, got " + bad_7777.to_string())
+    let mut bad_7777 = 0
+    for p in pair_seen { if p.0 == "telegram-pair" && p.1 == "7777" { bad_7777 = bad_7777 + 1 } }
+    tgdiff_ck(bad_7777 == 5, "5-miss limit blocked 6th pairing attempt from 7777, got " + bad_7777.to_string())
 
     // Outbound MarkdownV2 -> plain fallback, upload, typing, card_ended, and media_download.
     let fb_res = builtin_tg_post(out_run, out_stop, "tg_8888", "tg_8888", "", "FALLBACK_ME **bold**", None, [])

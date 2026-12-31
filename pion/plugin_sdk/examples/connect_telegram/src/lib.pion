@@ -767,10 +767,37 @@ fn parse_bot_info(body : String) -> Option[(String, String)] {
   }
 }
 
+fn clean_utf8(s : String, max_b : Int, file : Bool) -> String {
+  let n = s.length()
+  let mut dot = -1
+  if file && n > max_b {
+    let min_dot = if n > 16 { n - 16 } else { 1 }
+    for i in min_dot..<n {
+      if (s.code_unit_at(i) & 0xFF) == 46 { dot = i }
+    }
+  }
+  let mut lim = if dot > 0 { max_b - (n - dot) } else if n > max_b { max_b } else { n }
+  if lim < 0 { lim = 0 }
+  let bound = if dot > 0 { dot } else { n }
+  while lim > 0 && lim < bound && (s.code_unit_at(lim) & 0xC0) == 0x80 { lim = lim - 1 }
+  let sb = StringBuilder::new()
+  for i in 0..<lim {
+    let b = s.code_unit_at(i) & 0xFF
+    sb.write_byte((if b < 32 || b == 127 || (file && (b == 47 || b == 92)) { if file { 95 } else { 32 } } else { b }) as Byte)
+  }
+  if dot > 0 {
+    for i in dot..<n {
+      let b = s.code_unit_at(i) & 0xFF
+      sb.write_byte((if b < 32 || b == 127 || b == 47 || b == 92 { 95 } else { b }) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
 fn push_card_answer(fs : Array[(String, proto::Json)], labels : Array[String]) -> Unit {
-  let mut all_short = true
-  for s in labels { if s.length() > 256 { all_short = false; break } }
-  if all_short {
+  let mut ok_choices = true
+  for s in labels { if s.length() > 256 || s.contains("\n") || s.contains("\r") { ok_choices = false; break } }
+  if ok_choices {
     let arr : Array[proto::Json] = []
     for s in labels { arr.push(proto::js(s)) }
     fs.push(("choices", proto::Json::Arr(arr)))
@@ -935,7 +962,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 for f in m.files {
                   atts.push(proto::obj([
                     ("id", proto::js(f.id)),
-                    ("name", proto::js(f.name)),
+                    ("name", proto::js(clean_utf8(f.name, 256, true))),
                     ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
                     ("size", proto::ji(f.size)),
                   ]))
@@ -1003,14 +1030,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 fs.push(("text", proto::js(code.unwrap_or(""))))
                 fs.push(("addressed", proto::Json::Bool(false)))
                 if user.name.length() > 0 {
-                  let mut lim = if user.name.length() > 200 { 200 } else { user.name.length() }
-                  while lim > 0 && lim < user.name.length() && (user.name.code_unit_at(lim) & 0xC0) == 0x80 { lim = lim - 1 }
-                  let sb = StringBuilder::new()
-                  for i in 0..<lim {
-                    let b = user.name.code_unit_at(i) & 0xFF
-                    sb.write_byte((if b < 32 || b == 127 { 32 } else { b }) as Byte)
-                  }
-                  fs.push(("replyTo", proto::js(sb.to_string())))
+                  fs.push(("replyTo", proto::js(clean_utf8(user.name, 200, false))))
                 }
                 eid = fx.connect_event(proto::obj(fs))
               } else {
@@ -1063,12 +1083,15 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     ST.pending_ack = []
     let mut committed = ST.offset
     let mut failed_msg = ""
+    let mut skipped_msg = ""
     let rl_chats : Array[String] = []
     for item in items {
       if item.eid != 0L {
         match sdk::failure(results, item.eid) {
           Some((code, msg)) => {
-            if code == "delivery_dropped" {
+            let det = code == "connect_event" || code == "message" || code == "identity" || code == "thread" || code == "connect_event_too_large"
+            if code == "delivery_dropped" || det {
+              if det { skipped_msg = "skipped rejected update " + item.uid.to_string() + ": " + code }
               committed = Some(item.uid + 1L)
               continue
             } else if code == "rate_limited" {
@@ -1102,6 +1125,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       return retry_later(failed_msg)
     }
     let fx = sdk::effects()
+    if skipped_msg.length() > 0 { emit_status(fx, "degraded", skipped_msg) }
     persist_offset(fx, committed)
     emit_rl_notices(fx, rl_chats)
     return send_poll_next(fx)

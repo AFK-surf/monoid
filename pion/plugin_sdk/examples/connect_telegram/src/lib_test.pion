@@ -819,5 +819,58 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
     if proto::jstr_or(ev, "type", "") == "message" && proto::jstr_or(ev, "text", "") == "after long cb" { saw_after_long = true }
   }
   ck(saw_long_text && saw_after_long, "long callback fell back to text and next message arrived")
-  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok() && hh_long_cb.assert_no_secret_leak().is_ok(), "clean")
+
+  // 6) R4 P1-3: attachment filename sanitization (>256 B CJK preserving .pdf, /, \, ctrl chars), newline card label -> text, deterministic host reject skips offset.
+  let mut cjk90 = ""
+  for _ in 0..<90 { cjk90 = cjk90 + "测" }
+  let san_cjk = clean_utf8(cjk90 + ".pdf", 256, true)
+  ck(san_cjk.length() == 256 && san_cjk.ends_with(".pdf") && !san_cjk.contains("/"), "cjk filename truncated on UTF-8 boundary keeping .pdf: " + san_cjk.length().to_string())
+  ck(clean_utf8("a/b\\c\nd\re\u{7f}f.txt", 256, true) == "a_b_c_d_e_f.txt", "filename strips slashes and control bytes")
+  let hh_att = new_harness()
+  hh_att.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
+  hh_att.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_att.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  hh_att.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, "{\"ok\":true,\"result\":[{\"update_id\":500,\"message\":{\"message_id\":701,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"document\":{\"file_id\":\"D1\",\"file_name\":\"dir/sub\\\\" + cjk90 + ".pdf\",\"file_size\":12}}},{\"update_id\":501,\"callback_query\":{\"id\":\"cb-nl\",\"from\":{\"id\":42,\"first_name\":\"Lin\"},\"data\":\"sf:0\",\"message\":{\"message_id\":702,\"date\":1,\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Line1\\nLine2\",\"callback_data\":\"sf:0\"}]]}}}},{\"update_id\":502,\"message\":{\"message_id\":703,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":42,\"type\":\"private\"},\"text\":\"after san\"}}]}")
+  hh_att.route_asked("POST", tg_url("getUpdates"), "\"offset\":503", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh_att.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "sanitized attachment start")
+  let mut saw_san_att = false
+  let mut saw_nl_text = false
+  let mut saw_after_san = false
+  for ev in hh_att.connect_events {
+    if proto::jstr_or(ev, "type", "") == "message" {
+      for a in proto::jarr(ev, "attachments") {
+        let nm = proto::jstr_or(a, "name", "")
+        if nm.length() <= 256 && nm.ends_with(".pdf") && !nm.contains("/") && !nm.contains("\\") { saw_san_att = true }
+      }
+      if proto::jstr_or(ev, "text", "") == "after san" { saw_after_san = true }
+    }
+    if proto::jstr_or(ev, "type", "") == "card.answered" && proto::jget(ev, "choices").is_none() && proto::jstr_or(ev, "text", "") == "Line1\nLine2" { saw_nl_text = true }
+  }
+  ck(saw_san_att && saw_nl_text && saw_after_san, "sanitized attachment, newline label fallback, and trailing DM all delivered")
+
+  // Deterministic host rejections advance offset so a poison event cannot stall polling; transient failures still hold offset.
+  let det_ctx = sdk::Ctx::{ now_ms: 1000L, config: proto::obj([]), request: proto::obj([]) }
+  let saved_off = ST.offset
+  let saved_pa = ST.pending_ack
+  let saved_stopped = ST.stopped
+  let saved_auth = ST.auth_stopped
+  let saved_ba = ST.backoff_attempts
+  ST.stopped = false
+  ST.auth_stopped = false
+  ST.backoff_attempts = 0L
+  ST.offset = Some(700L)
+  ST.pending_ack = [AckItem::{ uid: 700L, eid: 1L, chat_id: "tg_42" }, AckItem::{ uid: 701L, eid: 2L, chat_id: "tg_42" }]
+  let det_res = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "connect_event_too_large", "too big"), proto::AsyncResult::Ack(2L)])
+  let det_ok = match det_res { proto::InvokeResult::Err(_, _) => false; _ => true }
+  ck(ST.offset == Some(702L) && det_ok, "deterministic reject skipped 700 and committed 702")
+  ST.offset = Some(800L)
+  ST.pending_ack = [AckItem::{ uid: 800L, eid: 1L, chat_id: "tg_42" }]
+  let _ = resume(det_ctx, "pa_ack", [proto::AsyncResult::Failed(1L, "delivery_failed", "busy")])
+  ck(ST.offset == Some(800L), "transient delivery_failed keeps offset 800")
+  ST.offset = saved_off
+  ST.pending_ack = saved_pa
+  ST.stopped = saved_stopped
+  ST.auth_stopped = saved_auth
+  ST.backoff_attempts = saved_ba
+  ck(hh_p.assert_no_secret_leak().is_ok() && hh_m.assert_no_secret_leak().is_ok() && hh_b.assert_no_secret_leak().is_ok() && hh_long_cb.assert_no_secret_leak().is_ok() && hh_att.assert_no_secret_leak().is_ok(), "clean")
 }
