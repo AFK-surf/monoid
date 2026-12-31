@@ -121,11 +121,13 @@ fn MarksChanging::index_row(self : MarksChanging, row : store::ChangingRow, add 
     }
   }
   for th in threads.keys() {
+    if th < -2147483648L || th > 2147483647L { continue }
+    let th32 = th.to_int()
     match threads.get(th) {
       Some(ov) if marks_relevant(ov) => {
         relevant = true
-        marks_change_op(self.thread_ops, self.by_thread, th, row.id, ov, add)
-        if notify { for reader in self.readers() { reader.threads.set(th, true) } }
+        marks_change_op(self.thread_ops, self.by_thread, th32, row.id, ov, add)
+        if notify { for reader in self.readers() { reader.threads.set(th32, true) } }
       }
       _ => ()
     }

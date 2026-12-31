@@ -179,19 +179,19 @@ fn LocalOutbox::release_overlay_lane(self : LocalOutbox, lane_key : String, epoc
   }
 }
 
-fn parse_thread_from_path_or_id(path : String, chat_id : String) -> Option[Int] {
+fn parse_thread_from_path_or_id(path : String, chat_id : String) -> Option[Int64] {
   if path.starts_with("/threads/") {
     let rest = path.slice(9, path.length())
     let slash = rest.index_of("/")
     let num_s = if slash >= 0 { rest.slice(0, slash) } else { rest }
     match base_codec::parse_int64_str(num_s) {
-      Some(v) if v > 0L => return Some(v.to_int())
+      Some(v) if v > 0L => return Some(v)
       _ => ()
     }
   }
   if chat_id.starts_with("thread:") {
     match base_codec::parse_int64_str(chat_id.slice(7, chat_id.length())) {
-      Some(v) if v > 0L => return Some(v.to_int())
+      Some(v) if v > 0L => return Some(v)
       _ => ()
     }
   }
@@ -667,7 +667,7 @@ fn changing_changes_archive(doc : base_codec::Json, station : String, name : Str
   }
   if path.starts_with("/threads/") {
     match parse_thread_from_path_or_id(path, id) {
-      Some(thread) => params = j_set_field(params, "thread", base_codec::json_int(thread))
+      Some(thread) => params = j_set_field(params, "thread", base_codec::json_int64(thread))
       None => ()
     }
   }
@@ -687,16 +687,16 @@ fn LocalOutbox::build_changing_row_json(
   fb_method : Option[String],
   fb_path : Option[String],
   now_ms : Int64,
-) -> (String, Option[String], Option[Int], Bool, Option[String]) {
+) -> (String, Option[String], Option[Int64], Bool, Option[String]) {
   let raw_sess = parse_session_from_path_or_id(req.path, chat_id)
   let mut res_sess : Option[String] = match raw_sess {
     Some(s) => Some(views::conversation_of_session(self.db, st, s))
     None => None
   }
-  let mut res_th : Option[Int] = parse_thread_from_path_or_id(req.path, chat_id)
+  let mut res_th : Option[Int64] = parse_thread_from_path_or_id(req.path, chat_id)
   let mut existing_row_json : Option[base_codec::Json] = None
   match res_th {
-    Some(th) => match store::get_chat_by_thread_any(self.db, st, th) {
+    Some(th) => match store::get_chat_by_thread_any_i64(self.db, st, th) {
       sql::SqlResult::Ok(Some(rec)) => {
         match base_codec::json_parse(rec.json) {
           base_codec::JsonParseResult::Ok(rj) => {
@@ -718,10 +718,7 @@ fn LocalOutbox::build_changing_row_json(
         Some(rec) => match base_codec::json_parse(rec.json) {
           base_codec::JsonParseResult::Ok(rj) => {
             existing_row_json = Some(rj)
-            res_th = match base_codec::json_get(rj, "thread") {
-              Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-              _ => None
-            }
+            res_th = j_opt_int64(rj, "thread")
             if rec.id.length() > 0 {
               res_sess = Some(rec.id)
             }
@@ -752,7 +749,7 @@ fn LocalOutbox::build_changing_row_json(
     _ => ()
   }
   match res_th {
-    Some(th) if th > 0 => fields.push(("thread", base_codec::json_int(th)))
+    Some(th) if th > 0L => fields.push(("thread", base_codec::json_int64(th)))
     _ => ()
   }
   let mut is_restore = false
@@ -777,9 +774,10 @@ fn LocalOutbox::build_changing_row_json(
   } else if op_kind == "chat.archive" || op_kind == "chat.unarchive" || op_kind == "archive" {
     let arch_on = op_kind != "chat.unarchive" && req.method != "DELETE"
     fields.push(("archived", base_codec::json_bool(arch_on)))
-    let rkey = archive_row_key(st, res_th, res_sess, chat_id)
+    let res_th_i32 : Option[Int] = match res_th { Some(th) if th >= -2147483648L && th <= 2147483647L => Some(th.to_int()); _ => None }
+    let rkey = archive_row_key(st, res_th_i32, res_sess, chat_id)
     if arch_on {
-      let remembered = if self.archived_changing_state(st, res_th, res_sess, chat_id) == Some(false) {
+      let remembered = if self.archived_changing_state(st, res_th_i32, res_sess, chat_id) == Some(false) {
         self.archive_rows.get(rkey)
       } else {
         None
@@ -847,6 +845,7 @@ pub fn LocalOutbox::apply_op(
     None => (None, None)
   }
   let (changing, res_sess, res_th, is_restore, prev_title) = self.build_changing_row_json(st, op_id, chat_id, op_kind, req, fb_method, fb_path, rt.now())
+  let res_th_i32 : Option[Int] = match res_th { Some(th) if th >= -2147483648L && th <= 2147483647L => Some(th.to_int()); _ => None }
   let raw = remember_restore_message(changing, send_after_restore)
   let target_for_lane = match res_th {
     Some(th) => "t:" + th.to_string()
@@ -870,7 +869,7 @@ pub fn LocalOutbox::apply_op(
     row_changed: false,
     lane_key: lane,
     resolved_session: res_sess,
-    resolved_thread: res_th,
+    resolved_thread: res_th_i32,
     is_restore: is_restore,
     restore_guard: false,
     raw_json: raw,
@@ -913,7 +912,7 @@ pub fn LocalOutbox::apply_op(
       ids.set(chat_id, true)
       if let Some(session) = res_sess { ids.set(session, true) }
       if let Some(th) = res_th {
-        if store::get_chat_id_by_thread(self.db, st, th) is sql::SqlResult::Ok(Some(cid)) { ids.set(cid, true) }
+        if store::get_chat_id_by_thread_i64(self.db, st, th) is sql::SqlResult::Ok(Some(cid)) { ids.set(cid, true) }
       }
     }
   }

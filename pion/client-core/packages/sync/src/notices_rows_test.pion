@@ -438,17 +438,17 @@ test "sync: unconfirmed optimistic local read must not pollute persisted readSeq
   ch_must(r_before.contains("\"mentionedSeq\":5"), "initially shows @ for mentionedSeq=5: " + r_before)
 
   // Simulate in-flight unconfirmed local read to 5 (PUT delayed)
-  core.events.woke.reads_asked.set(51, 5)
+  core.events.woke.reads_asked.set(51L, 5)
   core.viewer_marks.set_read(st, 51, 5)
   // Shared row update (e.g. title rename) arrives while PUT is in flight
   let shared2 = shared1.replace("\"Deploy\"", "\"Deploy v2\"")
   nr_told(core, [("chat-shared", shared2)])
 
   // Simulate PUT failure / rollback back to confirmed read=2 (cc_read_recovery clears reads_asked, restores viewer_marks.reads & chat.unread)
-  core.events.woke.reads_asked.remove(51)
+  core.events.woke.reads_asked.remove(51L)
   core.viewer_marks.reads.set(st + ":51", 2)
   // Reproject thread 51 with confirmed marks (read=2, mentioned=5) — scoped reprojection forces re-evaluation of chat.unread & readSeq
-  let _ = core.events.apply_marks_to_db(marks, false, scoped_threads=[51])
+  let _ = core.events.apply_marks_to_db(marks, false, scoped_threads=[51L])
   let r_after = base_codec::json_stringify(ch_topic(core, 97, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}"))
   ch_must(r_after.contains("\"unread\":true"), "after optimistic read rollback, unread must be restored: " + r_after)
   ch_must(r_after.contains("\"mentionedSeq\":5"), "after optimistic read rollback, @ must be restored: " + r_after)

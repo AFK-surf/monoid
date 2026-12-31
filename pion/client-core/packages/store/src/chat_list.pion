@@ -382,12 +382,48 @@ pub fn get_chat_pinned_cols(db : sql::Sql, station : String, id : String) -> sql
 
 /// Fetch one listed chat by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+  get_chat_by_thread_i64(db, station, thread.to_int64())
+}
+
+/// Fetch one listed chat by `(station, thread)` via `chat_thread` (lossless `Int64`).
+pub fn get_chat_by_thread_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[ChatRecord]] {
+  first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)])
 }
 
 /// Fetch one chat (active preferred, then archived) by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread_any(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
-  first_chat_record(db, sql_chat_by_thread_any(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+  get_chat_by_thread_any_i64(db, station, thread.to_int64())
+}
+
+/// Fetch one chat (active preferred, then archived) by `(station, thread)` via `chat_thread` (lossless `Int64`).
+pub fn get_chat_by_thread_any_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[ChatRecord]] {
+  first_chat_record(db, sql_chat_by_thread_any(), [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)])
+}
+
+/// Read `(last, read, unread)` columns of `(station, thread)` with lossless `Int64` thread ID and seq values.
+pub fn get_thread_read_i64_seq(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[(Option[Int64], Option[Int64], Option[Int])]] {
+  row_typed(db, "SELECT last, read, unread FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64], Option[Int]) {
+    let opt_int = fn(i : Int) -> Option[Int] {
+      match r.col_opt_int64(i) {
+        Some(v) => Some(v.to_int())
+        None => None
+      }
+    }
+    (r.col_opt_int64(0), r.col_opt_int64(1), opt_int(2))
+  })
+}
+
+/// Read `(last, read, unread)` columns of `(station, thread)` with lossless `Int64` thread ID.
+pub fn get_thread_read_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[(Option[Int], Option[Int], Option[Int])]] {
+  match get_thread_read_i64_seq(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some((l, r, u))) => sql::SqlResult::Ok(Some((
+      match l { Some(v) => Some(v.to_int()); None => None },
+      match r { Some(v) => Some(v.to_int()); None => None },
+      u,
+    )))
+  }
 }
 
 /// Fetch one listed chat by `(station, session)` via `chat_session`.
@@ -525,8 +561,8 @@ pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlRes
   rows_typed(db, sql_changing_by_station(), [sql::SqlParam::Text(station)], changing_row_of)
 }
 
-pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
-  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of) {
+pub fn list_changing_for_thread_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Array[ChangingRow]] {
+  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int64(thread)], changing_row_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 1..<rows.length() {
@@ -543,6 +579,10 @@ pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -
   }
 }
 
+pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
+  list_changing_for_thread_i64(db, station, thread.to_int64())
+}
+
 pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {
   rows_typed(db, sql_changing_by_stations(), [json_array_typed(stations)], changing_row_of)
 }
@@ -552,26 +592,24 @@ fn changing_row_of(r : sql::SqlRow) -> ChangingRow {
 }
 
 /// Read thread metadata row for `(station, thread)`.
-pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ThreadRecord]] {
-  row_typed(db, sql_thread_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> ThreadRecord {
-    let opt_int = fn(i : Int) -> Option[Int] {
-      match r.col_opt_int64(i) {
-        Some(v) => Some(v.to_int())
-        None => None
-      }
-    }
-    ThreadRecord::{
-      id: r.col_int(0),
-      last: opt_int(1),
-      read: opt_int(2),
-      unread: opt_int(3),
-      sort_at: r.col_int64(4),
-      created_at: r.col_int64(5),
-      surface: r.col_opt_text(6),
-      first_member: r.col_opt_text(7),
+pub fn get_thread_with_read_i64(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[(ThreadRecord, Option[Int64])]] {
+  row_typed(db, sql_thread_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (ThreadRecord, Option[Int64]) {
+    let opt_int = fn(i : Int) -> Option[Int] { match r.col_opt_int64(i) { Some(v) => Some(v.to_int()); None => None } }
+    let read64 = r.col_opt_int64(2)
+    let rec = ThreadRecord::{
+      id: r.col_int(0), last: opt_int(1), read: match read64 { Some(v) => Some(v.to_int()); None => None }, unread: opt_int(3),
+      sort_at: r.col_int64(4), created_at: r.col_int64(5), surface: r.col_opt_text(6), first_member: r.col_opt_text(7),
       json: thread_json_read(db, station, thread, r.col_text(8)),
     }
+    (rec, read64)
   })
+}
+pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ThreadRecord]] {
+  match get_thread_with_read_i64(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((rec, _))) => sql::SqlResult::Ok(Some(rec))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+  }
 }
 
 fn get_account_doc_with_gen(db : sql::Sql, name : String) -> sql::SqlResult[(Option[String], Int64)] {

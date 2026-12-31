@@ -308,7 +308,7 @@ test "chat.around overlap compares preview markers and commits the original with
   let replay = fn(text : String, ops : String, changed : Int, fail : Bool) -> Unit {
     let page = quote_preview_page(text)
     ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush before page")
-    core.events.dirty_threads.set(8, true)
+    core.events.dirty_threads.set(8L, true)
     writes.clear()
     let before = core.db.table_generation("entry")
     let start = sh.ran.length()
