@@ -130,6 +130,18 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           }
         }
         Some(false) => {
+          // Demote `gone` -> `deciding` on disk before deleting `handed_over`, so a crash or failed write
+          // afterwards cannot leave `step == "gone"` with `handed == 0` (which would misreport `done{ended:true}`).
+          if step == "gone" {
+            match write_private(out_meta(data,id),base_codec::json_stringify(with_step(meta,"deciding"))) {
+              Ok(_) => ()
+              Err(e) => {
+                io_eprintln(w,"handover: " + id + " not demoted before take-back: " + e)
+                db.close()
+                return
+              }
+            }
+          }
           // (that station holds none of it: it goes on here, said gone nowhere. On the disk before the file says so: by that the other
           // station is owed a drop alone, and a power cut must not bring back that the chat went)
           let take_back = fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
@@ -140,9 +152,11 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
             Ok(_) => {
               let extra : Array[(String,base_codec::Json)] = [("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))]
               copy_held(meta,extra)
-              let _ = note_out(w,o,"failed",extra,at=Some(orig_at))
               (hooks.changed)(o.keys)
-              settled()
+              match note_out(w,o,"failed",extra,at=Some(orig_at)) {
+                Ok(_) => settled()
+                Err(e) => io_eprintln(w,"handover: " + id + " not marked failed: " + e)
+              }
             }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }
