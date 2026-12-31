@@ -484,7 +484,7 @@ fn so_rig_attn(r : Option[core_bus::TypedRigRow], ws : String, busy : Bool, jobs
 }
 
 fn so_request_note(q : core_bus::TypedRigRequestRow) -> String {
-  sf::t("web-pages.stations.overview.attnRequestNote", args=[("title", rig_chat_title(q.title)), ("reason", q.reason), ("by", q.by), ("time", settings::rig_timeout_words(q.timeout_kind, q.timeout_seconds.unwrap_or(0.0).to_int()))])
+  sf::t("web-pages.stations.overview.attnRequestNote", args=[("title", rig_chat_title(q.title)), ("reason", q.reason), ("by", q.by), ("time", settings::rig_timeout_words(q.timeout_kind, q.timeout_seconds.unwrap_or(0L).to_int()))])
 }
 
 fn so_attention(stations : Array[codec::Json], rigs : Array[core_bus::TypedRigRow], updates : Option[core_bus::TypedStationUpdates], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {

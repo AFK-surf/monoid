@@ -332,6 +332,43 @@ pub fn outflow_state(turn : base_codec::Json) -> base_codec::Json {
   base_codec::json_str(if said == "need_help" { "need_human" } else { said })
 }
 
+fn outflow_quote(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let q = match raw {
+    Some(v) => {
+      match v {
+        base_codec::Json::Obj(_) => v
+        _ => return None
+      }
+    }
+    None => return None
+  }
+  let ts = match readops_core::json_val(q, "ts") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => jscase::trim(s)
+    _ => return None
+  }
+  let author = match readops_core::json_val(q, "author") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => readops_chats::take_chars(jscase::trim(s), 100)
+    _ => ""
+  }
+  let text = match readops_core::json_val(q, "text") {
+    Some(base_codec::Json::Str(s)) if !readops_chats::js_blank(s) => readops_chats::take_chars(jscase::trim(s), 300)
+    _ => ""
+  }
+  if text == "" {
+    return None
+  }
+  let out : Array[(String, base_codec::Json)] = [
+    ("ts", base_codec::json_str(ts)),
+    ("author", base_codec::json_str(author)),
+    ("text", base_codec::json_str(text)),
+  ]
+  match readops_core::json_val(q, "role") {
+    Some(base_codec::Json::Str(r)) if !readops_chats::js_blank(r) => out.push(("role", base_codec::json_str(readops_chats::take_chars(jscase::trim(r), 40))))
+    _ => ()
+  }
+  Some(base_codec::json_obj(out))
+}
+
 /// outflow.ts `outflowCard`: a message's card as Comma and the Router read it,
 /// with no internal ids or credentials.
 pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -430,6 +467,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
       }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => out.push(("quote", q))
+        None => ()
+      }
       return Some(base_codec::json_obj(out))
     }
     Some(base_codec::Json::Str("questions")) => {
@@ -439,7 +480,7 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       }
       let questions : Array[base_codec::Json] = []
       for qi in 0..<raw_qs.length() {
-        if questions.length() >= 4 {
+        if questions.length() >= 8 {
           break
         }
         let qitem = raw_qs[qi]
@@ -496,9 +537,34 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
         let qm : Array[(String, base_codec::Json)] = [
           ("question", base_codec::json_str(readops_chats::take_chars(jscase::trim(qtext), 200))),
         ]
+        match readops_core::json_val(qitem, "context") {
+          Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => qm.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 400))))
+          _ => ()
+        }
+        match outflow_quote(readops_core::json_val(qitem, "quote")) {
+          Some(q) => qm.push(("quote", q))
+          None => ()
+        }
         match readops_core::json_val(qitem, "multiple") {
           Some(base_codec::Json::Bool(true)) => qm.push(("multiple", base_codec::json_bool(true)))
           _ => ()
+        }
+        match readops_core::json_val(qitem, "optional") {
+          Some(base_codec::Json::Bool(true)) => qm.push(("optional", base_codec::json_bool(true)))
+          _ => ()
+        }
+        let allow_text = match readops_core::json_val(qitem, "allowText") {
+          Some(base_codec::Json::Bool(true)) => {
+            qm.push(("allowText", base_codec::json_bool(true)))
+            true
+          }
+          _ => false
+        }
+        if allow_text {
+          match readops_core::json_val(qitem, "placeholder") {
+            Some(base_codec::Json::Str(ph)) if !readops_chats::js_blank(ph) => qm.push(("placeholder", base_codec::json_str(readops_chats::take_chars(jscase::trim(ph), 120))))
+            _ => ()
+          }
         }
         qm.push(("options", base_codec::json_arr(opts)))
         questions.push(base_codec::json_obj(qm))
@@ -514,6 +580,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       match readops_core::json_val(c, "context") {
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => out.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
+      }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => out.push(("quote", q))
+        None => ()
       }
       return Some(base_codec::json_obj(out))
     }
@@ -534,6 +604,10 @@ pub fn outflow_card(card : Option[base_codec::Json]) -> Option[base_codec::Json]
       match readops_core::json_val(c, "context") {
         Some(base_codec::Json::Str(ctx)) if !readops_chats::js_blank(ctx) => m.push(("context", base_codec::json_str(readops_chats::take_chars(jscase::trim(ctx), 600))))
         _ => ()
+      }
+      match outflow_quote(readops_core::json_val(c, "quote")) {
+        Some(q) => m.push(("quote", q))
+        None => ()
       }
       return Some(base_codec::json_obj(m))
     }

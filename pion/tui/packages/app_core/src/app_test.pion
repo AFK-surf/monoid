@@ -488,3 +488,45 @@ test "prefs naming Japanese relabel an open search, then an open Settings page, 
   let _ = app.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"zh\",\"device\":{}"))
   if tui_words::lang().code() == "zh" || tui_words::lang().code() == "ko" { panic("fell back to " + tui_words::lang().code() + " instead of " + process) }
 }
+
+test "app resize updates open questions card caps before handle without an intervening render" {
+  let app = demo_app()
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  let _ = app.resize(44, 8)
+  let raw = "{\"seq\":12,\"thread\":42,\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Pick?\",\"context\":\"Background\",\"allowText\":true,\"options\":[{\"label\":\"Opt A\"},{\"label\":\"Opt B\"}]}]},\"decision\":{\"resolved\":false}}"
+  let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json("{\"thread\":{\"id\":42},\"messages\":[" + raw + "]}"))
+  let _ = app.handle(input::Event::Key(9, 0, 1))
+  let _ = app.handle(input::Event::Key(13, 0, 1))
+  let _ = app.handle(input::Event::Key(110, 0, 1))
+  let _ = app.handle(input::Event::Paste("keep".to_bytes()))
+  // Resize down to 44x6 WITHOUT calling render first.
+  let _ = app.resize(44, 6)
+  let _ = app.handle(input::Event::Paste("secret".to_bytes()))
+  let ctrl_effects = app.handle(input::Event::Key(13, 4, 1))
+  if ctrl_effects.length() != 0 { panic("Ctrl+Enter emitted effect after resize to 44x6 without render") }
+  let screen = cellbuf::ScreenBuf::new(44, 6)
+  app.render(screen)
+  let all_text = StringBuilder::new()
+  for y in 0..<screen.rows {
+    for x in 0..<screen.cols { all_text.write_string(screen.cell(x, y).glyph) }
+    all_text.write_string("\n")
+  }
+  let dumped = all_text.to_string()
+  if !dumped.contains("窗口太矮") {
+    panic("expected tooSmall notice after resize without render, got:\n" + dumped)
+  }
+  // Resize back to 44x8, exit note edit with Esc, and submit: notes[0] must still be "keep" (never "keepsecret").
+  let _ = app.resize(44, 8)
+  let _ = app.handle(input::Event::Key(27, 0, 1))
+  let sent = app.handle(input::Event::Key(13, 0, 1))
+  if sent.length() != 1 { panic("expected 1 submit effect after resizing back, got " + sent.length().to_string()) }
+  match sent[0] {
+    HostEffect::Call(0, "decision.answer", _, params, None) => {
+      let s = params.stringify()
+      if !s.contains("\"keep\"") || s.contains("secret") {
+        panic("note corrupted across hidden-note resize: " + s)
+      }
+    }
+    _ => panic("expected decision.answer Call effect")
+  }
+}

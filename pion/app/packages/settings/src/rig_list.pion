@@ -56,7 +56,7 @@ pub fn rig_decide_req(core : Core, rig_id : String, rig_name : String, q : core_
   }
   let ask : Array[(String, codec::Json)] = [("rig", str(rig_id)), ("name", str(rig_name)), ("session", str(q.session)), ("chat", str(q.chat)), ("title", str(q.title)), ("by", str(q.by))]
   match q.target_station { Some(ts) => if ts != "" { ask.push(("station", str(ts))) }; None => () }
-  act(core, sf::t("web-pages.rigs.allow"), "rig.decide", obj([("station", str(q.station)), ("request", str(q.id)), ("allow", codec::Json::True), ("timeoutKind", str(q.timeout_kind)), ("timeoutSeconds", codec::Json::Number(q.timeout_seconds.unwrap_or(0.0), None)), ("ask", obj(ask))]))
+  act(core, sf::t("web-pages.rigs.allow"), "rig.decide", obj([("station", str(q.station)), ("request", str(q.id)), ("allow", codec::Json::True), ("timeoutKind", str(q.timeout_kind)), ("timeoutSeconds", codec::Json::Number(q.timeout_seconds.unwrap_or(0L).to_double(), None)), ("ask", obj(ask))]))
 }
 
 pub fn rig_said(r : core_bus::TypedRigRow) -> String {

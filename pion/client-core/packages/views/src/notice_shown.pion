@@ -361,17 +361,66 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
+/// The page without the notices of a place in a queue (`passing`, each by its seq) once it is had: what they said was so
+/// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
+/// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
+/// is known yet, nor for what is said after it, which waits as well. No turn names what a person's press on one was
+/// answered (`answers`, of them), nor does it say which one: it is there while an agent waits for a slot at any said
+/// before it (`slots`), on the page or not, and says only how that press went.
+pub fn without_passed(
+  messages : Array[core_bus::TypedChatMessage],
+  passing : Array[Int64],
+  agents : Array[session_state::RawSession],
+  left : Array[Int64],
+  answers~ : Array[Int64] = [],
+  slots~ : Array[Int64] = [],
+) -> Array[core_bus::TypedChatMessage] {
+  if passing.length() == 0 { return messages }
+  let gone_on = went_on_at(agents)
+  let waits_since_before = fn(seq : Int64) -> Bool {
+    for at in slots { if at < seq { return true } }
+    false
+  }
+  let out : Array[core_bus::TypedChatMessage] = []
+  for m in messages {
+    let holds = if !passing.contains(m.seq) {
+      true
+    } else if answers.contains(m.seq) && agents.length() > 0 {
+      waits_since_before(m.seq)
+    } else {
+      m.notice is Some(n) && n.standing.is_some() || !left.contains(m.seq) && (m.created_at == 0L || gone_on <= m.created_at)
+    }
+    if holds { out.push(m) }
+  }
+  out
+}
+
+/// All a notice says in the reader's language, a line each: its row's words, how its agent goes on from there, what else
+/// there is to know, the words it quotes, and what stands under it (what changed, what failed).
+pub fn notice_says(n : core_bus::TypedNoticeShown) -> String {
+  let then = match n.standing { Some(st) => st.then; None => None }
+  let said : Array[String] = []
+  let say = fn(line : String) -> Unit { if line != "" && !said.contains(line) { said.push(line) } }
+  for line in [n.words, then.unwrap_or(""), n.note.unwrap_or(""), n.said.unwrap_or("")] { say(line) }
+  if n.lines is Some(under) {
+    for line in under.items { say(line) }
+  }
+  say(n.detail.unwrap_or(""))
+  said.join("\n")
+}
+
 /// What each notice says beside what happened, kept only while it still holds. One its agent stands at (`standing`) keeps
 /// all of it, and is never left with nothing to do: where it goes on by itself in no way and offers nothing, it says to
 /// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
-/// until the chat goes on: something said after it, a page that is not the last (`has_newer`), a turn begun since
-/// (`went_on_at`), its own agent standing at it no more (`left`), or a newer notice offering the same (of one profile, one
-/// runtime) or saying more itself.
+/// until the chat goes on: something said after it (up to `said_to`, by who is not among `messages`), a page that is not
+/// the last (`has_newer`), a turn begun since (`went_on_at`), its own agent standing at it no more (`left`), or a newer
+/// notice offering the same (of one profile, one runtime) or saying more itself.
 pub fn settle_notices(
   messages : Array[core_bus::TypedChatMessage],
   lang : String,
   origin : String,
   has_newer~ : Bool = false,
+  said_to~ : Int64 = 0L,
   went_on_at~ : Int64 = 0L,
   left~ : Array[Int64] = [],
 ) -> Unit {
@@ -388,7 +437,7 @@ pub fn settle_notices(
     }
     let was = match m.notice { Some(n) => n; None => continue }
     let stands = was.standing.is_some()
-    let over = said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
+    let over = said_since || m.seq < said_to || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
     // (each thing offered by what it is of: a newer notice offering the same is the one to press)
     let still = fn(key : String) -> Bool {
       if !stands && (over || offered.contains(key)) { return false }
@@ -596,8 +645,9 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
 /// station takes a try of one that waits for its own (`store::station_retries_waiting`); `cut_short`: the seqs of the
 /// notices of a turn stopped under way at its account's calls of the hour; `compacted_at`: the seq it last said a context
 /// was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing they waited for before goes on
-/// by itself. As its notice says, so its page shows it (`agents_out`). The seqs of the notices a turn names that its agent
-/// stands at no more, for `settle_notices` (`left`).
+/// by itself. As its notice says, so its page shows it (`agents_out`). `slots`: the seq of each notice an agent waits for a
+/// slot at is put there, on the page or not. The seqs of the notices a turn names that its agent stands at no more, for
+/// `settle_notices` (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -611,6 +661,7 @@ pub fn mark_turn_notices(
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
+  slots : Array[Int64] = [],
   held : Array[Int] = [],
   failure : Option[(Int) -> Option[String]] = None,
   failure_dismissed : Option[(String) -> Bool] = None,
@@ -639,6 +690,7 @@ pub fn mark_turn_notices(
     // A rate_limit prefix alone also covers a quota the station will not retry.
     let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
     let state = if state == "refill" && manual { "stopped" } else { state }
+    if state == "slot" { slots.push(about_seq) }
     let mut at = -1
     for i in 0..<messages.length() {
       let m = messages[i]

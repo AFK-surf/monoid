@@ -64,7 +64,7 @@ fn apv_item(i : Int, title : String, ends? : Double) -> codec::Json {
     ("at", apv_n(-((i + 1).to_double() * 60000.0))),
   ]
   match ends {
-    Some(e) if e > 0.0 => fields.push(("loginEnds", apv_n(e)))
+    Some(e) if e > 0.0 => fields.push(("loginEnds", codec::Json::Number(e, Some(e.to_int64().to_string()))))
     _ => ()
   }
   apv_obj(fields)
@@ -398,7 +398,7 @@ test "待处理 of 120: a row reached far down through blocks given to others op
 
 ///|
 test "待处理's plan: each row says whether a row comes next, worked out once; one stream, no headings" {
-  let flat = collections::arr_map(apv_items(6), fn(i) { ("ws1", "家", i) })
+  let flat = collections::arr_map(apv_items(6), fn(i) { ("ws1", "家", tmi(i)) })
   // (sorted as attention_flat_items sorts: newest first, the cards and the unread mixed)
   let sorted = flat
   // (unfiltered: no block of filters at all, the stream straight from the top)
@@ -410,7 +410,7 @@ test "待处理's plan: each row says whether a row comes next, worked out once;
   // (仅未读: its filters first, then the stream as it is)
   let u = attention_page_plan("unread", sorted, [], [], false, false, true)
   if !(u.keys[0] == "filter" && u.keys[1].starts_with("item/") && u.keys.length() == 8) { panic("仅未读's blocks: " + u.keys.join(",")) }
-  let snoozed = [("ws1", "家", apv_item(7, "等等")), ("ws1", "家", apv_item(8, "再等等"))]
+  let snoozed = [("ws1", "家", tmi(apv_item(7, "等等"))), ("ws1", "家", tmi(apv_item(8, "再等等")))]
   let q = attention_page_plan("all", [sorted[0]], [], snoozed, true, true, true)
   if !(collections::arr_map(q.rows, fn(r) { r.has_next }) == [false, true, false]) { panic("snoozed rows' lines") }
   if !(q.keys.contains("sn/head") && q.keys.contains("jobs") && q.snoozed == "2") { panic("its snoozed and jobs: " + q.keys.join(",")) }
@@ -582,7 +582,8 @@ fn apv_side(s : ApvSource) -> ui::Tester {
     root.box(fn(col) {
       col.width(.Is(Some(360.0)), loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail") |> ignore
       for k, it in items {
-        attention_item_node(col, s.src, fn() { it }, snoozed=k == 2, tips=tips, fn() { })
+        let ti = tmi(it)
+        attention_item_node(col, s.src, fn() { ti }, snoozed=k == 2, tips=tips, fn() { })
       }
     }, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
     |> ignore
@@ -880,15 +881,15 @@ test "attention inbox: a reused row changes icon size without moving its center"
   apv_done()
   sf::set_words(sfbase::fill)
   let s = apv_source([])
-  let wait = apv_item(1, "待确认")
+  let wait = tmi(apv_item(1, "待确认"))
   let item = signals::signal(wait)
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     attention_item_node(root, s.src, fn() { item.get() }, mobile=true, fn() { })
   }, w=390.0, h=160.0, platform=2, loc="src/sfdesk/attention_page_virtual_wbtest_test.pion@stillfail")
-  let key = apv_obj([("kind", apv_s("wait")), ("source", apv_s("vault_ask")), ("title", apv_s("密钥"))])
-  let shield = apv_obj([("kind", apv_s("wait")), ("source", apv_s("lock_pending")), ("title", apv_s("批准"))])
-  for row in [(wait, "bubble-alert", 20.0), (key, "key-2", 19.0), (shield, "shield-check", 20.0), (apv_item(2, "完成"), "check-circle", 18.0), (apv_item(0, "异常"), "exclamation-triangle", 18.0), (wait, "bubble-alert", 20.0)] {
+  let key = tmi(apv_obj([("kind", apv_s("wait")), ("source", apv_s("vault_ask")), ("title", apv_s("密钥"))]))
+  let shield = tmi(apv_obj([("kind", apv_s("wait")), ("source", apv_s("lock_pending")), ("title", apv_s("批准"))]))
+  for row in [(wait, "bubble-alert", 20.0), (key, "key-2", 19.0), (shield, "shield-check", 20.0), (tmi(apv_item(2, "完成")), "check-circle", 18.0), (tmi(apv_item(0, "异常")), "exclamation-triangle", 18.0), (wait, "bubble-alert", 20.0)] {
     item.set(row.0)
     t.run_for(ui::move_most_ms)
     guard ui::view_tree() is Some(tree) else { panic("missing tree") }

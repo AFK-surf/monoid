@@ -327,9 +327,31 @@ fn ClientCore::publish_preview_step_once(
       }
       let mut did = 0
       while going.msg_json_idx < total {
-        let msg = view.messages.items[going.msg_json_idx]
+        let raw_msg = view.messages.items[going.msg_json_idx]
         going.msg_json_idx += 1
         did += 1
+        let msg = if raw_msg.author_kind == "agent" && raw_msg.attachments.items.length() > 0 && raw_msg.card.is_some() {
+          let card_settled = match raw_msg.decision {
+            Some(d) => d.resolved || d.dismissed.unwrap_or(false)
+            None => false
+          }
+          let is_vault = match raw_msg.card {
+            Some(c) => c.vault.unwrap_or("") != ""
+            None => false
+          }
+          let names = if !card_settled && !is_vault {
+            present::placed_names_with_card_typed(raw_msg.text, raw_msg.card, raw_msg.attachments.items.to_array())
+          } else {
+            present::placed_names_typed(raw_msg.text, raw_msg.attachments.items.to_array())
+          }
+          if names.length() > 0 {
+            core_bus::TypedChatMessage::{ ..raw_msg, placed: Some(core_bus::Rows::of(names)) }
+          } else {
+            core_bus::TypedChatMessage::{ ..raw_msg, placed: None }
+          }
+        } else {
+          raw_msg
+        }
         let j = present::typed_chat_message_to_json(msg, md_cache=Some(going.md_json_cache))
         going.list.push(j)
         if msg.author_kind == "agent" && msg.text.length() > 0 && !going.provisional_texts.contains(msg.text) {

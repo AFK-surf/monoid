@@ -908,7 +908,7 @@ test "w188 bench single arm" {
   // Warmup once, then measure once for algo_rigs_value and algo_devices_value.
   let _ = present::rigs_value(viewer, view, rigs_said)
   let t0 = clock_monotonic_us()
-  let rigs_out = present::rigs_value(viewer, view, rigs_said)
+  guard present::rigs_value(viewer, view, rigs_said) is Some(rigs_out) else { panic("w188b rigs_value None") }
   let rigs_us = clock_monotonic_us() - t0
   let rigs_str = core_bus::view_text(core_bus::TypedView::Rigs(rigs_out)).1
   rdc_must(!rigs_out.rigs.items.is_empty() && rigs_str.contains("\"host\"") && rigs_str.contains("\"managed\":\"org\""), "w188b rigs shape/org/host")
@@ -917,7 +917,7 @@ test "w188 bench single arm" {
 
   let _ = present::devices_value(viewer, view, rigs_said, devs_said)
   let t1 = clock_monotonic_us()
-  let devs_out = present::devices_value(viewer, view, rigs_said, devs_said)
+  guard present::devices_value(viewer, view, rigs_said, devs_said) is Some(devs_out) else { panic("w188b devices_value None") }
   let devs_us = clock_monotonic_us() - t1
   let devs_str = core_bus::view_text(core_bus::TypedView::Devices(devs_out)).1
   rdc_must(!devs_out.devices.items.is_empty() && devs_str.contains("u0-d0") && devs_str.contains("\"via\":\"phone\""), "w188b devices shape/unlisted/phone")

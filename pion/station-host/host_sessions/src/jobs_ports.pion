@@ -348,7 +348,6 @@ fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::J
   }
   match op {
     "now" => reply(Ok(base_codec::json_int64(remote_now())))
-    "jobsUp" => reply(Ok(self.jobs_up()))
     "remoteQueueJobs" => {
       // (as the plane keeps config.json's scheduling, never read from disk on the actor)
       let slots = match self.plane { Some(p) => match prop(p.host_scheduling(),"taskCpuSlots") { Num(n,_) => n.to_int(); _ => -1 }; None => -1 }
@@ -702,9 +701,6 @@ fn Remoting::jobs_ports_with(self : Remoting, kill_group~ : Option[(Int, Int) ->
         !(station_ops::detect_os() is station_ops::PlatformOs::Windows) || self.find_proc_child_for(jid, g).is_some()
       }),
     ),
-    follow:fn(id : String, pgid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_bool(self.job_group_alive(pgid) && self.jobs.get(id).is_some())))
-    },
     grace:fn(id : String, pgid : Option[Int], running : Array[station_sessions_host::RunningJob], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       start_stop_grace(self.left_behind,id,pgid.unwrap_or(0),running,(self.now_fn)(),5000L,fn(g : Int) -> Bool { self.job_group_alive(g) },fn() { reply(Ok(base_codec::json_null())) },on_err=Some(fn(msg : String) -> Unit { reply(Err(rpc_err(msg))) }),still_settling=fn(jid : String, g : Int) -> Bool { self.pgid_still_settling(jid, g) })
     },
@@ -724,17 +720,6 @@ fn Remoting::jobs_ports_with(self : Remoting, kill_group~ : Option[(Int, Int) ->
     notify:fn(session : String, text : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.notify(session,text); reply(Ok(base_codec::json_null())) },
     pid_alive:fn(pid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_bool(alive(pid,false)))) },
     pressure:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(nullable_text(self.host_pressure().unwrap_or("")))) },
-    read_exit:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(opt_int(self.jobs.read_exit_for_relaunch(id))))
-    },
-    recorded_groups:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let out : Array[base_codec::Json] = []
-      for id in self.procs.keys() {
-        let p = self.procs[id]
-        out.push(base_codec::json_obj([("id",base_codec::json_str(p.id)),("pgid",base_codec::json_int(p.pgid)),("label",base_codec::json_str(p.id)),("ours",base_codec::json_bool(self.job_group_alive(p.pgid)))]))
-      }
-      reply(Ok(base_codec::json_arr(out)))
-    },
     signal:fn(pgid : Int, name : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       if pgid > 0 && !self.is_handle_ended_group(pgid) {
         do_kill(pgid, signal_number(name))
@@ -744,11 +729,6 @@ fn Remoting::jobs_ports_with(self : Remoting, kill_group~ : Option[(Int, Int) ->
     spawn_job:fn(id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { self.spawn_job(id,restarted,extra,reply) },
     tail:fn(path : String, lines : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_str(log_tail(path,lines)))) },
     on_log:fn(level : String, message : String, _ : base_codec::Json) -> Unit { if level!="info" { host_shim::write_stderr_line("jobs: "+message) } },
-    on_end_group:fn(pgid : Int) -> Unit {
-      if pgid > 0 && !self.is_handle_ended_group(pgid) {
-        do_kill(pgid, station_sys::SIG_TERM)
-      }
-    },
   }
 }
 

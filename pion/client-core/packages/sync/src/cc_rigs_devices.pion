@@ -353,12 +353,18 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let view = if topic.name == "rigs" {
-    core_bus::TypedView::Rigs(self.rigs_value(ws))
+  let ev = if topic.name == "rigs" {
+    match self.rigs_opt(ws) {
+      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Rigs(v))
+      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+    }
   } else {
-    core_bus::TypedView::Devices(self.devices_value(ws))
+    match self.devices_opt(ws) {
+      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Devices(v))
+      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
+    }
   }
-  Some(protocol::CoreEvent::View(id, view))
+  Some(ev)
 }
 
 fn ClientCore::rigs_said_of(self : ClientCore, ws : String) -> Array[present::RigsSaid] {
@@ -369,14 +375,28 @@ fn ClientCore::rigs_said_of(self : ClientCore, ws : String) -> Array[present::Ri
   out
 }
 
-fn ClientCore::rigs_value(self : ClientCore, ws : String) -> core_bus::TypedRigsView {
+fn ClientCore::rigs_opt(self : ClientCore, ws : String) -> Option[core_bus::TypedRigsView] {
   present::rigs_value(self.rigs_viewer(ws), self.rigs_view_of(ws), self.rigs_said_of(ws), own_device_count=self.own_device_count(), lang=self.lang, name=self.host_brand())
 }
 
-fn ClientCore::devices_value(self : ClientCore, ws : String) -> core_bus::TypedDevicesView {
+fn ClientCore::rigs_value(self : ClientCore, ws : String) -> core_bus::TypedRigsView {
+  match self.rigs_opt(ws) {
+    Some(v) => v
+    None => core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: false, personal: "none", rigs: core_bus::Rows::of([]) }
+  }
+}
+
+fn ClientCore::devices_opt(self : ClientCore, ws : String) -> Option[core_bus::TypedDevicesView] {
   let devices_said : Array[present::DevicesSaid] = []
   for item in self.rigs_devices_said("devices", ws) {
     devices_said.push(present::DevicesSaid::{ address: item.0, station: item.1, devices: rd_list_of(item.2, "devices"), phones: rd_list_of(item.2, "phones") })
   }
   present::devices_value(self.rigs_viewer(ws), self.rigs_view_of(ws), self.rigs_said_of(ws), devices_said)
+}
+
+fn ClientCore::devices_value(self : ClientCore, ws : String) -> core_bus::TypedDevicesView {
+  match self.devices_opt(ws) {
+    Some(v) => v
+    None => core_bus::TypedDevicesView::{ app: false, devices: core_bus::Rows::of([]) }
+  }
 }

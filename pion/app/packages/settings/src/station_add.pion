@@ -1482,7 +1482,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, flow : Addin
       1 => {
         joined_line_node(b, fn() { station_joined_name(core, here, flow).unwrap_or("") }, bare=fn() { !flow.tasks.get() && flag(station_joined(core, here, flow), "unprotected") })
         joined_safe_node(b, core, here, flow)
-        b.show(fn() { joined_is_windows(flow, station_joined(core, here, flow)) }, fn(n) {
+        b.show(fn() { joined_is_windows(core, here, flow, station_joined(core, here, flow)) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
@@ -1631,10 +1631,14 @@ fn is_windows_os_text(s : String) -> Bool {
 ///|
 /// Whether the newly joined station or rig is Windows: by the Windows command tab, by being on Windows with no tab
 /// switch, or by the joined machine's reported OS / host identity.
-fn joined_is_windows(flow : Adding, joined : Option[codec::Json]) -> Bool {
+fn joined_is_windows(core : Core, here : Here, flow : Adding, joined : Option[codec::Json]) -> Bool {
   let picked = flow.run_tab.get()
   if picked == "windows" || (picked == "" && ui::platform() == 3) {
     return true
+  }
+  if flow.tasks.get() {
+    guard rig_joined(core, here, flow) is Some(r) && r.host is Some(h) else { return false }
+    return is_windows_os_text(h.os) || is_windows_os_text(h.identity)
   }
   let host = field(joined, "host")
   is_windows_os_text(text(host, "os")) ||
@@ -1727,19 +1731,23 @@ fn station_name_key(flow : Adding) -> String {
 
 ///|
 /// The station joined since 添加 station opened (one not among those there when it opened), once its command is made.
+fn rig_joined(core : Core, here : Here, flow : Adding) -> Option[core_bus::TypedRigRow] {
+  let is_manual = flow.manual.get() || flow.made.get() is Some(_)
+  if !is_manual {
+    guard pair_now(core, here) is Some(p) && p.stage == "joined" else { return Option::None }
+    let id = p.station.unwrap_or("")
+    return collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { r.id == id })
+  }
+  guard flow.made.get() is Some(_) else { return Option::None }
+  for r in rigs_listed(core, here) {
+    if !flow.known.contains(r.id) { return Some(r) }
+  }
+  Option::None
+}
+
 fn station_joined_name(core : Core, here : Here, flow : Adding) -> Option[String] {
   if flow.tasks.get() {
-    let is_manual = flow.manual.get() || flow.made.get() is Some(_)
-    if !is_manual {
-      guard pair_now(core, here) is Some(p) && p.stage == "joined" else { return Option::None }
-      let id = p.station.unwrap_or("")
-      return collections::opt_map(collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { r.id == id }), fn(r) { r.name })
-    }
-    guard flow.made.get() is Some(_) else { return Option::None }
-    for r in rigs_listed(core, here) {
-      if !flow.known.contains(r.id) { return Some(r.name) }
-    }
-    return Option::None
+    return collections::opt_map(rig_joined(core, here, flow), fn(r) { r.name })
   }
   collections::opt_map(station_joined(core, here, flow), fn(s) { text(Some(s), "name") })
 }

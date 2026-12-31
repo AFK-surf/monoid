@@ -535,7 +535,7 @@ export function generateStation(root = ROOT, load = loadCatalog) {
 }
 
 /// What `client/i18n/notice-codes.json` may say of a notice's key, and which of it are keys of words.
-const NOTICE_MEMBERS = ["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "hidden"];
+const NOTICE_MEMBERS = ["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "passing", "hidden"];
 const NOTICE_WORDS = ["words", "then", "note"];
 /// The words' keys `e` names (a note of `why` names none: the notice's own reason is its note).
 const noticeWordKeys = (e) => NOTICE_WORDS.map((m) => e[m]).filter((k) => k !== undefined && k !== "why");
@@ -584,6 +584,7 @@ function noticeClassFn(table) {
       `quotes: ${e.quotes === true}`,
       `mark: ${pionStr(e.mark ?? "")}`,
       `opened_chat: ${e.openedChat === true}`,
+      `passing: ${e.passing === true}`,
       `hidden: ${e.hidden === true}`,
     ];
     lines.push(`    ${pionStr(k)} => Some(NoticeCodeClass::{ ${fields.join(", ")} })`);

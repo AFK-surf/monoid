@@ -314,6 +314,23 @@ fn DsStation::register_session(self : DsStation, key : String, workspace : Strin
   ds_must(r.is_ok(), "register_session failed")
 }
 
+/// A job of this station's own, started as an ask starts it, so `#jobs` knows its process: the process's event, and it.
+fn DsStation::started_job(self : DsStation, id : String, command : String, cwd : String) -> (Int64, TaskProc) {
+  let said : Array[Result[base_codec::Json, String]] = []
+  match self.remoting.hosts {
+    Some(h) => {
+      let _ = h.jobs.start_id("s1", id, command, cwd, None, false, Some(id), false, None, None, fn(r : Result[base_codec::Json, String]) -> Unit { said.push(r) })
+    }
+    None => panic("hosts missing")
+  }
+  ds_must(said.length() == 1 && said[0] is Ok(_), "job not started: " + id)
+  for event in self.remoting.procs.keys() {
+    let p = self.remoting.procs[event]
+    if p.id == id { return (event, p) }
+  }
+  panic("no process of " + id)
+}
+
 fn DsStation::close(self : DsStation) -> Unit {
   match self.remoting.jobs_ends.waits { Some(w) => w.stop(); None => () }
   self.remoting.close()

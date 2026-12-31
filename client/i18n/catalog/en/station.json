@@ -1006,6 +1006,7 @@
   "station.notice.accountCapChoice": "⏳ Queued. “{profile}” is at its concurrency limit ({active}/{cap}). This chat resumes automatically when a slot opens. New messages join the queue. Tap Retry to skip the queue on this account. Switching accounts starts a new model session and keeps your chat history.",
   "station.notice.accountCapProtectionChoice": "⏳ Queued. New account protection limits concurrent chats on “{profile}” ({active}/{cap}). This chat resumes automatically when a slot opens. New messages join the queue. Tap Retry to skip the queue on this account. Switching accounts starts a new model session and keeps your chat history.",
   "station.notice.accountCapChoiceUnavailable": "No other account can take over right now. This chat is still queued on the original account and will resume automatically when a slot opens.",
+  "station.notice.accountChosen": "Switched account: {was} → {now}",
   "station.notice.accountRateCapPaused": "RATE_CAP_REACHED: queued on “{profile}” ({active}/{cap} booked calls in the last 60 min). No auto-failover; it stays on this account until usage drops below the cap or you reply to retry once.",
   "station.notice.accountRateCapStopped": "RATE_CAP_REACHED: stopped the running turn on “{profile}” ({active}/{cap} booked calls in the last 60 min). No auto-failover or replay; reply to retry once or wait for usage to drop below the cap.",
   "station.notice.accountRateCapUnavailable": "RATE_CAP_PROTECTION_UNAVAILABLE: cannot verify the 60-min call count for “{profile}” ({why}). Holding this chat without auto-failover until counting recovers.",
@@ -1568,5 +1569,7 @@
   "station.questions.recommended": "recommended",
   "station.questions.replyHint": "Reply in one message with numbered answers (e.g. 1. Option A / 2. Option B, Option C).",
   "station.move.vaultOldDest": "destination station is too old for safe secret moves; update it first and retry",
-  "station.move.vaultLegacyKept": "{count} secret(s) remain on the destination because they were moved before upgrade and their source station cannot be determined; move back again (or re-move then move back) to delete them. Chats moved from another station that still rely on them will lose access."
+  "station.move.vaultLegacyKept": "{count} secret(s) remain on the destination because they were moved before upgrade and their source station cannot be determined; move back again (or re-move then move back) to delete them. Chats moved from another station that still rely on them will lose access.",
+  "station.questions.allowText": "note allowed",
+  "station.questions.optional": "optional"
 }

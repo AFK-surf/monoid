@@ -1635,3 +1635,39 @@ test "FB-287 full_capped: waiting shows code, note and other ways; asking locks 
     panic("confirming full_capped asking must send tasks=true, got " + confirms.length().to_string())
   }
 }
+
+///|
+test "joined_is_windows uses typed rig host in tasks mode on non-Windows clients" {
+  bind_rigs_read()
+  let here = Here::{ workspace: "ws-win", name: "WS Win", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let rigs_sig = signals::signal(codec::Json::Null)
+  let ws_sig = signals::signal(obj([("rigs", codec::Json::Array([obj([("id", str("r-win"))])]))]))
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let rigs_read = signals::computed(fn(_) { Read::{ value: Some(rigs_sig.get()), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(ws_sig.get()), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core = Core::{
+    ..base,
+    topic: fn(name, _) {
+      match name {
+        "rigs" => rigs_read
+        "workspace" => ws_read
+        _ => empty_read
+      }
+    },
+  }
+  let flow = adding_new(["st1"], tasks=true, manual=true, made=("curl x", "ps x", "", "tok"))
+  flow.run_tab.set("token")
+  let mk_rigs = fn(os : String, ident : String) {
+    obj([("locked", codec::Json::False), ("app", codec::Json::True), ("rigs", codec::Json::Array([
+      obj([("id", str("r-win")), ("name", str("WinRig")), ("host", obj([("identity", str(ident)), ("os", str(os)), ("meters", codec::Json::Array([]))]))]),
+    ]))])
+  }
+  rigs_sig.set(mk_rigs("Windows 11", "x86_64"))
+  if station_joined_name(core, here, flow) != Some("WinRig") { panic("expected joined rig name") }
+  if !joined_is_windows(core, here, flow, Option::None) { panic("Windows rig via token must show Git note") }
+  rigs_sig.set(mk_rigs("Ubuntu 24.04", "win-box-windows"))
+  if !joined_is_windows(core, here, flow, Option::None) { panic("Windows host identity via token must show Git note") }
+  rigs_sig.set(mk_rigs("Ubuntu 24.04", "linux-x86_64"))
+  if joined_is_windows(core, here, flow, Option::None) { panic("Linux rig via token must not show Git note") }
+}

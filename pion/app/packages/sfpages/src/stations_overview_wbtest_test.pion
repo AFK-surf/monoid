@@ -239,7 +239,7 @@ fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : 
                 session: settings::text(Some(item), "session"), chat: settings::text(Some(item), "chat"),
                 title: settings::text(Some(item), "title"), by: settings::text(Some(item), "by"),
                 reason: settings::text(Some(item), "reason"), timeout_kind: settings::text(Some(item), "timeoutKind"),
-                timeout_seconds: match settings::field(Some(item), "timeoutSeconds") { Some(codec::Json::Number(n, _)) => Some(n); _ => Option::None },
+                timeout_seconds: match settings::field(Some(item), "timeoutSeconds") { Some(codec::Json::Number(n, _)) => Some(n.to_int64()); _ => Option::None },
                 at: Option::None, status: settings::text(Some(item), "status"), target_station: Option::None,
               })
             }

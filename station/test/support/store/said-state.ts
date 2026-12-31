@@ -10,17 +10,22 @@ export const SAID_STATE = `SELECT s.said_n, s.said_other_n, s.said_other_known,
 export const SAID_SCAN = `SELECT n, author_kind, author FROM entries INDEXED BY entries_said
   WHERE thread = ?1 AND kind = 'message' AND letter IS NULL AND n < ?2 ORDER BY n DESC LIMIT ?3`;
 export const SAID_BATCH_SIZE = 64;
-/// The station notices no chat shows any more (`builders_core::NOTICE_GONE_SQL`).
-export const NOTICE_GONE = "CASE WHEN author_kind IN ('station','ember','stillfail') AND json_valid(notice) THEN COALESCE(json_extract(notice, '$.key') IN ('station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered'), 0) ELSE 0 END";
+/// The station notices no chat shows any more, by what each says now (`builders_core::NOTICE_GONE_SQL`).
+const GONE_KEYS = "'station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'";
+const goneCode = (notice: string) => `CASE WHEN json_valid(${notice}) THEN COALESCE(json_extract(${notice}, '$.key') IN (${GONE_KEYS}), 0) ELSE 0 END`;
+export const NOTICE_GONE = `CASE WHEN entries.author_kind IN ('station','ember','stillfail') THEN COALESCE((SELECT ${goneCode("said.notice")}`
+  + " FROM entries said WHERE said.thread=entries.thread AND said.target=entries.n AND said.n>entries.n AND said.n<=entries.n+64"
+  + ` AND said.kind='edit' ORDER BY said.n DESC LIMIT 1), ${goneCode("entries.notice")}) ELSE 0 END`;
 /// Only an uncoded change counts as routine on its own. Keep failures, warnings, relayed words and
 /// unknown or damaged notices, but one no chat shows any more is routine whatever it said. When this rule changes,
 /// update both readers and bump the shared rowVersion for handover.
-export const SAID_INFORMATIONAL = "CASE WHEN " + NOTICE_GONE + " THEN 1 WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshContinuing', 'station.notice.afreshRefused', 'station.notice.afreshWaiting', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.notice.stopped', 'station.notice.retryCanceled', 'station.session.imported', 'station.session.continued', 'station.session.opened', 'station.session.openedForPerson', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END";
+export const SAID_INFORMATIONAL = "CASE WHEN " + NOTICE_GONE + " THEN 1 WHEN author_kind IN ('station','ember','stillfail') AND COALESCE(text, '') NOT LIKE '⚠️%' THEN (notice IS NULL AND change IS NOT NULL) OR CASE WHEN json_valid(notice) THEN COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND COALESCE(json_extract(notice, '$.key') IN ('station.notice.runChanged', 'station.notice.accountChosen', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshContinuing', 'station.notice.afreshWaiting', 'station.notice.codexUpdating', 'station.notice.overageBudget', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.notice.stopped', 'station.notice.retryCanceled', 'station.session.imported', 'station.session.continued', 'station.session.opened', 'station.session.openedForPerson', 'station.session.adoptedByAgent'), 0) ELSE 0 END ELSE 0 END";
 // Only chats that needed more than a page have a row. A non-null token belongs to an
 // unfinished scan. A ready row with neither n nor other_n means the chat had only notices.
 const SIDEBAR_DDL = `CREATE TABLE IF NOT EXISTS sidebar_said(thread INTEGER PRIMARY KEY, head_n INTEGER NOT NULL, n INTEGER, other_n INTEGER, token TEXT) WITHOUT ROWID;
 DROP TRIGGER IF EXISTS sidebar_said_insert;
 DROP TRIGGER IF EXISTS sidebar_said_append;
+DROP TRIGGER IF EXISTS sidebar_said_edit;
 DROP TRIGGER IF EXISTS sidebar_said_delete;
 DROP TRIGGER IF EXISTS sidebar_said_update;
 DELETE FROM sidebar_said;
@@ -41,6 +46,9 @@ CREATE TRIGGER sidebar_said_append AFTER INSERT ON entries WHEN NEW.kind='messag
         ELSE sidebar_said.n END
     FROM (SELECT ${SAID_INFORMATIONAL} AS routine FROM entries WHERE thread=NEW.thread AND n=NEW.n)
   ) WHERE thread=NEW.thread;
+END;
+CREATE TRIGGER sidebar_said_edit AFTER INSERT ON entries WHEN NEW.kind='edit' AND NEW.author_kind IN ('station','ember','stillfail') BEGIN
+  DELETE FROM sidebar_said WHERE thread=NEW.thread;
 END;
 CREATE TRIGGER sidebar_said_delete BEFORE DELETE ON entries BEGIN
   DELETE FROM sidebar_said WHERE thread=OLD.thread;

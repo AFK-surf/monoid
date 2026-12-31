@@ -11,7 +11,8 @@ import "base_codec"
 /// `refused`), `software` the runtime a failure is about (`""` none) and whether repairing it comes before updating it,
 /// `words` the key of what a client says happened (`""` the station's own words), `then` of how its agent goes on by
 /// itself from there, `note` of what else there is to know or do (`why`: its own reason), `quotes` whether what it quotes
-/// after its words is an agent's, shown apart, `mark` what its words begin with, `hidden` whether no chat shows it.
+/// after its words is an agent's, shown apart, `mark` what its words begin with, `passing` whether it is of a wait in a
+/// queue, of which nothing is left to say once it is over, `hidden` whether no chat shows it.
 pub struct NoticeCodeClass {
   pub external : String
   pub profile_action : String
@@ -23,6 +24,7 @@ pub struct NoticeCodeClass {
   pub quotes : Bool
   pub mark : String
   pub opened_chat : Bool
+  pub passing : Bool
   pub hidden : Bool
 }
 

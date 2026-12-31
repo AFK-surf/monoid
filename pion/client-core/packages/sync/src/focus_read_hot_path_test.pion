@@ -350,7 +350,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   let _ = b6e1a_ct_wire(core, "{\"id\":101,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\"}}")
   let _ = b6e1a_ct_wire(core, "{\"id\":102,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
   let marks_before = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks before failed: " + e)
   }
   frhp_must(marks_before.contains("k40") && marks_before.contains("k41") && marks_before.contains("k47b") && marks_before.contains("k54b"), "precondition: stale unread items visible in workspaceMarks: " + marks_before)
@@ -432,7 +432,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("heal legacy expected parsed sub 102 wire frame")
   }
   let marks_after_41 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after failed: " + e)
   }
   frhp_must(!marks_after_41.contains("k40") && !marks_after_41.contains("k41"), "workspaceMarks cleared both k40 and k41: " + marks_after_41)
@@ -472,7 +472,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("multi-row heal expected parsed sub 102 wire frame")
   }
   let marks_after_47 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 47 failed: " + e)
   }
   frhp_must(!marks_after_47.contains("k47b"), "workspaceMarks cleared second-row k47b: " + marks_after_47)
@@ -494,7 +494,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
     None => panic("P1-5: expected parsed sub 102 wire frame after 2xx")
   }
   let marks_after_54 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 54 failed: " + e)
   }
   frhp_must(!marks_after_54.contains("k54b"), "P1-5: workspaceMarks cleared k54b after 2xx: " + marks_after_54)
@@ -513,7 +513,7 @@ test "read_thread_reconciled heals stale chat.unread=1 (ordinary and legacy $.un
   core.history_focus(frhp_json("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + OR_ST + "\",\"session\":\"k46\",\"end\":true,\"endSeq\":10,\"seen\":10}}"))
   frhp_must(prb_count(core.db, "SELECT count(*) FROM chat WHERE station = 'ws/a' AND id = 'k46' AND unread = 0 AND tone IS NULL") == 1, "attend_check_due_read healed k46")
   let marks_after_46 = match core.own_workspace_marks() {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("own_workspace_marks after 46 failed: " + e)
   }
   frhp_must(!marks_after_46.contains("k46"), "workspaceMarks cleared k46 after attend heal: " + marks_after_46)

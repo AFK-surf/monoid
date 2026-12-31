@@ -58,7 +58,7 @@ fn ikbn_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlit
 
 fn ikbn_marks(core : ClientCore) -> String {
   match core.own_workspace_marks(summary=false) {
-    Ok(j) => base_codec::json_stringify(j)
+    Ok(j) => base_codec::json_stringify(wmt_json(j))
     Err(e) => panic("inbox_keep_bench: marks: " + e)
   }
 }

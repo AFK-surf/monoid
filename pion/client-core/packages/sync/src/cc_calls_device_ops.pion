@@ -35,7 +35,7 @@ fn ClientCore::call_device_more(self : ClientCore, id : Int64, name : String, pa
         }
         let dev = present::RigDevice::{
           id: d.id, name: d.name, kind: d.kind, target: d.target,
-          baud: d.baud, model: None, protocols: None, paired: None,
+          baud: match d.baud { Some(b) => Some(b.to_double()); None => None }, model: None, protocols: None, paired: None,
         }
         self.rig_device_k(ws, st, dev, later, removed=true)
         return None

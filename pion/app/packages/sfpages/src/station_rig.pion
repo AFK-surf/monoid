@@ -256,7 +256,7 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
         let r = fn() { x.get() }
         let at = fn() { [("request", r().request)] }
         sf::link_row_node(row, fn() { rig_chat_title(r().title) }, fn() { }, note=fn() {
-          sf::t("web-pages.rigs.grant.line", args=[("by", r().by), ("station", r().station_name), ("time", settings::rig_timeout_words(r().timeout_kind, r().timeout_seconds.unwrap_or(0.0).to_int()))])
+          sf::t("web-pages.rigs.grant.line", args=[("by", r().by), ("station", r().station_name), ("time", settings::rig_timeout_words(r().timeout_kind, r().timeout_seconds.unwrap_or(0L).to_int()))])
         }, goes=false, chevron=false, control=fn(e) {
           e.show(mine, fn(c) {
             ws_row_action_node(c, sf::t("web-pages.rigs.revoke"), core, ["rig.revoke"], at, Some(tips), fn() {

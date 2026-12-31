@@ -1074,3 +1074,58 @@ test "ChatMessages::drop_said and clear_said evict absent entries on json and ty
   t_ms.clear_said()
   ct_must(t_ms.said_read.length() == 0, "typed clear_said empties said_read")
 }
+
+///|
+test "msg_without_trees strips card.questions[*].contextMd and message_of restores question_context_mds" {
+  let raw = ctw_parse_codec("{\"seq\":2,\"ts\":\"t2\",\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"context\":\"See doc\",\"contextMd\":[[\"p\",[\"See doc\"]]],\"optional\":true,\"allowText\":true,\"placeholder\":\"Why?\",\"options\":[{\"label\":\"Yes\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}}")
+  let stripped = msg_without_trees(raw)
+  match stripped {
+    codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "card") {
+      Some(codec::Json::Object(cd)) => match collections::ordered_map_get_mapkey(cd, "questions") {
+        Some(codec::Json::Array(qs)) => match qs[0] {
+          codec::Json::Object(q0) => ct_must(!collections::ordered_map_contains_mapkey(q0, "contextMd"), "question contextMd must be stripped")
+          _ => panic("expected q0 object")
+        }
+        _ => panic("expected questions array")
+      }
+      _ => panic("expected card object")
+    }
+    _ => panic("expected root object")
+  }
+  // Original JSON not mutated.
+  match raw {
+    codec::Json::Object(ro) => match collections::ordered_map_get_mapkey(ro, "card") {
+      Some(codec::Json::Object(rcd)) => match collections::ordered_map_get_mapkey(rcd, "questions") {
+        Some(codec::Json::Array(rqs)) => match rqs[0] {
+          codec::Json::Object(rq0) => ct_must(collections::ordered_map_contains_mapkey(rq0, "contextMd"), "original question contextMd intact")
+          _ => panic("expected original q0 object")
+        }
+        _ => panic("expected original questions array")
+      }
+      _ => panic("expected original card object")
+    }
+    _ => panic("expected original root object")
+  }
+  let msg = message_of(raw)
+  match msg.card {
+    Some(c) => {
+      ct_must(card_has_context(c), "card_has_context detects per-question context")
+      ct_must(c.question_context_mds.length() == 2, "2 question_context_mds entries")
+      ct_must(c.question_context_mds[0] is Some(_), "q0 contextMd restored")
+      ct_must(c.question_context_mds[1] is None, "q1 contextMd is None")
+    }
+    None => panic("expected decoded card")
+  }
+  // Quotes on card / questions without `comment` decode cleanly via ct_fill_msg.
+  let no_comment = ctw_parse_codec("{\"seq\":3,\"ts\":\"t3\",\"card\":{\"type\":\"questions\",\"quote\":{\"ts\":\"t0\",\"author\":\"Lin\",\"text\":\"Top\"},\"questions\":[{\"question\":\"Q1\",\"quote\":{\"ts\":\"t1\",\"author\":\"Claude\",\"text\":\"Sub\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}}")
+  match message_of(no_comment).card {
+    Some(c) => {
+      ct_must(c.quote is Some(_), "top card.quote without comment decoded")
+      match c.questions {
+        Some(qs) => ct_must(qs.items.length() == 1 && qs.items[0].quote is Some(_), "question quote without comment decoded")
+        None => panic("expected questions")
+      }
+    }
+    None => panic("expected card")
+  }
+}

@@ -14,9 +14,9 @@ pub struct TypedDeviceGrant {
   pub title : String
   pub by : String
   pub timeout_kind : String
-  pub timeout_seconds : Option[Double]
-  pub exp : Option[Double]
-  pub until : Option[Double]
+  pub timeout_seconds : Option[Int64]
+  pub exp : Option[Int64]
+  pub until : Option[Int64]
   pub whole : Option[Bool]
 }
 
@@ -36,8 +36,8 @@ pub struct TypedRigRequestRow {
   pub reason : String
   #json(default = "")
   pub timeout_kind : String
-  pub timeout_seconds : Option[Double]
-  pub at : Option[Double]
+  pub timeout_seconds : Option[Int64]
+  pub at : Option[Int64]
   pub status : String
   pub target_station : Option[String]
 }
@@ -122,7 +122,7 @@ pub struct TypedDeviceRow {
   pub kind : String
   #json(default = "")
   pub target : String
-  pub baud : Option[Double]
+  pub baud : Option[Int64]
   pub model : Option[String]
   pub protocols : Option[Rows[String]]
   pub paired : Option[Bool]
@@ -155,4 +155,16 @@ pub struct TypedDevicesView {
   #json(default = false)
   pub app : Bool
   pub devices : Rows[TypedDeviceRow]
+}
+
+pub fn rig_row_to_json(r : TypedRigRow) -> String {
+  strip_null_fields(normalize_exact_json_ints(json::to_string(r), i54_only=true))
+}
+
+pub fn rig_req_to_json(q : TypedRigRequestRow) -> String {
+  strip_null_fields(json::to_string(q))
+}
+
+pub fn device_row_to_json(d : TypedDeviceRow) -> String {
+  strip_null_fields(json::to_string(d))
 }

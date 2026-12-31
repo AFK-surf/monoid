@@ -33,7 +33,7 @@ test "rigs_value: projects software through present_software with Station name a
       ],
     },
   ]
-  let out = rigs_value(viewer, view, said, lang="zh", name="still.fail")
+  guard rigs_value(viewer, view, said, lang="zh", name="still.fail") is Some(out) else { panic("rigs_value returned None") }
   let rigs = out.rigs.items
   rsw_must(rigs.length() == 3, "three rigs")
   guard rigs[0].software is Some(sw0) else { panic("sw0 missing") }

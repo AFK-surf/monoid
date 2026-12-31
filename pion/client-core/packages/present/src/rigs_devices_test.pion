@@ -4,7 +4,10 @@ import "base_codec"
 import "core_bus"
 
 fn rdt_rigs(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], own_device_count : Option[Int] = None, lang : String = "zh", name : String = "still.fail") -> base_codec::Json {
-  let tv = core_bus::TypedView::Rigs(rigs_value(viewer, view, said, own_device_count=own_device_count, lang=lang, name=name))
+  guard rigs_value(viewer, view, said, own_device_count=own_device_count, lang=lang, name=name) is Some(rv) else {
+    return base_codec::json_null()
+  }
+  let tv = core_bus::TypedView::Rigs(rv)
   let (_, wire) = core_bus::view_text(tv)
   guard core_bus::view_read("rigs", wire) is Some(back) && core_bus::typed_view_same(back, tv) else {
     panic("rigs view_read round-trip failed: " + wire)
@@ -13,7 +16,10 @@ fn rdt_rigs(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid]
 }
 
 fn rdt_devs(viewer : RigsViewer, view : base_codec::Json, rigs_said : Array[RigsSaid], devices_said : Array[DevicesSaid]) -> base_codec::Json {
-  let tv = core_bus::TypedView::Devices(devices_value(viewer, view, rigs_said, devices_said))
+  guard devices_value(viewer, view, rigs_said, devices_said) is Some(dv) else {
+    return base_codec::json_null()
+  }
+  let tv = core_bus::TypedView::Devices(dv)
   let (_, wire) = core_bus::view_text(tv)
   guard core_bus::view_read("devices", wire) is Some(back) && core_bus::typed_view_same(back, tv) else {
     panic("devices view_read round-trip failed: " + wire)
@@ -980,4 +986,69 @@ test "rigs_value projects offline LAN mode flag from latest station snapshot" {
   rdt_must(rows.length() == 2, "two rig rows")
   rdt_must(rdt_f(rows[0], "offline") == "true" && rdt_f(rows[0], "open") == "false", "r1 offline=true open=false")
   rdt_must(rdt_f(rows[1], "offline") == "false" && rdt_f(rows[1], "open") == "true", "r2 offline=false open=true")
+}
+
+test "rigs_value and devices_value reject invalid shapes and preserve exact Int64 at" {
+  let viewer = rdt_viewer(false)
+  let view = rdt_view()
+  for bad_ts in ["1.5", "-2", "4294967296", "\"oops\""] {
+    let said = [
+      RigsSaid::{
+        address: "w/st1",
+        station: "st1",
+        rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":1,\"requests\":[{\"id\":\"q1\",\"timeout\":{\"kind\":\"idle\",\"seconds\":" + bad_ts + "}}]}]}"), "rigs"),
+      },
+    ]
+    rdt_must(rigs_value(viewer, view, said) is None, "bad timeoutSeconds rejected: " + bad_ts)
+  }
+  rdt_must(rigs_value(viewer, view, [], own_device_count=Some(-1)) is None, "negative ownDeviceCount rejected")
+  for bad_baud in ["-1", "9600.5"] {
+    let ds = [
+      DevicesSaid::{
+        address: "w/st1",
+        station: "st1",
+        devices: rdt_list(rdt_j("{\"devices\":[{\"id\":\"d1\",\"name\":\"S\",\"kind\":\"serial\",\"target\":\"/dev/tty\",\"baud\":" + bad_baud + "}]}"), "devices"),
+        phones: [],
+      },
+    ]
+    rdt_must(devices_value(viewer, view, [], ds) is None, "bad baud rejected: " + bad_baud)
+  }
+  let missing_exp = [
+    DevicesSaid::{
+      address: "w/st1",
+      station: "st1",
+      devices: [],
+      phones: rdt_list(rdt_j("{\"phones\":[{\"id\":\"p1\",\"online\":true,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"b\",\"timeoutKind\":\"hour\",\"timeoutSeconds\":3600,\"until\":2}]}]}"), "phones"),
+    },
+  ]
+  rdt_must(devices_value(viewer, view, [], missing_exp) is None, "phone grant missing exp rejected")
+  let missing_title = [
+    DevicesSaid::{
+      address: "w/st1",
+      station: "st1",
+      devices: [],
+      phones: rdt_list(rdt_j("{\"phones\":[{\"id\":\"p1\",\"online\":true,\"grants\":[{\"request\":\"r1\",\"session\":\"s\",\"chat\":\"c\",\"by\":\"b\",\"timeoutKind\":\"hour\",\"timeoutSeconds\":3600,\"exp\":1,\"until\":2}]}]}"), "phones"),
+    },
+  ]
+  rdt_must(devices_value(viewer, view, [], missing_title) is None, "phone grant missing title rejected")
+  // An invalid rig-level request does not fail DevicesView (matches pre-PR as_shaped boundary).
+  let rig_bad = [
+    RigsSaid::{
+      address: "w/st1",
+      station: "st1",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":1,\"requests\":[{\"id\":\"q1\",\"timeout\":{\"kind\":\"idle\",\"seconds\":\"oops\"}}]}]}"), "rigs"),
+    },
+  ]
+  rdt_must(devices_value(viewer, view, rig_bad, []) is Some(_), "rig-level bad request does not break DevicesView")
+  // Exact Int64 above 2^53 stays lossless on wire and round-trips cleanly.
+  let exact_said = [
+    RigsSaid::{
+      address: "w/st1",
+      station: "st1",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":1,\"requests\":[{\"id\":\"q1\",\"at\":9007199254740993,\"status\":\"pending\",\"timeout\":{\"kind\":\"idle\",\"seconds\":60}}]}]}"), "rigs"),
+    },
+  ]
+  let got = rdt_rigs(viewer, view, exact_said)
+  let q = rdt_list(rdt_list(got, "rigs")[0], "requests")[0]
+  rdt_must(rdt_f(q, "at") == "9007199254740993", "exact Int64 at preserved: " + rdt_f(q, "at"))
 }

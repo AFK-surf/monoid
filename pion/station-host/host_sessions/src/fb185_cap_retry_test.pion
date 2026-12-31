@@ -63,7 +63,7 @@ test "fb185: unavailable switch remembers intent across wakes and restart, auto-
     // Now cc2 frees up -> auto-switch!
     let _ = after.active.remove("other")
     debug_assert(nac_run_deliver(w, db, after, 140L).length() == 1 && after.active["chat"].profile == "cc2", "auto-switched to cc2 on open")
-    debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%runAccountChanged%'"), "c") == 1L, "switch notice posted once")
+    debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountChosen%'"), "c") == 1L, "switch notice posted once")
     debug_assert(after.failover.handoff_in_flight.length() == 0, "no cross-station handoff")
     cap_close(store, owner)
   }
@@ -77,7 +77,7 @@ test "fb185: unavailable switch remembers intent across wakes and restart, auto-
     debug_assert(nac_run_deliver(w, db, owner, 110L).length() == 0, "cc2 full")
     let _ = owner.active.remove("busy")
     debug_assert(nac_run_deliver(w, db, owner, 120L).length() == 1 && owner.active["chat"].profile == "cc", "original cc opened first -> stays on cc")
-    debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%runAccountChanged%'"), "c") == 0L, "no switch notice when original opened")
+    debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountChosen%'"), "c") == 0L, "no switch notice when original opened")
     cap_close(store, owner)
   }
 }

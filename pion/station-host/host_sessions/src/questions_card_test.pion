@@ -41,19 +41,96 @@ test "questions_card: validate_and_serialize_card rules and strict-schema empty 
     Err(e) => panic("valid questions card failed: " + e)
   }
 
-  // Rejects 1 question and 5 questions.
+  // Accepts 1 question and 8 questions; rejects 9 questions.
   let one_q = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
-  if validate_and_serialize_card(one_q) is Ok(_) { panic("1 question must fail") }
-  let five_q = app_json(
+  if validate_and_serialize_card(one_q) is Err(e) { panic("1 question must pass: " + e) }
+  let eight_q = app_json(
     "{\"type\":\"questions\",\"questions\":[" +
     "{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
     "{\"question\":\"Q2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
     "{\"question\":\"Q3\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
     "{\"question\":\"Q4\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
-    "{\"question\":\"Q5\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}" +
+    "{\"question\":\"Q5\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q6\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q7\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q8\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}" +
     "]}",
   )
-  if validate_and_serialize_card(five_q) is Ok(_) { panic("5 questions must fail") }
+  if validate_and_serialize_card(eight_q) is Err(e) { panic("8 questions must pass: " + e) }
+  let nine_q = app_json(
+    "{\"type\":\"questions\",\"questions\":[" +
+    "{\"question\":\"Q1\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q3\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q4\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q5\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q6\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q7\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q8\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q9\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}" +
+    "]}",
+  )
+  if validate_and_serialize_card(nine_q) is Ok(_) { panic("9 questions must fail") }
+
+  // Step 2: strict-schema per-question defaults normalize to omitted; optional/allowText single-select allows 1 option.
+  let strict_q = app_json(
+    "{\"type\":\"questions\",\"questions\":[{" +
+    "\"question\":\"Ship?\",\"context\":\"\",\"quote\":{\"ts\":\"\",\"text\":\"\"},\"multiple\":false,\"optional\":false,\"allowText\":false,\"placeholder\":\"\"," +
+    "\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+    "]}",
+  )
+  match validate_and_serialize_card(strict_q) {
+    Ok(raw) => {
+      let parsed = app_json(raw)
+      match prop(parsed, "questions") {
+        Arr(qs) => {
+          debug_assert(prop(qs[0], "context") is Null, "blank context omitted")
+          debug_assert(prop(qs[0], "quote") is Null, "blank quote omitted")
+          debug_assert(prop(qs[0], "optional") is Null, "false optional omitted")
+          debug_assert(prop(qs[0], "allowText") is Null, "false allowText omitted")
+          debug_assert(prop(qs[0], "placeholder") is Null, "blank placeholder omitted")
+        }
+        _ => panic("expected questions array")
+      }
+    }
+    Err(e) => panic("strict-schema question defaults failed: " + e)
+  }
+
+  let opt_one = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Deploy?\",\"options\":[{\"label\":\"Go\"},{\"label\":\"Hold\"}]},{\"question\":\"Pin?\",\"optional\":true,\"allowText\":true,\"placeholder\":\"Reason\",\"context\":\"line1\\r\\nline2\",\"options\":[{\"label\":\"Keep\"}]}]}")
+  match validate_and_serialize_card(opt_one) {
+    Ok(raw) => {
+      let parsed = app_json(raw)
+      match prop(parsed, "questions") {
+        Arr(qs) => {
+          debug_assert(field(qs[1], "context") == "line1\nline2", "CRLF normalized in question context")
+          debug_assert(prop(qs[1], "optional") is Bool(true), "optional preserved")
+          debug_assert(prop(qs[1], "allowText") is Bool(true), "allowText preserved")
+          debug_assert(field(qs[1], "placeholder") == "Reason", "placeholder preserved")
+        }
+        _ => panic("expected questions array")
+      }
+    }
+    Err(e) => panic("optional+allowText 1-option single-select must pass: " + e)
+  }
+
+  // Standalone 1-question card with allowText: true and 1 option (without optional) is valid.
+  let single_note_one = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Approve?\",\"allowText\":true,\"options\":[{\"label\":\"Yes\"}]}]}")
+  match validate_and_serialize_card(single_note_one) {
+    Ok(_) => ()
+    Err(e) => panic("single allowText 1-option question must pass: " + e)
+  }
+
+  // Context > 400 UTF-8 chars rejected; placeholder without allowText rejected; multiline placeholder rejected; multi-select 1 option rejected.
+  let long_ctx_sb = StringBuilder()
+  for _ in 0..<401 { long_ctx_sb.write_string("字") }
+  let too_long_ctx = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"context\":\"" + long_ctx_sb.to_string() + "\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+  if validate_and_serialize_card(too_long_ctx) is Ok(_) { panic("question context > 400 chars must fail") }
+  let bad_ph = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"placeholder\":\"Hint\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+  if validate_and_serialize_card(bad_ph) is Ok(_) { panic("placeholder without allowText must fail") }
+  let nl_ph = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"allowText\":true,\"placeholder\":\"A\\nB\",\"options\":[{\"label\":\"A\"}]}]}")
+  if validate_and_serialize_card(nl_ph) is Ok(_) { panic("multiline placeholder must fail") }
+  let multi_one = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q0\",\"options\":[{\"label\":\"X\"},{\"label\":\"Y\"}]},{\"question\":\"Q1\",\"multiple\":true,\"optional\":true,\"options\":[{\"label\":\"A\"}]}]}")
+  if validate_and_serialize_card(multi_one) is Ok(_) { panic("multi-select with 1 option must fail") }
 
   // Rejects blank question, <2 or >6 options, duplicate label within a question, action:close, >1 recommended on single.
   let blank_q = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"   \",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]},{\"question\":\"Q2\",\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}]}")
@@ -136,5 +213,101 @@ test "questions_card: post_said, cloud_notify requestKind, and external Slack tr
     }
     _ => panic("expected DB entry for Slack thread")
   }
+  f.end()
+}
+
+test "questions_card: per-question quote resolution, multi-round edit merge, cross-thread rejection, and fallback dedup" (w : World) {
+  let f = app_fixture(w, "questions-quotes")
+  // Thread 1: message n=10 edited twice (n=11, n=12); Thread 2: message n=20 (cross-thread).
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,10,'10.1','message','agent','a','v0 draft',1000)", []).is_ok(), "seed msg 10.1")
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,11,'11.1','edit','agent','a',10,'v1 edit',1001)", []).is_ok(), "seed edit 1")
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,target,text,at) VALUES(1,12,'12.1','edit','agent','a',10,'v2 final canary ready',1002)", []).is_ok(), "seed edit 2")
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,13,'13.1','message','agent','a','top quote body',1003)", []).is_ok(), "seed msg 13.1")
+  debug_assert(f.db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,20,'20.1','message','agent','a','other thread secret',1004)", []).is_ok(), "seed msg 20.1")
+
+  let card_arg = app_json(
+    "{\"type\":\"questions\",\"quote\":{\"ts\":\"13.1\"},\"questions\":[" +
+    "{\"question\":\"Canary?\",\"context\":\"See [plan](https://example.com/plan)\",\"quote\":{\"ts\":\"10.1\",\"text\":\"canary ready\"},\"optional\":true,\"allowText\":true,\"placeholder\":\"Note\",\"options\":[{\"label\":\"Go\"}]}," +
+    "{\"question\":\"Dup top quote?\",\"quote\":{\"ts\":\"13.1\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}" +
+    "]}",
+  )
+  let serialized = match validate_and_serialize_card(card_arg, data=f.dir) {
+    Ok(s) => s
+    Err(e) => panic("validate failed: " + e)
+  }
+  let attached = match resolve_and_attach_card_quote_in_tx(f.db, 1L, card_arg, serialized, data=f.dir) {
+    Ok(s) => s
+    Err(e) => panic("attach failed: " + e)
+  }
+  let parsed = app_json(attached)
+  debug_assert(field(prop(parsed, "quote"), "text") == "top quote body", "top quote resolved")
+  match prop(parsed, "questions") {
+    Arr(qs) => {
+      debug_assert(field(prop(qs[0], "quote"), "text") == "canary ready", "q0 quote verified against latest edit")
+      debug_assert(field(prop(qs[0], "quote"), "author") == "Agent", "q0 author falls back to Agent")
+      debug_assert(field(prop(qs[1], "quote"), "ts") == "13.1", "q1 quote resolved")
+    }
+    _ => panic("expected questions array")
+  }
+  debug_assert(has_card_context_raw(Some("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q\",\"context\":\"bg\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")), "has_card_context_raw detects q.context")
+  debug_assert(has_card_context_raw(Some("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q\",\"quote\":{\"ts\":\"10.1\",\"author\":\"Agent\",\"text\":\"hi\"},\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")), "has_card_context_raw detects q.quote")
+
+  // Cross-thread quote rejected.
+  let cross = app_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q\",\"quote\":{\"ts\":\"20.1\"},\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}")
+  let cross_ser = match validate_and_serialize_card(cross, data=f.dir) { Ok(s) => s; Err(e) => panic(e) }
+  if resolve_and_attach_card_quote_in_tx(f.db, 1L, cross, cross_ser, data=f.dir) is Ok(_) {
+    panic("cross-thread question quote must be rejected")
+  }
+
+  // External fallback shows per-question tags/context/quote and deduplicates top-level quote ts.
+  let job = ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 1L, "C777", Some("1700.1"), "C777/1700.1", "Decisions:"),
+    card_raw: Some(attached),
+    slack_card_raw: Some(attached),
+  }
+  let out = external_questions_fallback(w, job)
+  debug_assert(out.text.contains("See [plan](https://example.com/plan)"), "fallback includes q0 context: " + out.text)
+  debug_assert(out.text.contains("> Agent: canary ready"), "fallback includes q0 quote: " + out.text)
+  debug_assert(out.text.split("top quote body").length() == 2, "duplicate top quote emitted only once: " + out.text)
+  debug_assert(out.text.contains("optional") && out.text.contains("note allowed") || (out.text.contains("可跳过") && out.text.contains("可补充说明")), "fallback includes optional/allowText tags: " + out.text)
+
+  // Single-question card with optional: true must be rejected.
+  let single_opt = match base_codec::json_parse(
+    "{\"type\":\"questions\",\"questions\":[{\"question\":\"Only?\",\"optional\":true,\"options\":[{\"label\":\"Yes\"}]}]}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(validate_and_serialize_card(single_opt, data=f.dir) is Err(_), "single-question optional card must be rejected")
+
+  // DB error during second question quote resolution (missing thread_sessions table) must propagate Err, never swallow.
+  let two_q = match base_codec::json_parse(
+    "{\"type\":\"questions\",\"questions\":[" +
+    "{\"question\":\"Q1?\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}," +
+    "{\"question\":\"Q2?\",\"quote\":{\"ts\":\"10.1\",\"text\":\"canary ready\"},\"options\":[{\"label\":\"C\"},{\"label\":\"D\"}]}" +
+    "]}",
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let two_ser = match validate_and_serialize_card(two_q, data=f.dir) { Ok(s) => s; Err(e) => panic(e) }
+  match resolve_and_attach_card_quote_in_tx(f.db, 1L, two_q, two_ser, data=f.dir) {
+    Ok(_) => ()
+    Err(e) => panic("expected Ok before dropping thread_sessions, got: " + e)
+  }
+  match f.db.exec("DROP TABLE thread_sessions") { Ok(_) => (); Err(e) => panic(e.message) }
+  match resolve_and_attach_card_quote_in_tx(f.db, 1L, two_q, two_ser, data=f.dir) {
+    Err(e) => debug_assert(e.contains("thread_sessions"), "expected thread_sessions SQL error, got: " + e)
+    Ok(_) => panic("DB error on second question quote must return Err")
+  }
+  // R8: CommonMark indented fence block stays verbatim in external markdown image cleaning.
+  let fenced_ext = "示例\n  ~~~\n![例](a.png)"
+  debug_assert(clean_external_md_images(fenced_ext) == fenced_ext, "indented fence untouched in station fallback")
+  // R9 Item #5: angle brackets, balanced parens with title, and protocol-relative URLs.
+  let ext_paren = clean_external_md_images("![改后](<shot (2).png>) ![图](shot_(2).png \"标题)\") ![远端](//cdn.example.org/a.png)")
+  debug_assert(ext_paren == "[改后] [图] [远端]", "R9 paren/title/proto-rel in station fallback: " + ext_paren)
+  let ext_esc = clean_external_md_images("![改后](shot_\\(2\\).png) ![](shot_\\(2\\).png) ![远端](\\/\\/cdn.example.org/a.png)")
+  debug_assert(ext_esc == "[改后] [shot_(2).png] [远端]", "R10 escaped dest in station fallback: " + ext_esc)
+  let ext_fenced_job = ConnectPostJob::{
+    ..fpr_post_job(f.dir, f.key, "slack-1", "ws1", 1L, "C777", Some("1700.2"), "C777/1700.2", "Decisions:"),
+    card_raw: Some("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q1\",\"context\":\"示例\\n```\\nif ready:\\n    run()\\n```\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}]}"),
+    slack_card_raw: None,
+  }
+  let ext_fenced_out = external_questions_fallback(w, ext_fenced_job)
+  debug_assert(ext_fenced_out.text.contains("       run()"), "R9 Item #8: fenced code indentation preserved in external fallback: " + ext_fenced_out.text)
   f.end()
 }

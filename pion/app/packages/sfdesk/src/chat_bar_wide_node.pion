@@ -1091,12 +1091,11 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
           let row_kind = fn() {
             match triage_qpos() {
               Some((_, _, _, it)) => {
-                let k = settings::text(Some(it), "kind")
-                if k == "done" && attention_remove(src, it) is Some(_) {
+                if it.kind == "done" && attention_remove(src, it) is Some(_) {
                   "remove"
-                } else if k == "done" && attention_read_one(src, it) is Some(_) {
+                } else if it.kind == "done" && attention_read_one(src, it) is Some(_) {
                   "done"
-                } else if k == "alert" && attention_dismiss(src, it) is Some(_) {
+                } else if it.kind == "alert" && attention_dismiss(src, it) is Some(_) {
                   "alert"
                 } else {
                   ""

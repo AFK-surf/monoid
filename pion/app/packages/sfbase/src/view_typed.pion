@@ -565,3 +565,38 @@ pub fn rigs_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedRigsView] 
 pub fn devices_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDevicesView] {
   match view_said("devices", v) { Some(core_bus::TypedView::Devices(x)) => Some(x); _ => Option::None }
 }
+
+/// Every workspace's marks (`workspaceMarks`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn marks_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceMarksView] {
+  match view_said("workspaceMarks", v) { Some(core_bus::TypedView::WorkspaceMarks(x)) => Some(x); _ => Option::None }
+}
+
+pub fn mark_count_i32(n : Int64) -> Int {
+  if n <= 0L { 0 } else if n >= 2147483647L { 2147483647 } else { n.to_int() }
+}
+
+pub fn mark_add_i32(acc : Int, n : Int64) -> Int {
+  let c = mark_count_i32(n)
+  if acc >= 2147483647 - c { 2147483647 } else { acc + c }
+}
+
+pub fn marks_badge_kind(bk : core_bus::TypedBadgeKinds, kind : String) -> Bool {
+  match kind {
+    "on" => bk.on
+    "wait" => bk.wait
+    "failed" => bk.failed
+    "done" => bk.done
+    "message" => bk.message
+    "services" => bk.services
+    _ => false
+  }
+}
+
+pub fn mark_item_empty() -> core_bus::TypedMarkItem {
+  core_bus::TypedMarkItem::{
+    kind: "", workspace: "", station: "", station_name: "", session: Option::None, thread: Option::None,
+    title: "", what: "", seq: Option::None, failure: Option::None, login: Option::None, login_ends: Option::None,
+    options: Option::None, option_details: Option::None, source: Option::None, dismiss_key: Option::None,
+    snoozed_until: Option::None, target: Option::None, at: 0L, read: Option::None, last_seq: Option::None,
+  }
+}

@@ -1263,7 +1263,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
         ui::clipboard_set_then(signals::untracked(fn() { d0().target }), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" })) })
       }, note=fn() {
         let x = d0()
-        x.target + match x.baud { Some(n) => " · " + n.to_int().to_string() + " baud"; None => "" }
+        x.target + match x.baud { Some(n) => " · " + n.to_string() + " baud"; None => "" }
       }, end="copy", loc="src/sfapp/settings/devices.pion@stillfail")
       g.show(fn() { via != "phone" }, fn(o) {
         sf::panel_row_node(o, fn() { sf::t("web-pages.devices.label.station") }, fn() {
