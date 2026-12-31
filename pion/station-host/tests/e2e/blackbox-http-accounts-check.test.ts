@@ -174,10 +174,19 @@ checkCases.set("custom-and-providers", async () => {
 
   // blackbox HTTP: POST /profiles/:id/check covers anthropic-api, openrouter /key, command-code credential refusal & google-vertex local check
   const runProvidersAndVertex = async () => {
-    const seen: string[] = [];
+    type Probe = { method: string; url: string; auth: string; accept: string };
+    const seen: Probe[] = [];
+    // The owner connection starts quota checks against this mock. Both OpenRouter
+    // probes use GET /key with the same token, but only the quota probe asks for JSON.
+    const isBackgroundQuotaProbe = ({ method, url, auth, accept }: Probe) => {
+      if (method !== "GET" || accept !== "application/json") return false;
+      if (auth === "Bearer sk-or-test-key") return url === "/key" || url === "/credits";
+      return auth === "Bearer bad-cc-key" &&
+        (url === "/v1/whoami?limits=1" || url === "/v1/billing/credits" || url === "/v1/billing/subscriptions");
+    };
     const mockApi = createServer((req, res) => {
       const url = req.url ?? "";
-      seen.push(`${req.method} ${url}`);
+      seen.push({ method: req.method ?? "", url, auth: req.headers.authorization ?? "", accept: req.headers.accept ?? "" });
       if (url.startsWith("/chat/completions")) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "invalid command-code credentials" }));
@@ -260,16 +269,22 @@ checkCases.set("custom-and-providers", async () => {
       assert.equal(rAnth.status, 200, rAnth.text);
       assert.equal(rAnth.json?.check?.state ?? rAnth.json?.state, "ok", rAnth.text);
 
+      const beforeOr = seen.length;
       const rOr = await ask("/profiles/or-api/check");
       assert.equal(rOr.status, 200, rOr.text);
       assert.equal(rOr.json?.check?.state ?? rOr.json?.state, "ok", rOr.text);
-      assert.ok(seen.some((u) => u.includes("/key")), `expected OpenRouter /key probe, got ${JSON.stringify(seen)}`);
+      const orProbes = seen.slice(beforeOr);
+      assert.ok(orProbes.some((r) => r.method === "GET" && r.url === "/key" && r.auth === "Bearer sk-or-test-key" && r.accept === "*/*"),
+        `expected OpenRouter GET /key, got ${JSON.stringify(orProbes)}`);
 
       // Command Code: /models returns 200, but /chat/completions returns 401 -> must fail credential check.
+      const beforeCmd = seen.length;
       const rCmd = await ask("/profiles/cmd-code/check");
       assert.equal(rCmd.status, 200, rCmd.text);
       assert.equal(rCmd.json?.check?.state ?? rCmd.json?.state, "failed", rCmd.text);
-      assert.ok(seen.some((u) => u.startsWith("POST /chat/completions")), `expected Command Code POST /chat/completions, got ${JSON.stringify(seen)}`);
+      const cmdProbes = seen.slice(beforeCmd);
+      assert.ok(cmdProbes.some((r) => r.method === "POST" && r.url === "/chat/completions" && r.auth === "Bearer bad-cc-key" && r.accept === "*/*"),
+        `expected Command Code POST /chat/completions, got ${JSON.stringify(cmdProbes)}`);
 
       // Google Vertex: invalid SA JSON -> failed; valid SA JSON -> unknown (local validation only, zero HTTP).
       const beforeVertex = seen.length;
@@ -279,7 +294,9 @@ checkCases.set("custom-and-providers", async () => {
       const rVtxOk = await ask("/profiles/vtx-ok/check");
       assert.equal(rVtxOk.status, 200, rVtxOk.text);
       assert.equal(rVtxOk.json?.check?.state ?? rVtxOk.json?.state, "unknown", rVtxOk.text);
-      assert.equal(seen.length, beforeVertex, "google-vertex check must be local with zero HTTP calls");
+      const unexpected = seen.slice(beforeVertex).filter((r) => !isBackgroundQuotaProbe(r));
+      assert.deepEqual(unexpected, [],
+        `google-vertex check must be local with zero HTTP calls: unexpected=${JSON.stringify(unexpected)}, seen=${JSON.stringify(seen.slice(beforeVertex))}`);
     } finally {
       await Promise.all(eps.map((e) => e.close()));
       await station.stop();
