@@ -1137,29 +1137,85 @@ pub enum Layout {
 ///|
 /// The layout of a window `width` wide, in points, on every screen alike (medium_from, large_from): neither which way up
 /// it is held, nor its height, nor how large it is says how many panes there are (the user, 2026-10-25); the height
-/// only how much of them shows. One thing else: a fold half open on its back half is Small where the system has no tabs of its own for the app (a chat across the window,
-/// its composer under the fold: sfapp's tabletop.mbt). While
-/// the app has the device turned sideways itself (a film, a station's screen over all of it: @hostapi.sideways), the
-/// one it had as it turned: the screen is the same, only what is over all of it turned.
+/// only how much of them shows. One thing else: a fold half open on its back half is Small where the system has no tabs
+/// of its own for the app (a chat across the window, its composer under the fold: sfapp's tabletop.mbt). While the app
+/// has the device turned sideways itself (a film, a station's screen over all of it: @hostapi.sideways), the window's
+/// layout is held for that window without letting narrow embedded calls write back into `layout_held`, releases when a
+/// folded phone unfolds, and keeps `Small` on non-Duo phones during the async landscape-to-portrait rotation transition.
 pub fn layout(width : Double) -> Layout {
-  let now = screen_layout(width)
+  let wid = ui::reactive_window_id()
   if !hostapi::sideways() {
-    layout_held.v = Option::None
-    return now
-  }
-  match layout_held.v {
-    Some(held) => held
-    Option::None => {
-      layout_held.v = Some(now)
-      now
+    if layout_held.v is Some(h) {
+      if h.win_id != wid {
+        if (ui::platform() == 1 || ui::platform() == 2) && h.layout is Layout::Small && !native_able() {
+          return screen_layout(width)
+        }
+      } else if h.layout is Layout::Small && (ui::platform() == 1 || ui::platform() == 2) && !native_able() {
+        let (ww, wh) = ui::window_size_now()
+        let full_h = wh + dmax(0.0, ui::current().ime_inset())
+        if wh > 0.0 && h.start_w < h.start_h && ww > full_h && full_h < medium_from && (full_h - h.start_w).abs() <= 2.0 && (ww - h.start_h).abs() <= 2.0 {
+          return Layout::Small
+        }
+      }
+      layout_held.v = Option::None
     }
+    return screen_layout(width)
+  }
+  let (ww, wh) = ui::window_size_now()
+  let full_h = wh + dmax(0.0, ui::current().ime_inset())
+  let held = match layout_held.v {
+    Some(h) if h.win_id == wid =>
+    if h.layout is Layout::Small && ww >= medium_from && full_h >= medium_from {
+      let next = screen_layout(ww)
+      layout_held.v = Some(LayoutHeld::{ layout: next, win_id: wid, start_w: ww, start_h: full_h })
+      next
+    } else if !(h.layout is Layout::Small) && ww > 0.0 && ww < medium_from && full_h >= medium_from {
+      layout_held.v = Some(LayoutHeld::{ layout: Layout::Small, win_id: wid, start_w: ww, start_h: full_h })
+      Layout::Small
+    } else {
+      h.layout
+    }
+    Some(_) => return screen_layout(width)
+    Option::None => {
+      let win_w = if ww > 0.0 { ww } else { width }
+      let h = screen_layout(win_w)
+      layout_held.v = Some(LayoutHeld::{ layout: h, win_id: wid, start_w: win_w, start_h: full_h })
+      h
+    }
+  }
+  let here = width_layout(width)
+  if held is Layout::Small || here is Layout::Small {
+    Layout::Small
+  } else if held is Layout::Medium || here is Layout::Medium {
+    Layout::Medium
+  } else {
+    Layout::Large
   }
 }
 
 ///|
-/// The layout as the app turned the device sideways (layout), while it has it so.
-// kept across runs: let go as the device is upright again
+struct LayoutHeld {
+  layout : Layout
+  win_id : Int
+  start_w : Double
+  start_h : Double
+}
+
+///|
+/// The layout as the app turned the device sideways (layout), while it has it so; reset in `run_begin`.
 // moved to 00_init_order.pion: layout_held
+
+///|
+/// The layout class determined solely by `width`.
+fn width_layout(width : Double) -> Layout {
+  if width < medium_from {
+    Layout::Small
+  } else if width < large_from {
+    Layout::Medium
+  } else {
+    .Large
+  }
+}
 
 ///|
 /// The layout by the screen alone (layout).
@@ -1170,13 +1226,7 @@ fn screen_layout(width : Double) -> Layout {
   if (native_input() is .Finger) && ui::system_tabletop() is Some(_) && !native_able() {
     return Layout::Small
   }
-  if width < medium_from {
-    Layout::Small
-  } else if width < large_from {
-    Layout::Medium
-  } else {
-    .Large
-  }
+  width_layout(width)
 }
 
 ///|

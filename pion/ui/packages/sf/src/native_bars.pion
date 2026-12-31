@@ -3,6 +3,7 @@ import "hostapi"
 import "paint"
 import "signals"
 import "ui"
+import "view"
 
 // The system's own bars for the app's places and actions (@hostapi.nav_bar: an iPhone Duo's, iOS 27.1), as this
 // frame has them: the one place the shell, the pages and the library's parts ask whether they are there and what of
@@ -14,6 +15,7 @@ import "ui"
 /// The system's bars this frame.
 pub struct NativeBars {
   pub on : signals::Signal[Bool]
+  pub able : signals::Signal[Bool]
   pub side : signals::Signal[Double]
   pub corners : signals::Signal[FixedArray[Double]]
 }
@@ -26,6 +28,7 @@ pub struct NativeBars {
 /// As at the start: none.
 pub fn native_bars_reset() -> Unit {
   native_bars.on.set(false)
+  native_bars.able.set(false)
   native_bars.side.set(0.0)
   native_bars.corners.set(FixedArray::make(4, 0.0))
   native_foot_made.set(Option::None)
@@ -34,9 +37,24 @@ pub fn native_bars_reset() -> Unit {
 }
 
 ///|
+/// Sync the reactive `native_bars.able` signal from `hostapi::nav_bar_able()`.
+pub fn native_able_sync() -> Unit {
+  native_bars.able.set(hostapi::nav_bar_able())
+}
+
+///|
+/// Keep `native_bars.able` synced before each frame while `root` lives, with an initial sync on bind.
+pub fn bind_native_able(root : view::View) -> Unit {
+  native_able_sync()
+  let hook = ui::on_before_frame(native_able_sync, owner="sf.native_able", loc="src/sf/native_bars.pion@stillfail")
+  root.owns(fn() { ui::remove_before_frame(hook) }) |> ignore
+}
+
+///|
 /// Whether this device's system lays out the app's tabs itself in every pose of its screens (an iPhone Duo's), whether
 /// or not the frame hands it any now: the app's frame then the same on each screen (one layout, the cards across).
 pub fn native_able() -> Bool {
+  let _ = native_bars.able.get()
   hostapi::nav_bar_able()
 }
 

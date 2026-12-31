@@ -850,6 +850,9 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
     if s.is_active_principal() {
       let vis = tree_active.v && signals::untracked(visible_in_host)
       screen_lease_set(src, key, holder_id, vis)
+      if !pg.handed_to_window() {
+        screen_lease_set_turnable(key, holder_id, vis && signals::untracked(shown) && !pg.in_tab && !sf::native_able())
+      }
     }
   }
   let pending : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -949,12 +952,10 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       // (into the device's performance record while it is kept: what warms a phone is mostly a screen looked at)
       hostapi::perf_line("app: screen " + (if shown { "shown " } else { "hidden " }) + key)
     }
-    // while it is looked at, a phone turns as it is held, the rotation lock honoured: with it on, the system offers
-    // its turn button
-    if u.turnable != shown {
-      u.turnable = shown
-      hostapi::set_turnable(shown)
-    }
+    // while a standalone screen is looked at on a phone whose system does not lay out tabs in every pose, it turns as
+    // it is held (the rotation lock honoured: with it on, the system offers its turn button). Embedded tab screens and
+    // native_able devices (iPhone Duo) never claim the rotation lock.
+    screen_lease_set_turnable(key, holder_id, shown && tree_active.v && signals::untracked(visible_in_host) && !pg.in_tab && !sf::native_able())
   }
   let schedule_apply = fn() {
     (pending.v)()
@@ -970,13 +971,15 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
       pending.v = fn() { }
       (fit_due.v)()
       fit_due.v = fn() { }
+      screen_lease_set_turnable(key, holder_id, false)
       sync_lease()
     }
   })
   |> ignore
+  sf::bind_native_able(root)
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
-  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), s.wants_chroma444(src), s.browser_desktop(), u.full.get()) }, fn(_) { schedule_apply() })
+  root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), s.wants_chroma444(src), s.browser_desktop(), u.full.get(), sf::native_able()) }, fn(_) { schedule_apply() })
   // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
   screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
@@ -1276,6 +1279,7 @@ fn screen_native_acts(root : view::View, pg : ScreenPage, alive : () -> Bool) ->
 /// masquerades as a real UI holder or prevents teardown when all UI hosts and standalone windows permanently close.
 struct ScreenLease {
   holders : collections::OrderedMap[Int, Bool]
+  turnable_holders : collections::OrderedMap[Int, Bool]
   mut ever_had_holder : Bool
   mut passkey_keepalive : Bool
   mut src : sfbase::Source
@@ -1346,8 +1350,11 @@ fn screen_lease_apply_hidden(src : sfbase::Source, key : String) -> Unit {
     hostapi::perf_line("app: screen hidden " + key)
   }
   if u.turnable {
-    u.turnable = false
-    hostapi::set_turnable(false)
+    match collections::ordered_map_get_mapkey(screen_leases, key) {
+      Some(lease) => lease.turnable_holders.clear()
+      Option::None => ()
+    }
+    screen_lease_sync_turnable(key)
   }
 }
 
@@ -1425,6 +1432,45 @@ fn screen_leases_settle() -> Unit {
 }
 
 ///|
+/// Sync `u.turnable` for `key` from its lease's active `turnable_holders`, and call
+/// `hostapi::set_turnable` only when the aggregate state across all open screens crosses 0 <-> 1.
+fn screen_lease_sync_turnable(key : String) -> Unit {
+  guard collections::ordered_map_get_mapkey(screen_uis, key) is Some(u) else { return }
+  let any_for_key = match collections::ordered_map_get_mapkey(screen_leases, key) {
+    Some(l) => !l.turnable_holders.is_empty()
+    Option::None => false
+  }
+  if u.turnable == any_for_key {
+    return
+  }
+  let mut other_on = false
+  { let it = collections::ordered_map_iter_lazy(screen_uis); while true { match (it.next)() { Some((k, su)) => {
+    if k != key && su.turnable {
+      other_on = true
+      break
+    }
+  }, None => break } } }
+  u.turnable = any_for_key
+  if !other_on {
+    hostapi::set_turnable(any_for_key)
+  }
+}
+
+///|
+fn screen_lease_set_turnable(key : String, holder_id : Int, on : Bool) -> Unit {
+  match collections::ordered_map_get_mapkey(screen_leases, key) {
+    Some(lease) =>
+    if on {
+      lease.turnable_holders.set(holder_id, true)
+    } else {
+      lease.turnable_holders.remove(holder_id)
+    }
+    Option::None => ()
+  }
+  screen_lease_sync_turnable(key)
+}
+
+///|
 /// Register or update a real UI visibility lease holder for `key`. Settled at end of navigation batch
 /// (`@ui.after_drawn_frame`), so side-panel <-> fullscreen <-> `Place("remote")` handoffs keep the stream alive and
 /// only pause when the last visible holder leaves.
@@ -1435,7 +1481,7 @@ fn screen_lease_set(src : sfbase::Source, key : String, holder_id : Int, visible
       l
     }
     Option::None => {
-      let l : ScreenLease = ScreenLease::{ holders: collections::ordered_map_new(), ever_had_holder: false, passkey_keepalive: false, src: src, dirty: false }
+      let l : ScreenLease = ScreenLease::{ holders: collections::ordered_map_new(), turnable_holders: collections::ordered_map_new(), ever_had_holder: false, passkey_keepalive: false, src: src, dirty: false }
       screen_leases.set(key, l)
       l
     }
@@ -1467,7 +1513,7 @@ fn screen_lease_set_passkey(src : sfbase::Source, key : String, on : Bool) -> Un
     if !on {
       return
     } else {
-      let l : ScreenLease = ScreenLease::{ holders: collections::ordered_map_new(), ever_had_holder: false, passkey_keepalive: false, src: src, dirty: false }
+      let l : ScreenLease = ScreenLease::{ holders: collections::ordered_map_new(), turnable_holders: collections::ordered_map_new(), ever_had_holder: false, passkey_keepalive: false, src: src, dirty: false }
       screen_leases.set(key, l)
       l
     }
@@ -1489,6 +1535,7 @@ fn screen_lease_release(src : sfbase::Source, key : String, holder_id : Int) -> 
   match collections::ordered_map_get_mapkey(screen_leases, key) {
     Some(lease) => {
       lease.src = src
+      lease.turnable_holders.remove(holder_id)
       if collections::ordered_map_contains_mapkey(lease.holders, holder_id) {
         lease.holders.remove(holder_id)
         lease.dirty = true
@@ -1497,6 +1544,7 @@ fn screen_lease_release(src : sfbase::Source, key : String, holder_id : Int) -> 
     }
     Option::None => ()
   }
+  screen_lease_sync_turnable(key)
 }
 
 ///|
@@ -1505,7 +1553,6 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
     return
   }
   for key in drop_keys {
-    screen_leases.remove(key)
     match collections::ordered_map_get_mapkey(screens_open, key) {
       Some(s) => {
         s.revoked = true
@@ -1544,13 +1591,15 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
           u.awake = false
           sfbase::keep_awake_by("screen:" + key, false)
         }
-        if u.turnable {
-          u.turnable = false
-          hostapi::set_turnable(false)
-        }
       }
       Option::None => ()
     }
+    match collections::ordered_map_get_mapkey(screen_leases, key) {
+      Some(lease) => lease.turnable_holders.clear()
+      Option::None => ()
+    }
+    screen_lease_sync_turnable(key)
+    screen_leases.remove(key)
     screens_open.remove(key)
     screen_uis.remove(key)
   }
@@ -1686,12 +1735,14 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
         sfbase::keep_awake_by("screen:" + key, false)
         hostapi::perf_line("app: screen closed " + key)
       }
-      if u.turnable {
-        hostapi::set_turnable(false)
-      }
     }
     Option::None => ()
   }
+  match collections::ordered_map_get_mapkey(screen_leases, key) {
+    Some(lease) => lease.turnable_holders.clear()
+    Option::None => ()
+  }
+  screen_lease_sync_turnable(key)
   screen_leases.remove(key)
   screens_open.remove(key)
   screen_uis.remove(key)
@@ -1717,6 +1768,9 @@ pub fn screen_left_key(src : sfbase::Source, key : String, station : String, scr
     screen_lease_visible_count(key) > 1
   }
   if other_visible || sfbase::window_has_screen_for_owner(owner, station, screen) {
+    if excluding_holder > 0 {
+      screen_lease_set_turnable(key, excluding_holder, false)
+    }
     match collections::ordered_map_get_mapkey(screen_uis, key) {
       Some(u) => {
         screen_panels_close(u, keep_deck=deck_active_elsewhere(u))
