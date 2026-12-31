@@ -296,12 +296,12 @@ test "a notice about a profile: what went wrong (after its ：) leads to the pro
 }
 
 ///|
-test "a notice about a profile the station says what to do of: · 重新登录 at its end leads to the profile's page" {
+test "查看 Profile on a sign-in failure notice opens the profile page" {
   both_pages(fn() {
     let calls : Array[Made] = []
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
-        with_chat_message(v, 9.0, [("profile", codec::Json::String("p1")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("「Gemini-Pro」认证失败")), ("profileAction", codec::Json::String("重新登录"))])))])
+        with_chat_message(v, 9.0, [("profile", codec::Json::String("p1")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("「Gemini-Pro」认证失败")), ("profileAction", codec::Json::String("查看 Profile"))])))])
       } else {
         v
       }
@@ -312,7 +312,7 @@ test "a notice about a profile the station says what to do of: · 重新登录 a
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    t.tap_text("重新登录")
+    t.tap_text("查看 Profile")
     t.run_for(ui::move_most_ms)
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1"))) { panic("assertion failed at chat_parity_wbtest.mbt:282: expected true") }
   })
