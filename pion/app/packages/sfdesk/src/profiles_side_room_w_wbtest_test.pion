@@ -787,12 +787,22 @@ test "stations_side_node shows account-scoped cloud station switch, starting can
     sf::set_comma_look(false)
     panic("sidebar starting switch cancel did not call deleteServerless")
   }
-  // Stage 2: failed row shows reason + delete button
+  // Stage 1 -> Stage 2 IN-PLACE transition (same id "cloud-1" flipping from starting to failed without removal)
+  stage.set(1)
+  t.draw()
+  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is None {
+    sf::set_comma_look(false)
+    panic("sidebar did not re-enter starting state")
+  }
   stage.set(2)
   t.draw()
+  if t.find("正在启动 2 核 4 GB Linux 云端环境…") is Some(_) {
+    sf::set_comma_look(false)
+    panic("sidebar stuck on starting after in-place transition to failed")
+  }
   if t.find("沙箱在加入工作区前停止了") is None || t.find("删除") is None {
     sf::set_comma_look(false)
-    panic("sidebar failed cloud row missing reason or delete button")
+    panic("sidebar failed cloud row missing reason or delete button after in-place transition")
   }
   let issues_failed = t.audit()
   issues_failed.extend(t.squeeze_faults())
@@ -801,4 +811,80 @@ test "stations_side_node shows account-scoped cloud station switch, starting can
   if !issues_failed.is_empty() {
     panic("sidebar failed cloud row audit failed: " + issues_failed.join("; "))
   }
+}
+
+///|
+test "stations_side_node places cloud slot before task rigs and hides it on desktop 0-station onboarding" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let stations : signals::Signal[Array[codec::Json]] = signals::signal([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")),
+      ("name", codec::Json::String("Willow")), ("online", codec::Json::True),
+      ("summary", codec::Json::String("主机")),
+    ])),
+  ])
+  let rigs : signals::Signal[Array[codec::Json]] = signals::signal([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("rig1")), ("name", codec::Json::String("Builder")), ("online", codec::Json::True),
+    ])),
+  ])
+  let src = sfbase::made_source(topic=fn(name, _params) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("loaded", codec::Json::True),
+        ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com"))]))),
+        ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("W"))]))])),
+      ]))]))
+      "prefs" => Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])))
+      "stations" => Some(codec::Json::Array(stations.get()))
+      "workspace" =>
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("ws1")),
+        ("role", codec::Json::String("owner")),
+        ("rigs", codec::Json::Array(rigs.get())),
+        ("cloud_station", codec::Json::Object(collections::ordered_map_from_array([
+          ("limit", codec::Json::Number(1.0, Option::None)), ("used", codec::Json::Number(0.0, Option::None)),
+          ("size", codec::Json::String("standard")), ("scope", codec::Json::String("account")),
+        ]))),
+        ("managed", codec::Json::Array([])),
+      ])))
+      "rigs" =>
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("rigs", codec::Json::Array(rigs.get())),
+      ])))
+      "devices" => Some(codec::Json::Object(collections::ordered_map_from_array([("devices", codec::Json::Array([]))])))
+      _ => Option::None
+    }
+  })
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, platform=0, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    sf::presented_nodes(root)
+    root.box(fn(s) {
+      s.width(.Is(Some(280.0))).height(.Is(Some(700.0))) |> ignore
+      stations_side_node(s, src, tips, fn() { test_side_at(280.0, false) })
+    }) |> ignore
+  })
+  t.draw()
+  let cloud_y = collections::opt_unwrap(t.rect_of("云端 Station")).1
+  let rig_head_y = collections::opt_unwrap(t.rect_of(sf::t("web-pages.rigs.mode.tasks"))).1
+  if !(cloud_y < rig_head_y) {
+    sf::set_comma_look(false)
+    panic("cloud slot must sit before task rigs heading: \{cloud_y} vs \{rig_head_y}")
+  }
+  // 0 stations, 0 rigs -> desktop onboarding right pane already renders the cloud switch, sidebar must hide duplicate.
+  stations.set([])
+  rigs.set([])
+  t.draw()
+  if t.find("云端 Station") is Some(_) {
+    sf::set_comma_look(false)
+    panic("sidebar must not duplicate cloud slot on 0-station onboarding")
+  }
+  sf::presenters_reset()
+  sf::set_comma_look(false)
 }

@@ -114,17 +114,19 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
         out.push(PlaceLine::{ key: (if groups.is_some() { "fu/" } else { "" }) + prefix + settings::text(Some(st), "station"), data: Some(st) })
       }
+      if !settings::stations_first_here(core, here()) {
+        for m in sfpages::cloud_account_pending(core, here()) {
+          out.push(PlaceLine::{ key: "cp/" + settings::text(Some(m), "id"), data: Some(m) })
+        }
+        for slot in sfpages::cloud_account_slots(core, here()) {
+          out.push(PlaceLine::{ key: "cs/" + slot.to_string(), data: Option::None })
+        }
+      }
       if loose_rigs.length() > 0 && (groups.is_none() || !loose_stations.is_empty()) {
         out.push(PlaceLine::{ key: "rh", data: Option::None })
       }
       for r in loose_rigs {
         out.push(PlaceLine::{ key: (if groups.is_some() { "fu/r/" } else { "r/" }) + w.id + "/" + settings::text(Some(r), "id"), data: Some(r) })
-      }
-      for m in sfpages::cloud_account_pending(core, here()) {
-        out.push(PlaceLine::{ key: "cp/" + settings::text(Some(m), "id"), data: Some(m) })
-      }
-      for slot in sfpages::cloud_account_slots(core, here()) {
-        out.push(PlaceLine::{ key: "cs/" + slot.to_string(), data: Option::None })
       }
       let devices = settings::devices_listed(core, here())
       if devices.length() > 0 {
@@ -181,17 +183,29 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
       if shape == -1 {
-        if signals::untracked(data) is Some(m) {
-          sfpages::cloud_pending_side_item_node(line, core, here, list_at, m, more)
-        }
+        line.switch_by(fn() {
+          match data() {
+            Some(m) => {
+              let item = Some(m)
+              key() + "|" + (if settings::flag(item, "failed") { "1" } else { "0" }) + "|" + settings::text(item, "failed_code") + "|" + settings::text(item, "failed_why") + "|" + settings::text(item, "name") + "|" + settings::text(item, "size")
+            }
+            None => key()
+          }
+        }, fn(row_slot, _k) {
+          if signals::untracked(data) is Some(m) {
+            sfpages::cloud_pending_side_item_node(row_slot, core, here, list_at, m)
+          }
+        })
         return
       }
       if shape == -2 {
-        let slot = match utf16::parse_int(utf16::exact_view(signals::untracked(key), start=3)) {
-          Ok(n) => n
-          Err(_) => 1
-        }
-        sfpages::cloud_slot_side_item_node(line, core, here, list_at, slot, cloud_active_slot, cloud_creating, more)
+        line.switch_by(key, fn(row_slot, k) {
+          let slot = match utf16::parse_int(utf16::exact_view(k, start=3)) {
+            Ok(n) => n
+            Err(_) => 1
+          }
+          sfpages::cloud_slot_side_item_node(row_slot, core, here, list_at, slot, cloud_active_slot, cloud_creating)
+        })
         return
       }
       if shape == 11 || shape == 12 {

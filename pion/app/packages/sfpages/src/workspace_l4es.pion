@@ -576,7 +576,7 @@ fn cloud_account_rows_node(g : view::View, core : settings::Core, here : () -> s
 
 ///|
 /// Compact sidebar row for a pending (starting or failed) platform cloud station in desktop `stations_side_node`.
-pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, m : codec::Json, more : () -> Bool) -> Unit {
+pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, m : codec::Json) -> Unit {
   let failed = settings::flag(Some(m), "failed")
   let deleting = fn() { serverless_deleting(core, here(), m) }
   let title = fn() { settings::text(Some(m), "name") }
@@ -591,7 +591,7 @@ pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, he
   sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
   line.padding(.By(fn() {
     let base = sf::band_pad_in(list_at)
-    (base, 8.0, base, if more() { 8.0 } else { 8.0 })
+    (base, 8.0, base, 8.0)
   }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   line.box(fn(head) {
@@ -621,20 +621,24 @@ pub fn cloud_pending_side_item_node(line : view::View, core : settings::Core, he
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   line.box(fn(sub) {
     sub.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((sf::nav_mark_side + 8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    sf::nav_meta_node(sub, note, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    if failed {
+      sf::words_node(sub, note, fn() { ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=.Full, wrap=true, max_lines=2) }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    } else {
+      sf::nav_meta_node(sub, note, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
 
 ///|
 /// Compact sidebar row for an unopened account-scoped cloud station slot in desktop `stations_side_node`.
-pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, slot : Int, active_slot : signals::Signal[Option[Int]], creating : () -> Bool, more : () -> Bool) -> Unit {
+pub fn cloud_slot_side_item_node(line : view::View, core : settings::Core, here : () -> settings::Here, list_at : sf::ListAt, slot : Int, active_slot : signals::Signal[Option[Int]], creating : () -> Bool) -> Unit {
   let q = fn() { cloud_account_quota(settings::workspace_view(core, here()).value) }
   let title = fn() { cloud_slot_title(settings::number(q(), "limit").to_int(), slot) }
   let busy_this = fn() { creating() && active_slot.get() == Some(slot) }
   sf::style_node(line, fn() { sf::list_row_in(list_at) }, loc="src/sfpages/workspace_l4es.pion@stillfail")
   line.padding(.By(fn() {
     let base = sf::band_pad_in(list_at)
-    (base, 8.0, base, if more() { 8.0 } else { 8.0 })
+    (base, 8.0, base, 8.0)
   }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   line.gap(.Is(2.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   line.box(fn(head) {
