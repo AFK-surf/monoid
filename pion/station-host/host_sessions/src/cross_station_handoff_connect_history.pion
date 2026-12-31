@@ -487,12 +487,16 @@ fn handoff_connect_insert_row_in_tx(
         Ok(Some(_)) => {
           ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n, is_bf, is_edit)
           if is_edit && tgt_n > 0L {
-            let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { 0L }
+            let sp_n = if max_ed_n > 0L { entry_n_map.get(tid_s + ":_ed_imp:" + tgt_n.to_string()).unwrap_or(0L) } else { tgt_n }
             let sp_opt = if sp_n > 0L {
               match ix(t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(sp_n)]))? { Some(pr) => Some(text_column(pr, "text")); None => None }
             } else { None }
-            if handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)? {
-              ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))?
+            let row_is_qedit = handoff_connect_is_qedit_for_insert_in_tx(t, tid, tgt_n, row, raw_text, raw_q, sp_opt)?
+            if row_is_qedit { ix(handoff_connect_mark_qedit_in_tx(t, tid, tgt_n, inserted_n))? }
+            let raw_t_s = match raw_text { Str(s) => s; _ => "" }
+            let row_text_unchanged = (prop(row, "_textUnchanged") is Bool(true)) || (max_ed_n == 0L && match sp_opt { Some(pt) => raw_t_s == pt; None => false })
+            if is_delta && (max_ed_n == 0L || incoming_wins) && !in_meta && !row_is_qedit && !row_text_unchanged {
+              handoff_connect_note_delta_at_in_tx(t, session_key, tid, tgt_n, handoff_json_i64(row, "at", 0L))?
             }
           }
         }

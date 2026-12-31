@@ -235,10 +235,11 @@ fn handoff_connect_stage_clear_in_tx(t : sql_db::Db, handoff_id : String, sessio
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_done'", [base_codec::json_str("connect_done:" + handoff_id + ":%")]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(handoff_connect_fref_key(handoff_id))]))?
+    handoff_connect_clear_local_titles_for_hid_in_tx(t, handoff_id)?
   }
   if session_key != "" {
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(handoff_connect_fref_key(session_key))]))?
-    handoff_connect_clear_local_titles_in_tx(t, session_key)?
+    handoff_connect_clear_delta_at_in_tx(t, session_key)?
   }
   Ok(())
 }
@@ -300,22 +301,21 @@ fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row :
   if n < 0L { return Ok(()) }
   let mut fid = deferred_file_effective_id(raw_fid, raw_url)
   let mut matched_existing = false
+  let in_ord = handoff_json_i64(row, "ord", -1L)
+  let in_name = { let nm = field(row, "name"); if nm != "" { nm } else { "file" } }
+  let in_size = handoff_json_i64(row, "size", 0L)
   if (raw_fid == "" || raw_fid.starts_with("url:")) && raw_url != "" {
-    match ix(t.first("SELECT file_id FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY CASE WHEN resolved_at IS NOT NULL THEN 0 ELSE 1 END, rowid ASC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)]))? {
-      Some(ex) => { fid = text_column(ex, "file_id"); matched_existing = true }
-      None => ()
+    if let Some(ex_fid) = ix(handoff_connect_find_compatible_deferred_id_in_tx(t, tid, n, raw_url, in_name, in_size, in_ord))? {
+      fid = ex_fid; matched_existing = true
     }
   }
   if !matched_existing && fid == "" { return Ok(()) }
   let cols : Map[String, Bool] = Map::new()
   for cr in ix(t.all("PRAGMA table_info(deferred_files)", []))? { cols.set(text_column(cr, "name"), true) }
-  let (m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
-    t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"),
-    { let nm = field(row, "name"); if nm != "" { nm } else { "file" } },
-    handoff_json_i64(row, "size", 0L),
-    handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"),
-    handoff_json_opt_val(row, "height"), handoff_json_opt_val(row, "upload_name"),
-    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"),
+  let (_, m_res, m_name, m_size, m_thumb, m_w, m_h, m_up) = ix(handoff_connect_promote_deferred_placeholder_in_tx(
+    t, tid, n, raw_fid, raw_url, handoff_json_opt_val(row, "resolved_at"), in_name, in_size,
+    handoff_json_opt_val(row, "thumb_url"), handoff_json_opt_val(row, "width"), handoff_json_opt_val(row, "height"), handoff_json_opt_val(row, "upload_name"),
+    cols.contains("thumb_url"), cols.contains("width"), cols.contains("height"), cols.contains("upload_name"), in_ord~,
   ))?
   let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
   let vals : Array[base_codec::Json] = [

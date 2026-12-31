@@ -7,13 +7,44 @@ import "station_store"
 
 let HANDOFF_CONNECT_QEDIT_STATE : String = "connect_qedit"
 let HANDOFF_CONNECT_LOCAL_TITLE_STATE : String = "connect_local_title"
+let HANDOFF_CONNECT_DELTA_AT_STATE : String = "connect_delta_at"
 
 fn handoff_connect_qedit_key(tid : Int64, edit_n : Int64) -> String {
   "connect_qedit:" + tid.to_string() + ":" + edit_n.to_string()
 }
 
-fn handoff_connect_local_title_key(tid : Int64) -> String {
-  "connect_local_title:" + tid.to_string()
+fn handoff_connect_local_title_key(handoff_id : String, tid : Int64) -> String {
+  "connect_local_title:" + handoff_id + ":" + tid.to_string()
+}
+
+fn handoff_connect_delta_at_key(session_key : String, tid : Int64, tgt_n : Int64) -> String {
+  "connect_delta_at:" + session_key + ":" + tid.to_string() + ":" + tgt_n.to_string()
+}
+
+fn handoff_connect_note_delta_at_in_tx(t : sql_db::Db, session_key : String, tid : Int64, tgt_n : Int64, at : Int64) -> Result[Unit, String] {
+  if tid <= 0L || tgt_n <= 0L || at <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let dk = handoff_connect_delta_at_key(session_key, tid, tgt_n)
+  let prev = match ix(t.first("SELECT record FROM handed_in WHERE handoff=?1 AND state='connect_delta_at' LIMIT 1", [base_codec::json_str(dk)]))? {
+    Some(r) => match base_codec::json_parse(text_column(r, "record")) { Ok(j) => handoff_json_i64(j, "at", 0L); Err(_) => 0L }
+    None => 0L
+  }
+  if at <= prev { return Ok(()) }
+  let rec = base_codec::json_obj([("tid", sql_db::int64_to_json(tid)), ("target", sql_db::int64_to_json(tgt_n)), ("at", sql_db::int64_to_json(at))])
+  ix(station_store::handed_in_keep(t, dk, session_key, HANDOFF_CONNECT_DELTA_AT_STATE, record=rec))
+}
+
+fn handoff_connect_load_delta_at_in_tx(t : sql_db::Db, session_key : String, tid : Int64, tgt_n : Int64) -> Result[Int64, String] {
+  if tid <= 0L || tgt_n <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(0L) }
+  match ix(t.first("SELECT record FROM handed_in WHERE handoff=?1 AND state='connect_delta_at' LIMIT 1", [base_codec::json_str(handoff_connect_delta_at_key(session_key, tid, tgt_n))]))? {
+    Some(r) => Ok(match base_codec::json_parse(text_column(r, "record")) { Ok(j) => handoff_json_i64(j, "at", 0L); Err(_) => 0L })
+    None => Ok(0L)
+  }
+}
+
+fn handoff_connect_clear_delta_at_in_tx(t : sql_db::Db, session_key : String) -> Result[Unit, String] {
+  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_delta_at'", [base_codec::json_str(session_key)]))?
+  Ok(())
 }
 
 fn handoff_connect_mark_qedit_in_tx(t : sql_db::Db, tid : Int64, tgt_n : Int64, edit_n : Int64) -> Result[Unit, sql_db::SqlError] {
@@ -29,9 +60,10 @@ fn handoff_connect_mark_qedit_in_tx(t : sql_db::Db, tid : Int64, tgt_n : Int64, 
 fn handoff_connect_load_qedit_set_in_tx(t : sql_db::Db, tid : Int64) -> Result[Map[Int64, Bool], sql_db::SqlError] {
   let out : Map[Int64, Bool] = Map::new()
   if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(out) }
+  let prefix = "connect_qedit:" + tid.to_string()
   let rows = t.all(
-    "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_qedit'",
-    [base_codec::json_str("connect_qedit:" + tid.to_string() + ":%")],
+    "SELECT record FROM handed_in WHERE handoff>=?1 AND handoff<?2 AND state='connect_qedit'",
+    [base_codec::json_str(prefix + ":"), base_codec::json_str(prefix + ";")],
   )?
   for r in rows {
     match base_codec::json_parse(text_column(r, "record")) {
@@ -133,28 +165,25 @@ fn handoff_connect_annotate_qedit_rows_in_tx(
     }
     let tgt_n = int_column(r, "target")
     if kind == "edit" && tgt_n > 0L {
+      let (pt, pq) = match prev_by_tgt.get(tgt_n) {
+        Some(pair) => pair
+        None => match ix(db.first("SELECT text, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(rn)]))? {
+          Some(pr) => (text_column(pr, "text"), text_column(pr, "quotes"))
+          None => ("", "")
+        }
+      }
+      if cur_t == pt { obj = with_key(obj, "_textUnchanged", base_codec::json_bool(true)) }
+      let eff_q = if cur_q != "" { cur_q } else { pq }
       if qset.contains(rn) {
         obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
-        let pq = match prev_by_tgt.get(tgt_n) { Some(pair) => pair.1; None => "" }
-        prev_by_tgt.set(tgt_n, (cur_t, if cur_q != "" { cur_q } else { pq }))
-      } else {
-        let (pt, pq) = match prev_by_tgt.get(tgt_n) {
-          Some(pair) => pair
-          None => match ix(db.first("SELECT text, quotes FROM entries WHERE thread=?1 AND (n=?2 OR (target=?2 AND target IS NOT NULL AND kind='edit' AND n<?3)) ORDER BY n DESC LIMIT 1", [tid_j, sql_db::int64_to_json(tgt_n), sql_db::int64_to_json(rn)]))? {
-            Some(pr) => (text_column(pr, "text"), text_column(pr, "quotes"))
-            None => ("", "")
-          }
+      } else if eff_q != "" {
+        if is_missing(eff_q)? && !pt.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == pt {
+          obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
+        } else {
+          obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(false))
         }
-        let eff_q = if cur_q != "" { cur_q } else { pq }
-        if eff_q != "" {
-          if is_missing(eff_q)? && !pt.starts_with("> ") && cur_t.starts_with("> ") && handoff_connect_strip_quote_prefix(cur_t) == pt {
-            obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(true))
-          } else {
-            obj = with_key(obj, "_quoteCompletion", base_codec::json_bool(false))
-          }
-        }
-        prev_by_tgt.set(tgt_n, (cur_t, eff_q))
       }
+      prev_by_tgt.set(tgt_n, (cur_t, eff_q))
     }
     out.push(obj)
   }
@@ -217,31 +246,72 @@ fn handoff_connect_upsert_card_choice_in_tx(t : sql_db::Db, tid : Int64, session
   Ok(())
 }
 
-/// Records that the target station locally edited `threads.title` while an unconfirmed `connect_nmap` is active.
+/// Records that the target station locally edited `threads.title` scoped to each active unconfirmed `(handoffId, tid)`.
 fn handoff_connect_mark_local_title_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, sql_db::SqlError] {
   if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(()) }
-  if handoff_connect_unconfirmed_reserve_in_tx(t, tid)? <= 0L { return Ok(()) }
-  station_store::handed_in_keep(t, handoff_connect_local_title_key(tid), "", HANDOFF_CONNECT_LOCAL_TITLE_STATE, record=base_codec::json_obj([("tid", sql_db::int64_to_json(tid))]))
-}
-
-fn handoff_connect_is_local_title_in_tx(t : sql_db::Db, tid : Int64) -> Result[Bool, String] {
-  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(false) }
-  Ok(ix(t.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND state='connect_local_title' LIMIT 1", [base_codec::json_str(handoff_connect_local_title_key(tid))]))?.is_some())
-}
-
-fn handoff_connect_clear_local_titles_in_tx(t : sql_db::Db, session_key : String) -> Result[Unit, String] {
-  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  for r in ix(t.all("SELECT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(session_key)]))? {
-    let tid = int_column(r, "thread")
-    if tid > 0L && ix(handoff_connect_unconfirmed_reserve_in_tx(t, tid))? == 0L {
-      let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_local_title'", [base_codec::json_str(handoff_connect_local_title_key(tid))]))?
+  let tid_s = tid.to_string()
+  for r in t.all("SELECT handoff, session, record FROM handed_in WHERE state='connect_nmap'", [])? {
+    let hkey = text_column(r, "handoff")
+    let hid = if hkey.starts_with("connect_nmap:") { hkey.slice(13, hkey.length()) } else { "" }
+    if hid == "" { continue }
+    match base_codec::json_parse(text_column(r, "record")) {
+      Ok(j) if handoff_json_i64(prop(j, "reserveStart"), tid_s, 0L) > 0L => {
+        let sess = text_column(r, "session")
+        let rec = base_codec::json_obj([("tid", sql_db::int64_to_json(tid)), ("handoffId", base_codec::json_str(hid))])
+        station_store::handed_in_keep(t, handoff_connect_local_title_key(hid, tid), sess, HANDOFF_CONNECT_LOCAL_TITLE_STATE, record=rec)?
+      }
+      _ => ()
     }
   }
   Ok(())
 }
 
-/// Promotes a unique URL-matching empty-ID or `url:` placeholder row when a real `file_id` arrives,
-/// absorbing its `resolved_at` and non-empty optional metadata without ever merging two distinct real IDs.
+fn handoff_connect_is_local_title_in_tx(t : sql_db::Db, handoff_id : String, tid : Int64) -> Result[Bool, String] {
+  if handoff_id == "" || tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(false) }
+  Ok(ix(t.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND state='connect_local_title' LIMIT 1", [base_codec::json_str(handoff_connect_local_title_key(handoff_id, tid))]))?.is_some())
+}
+
+fn handoff_connect_clear_local_titles_for_hid_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let prefix = "connect_local_title:" + handoff_id
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff>=?1 AND handoff<?2 AND state='connect_local_title'", [base_codec::json_str(prefix + ":"), base_codec::json_str(prefix + ";")]))?
+  Ok(())
+}
+
+fn handoff_connect_deferred_meta_compatible(a_name : String, a_size : Int64, a_ord : Int64, b_name : String, b_size : Int64, b_ord : Int64) -> Bool {
+  if a_name != "" && a_name != "file" && b_name != "" && b_name != "file" && a_name != b_name { return false }
+  if a_size > 0L && b_size > 0L && a_size != b_size { return false }
+  if a_ord >= 0L && b_ord >= 0L && a_ord != b_ord { return false }
+  true
+}
+
+fn handoff_connect_find_compatible_deferred_id_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  n : Int64,
+  raw_url : String,
+  in_name : String,
+  in_size : Int64,
+  in_ord : Int64,
+) -> Result[Option[String], sql_db::SqlError] {
+  if raw_url == "" { return Ok(None) }
+  let rows = t.all(
+    "SELECT file_id, name, size, ord FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 ORDER BY rowid ASC LIMIT 16",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
+  )?
+  let mut matched : Option[String] = None
+  for r in rows {
+    if handoff_connect_deferred_meta_compatible(in_name, in_size, in_ord, text_column(r, "name"), int_column(r, "size"), int_column(r, "ord")) {
+      if matched.is_some() { return Ok(None) }
+      matched = Some(text_column(r, "file_id"))
+    }
+  }
+  Ok(matched)
+}
+
+/// Matches a unique metadata-compatible empty-ID or `url:` placeholder row when a real `file_id` arrives.
+/// When `inplace` is false, deletes the placeholder and returns merged fields; when true, returns `ph_fid`
+/// so caller can UPDATE in-place or merge+DELETE without losing `ord`/`resolved_at`/`width`/`height`/`upload_name`.
 fn handoff_connect_promote_deferred_placeholder_in_tx(
   t : sql_db::Db,
   tid : Int64,
@@ -259,21 +329,29 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   has_width : Bool,
   has_height : Bool,
   has_upload_name : Bool,
-) -> Result[(base_codec::Json, String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), sql_db::SqlError] {
+  in_ord~ : Int64 = -1L,
+  inplace~ : Bool = false,
+) -> Result[(Option[String], base_codec::Json, String, Int64, base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), sql_db::SqlError] {
   if raw_fid == "" || raw_fid.starts_with("url:") || raw_url == "" {
-    return Ok((in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
+    return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
   }
-  let sel : Array[String] = ["file_id", "resolved_at", "name", "size"]
+  let sel : Array[String] = ["file_id", "resolved_at", "name", "size", "ord"]
   if has_thumb { sel.push("thumb_url") }
   if has_width { sel.push("width") }
   if has_height { sel.push("height") }
   if has_upload_name { sel.push("upload_name") }
-  let hits = t.all(
-    "SELECT " + sel.join(",") + " FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 AND (file_id='' OR file_id LIKE 'url:%') LIMIT 2",
+  let rows = t.all(
+    "SELECT " + sel.join(",") + " FROM deferred_files WHERE thread=?1 AND n=?2 AND url=?3 AND (file_id='' OR file_id LIKE 'url:%') LIMIT 16",
     [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(raw_url)],
   )?
+  let hits : Array[Map[String, base_codec::Json]] = []
+  for r in rows {
+    if handoff_connect_deferred_meta_compatible(in_name, in_size, in_ord, text_column(r, "name"), int_column(r, "size"), int_column(r, "ord")) {
+      hits.push(r)
+    }
+  }
   if hits.length() != 1 {
-    return Ok((in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
+    return Ok((None, in_resolved, in_name, in_size, in_thumb, in_width, in_height, in_upload_name))
   }
   let ph = hits[0]
   let ph_fid = text_column(ph, "file_id")
@@ -291,8 +369,10 @@ fn handoff_connect_promote_deferred_placeholder_in_tx(
   let m_width = pick_num(in_width, "width", has_width)
   let m_height = pick_num(in_height, "height", has_height)
   let m_upload = pick_str(in_upload_name, "upload_name", has_upload_name)
-  let _ = t.run("DELETE FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ph_fid)])?
-  Ok((merged_res, merged_name, merged_size, m_thumb, m_width, m_height, m_upload))
+  if !inplace {
+    let _ = t.run("DELETE FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(ph_fid)])?
+  }
+  Ok((Some(ph_fid), merged_res, merged_name, merged_size, m_thumb, m_width, m_height, m_upload))
 }
 
 fn handoff_connect_edit_precedes(rec : base_codec::Json, a : base_codec::Json, b : base_codec::Json) -> Bool {
@@ -531,7 +611,9 @@ fn handoff_connect_apply_tail_in_tx(
   entry_n_map : Map[String, Int64],
   dst_e_map : Map[String, Int64],
   touched : Array[Int64],
+  target_hid~ : String = "",
 ) -> Result[Unit, String] {
+  let eff_hid = if target_hid != "" { target_hid } else { field(request, "handoffId") }
   for pair in [("closed_cards", "deltaClosedCards"), ("card_choices", "deltaCardChoices")] {
     let table = pair.0
     for item in values(prop(request, pair.1)) {
@@ -566,7 +648,7 @@ fn handoff_connect_apply_tail_in_tx(
     if dst <= 0L { continue }
     let tid_j = sql_db::int64_to_json(dst)
     if ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]))?.is_some() { continue }
-    let local_title = handoff_connect_is_local_title_in_tx(t, dst)?
+    let local_title = handoff_connect_is_local_title_in_tx(t, eff_hid, dst)?
     let (dst_title, dst_auto) = match ix(t.first("SELECT title, auto_title FROM threads WHERE id=?1 LIMIT 1", [tid_j]))? {
       Some(tr) => (sql_db::row_val(tr, "title"), text_column(tr, "auto_title"))
       None => continue

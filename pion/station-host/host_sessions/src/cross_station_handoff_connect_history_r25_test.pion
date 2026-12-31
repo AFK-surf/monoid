@@ -244,7 +244,7 @@ test "cross_station_handoff_connect_history: (r25-p0-3,p1-1,p1-2,p2) card guard,
       ])
       let tmap = [base_codec::json_obj([("from", sql_db::int64_to_json(tt)), ("to", sql_db::int64_to_json(tt))])]
       let req = base_codec::json_obj([("deltaThreadMetas", base_codec::json_arr([meta]))])
-      handoff_connect_apply_tail_in_tx(t, k, tmap, None, false, [], req, Map::new(), Map::new(), [])
+      handoff_connect_apply_tail_in_tx(t, k, tmap, None, false, [], req, Map::new(), Map::new(), [], target_hid="hid-t-" + tag)
     }).is_ok(), "apply title " + tag)
     match db.first("SELECT title FROM threads WHERE id=?1", [sql_db::int64_to_json(tt)]) {
       Ok(Some(r)) => match sql_db::row_val(r, "title") { Str(s) => Some(s); _ => None }

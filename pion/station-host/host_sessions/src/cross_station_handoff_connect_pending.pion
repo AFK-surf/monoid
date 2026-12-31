@@ -224,6 +224,7 @@ fn handoff_connect_edit_chain_summary_in_tx(
   t : sql_db::Db,
   tid_j : base_codec::Json,
   tgt_n : Int64,
+  qset_opt~ : Option[Map[Int64, Bool]] = None,
 ) -> Result[(String, String, String, Bool, Int64, Int64, Int64), String] {
   let tgt_j = sql_db::int64_to_json(tgt_n)
   let orig = match t.first("SELECT n, text, attachments, quotes, author, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, tgt_j]) {
@@ -249,7 +250,7 @@ fn handoff_connect_edit_chain_summary_in_tx(
     }
   } else { false }
   let tid_i = match tid_j { Num(d, _) => d.to_int64(); _ => 0L }
-  let qset = match handoff_connect_load_qedit_set_in_tx(t, tid_i) { Ok(s) => s; Err(e) => return Err(e.message) }
+  let qset = match qset_opt { Some(qs) => qs; None => match handoff_connect_load_qedit_set_in_tx(t, tid_i) { Ok(s) => s; Err(e) => return Err(e.message) } }
   let rows = match t.all(
     "SELECT n, text, attachments, quotes, author, at FROM entries WHERE thread=?1 AND target=?2 AND target IS NOT NULL AND kind='edit' ORDER BY n ASC",
     [tid_j, tgt_j],
@@ -477,6 +478,7 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
   if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let owned_tids = handoff_connect_session_thread_ids_in_tx(t, session_key)?
   for otid in owned_tids {
+    let otid_qset = ix(handoff_connect_load_qedit_set_in_tx(t, otid))?
     let rows = match t.all(
       "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_edit_ver' ORDER BY handoff ASC",
       [base_codec::json_str("connect_edit_ver:" + otid.to_string() + ":%")],
@@ -500,7 +502,7 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
       }
       let orig_n = ix(row_id(orig, "n"))?
       let win_text = field(rec, "text")
-      let (_, cur_real_text, cur_real_author, has_real_edit, _, last_real_at, _) = handoff_connect_edit_chain_summary_in_tx(t, tid_j, orig_n)?
+      let (_, cur_real_text, cur_real_author, has_real_edit, _, last_real_at, _) = handoff_connect_edit_chain_summary_in_tx(t, tid_j, orig_n, qset_opt=Some(otid_qset))?
       if has_real_edit && (last_real_at > ver_at || (ver == 0L && last_real_at == ver_at)) {
         if cur_real_text != win_text || last_real_at > local_at {
           ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, ts, cur_real_text, cur_real_author, at=last_real_at, bump_rev=(cur_real_text != win_text), text_changed=(cur_real_text != win_text)))?
@@ -670,7 +672,7 @@ fn handoff_connect_inherit_edit_meta_in_tx(t : sql_db::Db, tid : Int64, row : ba
 }
 
 /// Flushes any `pending_edit` entries waiting for `(tid, ts)` inside the same tx that inserts message `entry_n`.
-fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, entry_n : Int64, now : Int64, data~ : String = "") -> Result[Bool, sql_db::SqlError] {
+fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, entry_n : Int64, now : Int64, data~ : String = "", qset_opt~ : Option[Map[Int64, Bool]] = None) -> Result[Bool, sql_db::SqlError] {
   if tid <= 0L || ts == "" || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let pkey = handoff_pending_edit_key(tid, ts)
   let edits = match station_store::handed_in(t, pkey)? {
@@ -686,7 +688,7 @@ fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, en
   let vm = load_connect_edit_ver_meta_in_tx(t, tid, ts)?
   let mut cur_cv = vm.0
   let mut cur_cla = vm.7
-  let (base_has_real, base_real_at) = match handoff_connect_edit_chain_summary_in_tx(t, sql_db::int64_to_json(tid), entry_n) {
+  let (base_has_real, base_real_at) = match handoff_connect_edit_chain_summary_in_tx(t, sql_db::int64_to_json(tid), entry_n, qset_opt~) {
     Ok((_, _, _, hr, _, lra, _)) => (hr, lra)
     Err(_) => (false, 0L)
   }
@@ -734,6 +736,7 @@ fn handoff_connect_flush_session_pending_edits_in_tx(
   if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let owned_tids = handoff_connect_session_thread_ids_in_tx(t, session_key)?
   for otid in owned_tids {
+    let otid_qset = ix(handoff_connect_load_qedit_set_in_tx(t, otid))?
     let rows = match t.all(
       "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='pending_edit' ORDER BY handoff ASC",
       [base_codec::json_str("pending_edit:" + otid.to_string() + ":%")],
@@ -750,7 +753,7 @@ fn handoff_connect_flush_session_pending_edits_in_tx(
         Some(mr) => {
           let mn = int_column(mr, "n")
           let eff_now = if now_ms > 0L { now_ms } else { int_column(mr, "at") }
-          if mn > 0L && ix(flush_pending_edits_for_ts_in_tx(t, tid, ts, mn, eff_now, data~))? {
+          if mn > 0L && ix(flush_pending_edits_for_ts_in_tx(t, tid, ts, mn, eff_now, data~, qset_opt=Some(otid_qset)))? {
             if !touched.contains(tid) { touched.push(tid) }
           }
         }

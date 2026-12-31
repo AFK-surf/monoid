@@ -66,28 +66,22 @@ test "cross_station_handoff_connect_history: (r23-p0-1,2,3,4) unified staleness 
     chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid)]) == "new", "P0-1: new@2200 wins case " + tag)
   }
 
-  // P0-1 unified staleness (R25): unversioned staged old@2200 must NOT overwrite imported new@3300,
-  // while a newer unversioned staged new@3300 DOES beat imported old@2200.
+  // P0-1 cross-station clock skew: upstream unversioned B1@2000 must not suppress direct local C1@1500 during settle_confirmed.
   let ks = "hub-bot@hub:C_R23S:1.s"
   let ts_t = chh_seed_rich_session(db, ks, "hub-bot@hub", "feishu:feishu-1", "C_R23S", "1.s", 1)
   chh_must(db.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(ts_t)]).is_ok(), "clear ts_t")
   chh_must(handoff_step(db, fn(t) {
     let _ = ix(t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-r23-s','person','lin@example.com','orig',100)", [sql_db::int64_to_json(ts_t)]))?
-    let imp_new = base_codec::json_obj([
-      ("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")),
-      ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()),
-      ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")),
-      ("text", base_codec::json_str("new")), ("at", base_codec::json_int(3300)),
-    ])
-    handoff_connect_insert_row_in_tx(t, "entries", ts_t, ks, imp_new, Map::new(), Map::new(), is_delta=true)?;
-    ix(handoff_connect_stash_edit_in_tx(t, "hid-r23-s", ks, ts_t, "m-r23-s", "lin@example.com", "old", 2200L, origin_hop="", event_at=0L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-r23-s", ks, ts_t, "m-r23-s", "lin@example.com", "B1", 2000L, origin_hop="hid-ab", event_at=0L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-r23-s", ks, ts_t, "m-r23-s", "lin@example.com", "C1", 1500L, origin_hop="", event_at=0L))?;
     let rec = base_codec::json_obj([
       ("handoffId", base_codec::json_str("hid-r23-s")),
       ("historyConfirmed", base_codec::json_bool(true)),
+      ("chain", base_codec::json_arr([base_codec::json_obj([("handoffId", base_codec::json_str("hid-ab"))])])),
     ])
-    handoff_connect_settle_confirmed_in_tx(t, ks, rec, [], 4000L)
-  }).is_ok(), "p0-1 unified stale")
-  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(ts_t)]) == "new", "P0-1 unified: unversioned old@2200 must not overwrite new@3300")
+    handoff_connect_settle_confirmed_in_tx(t, ks, rec, [], 3000L)
+  }).is_ok(), "p0-1 clock skew")
+  chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(ts_t)]) == "C1", "P0-1 skew: direct local C1@1500 beats upstream B1@2000")
 
   // P0-2: initial #1 orig@100, #2 old@1100 + connect_edit_ver(ver=2200, text="orig"); reconcile at now=66000 must write #3 orig at=2200
   // so imported A #3 final@3300 + merge_edit_versions(ver=3300) wins with ver=3300, text="final", localRev=0.
