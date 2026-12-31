@@ -826,6 +826,16 @@ test "connect_telegram: host pairing mode, strict empty allowlist, multi-select 
   let san_cjk = clean_utf8(cjk90 + ".pdf", 256, true)
   ck(san_cjk.length() == 256 && san_cjk.ends_with(".pdf") && !san_cjk.contains("/"), "cjk filename truncated on UTF-8 boundary keeping .pdf: " + san_cjk.length().to_string())
   ck(clean_utf8("a/b\\c\nd\re\u{7f}f.txt", 256, true) == "a_b_c_d_e_f.txt", "filename strips slashes and control bytes")
+  ck(clean_utf8("line1\nline2\u{07}!", 12288, false, keep_nl=true) == "line1\nline2 !", "replyText keeps newlines and strips other control bytes")
+  let mut long_rep = ""
+  for _ in 0..<650 { long_rep = long_rep + "0123456789abcdefghij" }
+  ck(clean_utf8(long_rep, 12288, false, keep_nl=true).length() == 12288, "replyText allows up to 12288 bytes")
+  let big_f = TgFile::{ id: "big1", file_id: "FBIG", name: "big.bin", size: TG_MAX_DOWNLOAD_BYTES + 1L, url: None, width: None, height: None }
+  let big_j = tg_att_json(big_f)
+  ck(proto::jstr_or(big_j, "ref", "") == TG_FILE_SCHEME + "FBIG", "oversized file (>20MB) keeps non-empty ref for effect_policy")
+  let ok_f = TgFile::{ id: "ok1", file_id: "FOK", name: "ok.bin", size: TG_MAX_DOWNLOAD_BYTES, url: Some(TG_FILE_SCHEME + "FOK"), width: None, height: None }
+  let ok_j = tg_att_json(ok_f)
+  ck(proto::jstr_or(ok_j, "ref", "") == TG_FILE_SCHEME + "FOK", "file at 20MB cap keeps ref")
   let hh_att = new_harness()
   hh_att.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("42")]))])
   hh_att.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")

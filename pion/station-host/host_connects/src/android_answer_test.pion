@@ -14,7 +14,7 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
   let _ = station_sys::mkdir_p(data)
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   use(ConnectsHandle::{
-    links: Mutex::new(Map::new()),
+    state: Mutex::new(ChannelLinksState::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),

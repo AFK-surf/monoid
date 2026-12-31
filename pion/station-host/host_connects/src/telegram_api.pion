@@ -61,20 +61,19 @@ pub fn tg_api_override(v : String) -> Option[String] {
   Some(s.slice(0, end))
 }
 
-/// Pinned SHA-256 of the built-in `connect_telegram.wasm` binary (source/explicit path in this PR; release packaging tracked separately).
-pub let BUILTIN_TG_WASM_SHA256 : String = "8fe41dcc96c4b02defb965d2d5964ca55b40521d49059d7a08f491ca7360913f"
 let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
-// Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path so `live_connects`
-// and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
+// Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path (`""` for embedded)
+// so `live_connects` and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
 let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, Result[ImmBytes, String]]] = Mutex::new(Map::new())
 
-/// Whether built-in Telegram plugin mode is requested (`STILLFAIL_TELEGRAM_PLUGIN=1`, default off).
+/// Whether built-in Telegram plugin mode is requested (explicit opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1`).
 pub fn telegram_plugin_enabled() -> Bool {
   station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") == Some("1")
 }
 
 /// Loads the built-in `connect_telegram.wasm` bytes and verifies non-empty content and exact SHA-256 match.
-/// Results are latched per explicit path for the life of the process to avoid native/plugin split-brain.
+/// Uses the embedded `builtin_telegram_wasm.pion` bytes by default; `STILLFAIL_TELEGRAM_PLUGIN_WASM` overrides
+/// the source path for testing or troubleshooting. Results are latched per key for the life of the process.
 pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
   let explicit = match station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN_WASM") {
     Some(p) if p.trim() != "" => p.trim()
@@ -86,28 +85,29 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
     Some(Err(e)) => return Err(e)
     None => ()
   }
-  let cands : Array[String] = if explicit != "" {
-    [explicit]
-  } else {
-    [
-      "pion/station-host/host_plugins/testdata/connect_telegram.wasm",
-      "host_plugins/testdata/connect_telegram.wasm",
-      "../host_plugins/testdata/connect_telegram.wasm",
-    ]
-  }
-  let mut res : Result[ImmBytes, String] = Err(if explicit != "" { "STILLFAIL_TELEGRAM_PLUGIN_WASM missing or empty: " + explicit } else { "built-in connect_telegram.wasm not found (set STILLFAIL_TELEGRAM_PLUGIN_WASM)" })
-  for path in cands {
-    match station_sys::read_file_strict_capped(path, BUILTIN_TG_MAX_WASM_BYTES) {
-      Ok(b) if b.length() > 8 => {
+  let mut res : Result[ImmBytes, String] = if explicit == "" {
+    match base_codec::base64_decode(builtin_telegram_wasm_b64()) {
+      Some(b) if b.length() > 8 => {
         let sha = crypto::sha256_hex(b)
-        res = if sha == BUILTIN_TG_WASM_SHA256 {
+        if sha == BUILTIN_TG_WASM_SHA256 {
           Ok(b.to_imm())
         } else {
-          Err("connect_telegram.wasm sha256 mismatch at " + path + ": got " + sha + ", want " + BUILTIN_TG_WASM_SHA256)
+          Err("embedded connect_telegram.wasm sha256 mismatch: got " + sha + ", want " + BUILTIN_TG_WASM_SHA256)
         }
-        break
       }
-      _ => ()
+      _ => Err("embedded connect_telegram.wasm base64 decode failed")
+    }
+  } else {
+    match station_sys::read_file_strict_capped(explicit, BUILTIN_TG_MAX_WASM_BYTES) {
+      Ok(b) if b.length() > 8 => {
+        let sha = crypto::sha256_hex(b)
+        if sha == BUILTIN_TG_WASM_SHA256 {
+          Ok(b.to_imm())
+        } else {
+          Err("connect_telegram.wasm sha256 mismatch at " + explicit + ": got " + sha + ", want " + BUILTIN_TG_WASM_SHA256)
+        }
+      }
+      _ => Err("STILLFAIL_TELEGRAM_PLUGIN_WASM missing or empty: " + explicit)
     }
   }
   BUILTIN_TG_WASM_CACHE.with_lock(fn(m) {
@@ -123,13 +123,13 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
 }
 
 /// Whether built-in Telegram plugin mode is active: requires `STILLFAIL_TELEGRAM_PLUGIN=1` AND verified Wasm.
-/// Falls back to the native worker with a clear log if the module is missing or fails SHA-256 verification.
+/// Falls back to the native worker with a clear log if the module fails SHA-256 verification or an override path is invalid.
 pub fn telegram_plugin_active(w : World) -> Bool {
   if !telegram_plugin_enabled() { return false }
   match load_builtin_telegram_wasm() {
     Ok(_) => true
     Err(why) => {
-      io_eprintln(w, "telegram: STILLFAIL_TELEGRAM_PLUGIN=1 ignored (" + why + "); falling back to native worker")
+      io_eprintln(w, "telegram: built-in plugin mode disabled (" + why + "); falling back to native worker")
       false
     }
   }

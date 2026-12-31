@@ -304,17 +304,24 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     match pending.admit_write(db, !call.local) { Some(r) => return Some(r); None => () }
     let mut del_plugin_ws = ""
     let mut del_plugin_id = ""
+    let mut del_tg_ws = ""
     for c in connects_of(cfg) {
       if field(c,"id") == cid && field(c,"kind") == "plugin" {
         del_plugin_ws = if field(c,"workspace") != "" { field(c,"workspace") } else { asker_words.home }
         del_plugin_id = field(prop(c,"plugin"),"pluginId")
         break
       }
+      if field(c,"id") == cid && field(c,"kind") == "telegram" {
+        del_tg_ws = if field(c,"workspace") != "" { field(c,"workspace") } else { asker_words.home }
+        break
+      }
     }
     let del_plan = if del_plugin_ws != "" && del_plugin_id != "" { Some(begin_plugin_delete_cleanup(w, self.data, del_plugin_ws, del_plugin_id, cid)) } else { None }
     match remove_connect(w,self.data,asker_words,cid) {
       Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
-      Ok(_) => { match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
+      Ok(_) => {
+        match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
+        if del_tg_ws != "" { finish_builtin_telegram_delete_cleanup(s, self.data, del_tg_ws, cid) }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)

@@ -144,6 +144,8 @@ fn admin_delete_connect_begin(
   }
   for tc in prev_telegram {
     host_connects::cleanup_telegram_state(data, tc)
+    let tg_ws = if tc.workspace != "" { tc.workspace } else { home_ws }
+    finish_builtin_telegram_delete_cleanup(s, data, tg_ws, tc.id)
   }
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)
