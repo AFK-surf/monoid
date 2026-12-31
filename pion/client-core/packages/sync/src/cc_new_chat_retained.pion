@@ -149,7 +149,8 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
           let hits = self.choose_auto_matches(candidates, choice)
           if hits.length() == 0 {
             match self.choose_auto_default_target(scope_ws, candidates, choice, self.choose_station_metas(scope_ws)) {
-              Some((_, r)) => {
+              Some((src, r)) => {
+                chosen.push(base_codec::json_str(src.addr))
                 let effective = auto_clean_choice(present::picked_value(r))
                 auto_choice = Some(effective)
                 chosen.push(effective)

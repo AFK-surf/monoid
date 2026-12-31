@@ -1170,7 +1170,7 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
         Some(x) => x
         None => base_codec::json_obj([])
       }
-      let r = present::resolve_choice(pool.options, asked, lang, subsets=false)
+      let r = present::resolve_choice(pool.options, asked, lang, subsets=false, uninstalled=pool.uninstalled)
       let v = present::cj_with(present::picked_value(r), "profile", base_codec::Json::Null)
       Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
