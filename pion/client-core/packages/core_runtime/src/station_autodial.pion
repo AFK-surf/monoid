@@ -119,7 +119,10 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
         Err(_) => continue
       }
     }
-    if sess.desired_mesh_stations.get(canon).is_some() {
+    if frame_alone && sess.desired_mesh_stations.get(canon).is_some() {
+      if !by_workspace.contains(t.workspace) {
+        by_workspace.set(t.workspace, ["ways"])
+      }
       continue
     }
     // On `frame_alone` (`client.focus` hot path), connected stations whose peer and relays still match only read
@@ -340,12 +343,14 @@ fn autodial_same_peer_and_relays_str(was : String, peer : String, relays_str : S
     return false
   }
   for i in 0..<plen {
-    if was.code_unit_at(i) != peer.code_unit_at(i) {
+    let c = peer.code_unit_at(i)
+    if c == 10 || was.code_unit_at(i) != c {
       return false
     }
   }
   for i in 0..<rlen {
-    if was.code_unit_at(after_peer + i) != relays_str.code_unit_at(i) {
+    let c = relays_str.code_unit_at(i)
+    if c == 10 || was.code_unit_at(after_peer + i) != c {
       return false
     }
   }
@@ -581,11 +586,45 @@ fn empty_listed_workspaces() -> ListedWorkspaces {
   ListedWorkspaces::{ stations: Map::new(), rigs: Map::new(), revs: Map::new() }
 }
 
+/// Read the effective `/v1/me` document for `listed_workspaces`, distinguishing `SqlResult::Err` from `Ok(None)`.
+/// Normal `Ok(Some)` / `Ok(None)` results perform at most one lookup; transient SQL errors retry up to `retries`.
+fn listed_me_doc(sess : RuntimeSession, retries : Int) -> Option[base_codec::Json] {
+  let sub = sess.core.membership.effective_sub()
+  let sid = sess.core.account_sessions.get(sub).unwrap_or("")
+  match sess.core.pending_account_me(sub, sid) {
+    Some(doc) => return Some(doc)
+    None => ()
+  }
+  let mut attempt = 0
+  while attempt <= retries {
+    match store::get_account_doc_json(sess.db, "me") {
+      sql::SqlResult::Ok(Some(Ok(j))) => return Some(j)
+      sql::SqlResult::Ok(_) => return None
+      sql::SqlResult::Err(_) => attempt += 1
+    }
+  }
+  None
+}
+
+/// Read `ws`'s cached workspace document, distinguishing `SqlResult::Err` from `Ok(None)`.
+/// Normal `Ok(Some)` / `Ok(None)` results perform strictly one lookup; transient SQL errors retry up to `retries`.
+fn workspace_doc_with_retry(sess : RuntimeSession, ws : String, retries : Int) -> Option[base_codec::Json] {
+  let mut attempt = 0
+  while attempt <= retries {
+    match sess.core.workspace_doc(ws) {
+      sql::SqlResult::Ok(doc) => return doc
+      sql::SqlResult::Err(_) => attempt += 1
+    }
+  }
+  None
+}
+
 /// Use the committed summary's optional `stations`, `rigs`, and `rev` entries in a single pass.
 /// A concurrent workspace write can supersede part of the incoming list; `rigs`/`rev` are omitted by older clouds.
 fn listed_workspaces(sess : RuntimeSession, with_rigs : Bool = true) -> ListedWorkspaces {
   let out = empty_listed_workspaces()
-  guard slot_effective_me_doc(sess) is Some(me) else { return out }
+  let retries = if with_rigs { 2 } else { 1 }
+  guard listed_me_doc(sess, retries) is Some(me) else { return out }
   guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return out }
   for item in items {
     guard opt_str_param(item, "id") is Some(id) else { continue }
@@ -623,8 +662,8 @@ fn cached_workspace_drifts(
   if listed_rev.is_none() && listed_stations.is_none() && listed_rigs.is_none() {
     return false
   }
-  let (cached_rev, cached_stations, cached_rigs) = match sess.core.workspace_doc(ws) {
-    sql::SqlResult::Ok(Some(view)) => match base_codec::json_get(view, "stations") {
+  let (cached_rev, cached_stations, cached_rigs) = match workspace_doc_with_retry(sess, ws, 2) {
+    Some(view) => match base_codec::json_get(view, "stations") {
       Some(base_codec::Json::Arr(stations)) => match listed_rev {
         Some(_) => {
           let rev = match base_codec::json_get(view, "rev") {
@@ -651,7 +690,7 @@ fn cached_workspace_drifts(
       }
       _ => (None, None, None)
     }
-    _ => (None, None, None)
+    None => (None, None, None)
   }
   workspace_entry_drifts(listed_rev, cached_rev, listed_stations, cached_stations, listed_rigs, cached_rigs)
 }
@@ -742,8 +781,8 @@ fn read_recap_rosters(s : RuntimeSession, skip : String = "", listed : Option[Li
   for ws in summary.stations.keys() {
     if ws == skip || !s.core.can_read_confirmed_key(ws, "workspace:" + ws) { continue }
     let expected = summary.stations.get(ws).unwrap_or(0)
-    let (cached, cached_rev) = match s.core.workspace_doc(ws) {
-      sql::SqlResult::Ok(Some(view)) => match base_codec::json_get(view, "stations") {
+    let (cached, cached_rev) = match workspace_doc_with_retry(s, ws, 1) {
+      Some(view) => match base_codec::json_get(view, "stations") {
         Some(base_codec::Json::Arr(stations)) => {
           let rev = if expected > 0 && summary.revs.contains(ws) {
             match base_codec::json_get(view, "rev") {
@@ -757,7 +796,7 @@ fn read_recap_rosters(s : RuntimeSession, skip : String = "", listed : Option[Li
         }
         _ => (0, None)
       }
-      _ => (0, None)
+      None => (0, None)
     }
     // A replacement station can leave the count unchanged.
     if cached != expected || (expected > 0 && summary.revs.contains(ws) && summary.revs.get(ws) != cached_rev) {
