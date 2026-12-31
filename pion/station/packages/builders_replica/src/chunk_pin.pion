@@ -75,12 +75,79 @@ pub fn is_hot_chunk_source(path : String, mtime_ms : Double, now_ms : Double) ->
   }
 }
 
-fn Exporter::note_chunk_class(self : Exporter, h : String, path : String, mtime_ms : Double = -1.0) -> Unit {
+/// True when a transcript source is both mutable (not `.jsonl`/`.zst`) and hot.
+pub fn is_hot_mutable_chunk_source(path : String, mtime_ms : Double, now_ms : Double) -> Bool {
+  is_mutable_chunk_path(path) && is_hot_chunk_source(path, mtime_ms, now_ms)
+}
+
+/// True when `path` is a SQLite database or WAL file (`.db`/`.sqlite`/`.sqlite3`/`.db-wal`/`.sqlite-wal`).
+pub fn is_db_chunk_path(path : String) -> Bool {
+  let ext = chunk_ext_class(path)
+  ext == ".db" || ext == ".db-wal"
+}
+
+fn Exporter::note_chunk_class(
+  self : Exporter,
+  h : String,
+  path : String,
+  mtime_ms : Double = -1.0,
+  has_snapshot~ : Bool = false,
+) -> Unit {
   if h == "" {
     return
   }
   if is_hot_chunk_source(path, mtime_ms, (self.now)()) {
     self.mutable_chunks.set(h, true)
+    if is_mutable_chunk_path(path) {
+      self.hot_mutable_chunks.set(h, true)
+      if !has_snapshot {
+        self.unsnapshotted_mutable.set(h, true)
+        if is_db_chunk_path(path) {
+          self.unsnapshotted_db.set(h, true)
+        }
+        if !self.pinned_counts.contains(h) {
+          match self.chunk_cache {
+            Some(cache) => cache.note_protected(h)
+            None => ()
+          }
+        }
+      }
+    }
+  }
+}
+
+fn Exporter::mark_chunks_snapshotted(self : Exporter, chunks : Array[String]) -> Unit {
+  for i in 0..<chunks.length() {
+    let h = chunks[i]
+    let _ = self.unsnapshotted_mutable.remove(h)
+    let _ = self.unsnapshotted_db.remove(h)
+    match self.chunk_cache {
+      Some(cache) => cache.note_unprotected(h, pinned=self.pinned_counts.contains(h))
+      None => ()
+    }
+  }
+}
+
+fn Exporter::mark_chunks_unsnapshotted(self : Exporter, path : String, mtime_ms : Double, chunks : Array[String]) -> Unit {
+  if !is_hot_mutable_chunk_source(path, mtime_ms, (self.now)()) {
+    return
+  }
+  let is_db = is_db_chunk_path(path)
+  for i in 0..<chunks.length() {
+    let h = chunks[i]
+    if h == "" {
+      continue
+    }
+    self.unsnapshotted_mutable.set(h, true)
+    if is_db {
+      self.unsnapshotted_db.set(h, true)
+    }
+    if !self.pinned_counts.contains(h) {
+      match self.chunk_cache {
+        Some(cache) => cache.note_protected(h)
+        None => ()
+      }
+    }
   }
 }
 
@@ -90,12 +157,35 @@ fn Exporter::chunk_cache_ensure_mutable(self : Exporter) -> Unit {
   if fresh {
     return
   }
+  let snapshotted : Map[String, Bool] = Map::new()
+  match self.state.each_row("SELECT DISTINCT chunk_hash FROM chunk_snapshots", [], fn(c : sql_db::RowCursor) -> Unit {
+    snapshotted.set(c.str(0), true)
+  }) {
+    Ok(()) => ()
+    Err(_) => return
+  }
   let next : Map[String, Bool] = Map::new()
+  let next_hot_mut : Map[String, Bool] = Map::new()
+  let next_unsnap_mut : Map[String, Bool] = Map::new()
+  let next_unsnap_db : Map[String, Bool] = Map::new()
   match self.state.each_row("SELECT path, mtime, chunks_json FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
-    if is_hot_chunk_source(c.str(0), cursor_num(c, 1), now) {
+    let path = c.str(0)
+    if is_hot_chunk_source(path, cursor_num(c, 1), now) {
+      let is_hot_mut = is_mutable_chunk_path(path)
+      let is_db = is_db_chunk_path(path)
       let chs = chunks_of_json(c.str(2))
       for i in 0..<chs.length() {
-        next.set(chs[i], true)
+        let h = chs[i]
+        next.set(h, true)
+        if is_hot_mut {
+          next_hot_mut.set(h, true)
+          if !snapshotted.contains(h) {
+            next_unsnap_mut.set(h, true)
+            if is_db {
+              next_unsnap_db.set(h, true)
+            }
+          }
+        }
       }
     }
   }) {
@@ -103,6 +193,38 @@ fn Exporter::chunk_cache_ensure_mutable(self : Exporter) -> Unit {
       self.mutable_chunks.clear()
       for h in next.keys() {
         self.mutable_chunks.set(h, true)
+      }
+      self.hot_mutable_chunks.clear()
+      for h in next_hot_mut.keys() {
+        self.hot_mutable_chunks.set(h, true)
+      }
+      self.unsnapshotted_mutable.clear()
+      for h in next_unsnap_mut.keys() {
+        self.unsnapshotted_mutable.set(h, true)
+      }
+      self.unsnapshotted_db.clear()
+      for h in next_unsnap_db.keys() {
+        self.unsnapshotted_db.set(h, true)
+      }
+      match self.chunk_cache {
+        Some(cache) => {
+          let unprot : Array[String] = []
+          for h in cache.protected_turns.keys() {
+            if !self.unsnapshotted_mutable.contains(h) {
+              unprot.push(h)
+            }
+          }
+          for i in 0..<unprot.length() {
+            let h = unprot[i]
+            cache.note_unprotected(h, pinned=self.pinned_counts.contains(h))
+          }
+          for h in self.unsnapshotted_mutable.keys() {
+            if !self.pinned_counts.contains(h) && cache.sizes.contains(h) {
+              cache.note_protected(h)
+            }
+          }
+        }
+        None => ()
       }
       self.mutable_chunks_loaded = true
       self.mutable_chunks_loaded_at = now
@@ -205,7 +327,7 @@ fn Exporter::decrement_pin_count(self : Exporter, h : String) -> Unit {
   if cur <= 1 {
     let _ = self.pinned_counts.remove(h)
     match self.chunk_cache {
-      Some(cache) => cache.note_unpinned(h)
+      Some(cache) => cache.note_unpinned(h, protected=self.unsnapshotted_mutable.contains(h))
       None => ()
     }
   } else {

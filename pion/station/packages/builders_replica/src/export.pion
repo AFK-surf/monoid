@@ -356,6 +356,9 @@ pub struct Exporter {
   pinned_counts : Map[String, Int]
   mut chunk_cache_hard_evicts : Int
   mutable_chunks : Map[String, Bool]
+  hot_mutable_chunks : Map[String, Bool]
+  unsnapshotted_mutable : Map[String, Bool]
+  unsnapshotted_db : Map[String, Bool]
   mut mutable_chunks_loaded : Bool
   mut mutable_chunks_loaded_at : Double
   mut clone_cow_hook : Option[(String, String) -> Result[Bool, String]]
@@ -590,6 +593,9 @@ pub fn Exporter::new(
     pinned_counts: Map::new(),
     chunk_cache_hard_evicts: 0,
     mutable_chunks: Map::new(),
+    hot_mutable_chunks: Map::new(),
+    unsnapshotted_mutable: Map::new(),
+    unsnapshotted_db: Map::new(),
     mutable_chunks_loaded: false,
     mutable_chunks_loaded_at: -1.0,
     clone_cow_hook: None,
@@ -883,6 +889,9 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.chunk_origins = None
   self.chunk_origins_capped = Map::new()
   self.mutable_chunks.clear()
+  self.hot_mutable_chunks.clear()
+  self.unsnapshotted_mutable.clear()
+  self.unsnapshotted_db.clear()
   self.mutable_chunks_loaded = false
   self.mutable_chunks_loaded_at = -1.0
   // Made of the refs at their versions, which start again.
@@ -7342,7 +7351,8 @@ fn Exporter::export_transcripts(
 /// regular file found, whatever takes its name meanwhile), else as `read_chunk` reads. Its chunks, how many bytes were
 /// read, what they charge the pass's budget (a chunk written its plain bytes, one found written an eighth of them,
 /// rounded up), and whether a read failed before its end.
-fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile], mtime_ms : Double = -1.0) -> Result[(Array[String], Int64, Int64, Bool), String] {
+fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile], mtime_ms : Double = -1.0, has_snapshot~ : Bool = false) -> Result[(Array[String], Int64, Int64, Bool), String] {
+  self.chunk_cache_ensure_mutable()
   let chunks : Array[String] = []
   let step = self.chunk_bytes.to_int64()
   let already_zst = path.ends_with(".zst")
@@ -7382,7 +7392,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
       self.diag.tr_bytes_read = self.diag.tr_bytes_read + want.to_int64()
       self.diag.tr_chunks_cached = self.diag.tr_chunks_cached + 1
       budget_bytes = budget_bytes + ((want + 7) / 8).to_int64()
-      self.chunk_origin(zero_ch, path, offset, want, mtime_ms=mtime_ms)
+      self.chunk_origin(zero_ch, path, offset, want, mtime_ms=mtime_ms, has_snapshot=has_snapshot)
       chunks.push(zero_ch)
       offset = offset + want.to_int64()
       continue
@@ -7440,7 +7450,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
             Err(e) => return Err(e.message)
           }
         }
-        self.note_chunk_class(h, path, mtime_ms=mtime_ms)
+        self.note_chunk_class(h, path, mtime_ms=mtime_ms, has_snapshot=has_snapshot)
         self.chunk_cached(h, comp_size, [h])
         match self.state.run(
           "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
@@ -7457,7 +7467,7 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
       zero_want = want
       zero_ch = ch
     }
-    self.chunk_origin(ch, path, offset, plain.length(), mtime_ms=mtime_ms)
+    self.chunk_origin(ch, path, offset, plain.length(), mtime_ms=mtime_ms, has_snapshot=has_snapshot)
     chunks.push(ch)
     offset = offset + plain.length().to_int64()
   }
@@ -7539,7 +7549,7 @@ fn Exporter::pack_transcript(
       None
     }
   }
-  let packed = self.pack_chunks(path, size.to_int64(), reg, mtime_ms=mtime_ms)
+  let packed = self.pack_chunks(path, size.to_int64(), reg, mtime_ms=mtime_ms, has_snapshot=snap.is_some())
   match reg {
     Some(f) => f.close()
     None => ()
@@ -7569,9 +7579,10 @@ fn Exporter::pack_transcript(
   match snap {
     Some((snap_name, _, _)) =>
     match self.record_chunk_snapshots(ws, path, snap_name, size, mtime_ms, chunks) {
-      Ok(()) => ()
+      Ok(()) => self.mark_chunks_snapshotted(chunks)
       Err(e) => {
         self.snapshot_errors = self.snapshot_errors + 1
+        self.mark_chunks_unsnapshotted(path, mtime_ms, chunks)
         let _ = host_shim::write_stderr(("builders_replica: record_chunk_snapshots failed: " + e + "\n").to_bytes())
       }
     }

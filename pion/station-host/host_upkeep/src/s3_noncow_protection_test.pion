@@ -1,0 +1,203 @@
+// Deterministic end-to-end tests for non-CoW unsnapshotted mutable chunk protection:
+// 1. On overlay/non-CoW (`clone_cow` returns `Ok(false)`), hot `.db` chunks > soft_limit (< hard_limit)
+//    survive large `.jsonl` writes, explicit `chunk_cache_trim([])`, live `.db` overwrite, and Exporter restart.
+// 2. On CoW (`clone_cow` succeeds and writes `chunk_snapshots`), identical data trims strictly to `<= soft_limit`.
+// 3. After aging >24h past `HOT_CHUNK_WINDOW_MS`, unsnapshotted `.db` chunks drop protection and trim to `<= soft_limit`.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn nc_chunk_exists(path : String) -> Bool {
+  match read_own(path, 1024 * 1024) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn nc_dir_bytes(dir : String) -> Double {
+  let mut total = 0.0
+  match station_sys::read_dir_strict(dir) {
+    Ok(Some(names)) => {
+      for name in names {
+        match read_own(dir + "/" + name, 16 * 1024 * 1024) {
+          Ok(Some(b)) => total = total + b.length().to_double()
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  total
+}
+
+fn nc_file_hashes_for_ext(rep : String, ext : String) -> Array[String] {
+  let st = rcc_attach(rep + "/export.db")
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match st.all("SELECT path, chunks_json FROM transcript_files", []) {
+    Ok(rows) => {
+      for r in rows {
+        let p = match r.get("path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if p.ends_with(ext) {
+          let raw = match r.get("chunks_json") { Some(base_codec::Json::Str(s)) => s; _ => "[]" }
+          match js_json::parse(raw) {
+            Ok(js_json::JValue::Arr(items)) => {
+              for it in items {
+                match it {
+                  js_json::JValue::Str(h) => {
+                    let hs = js_json::sanitize_str(h)
+                    if !seen.contains(hs) {
+                      seen.set(hs, true)
+                      out.push(hs)
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    Err(e) => panic("query transcript_files: " + e.message)
+  }
+  st.close()
+  out
+}
+
+fn nc_setup_data(tag : String) -> (W8hRig, String, String, String, String, String) {
+  let rig = W8hRig::new(tag)
+  let data_dir = rig.root + "/data"
+  let brain_dir = data_dir + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-nc"
+  debug_assert(station_sys::mkdir_p(brain_dir), "mkdir brain")
+  // 96 KiB incompressible `.db` (> 64 KiB soft limit, < 256 KiB hard limit)
+  let db_file = brain_dir + "/active.db"
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(101, 96 * 1024).to_bytes()), "write active.db")
+  // 160 KiB of hot `.jsonl` files (exceeds soft limit by itself and together with `.db` approaches hard limit)
+  for i in 0..<8 {
+    let jf = brain_dir + "/chat-" + i.to_string() + ".jsonl"
+    debug_assert(station_sys::write_file_mode(jf, rcc_noise(200 + i, 20 * 1024).to_bytes()), "write jsonl " + i.to_string())
+  }
+  let exp_db = data_dir + "/stillfail.db"
+  let src_db = rw3_open_db(exp_db)
+  let _ = rw3_insert_chat(src_db, data_dir, "chat:nc", Some(RW3_HOME), 1)
+  debug_assert(src_db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:nc','cid-nc','p1',1,'agy')", []).is_ok(), "ins rs")
+  src_db.close()
+  (rig, data_dir, exp_db, data_dir + "/rep", brain_dir, db_file)
+}
+
+test "non-CoW overlay protects hot unsnapshotted .db across .jsonl churn, overwrite, restart, and ages cold after 24h" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let base_now = clock_now_ms(w).to_double()
+  let now_off = AtomicInt::new(0)
+  let soft_limit = 65536.0
+  let hard_limit = 262144.0
+
+  let (rig, data_dir, exp_db, rep, brain_dir, db_file) = nc_setup_data("s3-noncow-protect")
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell noncow")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now + now_off.load().to_double() },
+    chunk_bytes=4096,
+    chunk_cache_bytes=soft_limit,
+    chunk_cache_hard_bytes=hard_limit,
+  ))
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  // Explicitly run unpin + trim (matches idle/handover/retry-gate window).
+  let _ = exp.unpin_chunks("s3")
+  let db_hashes = nc_file_hashes_for_ext(rep, ".db")
+  debug_assert(db_hashes.length() == 24, "expected 24 .db chunks (96 KiB / 4 KiB), got " + db_hashes.length().to_string())
+
+  // Every .db chunk must still exist in chunks/, and total cache stays <= hard_limit.
+  let chunks_dir = rep + "/chunks"
+  let bytes_after = nc_dir_bytes(chunks_dir)
+  debug_assert(bytes_after <= hard_limit, "non-CoW chunks/ stayed <= hard_limit, got " + bytes_after.to_string())
+  for h in db_hashes {
+    debug_assert(nc_chunk_exists(chunks_dir + "/" + h), "non-CoW kept .db chunk on disk: " + h)
+  }
+
+  // Overwrite live .db (simulating active SQLite write/checkpoint) and verify 0 missing.
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(999, 96 * 1024).to_bytes()), "overwrite live db")
+  let got1 = scow_sources(exp, db_hashes)
+  debug_assert(got1.length() == db_hashes.length(), "non-CoW sources() returned all .db chunks after overwrite, got " + got1.length().to_string() + "/" + db_hashes.length().to_string())
+
+  // Restart: reopen Exporter from export.db with non-CoW hook, write 120 KiB more hot .jsonl, verify old .db chunks STILL survive.
+  exp.close()
+  for i in 0..<6 {
+    let jf = brain_dir + "/chat-restart-" + i.to_string() + ".jsonl"
+    debug_assert(station_sys::write_file_mode(jf, rcc_noise(300 + i, 20 * 1024).to_bytes()), "write restart jsonl " + i.to_string())
+  }
+  let exp2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now + now_off.load().to_double() },
+    chunk_bytes=4096,
+    chunk_cache_bytes=soft_limit,
+    chunk_cache_hard_bytes=hard_limit,
+  ))
+  exp2.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp2, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp2, rcc_told())
+  let got2 = scow_sources(exp2, db_hashes)
+  debug_assert(got2.length() == db_hashes.length(), "after restart + more .jsonl churn, old .db chunks still 0 missing: " + got2.length().to_string() + "/" + db_hashes.length().to_string())
+  for h in db_hashes {
+    debug_assert(nc_chunk_exists(chunks_dir + "/" + h), "after restart .db chunk still on disk: " + h)
+  }
+
+  // Advance clock by 25h so old .db chunks age out of HOT_CHUNK_WINDOW_MS and trigger a new cold write to trim.
+  now_off.store(25 * 3600000)
+  // Write a tiny file so pass runs and refreshes hot classification.
+  debug_assert(station_sys::write_file_mode(brain_dir + "/late.jsonl", rcc_noise(401, 4096).to_bytes()), "write late jsonl")
+  let _ = rw7_drain_bounded(exp2, rcc_told())
+  let bytes_aged = nc_dir_bytes(chunks_dir)
+  debug_assert(bytes_aged <= soft_limit, "after 25h aging, chunks/ trimmed back to <= soft_limit (" + soft_limit.to_string() + "), got " + bytes_aged.to_string())
+
+  exp2.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "CoW control: identical data with chunk_snapshots trims chunks/ strictly to <= soft_limit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let base_now = clock_now_ms(w).to_double()
+  let soft_limit = 65536.0
+  let hard_limit = 262144.0
+
+  let (rig, data_dir, exp_db, rep, _brain_dir, db_file) = nc_setup_data("s3-cow-control")
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell cow control")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now },
+    chunk_bytes=4096,
+    chunk_cache_bytes=soft_limit,
+    chunk_cache_hard_bytes=hard_limit,
+  ))
+  exp.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let db_hashes = nc_file_hashes_for_ext(rep, ".db")
+  debug_assert(db_hashes.length() == 24, "expected 24 .db chunks in CoW control")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM chunk_snapshots") > 0, "CoW snapshots recorded")
+
+  let bytes_cow = nc_dir_bytes(rep + "/chunks")
+  debug_assert(bytes_cow <= soft_limit, "CoW station must trim chunks/ strictly to <= soft_limit (" + soft_limit.to_string() + "), got " + bytes_cow.to_string())
+
+  // Overwrite live .db: CoW snapshots still recover every single chunk with 0 missing.
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(888, 96 * 1024).to_bytes()), "overwrite cow db")
+  let got = scow_sources(exp, db_hashes)
+  debug_assert(got.length() == db_hashes.length(), "CoW control recovered all .db chunks from snapshots, got " + got.length().to_string())
+
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}
