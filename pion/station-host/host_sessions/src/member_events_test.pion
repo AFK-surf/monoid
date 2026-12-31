@@ -383,7 +383,7 @@ test "old handover without shared baseline and failed shared update both refuse 
   ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("home"))])])
   ev.flush_shared()
   let j2 = pop_shared_job(ev)
-  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, status: 503, body: "reader failed" }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: j2.dirty_gen, seq: j2.seq, is_baseline: false, ok: false, status: 500, body: "reader failed" }, fn(_) { None }, fn(_) { () })
   debug_assert(ev.shared.told.is_none(), "failed shared update drops baseline")
   // Drain prior More/EOF frames from inbox before opening second stream.
   while match inbox.input.try_recv() { Ok(Some(_)) => true; _ => false } {}
@@ -1387,7 +1387,7 @@ test "SharedOfJob::refuse and SessionsOfJob::refuse preserve status and detail, 
   ev.listened = events_now()
   ev.shared.sessions.seq = 11L
   ev.shared.sessions.reading = true
-  ev.sessions_read_done(SessionsOfDone::{ seq: 11L, told: "[]", ok: false, status: 503, error: zh })
+  ev.sessions_read_done(SessionsOfDone::{ seq: 11L, told: "[]", ok: false, status: 500, error: zh })
   debug_assert(ev.shared.told.is_none() && !ev.shared.sessions.reading && ev.listened == 0L, "sessions_read_failed passes status/detail and resets cleanly")
   db.close()
 }

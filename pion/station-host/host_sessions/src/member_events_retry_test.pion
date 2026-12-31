@@ -1,0 +1,341 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn retry_test_seed(name : String) -> (MemberEvents, host_runtime::Mailbox[Request], sql_db::Db, host_mesh::PlaneInbox, String) {
+  let dir = scratch(name)
+  let st = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = st.db
+  ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','chat','c1','claude','cc','/w/1','t1',1,1,NULL),('s2','chat','c2','claude','cc','/w/2','t2',1,1,NULL)", []).is_ok(), "seed sessions")
+  ds_must(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at,title) VALUES(1,'chat','CHAT','1','s1',1,'Title1Init'),(2,'chat','CHAT','2','s2',1,'Title2Init')", []).is_ok(), "seed threads")
+  ds_must(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',1),(2,'s2','chat',1)", []).is_ok(), "seed thread_sessions")
+  ds_must(read_indexes(db).is_ok(), "read_indexes")
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "GET", "/events?noping=1", "{}", "", 1L, inbox)
+  ev.open(ask, fn(_) { None })
+  let base_job = pop_shared_job(ev)
+  base_job.execute(ReadConn::of(db), events_now())
+  match box.try_recv() {
+    Ok(Some(Request::SharedOfRead(done))) => ev.shared_read_done_at(done, fn(_) { None }, fn(_) { () }, 100000L)
+    _ => panic("expected baseline SharedOfRead")
+  }
+  ds_must(ev.clients.length() == 1 && ev.shared.told.is_some(), "client connected with baseline")
+  while match inbox.input.try_recv() { Ok(Some(_)) => true; _ => false } {}
+  (ev, box, db, inbox, dir)
+}
+
+fn retry_test_drain_closes(inbox : host_mesh::PlaneInbox) -> Int {
+  let mut closes = 0
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, _, true))) => closes += 1
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  closes
+}
+
+fn retry_test_expected_delay(attempt : Int) -> Int64 {
+  match attempt {
+    0 => 200L
+    1 => 400L
+    2 => 800L
+    3 => 1600L
+    4 => 3200L
+    _ => 5000L
+  }
+}
+
+test "is_transient_read_503 classifies transient 503 vs stopping and non-503 errors" {
+  let cases : Array[(Int, String, Bool)] = [
+    (503, lane_busy().body, true),
+    (503, lane_attach_failed("out of memory").body, true),
+    (503, lane_attach_failed("").body, true),
+    (503, "reader busy", true),
+    (503, lane_stopping().body, false),
+    (503, "station.refused.station.stopping", false),
+    (503, "station stopping", false),
+    (503, "error: station stopping now", false),
+    (500, lane_busy().body, false),
+    (502, lane_busy().body, false),
+    (429, lane_busy().body, false),
+    (404, "not found", false),
+    (200, "ok", false),
+    (0, "cancelled", false),
+  ]
+  for c in cases {
+    let (status, detail, want) = c
+    debug_assert(is_transient_read_503(status, detail) == want, "status=" + status.to_string() + " detail=" + detail)
+  }
+}
+
+test "shared_read_done retries transient 503 for 30s with zero client disconnects and delivers merged diffs on recovery" (w : World) {
+  station_sys::set_world(w)
+  let dir_shell = scratch("events-retry-shared-shell")
+  debug_assert(host_native::acquire_shell(dir_shell), "acquire_shell")
+  let (ev, box, db, inbox, _) = retry_test_seed("events-retry-shared")
+  let mut waiter_calls = 0
+  let mut waiter_head : Option[String] = None
+  let base_now = 100000L
+  let mut now = base_now
+  let start_log = ev.log.at()
+
+  ds_must(db.run("UPDATE threads SET title='Title1Updated' WHERE id=1", []).is_ok(), "update t1")
+  ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("s1"))])])
+  ev.flush_shared()
+  ev.after_shared_flushed(fn(at) { waiter_calls += 1; waiter_head = at })
+  debug_assert(waiter_calls == 0, "waiter holds while shared read is in flight")
+
+  let mut attempt = 0
+  while now - base_now < 30000L {
+    let job = pop_shared_job(ev)
+    let err_body = if attempt % 2 == 0 { lane_attach_failed("database is locked").body } else { lane_busy().body }
+    ev.shared_read_done_at(
+      SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: false, status: 503, body: err_body },
+      fn(_) { None },
+      fn(_) { () },
+      now,
+    )
+    let want_wait = retry_test_expected_delay(attempt)
+    debug_assert(ev.shared.shared_retry.failures == attempt + 1, "failure count tracks retries")
+    debug_assert(ev.shared.shared_retry_due == now + want_wait, "retry_due matches backoff")
+    debug_assert(ev.delay(now) == want_wait, "delay reports backoff without busy-spin: " + ev.delay(now).to_string())
+    debug_assert(ev.clients.length() == 1 && ev.shared.told.is_some(), "client and baseline survive transient 503")
+    debug_assert(retry_test_drain_closes(inbox) == 0, "zero client disconnects during 503 outage")
+    debug_assert(waiter_calls == 0 && ev.shared.flushed_gen < ev.shared.dirty_gen, "flushed_gen held back across 503")
+
+    if attempt == 1 {
+      ds_must(db.run("UPDATE threads SET title='Title2Updated' WHERE id=2", []).is_ok(), "update t2")
+      ev.changed([to([("type", base_codec::json_str("session")), ("key", base_codec::json_str("s2"))])])
+      ev.flush_shared()
+      debug_assert(lane_take(ev).is_none(), "no eager retry before backoff expires")
+      debug_assert(ev.delay(now) == want_wait, "new dirty change keeps backoff delay intact")
+    }
+
+    let before_due = now + want_wait - 1L
+    debug_assert(ev.delay(before_due) == 1L, "1ms left before retry due")
+    ev.tick(before_due)
+    debug_assert(lane_take(ev).is_none(), "tick before due must not dispatch")
+    now += want_wait
+    debug_assert(ev.delay(now) == 0L, "delay is 0 at retry due")
+    ev.tick(now)
+    attempt += 1
+  }
+
+  let recovered = pop_shared_job(ev)
+  let rec_sessions : Array[String] = []
+  for s in recovered.sessions { rec_sessions.push(s) }
+  debug_assert(rec_sessions.contains("s1") && rec_sessions.contains("s2"), "merged retry carries both s1 and s2")
+  recovered.execute(ReadConn::of(db), now)
+  match box.try_recv() {
+    Ok(Some(Request::SharedOfRead(done))) => ev.shared_read_done_at(done, fn(_) { None }, fn(_) { () }, now)
+    _ => panic("expected recovered SharedOfRead")
+  }
+  debug_assert(ev.clients.length() == 1 && retry_test_drain_closes(inbox) == 0, "zero disconnects after recovery")
+  debug_assert(ev.shared.shared_retry.failures == 0 && ev.shared.shared_retry_due == -1L, "retry state cleared on recovery")
+  debug_assert(ev.shared.flushed_gen == ev.shared.dirty_gen, "flushed_gen catches up to dirty_gen")
+  debug_assert(waiter_calls == 1 && waiter_head.is_some(), "waiter resolved on recovery")
+  let mut saw_t1 = false
+  let mut saw_t2 = false
+  for e in ev.log.after(start_log) {
+    if e.text.contains("event: chat-shared\n") && e.text.contains("Title1Updated") { saw_t1 = true }
+    if e.text.contains("event: chat-shared\n") && e.text.contains("Title2Updated") { saw_t2 = true }
+  }
+  debug_assert(saw_t1 && saw_t2, "both chat-shared updates delivered after recovery")
+  host_native::release_shell()
+  db.close()
+}
+
+test "sessions_read_done retries transient 503 for 30s, preserves removes and new keys, and disconnects zero clients" (w : World) {
+  station_sys::set_world(w)
+  let dir_shell = scratch("events-retry-sessions-shell")
+  debug_assert(host_native::acquire_shell(dir_shell), "acquire_shell")
+  let (ev, box, db, inbox, _) = retry_test_seed("events-retry-sessions")
+  ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('k1','chat','c1','claude','cc','/w/k1','tk1',1,1,NULL),('k2','chat','c2','claude','cc','/w/k2','tk2',1,1,NULL),('k3','chat','c3','claude','cc','/w/k3','tk3',1,1,NULL)", []).is_ok(), "seed k1/k2/k3")
+  let base_now = 200000L
+  let mut now = base_now
+  let start_log = ev.log.at()
+
+  ev.tell_sessions(["k1", "k2"])
+  let mut attempt = 0
+  while now - base_now < 30000L {
+    let job = session_job(ev)
+    let err_body = if attempt % 2 == 0 { lane_attach_failed("busy").body } else { lane_busy().body }
+    ev.sessions_read_done_at(SessionsOfDone::{ seq: job.seq, told: "[]", ok: false, status: 503, error: err_body }, now)
+    let want_wait = retry_test_expected_delay(attempt)
+    debug_assert(ev.shared.sessions.retry.failures == attempt + 1, "sessions failure count tracks retries")
+    debug_assert(ev.shared.sessions.retry_due == now + want_wait, "sessions retry_due matches backoff")
+    debug_assert(ev.delay(now) == want_wait, "sessions delay matches backoff without busy-spin: " + ev.delay(now).to_string())
+    debug_assert(ev.clients.length() == 1 && ev.shared.told.is_some(), "client and baseline survive sessions 503")
+    debug_assert(retry_test_drain_closes(inbox) == 0, "zero disconnects during sessions 503 outage")
+
+    if attempt == 1 {
+      ev.session_removed("k1")
+      ev.tell_sessions(["k3"])
+      debug_assert(lane_take(ev).is_none(), "no eager sessions retry during backoff")
+      debug_assert(ev.delay(now) == want_wait, "backoff delay preserved after remove and enqueue")
+    }
+
+    ev.tick(now + want_wait - 1L)
+    debug_assert(lane_take(ev).is_none(), "sessions tick before due must not dispatch")
+    now += want_wait
+    debug_assert(ev.delay(now) == 0L, "sessions delay is 0 at retry due")
+    ev.tick(now)
+    attempt += 1
+  }
+
+  let recovered = session_job(ev)
+  let keys : Array[String] = []
+  for k in recovered.keys { keys.push(k) }
+  debug_assert(!keys.contains("k1") && keys.contains("k2") && keys.contains("k3"), "recovered sessions job omits removed k1 and keeps k2/k3")
+  recovered.execute(ReadConn::of(db), now)
+  match box.try_recv() {
+    Ok(Some(Request::SessionsOfRead(done))) => ev.sessions_read_done_at(done, now)
+    _ => panic("expected recovered SessionsOfRead")
+  }
+  debug_assert(ev.clients.length() == 1 && retry_test_drain_closes(inbox) == 0, "zero disconnects after sessions recovery")
+  debug_assert(ev.shared.sessions.retry.failures == 0 && ev.shared.sessions.retry_due == -1L, "sessions retry state cleared")
+  let mut saw_k1 = false
+  let mut saw_k2 = false
+  let mut saw_k3 = false
+  for e in ev.log.after(start_log) {
+    if e.text.contains("event: session\n") && e.text.contains("\"key\":\"k1\"") { saw_k1 = true }
+    if e.text.contains("event: session\n") && e.text.contains("\"key\":\"k2\"") { saw_k2 = true }
+    if e.text.contains("event: session\n") && e.text.contains("\"key\":\"k3\"") { saw_k3 = true }
+  }
+  debug_assert(!saw_k1 && saw_k2 && saw_k3, "k1 dropped while k2 and k3 session events delivered")
+  host_native::release_shell()
+  db.close()
+}
+
+test "fail-closed boundaries stay intact for stopping, 500, bad JSON, baseline 503, and handover drain" (w : World) {
+  station_sys::set_world(w)
+  let dir_shell = scratch("events-retry-fail-closed-shell")
+  debug_assert(host_native::acquire_shell(dir_shell), "acquire_shell")
+
+  // 1) lane_stopping() on shared_read_done fails closed.
+  let (ev1, _, db1, inbox1, _) = retry_test_seed("events-fc-shared-stop")
+  ev1.queue_shared_dirty(["s1"], [], false)
+  ev1.flush_shared()
+  let j1 = pop_shared_job(ev1)
+  ev1.shared_read_done_at(SharedOfDone::{ dirty_gen: j1.dirty_gen, seq: j1.seq, is_baseline: false, ok: false, status: 503, body: lane_stopping().body }, fn(_) { None }, fn(_) { () }, 1000L)
+  debug_assert(ev1.shared.told.is_none() && ev1.clients.length() == 0 && ev1.listened == 0L && ev1.shared.shared_retry_due == -1L, "shared stopping fails closed")
+  debug_assert(retry_test_drain_closes(inbox1) == 1, "shared stopping disconnects client")
+  db1.close()
+
+  // 2) lane_stopping() on sessions_read_done fails closed.
+  let (ev2, _, db2, inbox2, _) = retry_test_seed("events-fc-sessions-stop")
+  ev2.tell_sessions(["s1"])
+  let j2 = session_job(ev2)
+  ev2.sessions_read_done_at(SessionsOfDone::{ seq: j2.seq, told: "[]", ok: false, status: 503, error: lane_stopping().body }, 1000L)
+  debug_assert(ev2.shared.told.is_none() && ev2.clients.length() == 0 && ev2.shared.sessions.retry_due == -1L, "sessions stopping fails closed")
+  debug_assert(retry_test_drain_closes(inbox2) == 1, "sessions stopping disconnects client")
+  db2.close()
+
+  // 3) HTTP 500 on shared_read_done and sessions_read_done fail closed.
+  let (ev3, _, db3, _, _) = retry_test_seed("events-fc-shared-500")
+  ev3.queue_shared_dirty(["s1"], [], false)
+  ev3.flush_shared()
+  let j3 = pop_shared_job(ev3)
+  ev3.shared_read_done_at(SharedOfDone::{ dirty_gen: j3.dirty_gen, seq: j3.seq, is_baseline: false, ok: false, status: 500, body: "boom" }, fn(_) { None }, fn(_) { () }, 1000L)
+  debug_assert(ev3.shared.told.is_none() && ev3.clients.length() == 0, "shared 500 fails closed")
+  db3.close()
+
+  let (ev4, _, db4, _, _) = retry_test_seed("events-fc-sessions-500")
+  ev4.tell_sessions(["s1"])
+  let j4 = session_job(ev4)
+  ev4.sessions_read_done_at(SessionsOfDone::{ seq: j4.seq, told: "[]", ok: false, status: 500, error: "boom" }, 1000L)
+  debug_assert(ev4.shared.told.is_none() && ev4.clients.length() == 0, "sessions 500 fails closed")
+  db4.close()
+
+  // 4) shared_bad_json fails closed.
+  let (ev5, _, db5, _, _) = retry_test_seed("events-fc-bad-json")
+  ev5.queue_shared_dirty(["s1"], [], false)
+  ev5.flush_shared()
+  let j5 = pop_shared_job(ev5)
+  ev5.shared_read_done_at(SharedOfDone::{ dirty_gen: j5.dirty_gen, seq: j5.seq, is_baseline: false, ok: true, status: 200, body: "{bad" }, fn(_) { None }, fn(_) { () }, 1000L)
+  debug_assert(ev5.shared.told.is_none() && ev5.clients.length() == 0, "bad json fails closed")
+  db5.close()
+
+  // 5) Baseline 503 fails closed and returns 503 to pending open.
+  let dir6 = scratch("events-fc-baseline-503")
+  let db6 = events_db(dir6)
+  let ev6 = open_member_events(dir6, db6, None)
+  let (pool6, box6) = test_events_pool_box()
+  attach_test_lane(ev6, pool6, box6)
+  let inbox6 = host_mesh::PlaneInbox::new()
+  let ask6 = host_mesh::MemberAsk::new(viewer_of("w1", true, "member"), "GET", "/events?noping=1", "{}", "", 6L, inbox6)
+  ev6.open(ask6, fn(_) { None })
+  let j6 = pop_shared_job(ev6)
+  ev6.shared_read_done_at(SharedOfDone::{ dirty_gen: j6.dirty_gen, seq: j6.seq, is_baseline: true, ok: false, status: 503, body: lane_busy().body }, fn(_) { None }, fn(_) { () }, 1000L)
+  debug_assert(ev6.shared.told.is_none() && ev6.clients.length() == 0 && ev6.shared.shared_retry_due == -1L, "baseline 503 fails closed")
+  match inbox6.input.try_recv() {
+    Ok(Some(Told(tok, status, _, _))) => debug_assert(tok == 6L && status == 503, "baseline 503 answers waiter with 503")
+    _ => panic("expected 503 Told for baseline failure")
+  }
+  db6.close()
+
+  // 6) drain_shared_for_handover fails closed immediately on transient 503 and clears draining_handover.
+  let (ev7, _, db7, inbox7, _) = retry_test_seed("events-fc-handover-503")
+  ev7.queue_shared_dirty(["s1"], [], false)
+  ev7.flush_shared()
+  let j7 = pop_shared_job(ev7)
+  let reply7 = match ev7.shared.inflight_done { Some(c) => c; None => panic("missing inflight_done") }
+  debug_assert(reply7.send(SharedOfDone::{ dirty_gen: j7.dirty_gen, seq: j7.seq, is_baseline: false, ok: false, status: 503, body: lane_busy().body }), "send 503 during handover")
+  ev7.drain_shared_for_handover(limit_ms=1000L)
+  debug_assert(!ev7.shared.draining_handover, "draining_handover reset after handover 503")
+  debug_assert(ev7.shared.told.is_none() && ev7.clients.length() == 0 && ev7.listened == 0L && ev7.shared.shared_retry_due == -1L, "handover 503 fails closed")
+  debug_assert(retry_test_drain_closes(inbox7) == 1, "handover 503 disconnects client")
+  db7.close()
+
+  // 6b) drain_shared_for_handover fails closed immediately on transient 503 for SessionsOfJob too.
+  let (ev7b, _, db7b, inbox7b, _) = retry_test_seed("events-fc-handover-sessions-503")
+  ev7b.tell_sessions(["s1"])
+  let j7b = session_job(ev7b)
+  let reply7b = match ev7b.shared.sessions.inflight_done { Some(c) => c; None => panic("missing sessions inflight_done") }
+  debug_assert(reply7b.send(SessionsOfDone::{ seq: j7b.seq, told: "[]", ok: false, status: 503, error: lane_busy().body }), "send sessions 503 during handover")
+  ev7b.drain_shared_for_handover(limit_ms=1000L)
+  debug_assert(!ev7b.shared.draining_handover && ev7b.shared.told.is_none() && ev7b.clients.length() == 0 && ev7b.shared.sessions.retry_due == -1L, "handover sessions 503 fails closed")
+  debug_assert(retry_test_drain_closes(inbox7b) == 1, "handover sessions 503 disconnects client")
+  db7b.close()
+
+  // 7) drain_shared_for_handover with backed-off retry_due clears retry_due and resets draining_handover.
+  let (ev8, _, db8, _, _) = retry_test_seed("events-fc-handover-backedoff")
+  ev8.queue_shared_dirty(["s1"], [], false)
+  ev8.flush_shared()
+  let j8 = pop_shared_job(ev8)
+  ev8.shared_read_done_at(SharedOfDone::{ dirty_gen: j8.dirty_gen, seq: j8.seq, is_baseline: false, ok: false, status: 503, body: lane_busy().body }, fn(_) { None }, fn(_) { () }, 1000L)
+  debug_assert(ev8.shared.shared_retry_due == 1200L, "backed off before handover")
+  match member_read_lane_for(ev8.data) { Some(l) => l.close(); None => panic("missing capture lane") }
+  ev8.drain_shared_for_handover(limit_ms=1000L)
+  debug_assert(!ev8.shared.draining_handover && ev8.shared.shared_retry_due == -1L && ev8.shared.told.is_none() && ev8.clients.length() == 0, "backed-off handover fails closed immediately")
+  db8.close()
+
+  // 8) reset_shared clears retry state and draining_handover.
+  let (ev9, _, db9, _, _) = retry_test_seed("events-fc-reset")
+  ev9.queue_shared_dirty(["s1"], [], false)
+  ev9.flush_shared()
+  let j9 = pop_shared_job(ev9)
+  ev9.shared_read_done_at(SharedOfDone::{ dirty_gen: j9.dirty_gen, seq: j9.seq, is_baseline: false, ok: false, status: 503, body: lane_busy().body }, fn(_) { None }, fn(_) { () }, 1000L)
+  ev9.shared.draining_handover = true
+  ev9.shared.sessions.retry_due = 2000L
+  ev9.shared.sessions.inflight_keys.push("s1")
+  ev9.reset_shared()
+  debug_assert(ev9.shared.shared_retry.failures == 0 && ev9.shared.shared_retry_due == -1L && !ev9.shared.draining_handover, "reset_shared clears shared retry")
+  debug_assert(ev9.shared.inflight_sessions.length() == 0 && ev9.shared.inflight_threads.length() == 0 && !ev9.shared.inflight_whole, "reset_shared clears shared inflight")
+  debug_assert(ev9.shared.sessions.retry.failures == 0 && ev9.shared.sessions.retry_due == -1L && ev9.shared.sessions.inflight_keys.length() == 0, "reset_shared clears sessions retry")
+  db9.close()
+
+  host_native::release_shell()
+}

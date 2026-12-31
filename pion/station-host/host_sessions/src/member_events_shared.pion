@@ -107,6 +107,12 @@ struct SharedEventsState {
   mut box : Option[host_runtime::Mailbox[Request]]
   mut inflight_done : Option[Channel[SharedOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
+  shared_retry : StoreAttachRetry
+  mut shared_retry_due : Int64
+  mut inflight_whole : Bool
+  inflight_sessions : Array[String]
+  inflight_threads : Array[Int64]
+  mut draining_handover : Bool
   names : Map[String, String]
   // The changed sessions whose summaries are told as `session` (member_events_sessions.pion): one read at a time.
   sessions : SessionEventsState
@@ -142,6 +148,12 @@ fn SharedEventsState::new() -> SharedEventsState {
     box: None,
     inflight_done: None,
     inflight_cancel: None,
+    shared_retry: StoreAttachRetry::new(),
+    shared_retry_due: -1L,
+    inflight_whole: false,
+    inflight_sessions: [],
+    inflight_threads: [],
+    draining_handover: false,
     names: Map::new(),
     sessions: SessionEventsState::new(),
     job_running: Map::new(),
@@ -233,7 +245,7 @@ fn MemberEvents::throttled_delay(self : MemberEvents, now : Int64) -> Int64 {
     let d = if self.shared.workload_due <= now { 0L } else { self.shared.workload_due - now }
     if best < 0L || d < best { best = d }
   }
-  best
+  self.event_retry_delay(now, best)
 }
 
 fn MemberEvents::tick_throttled(self : MemberEvents, now : Int64) -> Unit {
@@ -243,6 +255,7 @@ fn MemberEvents::tick_throttled(self : MemberEvents, now : Int64) -> Unit {
   if self.shared.workload_due >= 0L && now >= self.shared.workload_due {
     self.flush_workload_at(now)
   }
+  self.tick_event_retries(now)
 }
 
 fn MemberEvents::job_committed(self : MemberEvents, id : String, prev_running~ : Option[Bool] = None) -> Unit {
@@ -447,6 +460,9 @@ fn MemberEvents::drain_shared_for_handover(
   limit_ms : Int64 = 2000L,
 ) -> Unit {
   self.drain_pending_opens_503()
+  self.shared.draining_handover = true
+  self.shared.shared_retry_due = -1L
+  self.shared.sessions.retry_due = -1L
   let deadline = events_now() + limit_ms
   while true {
     if !self.shared.reading {
@@ -515,6 +531,7 @@ fn MemberEvents::drain_shared_for_handover(
       }
     }
   }
+  self.shared.draining_handover = false
 }
 
 fn MemberEvents::drain_pending_opens_503(self : MemberEvents) -> Unit {
@@ -535,6 +552,7 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.shared.inflight_cancel = None
   self.shared.inflight_done = None
   self.shared.seq += 1L
+  reset_shared_retry_state(self.shared)
   self.clear_shared_pending()
   self.cancel_shared_waiters()
   self.shared.flushed_gen = self.shared.dirty_gen
@@ -720,6 +738,11 @@ fn MemberEvents::submit_shared_job(
     self.shared.reading = true
     self.shared.inflight_done = Some(reply)
     self.shared.inflight_cancel = Some(cancel)
+    if is_baseline {
+      clear_shared_inflight(self.shared)
+    } else {
+      record_shared_inflight(self.shared, sessions, threads, whole)
+    }
     true
   } else {
     false
@@ -865,6 +888,17 @@ fn MemberEvents::shared_read_done(
   on_opened : (Int64) -> Unit,
   live_host : Option[station_sessions_host::LiveHost] = None,
 ) -> Unit {
+  self.shared_read_done_at(done, overview_of, on_opened, events_now(), live_host=live_host)
+}
+
+fn MemberEvents::shared_read_done_at(
+  self : MemberEvents,
+  done : SharedOfDone,
+  overview_of : (host_mesh::Viewer) -> Option[String],
+  on_opened : (Int64) -> Unit,
+  now : Int64,
+  live_host : Option[station_sessions_host::LiveHost] = None,
+) -> Unit {
   if done.seq != self.shared.seq {
     return
   }
@@ -872,16 +906,25 @@ fn MemberEvents::shared_read_done(
   self.shared.inflight_done = None
   self.shared.inflight_cancel = None
   if !done.ok {
+    if !done.is_baseline && !self.shared.draining_handover && self.shared_listening() && is_transient_read_503(done.status, done.body) {
+      self.handle_shared_transient_503(now, done.status, done.body)
+      return
+    }
+    clear_shared_inflight(self.shared)
     self.fail_shared(reason="shared_read_failed", status=done.status, detail=done.body)
     return
   }
   let read_json = match base_codec::json_parse(done.body) {
     Ok(j) => j
     Err(_) => {
+      clear_shared_inflight(self.shared)
       self.fail_shared(reason="shared_bad_json", status=done.status, detail=shared_bad_json_detail(done.body))
       return
     }
   }
+  clear_shared_inflight(self.shared)
+  self.shared.shared_retry.record_success()
+  self.shared.shared_retry_due = -1L
   if done.is_baseline {
     let _ = self.apply_shared_baseline(read_json)
     let waiting : Array[host_mesh::MemberAsk] = []

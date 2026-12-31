@@ -19,7 +19,7 @@ fn MemberEvents::shared_listening(self : MemberEvents) -> Bool {
 }
 
 fn MemberEvents::shared_has_work(self : MemberEvents) -> Bool {
-  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && self.shared_has_pending() && self.shared_listening()
+  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && self.shared.shared_retry_due < 0L && self.shared_has_pending() && self.shared_listening()
 }
 
 fn MemberEvents::event_head(self : MemberEvents) -> Option[String] {
