@@ -1805,14 +1805,11 @@ fn try_post_connect_async(
     Ok(rs) => rs
     Err(e) => return Some(Some(text_result(e, true)))
   }
-  let card_quote_ref = match card_arg {
-    Null => None
-    v => match parse_single_quote_ref(prop(v, "quote"), "card.quote", true) {
-      Ok(r) => r
-      Err(e) => return Some(Some(text_result(e, true)))
-    }
+  let card_has_quote_ref = match card_has_any_quote_ref(card_arg) {
+    Ok(b) => b
+    Err(e) => return Some(Some(text_result(e, true)))
   }
-  if existing_tid == 0L && (quotes_refs.length() > 0 || card_quote_ref.is_some()) {
+  if existing_tid == 0L && (quotes_refs.length() > 0 || card_has_quote_ref) {
     return Some(Some(text_result("cannot quote messages in a new conversation", true)))
   }
   let quotes_raw : Option[String] = if existing_tid > 0L && quotes_refs.length() > 0 {
@@ -1823,7 +1820,7 @@ fn try_post_connect_async(
   } else {
     None
   }
-  let card_raw : Option[String] = match (card_raw, existing_tid > 0L && card_quote_ref.is_some()) {
+  let card_raw : Option[String] = match (card_raw, existing_tid > 0L && card_has_quote_ref) {
     (Some(cr), true) => match resolve_and_attach_card_quote_in_tx(db, existing_tid, card_arg, cr, data=owner.data) {
       Ok(with_q) => Some(with_q)
       Err(e) => return Some(Some(text_result(e, true)))

@@ -192,6 +192,7 @@ pub struct HeldPreviewStepper {
   window : Option[(Double, Double)]
   counts : Array[PpCount]
   by_n : Map[String, PpCount]
+  atts_by_n : Map[String, (String, Option[Array[base_codec::Json]])]
   views_out : Array[base_codec::Json]
   texts : Array[String]
   hidden : Array[base_codec::Json]
@@ -245,6 +246,7 @@ pub fn HeldPreviewStepper::new(held0 : Array[base_codec::Json], title : String, 
     window,
     counts: [],
     by_n: Map::new(),
+    atts_by_n: Map::new(),
     views_out: [],
     texts: Array::with_capacity(kept.length()),
     hidden: [],
@@ -278,12 +280,43 @@ pub fn HeldPreviewStepper::step(self : HeldPreviewStepper, yield_now : () -> Boo
         if pos >= 0 { self.texts.push("") }
       }
       let target = pp_of(raw)
+      // Track edited attachments across ALL messages (including before `window`), matching `chat_messages.pion:62-84`,
+      // so single-turn `file_idx` always agrees with slicing the full preview.
+      let t_key = pp_key(target)
+      let e_pre = public_entry(raw)
+      let mut edit_updates_text = false
+      let mut raw_text_changed = false
+      let mut edit_has_card = false
+      if message {
+        self.atts_by_n.set(t_key, (pp_str(e_pre, "text").unwrap_or(""), None))
+      } else {
+        match self.atts_by_n.get(t_key) {
+          Some((prev_text, prev_atts)) => {
+            edit_has_card = base_codec::json_get(e_pre, "card") is Some(base_codec::Json::Obj(_))
+            match pp_str(e_pre, "text") {
+              Some(next_text) =>
+              if !(edit_has_card && next_text == prev_text) {
+                edit_updates_text = true
+                raw_text_changed = next_text != prev_text
+                let next_atts = if base_codec::json_get(e_pre, "attachments").is_some() {
+                  Some(pp_arr(e_pre, "attachments"))
+                } else {
+                  prev_atts
+                }
+                self.atts_by_n.set(t_key, (next_text, next_atts))
+              }
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
       let keep_row = match self.window {
         Some((a, b)) => !(target < a || target > b)
         None => !(target < self.from || (message && target > self.upto))
       }
       if keep_row {
-        let e = public_entry(raw)
+        let e = e_pre
         let card_given = base_codec::json_get(e, "card")
         let (text, tn) = match base_codec::json_get(e, "text") { Some(t) => { let (v, k) = hidden_in(t, self.mark); (Some(v), k) }; None => (None, 0) }
         let (quotes, qn) = match base_codec::json_get(e, "quotes") { Some(q) => { let (v, k) = hidden_in(q, self.mark); (Some(v), k) }; None => (None, 0) }
@@ -297,6 +330,7 @@ pub fn HeldPreviewStepper::step(self : HeldPreviewStepper, yield_now : () -> Boo
         let n = pp_of(vj)
         let now_text = pp_str(vj, "text").unwrap_or("")
         if message && pos >= 0 { self.texts[pos] = now_text }
+        let mut redacted_unchanged_card_edit = false
         match self.by_n.get(pp_key(n)) {
           Some(was) =>
           if message {
@@ -307,7 +341,8 @@ pub fn HeldPreviewStepper::step(self : HeldPreviewStepper, yield_now : () -> Boo
             if card.is_some() {
               was.card = cn
             }
-            if card.is_none() || now_text != was.text {
+            if edit_updates_text {
+              redacted_unchanged_card_edit = edit_has_card && raw_text_changed && now_text == was.text
               was.words = words
               was.text = now_text
             }
@@ -319,7 +354,13 @@ pub fn HeldPreviewStepper::step(self : HeldPreviewStepper, yield_now : () -> Boo
             self.by_n.set(pp_key(n), c)
           }
         }
-        self.views_out.push(vj)
+        let out_vj = if redacted_unchanged_card_edit {
+          pp_set(v, "textChanged", base_codec::json_bool(true))
+          base_codec::json_obj(v)
+        } else {
+          vj
+        }
+        self.views_out.push(out_vj)
       }
       if self.held_idx < self.held.length() && (did >= PP_STEP_BATCH || yield_now()) {
         return None
@@ -341,17 +382,21 @@ pub fn HeldPreviewStepper::step(self : HeldPreviewStepper, yield_now : () -> Boo
     self.kept_idx += 1
     did += 1
     let mut skip_item = false
+    let n_kept = pp_n(self.kept[i], "n")
+    let e = public_entry(self.kept[i])
+    let merged_atts = match self.atts_by_n.get(pp_key(n_kept)) {
+      Some((_, Some(xs))) => xs
+      _ => pp_arr(e, "attachments")
+    }
     if self.window is Some((a, b)) {
-      let n = pp_n(self.kept[i], "n")
-      if n < a || n > b {
-        for f in pp_arr(self.kept[i], "attachments") { if pp_is_obj(f) { self.file_idx += 1 } }
+      if n_kept < a || n_kept > b {
+        for f in merged_atts { if pp_is_obj(f) { self.file_idx += 1 } }
         skip_item = true
       }
     }
     if !skip_item {
-      let e = public_entry(self.kept[i])
       let own : Array[base_codec::Json] = []
-      for f in pp_arr(e, "attachments") {
+      for f in merged_atts {
         if !pp_is_obj(f) {
           continue
         }
@@ -648,7 +693,7 @@ pub fn PreviewShownStepper::step(self : PreviewShownStepper, yield_now : () -> B
           _ => ()
         }
       }
-      let placed = if agent { placed_names(text, own) } else { [] }
+      let placed = if agent { placed_names_with_card(text, cj_at(e, "card"), own) } else { [] }
       let out : Array[(String, base_codec::Json)] = [
         ("n", pp_num_json(pp_n(e, "n"))),
         ("author", base_codec::json_str(pp_str(e, "author").unwrap_or(""))),

@@ -1,0 +1,454 @@
+// Message and decision-card file placement (`placed.ts` + strict card Markdown image extraction).
+
+import "base_codec"
+import "core_bus"
+import "regex"
+import "views"
+
+// ── placed.ts ──
+
+/// The file a link or image names, by its file name (`nameOf`).
+pub fn placed_name_of(url : String) -> String {
+  let mut u = js_trim(url)
+  if u.starts_with("file://") {
+    u = u.slice(7, u.length())
+  }
+  match views::decode_uri_component(u) {
+    Some(d) => u = d
+    None => ()
+  }
+  let mut at = -1
+  for i in 0..<u.length() {
+    if u.code_unit_at(i) == 47 {
+      at = i
+    }
+  }
+  u.slice(at + 1, u.length())
+}
+
+let g_pl_link : regex::Regex = ts_re("\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+(?:\"[^\"]*\"|'[^']*'))?\\s*\\)")
+
+/// CommonMark opening fence (`0..3` spaces, `>=3` backticks or tildes; backtick info string may not contain `` ` ``).
+fn pl_fence_open(line : String) -> Option[(Int, Int)] {
+  let mut i = 0
+  while i < 3 && i < line.length() && line.code_unit_at(i) == 32 {
+    i += 1
+  }
+  if i >= line.length() {
+    return None
+  }
+  let c = line.code_unit_at(i)
+  if c != 96 && c != 126 {
+    return None
+  }
+  let mut n = 0
+  while i + n < line.length() && line.code_unit_at(i + n) == c {
+    n += 1
+  }
+  if n < 3 {
+    return None
+  }
+  if c == 96 {
+    let info = line.slice(i + n, line.length())
+    if info.contains("`") {
+      return None
+    }
+  }
+  Some((c, n))
+}
+
+/// CommonMark closing fence (`0..3` spaces, same fence char, length `>= open_len`, trailing spaces/tabs only).
+fn pl_fence_close(line : String, c : Int, open_len : Int) -> Bool {
+  let mut i = 0
+  while i < 3 && i < line.length() && line.code_unit_at(i) == 32 {
+    i += 1
+  }
+  let mut n = 0
+  while i + n < line.length() && line.code_unit_at(i + n) == c {
+    n += 1
+  }
+  if n < open_len {
+    return false
+  }
+  let mut j = i + n
+  while j < line.length() {
+    let b = line.code_unit_at(j)
+    if b != 32 && b != 9 && b != 13 {
+      return false
+    }
+    j += 1
+  }
+  true
+}
+
+/// The text without code: its fenced blocks (to the fence that closes each, else the end) and its code spans
+/// (`placeFiles`' `prose`).
+fn pl_prose(text : String) -> String {
+  let lines = text.split("\n")
+  let kept : Array[String] = []
+  let mut open : Option[(Int, Int)] = None
+  let mut i = 0
+  while i < lines.length() {
+    let line = lines[i]
+    match open {
+      Some((c, n)) => {
+        if pl_fence_close(line, c, n) {
+          open = None
+          kept.push("")
+        }
+        i += 1
+        continue
+      }
+      None => ()
+    }
+    match pl_fence_open(line) {
+      Some(f) => {
+        open = Some(f)
+        i += 1
+        continue
+      }
+      None => kept.push(line)
+    }
+    i += 1
+  }
+  let joined = ph_join(kept, "\n")
+  // Code spans: a run of backticks to the next run of as many.
+  let sb = StringBuilder::new()
+  let mut at = 0
+  let len = joined.length()
+  while at < len {
+    if joined.code_unit_at(at) != 96 {
+      let start = at
+      while at < len && joined.code_unit_at(at) != 96 {
+        at += 1
+      }
+      sb.write_string(joined.slice(start, at))
+      continue
+    }
+    let mut n = 0
+    while at + n < len && joined.code_unit_at(at + n) == 96 {
+      n += 1
+    }
+    let ticks = joined.slice(at, at + n)
+    let rest = joined.slice(at + n, len)
+    let close = rest.index_of(ticks)
+    if close < 0 {
+      sb.write_string(ticks)
+      at += n
+    } else {
+      at = at + n + close + n
+    }
+  }
+  sb.to_string()
+}
+
+/// Typed variant of `placed_names` operating directly on `TypedChatAttachment`.
+pub fn placed_names_typed(text : String, files : Array[core_bus::TypedChatAttachment]) -> Array[String] {
+  let out : Array[String] = []
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
+    return out
+  }
+  for c in g_pl_link.captures_iter(pl_prose(text)) {
+    let url = match c.get(1) {
+      Some(m) => m.as_str()
+      None => continue
+    }
+    let name = placed_name_of(url)
+    let mut has = false
+    for f in files {
+      if f.name == name {
+        has = true
+        break
+      }
+    }
+    if has && !tg_in(out, name) {
+      out.push(name)
+    }
+  }
+  out
+}
+
+let g_card_scheme : regex::Regex = ts_re("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+fn is_md_ascii_punct(c : Int) -> Bool {
+  (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+
+fn unescape_md_dest(s : String) -> String {
+  if !s.contains("\\") { return s }
+  let out = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) == 92 && i + 1 < n && is_md_ascii_punct(s.code_unit_at(i + 1)) {
+      out.write_string(s.slice(i + 1, i + 2))
+      i += 2
+    } else {
+      out.write_string(s.slice(i, i + 1))
+      i += 1
+    }
+  }
+  out.to_string()
+}
+
+fn card_image_target_name(raw_url : String) -> String {
+  let mut u = js_trim(unescape_md_dest(raw_url))
+  if u == "" { return "" }
+  if u.starts_with("//") {
+    return ""
+  }
+  if u.starts_with("file://") {
+    u = u.slice(7, u.length())
+  } else if g_card_scheme.is_match(u) {
+    return ""
+  }
+  let q = u.index_of("?")
+  if q >= 0 { u = u.slice(0, q) }
+  let h = u.index_of("#")
+  if h >= 0 { u = u.slice(0, h) }
+  match views::decode_uri_component(u) {
+    Some(d) => u = d
+    None => ()
+  }
+  let mut slash = -1
+  for i in 0..<u.length() {
+    if u.code_unit_at(i) == 47 { slash = i }
+  }
+  u.slice(slash + 1, u.length())
+}
+
+/// Scans a single-line CommonMark image destination + optional title starting at `i` (`!`).
+/// Returns `(raw_alt, raw_dest, end_index)` or `None`. Supports `<...>` destinations, balanced `(...)`,
+/// backslash escapes, and single-line titles (`"..."`, `'...'`, `(...)`).
+fn card_scan_md_image_at(s : String, i : Int) -> Option[(String, String, Int)] {
+  let n = s.length()
+  if i + 1 >= n || s.code_unit_at(i) != 33 || s.code_unit_at(i + 1) != 91 {
+    return None
+  }
+  let rest = s.slice(i + 2, n)
+  let close_br = rest.index_of("](")
+  if close_br < 0 { return None }
+  let raw_alt = rest.slice(0, close_br)
+  if raw_alt.contains("\n") || raw_alt.contains("![") { return None }
+  let mut j = i + 2 + close_br + 2
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+    j += 1
+  }
+  if j >= n || s.code_unit_at(j) == 10 { return None }
+  let mut raw_dest = ""
+  if s.code_unit_at(j) == 60 {
+    let start_d = j + 1
+    j = start_d
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return None }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+          j += 2
+          continue
+        }
+        return None
+      }
+      if c == 60 { return None }
+      if c == 62 { break }
+      j += 1
+    }
+    if j >= n || s.code_unit_at(j) != 62 { return None }
+    raw_dest = s.slice(start_d, j)
+    j += 1
+  } else {
+    let start_d = j
+    let mut depth = 0
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 10 { return None }
+      if c == 32 || c == 9 { break }
+      if c == 92 {
+        if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+          j += 2
+          continue
+        }
+        break
+      }
+      if c == 40 {
+        depth += 1
+      } else if c == 41 {
+        if depth == 0 { break }
+        depth -= 1
+      }
+      j += 1
+    }
+    if depth != 0 { return None }
+    raw_dest = s.slice(start_d, j)
+  }
+  while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+    j += 1
+  }
+  if j < n {
+    let tc = s.code_unit_at(j)
+    if tc == 34 || tc == 39 || tc == 40 {
+      let closer = if tc == 40 { 41 } else { tc }
+      j += 1
+      while j < n {
+        let c = s.code_unit_at(j)
+        if c == 10 { return None }
+        if c == 92 {
+          if j + 1 < n && s.code_unit_at(j + 1) != 10 {
+            j += 2
+            continue
+          }
+          return None
+        }
+        if c == closer { break }
+        j += 1
+      }
+      if j >= n || s.code_unit_at(j) != closer { return None }
+      j += 1
+      while j < n && (s.code_unit_at(j) == 32 || s.code_unit_at(j) == 9) {
+        j += 1
+      }
+    }
+  }
+  if j >= n || s.code_unit_at(j) != 41 { return None }
+  Some((raw_alt, raw_dest, j + 1))
+}
+
+fn is_card_context_type(t : String) -> Bool {
+  t == "options" || t == "questions" || t == "text"
+}
+
+fn card_md_image_names(raw : String, has_file : (String) -> Bool) -> Array[String] {
+  let out : Array[String] = []
+  if raw.length() == 0 || !raw.contains("![") { return out }
+  let prose = pl_prose(raw)
+  let n = prose.length()
+  let mut i = 0
+  while i < n {
+    match card_scan_md_image_at(prose, i) {
+      Some((_, target, end_idx)) => {
+        let name = card_image_target_name(target)
+        if name != "" && is_image_name(name) && has_file(name) && !tg_in(out, name) {
+          out.push(name)
+        }
+        i = end_idx
+        continue
+      }
+      None => ()
+    }
+    i += 1
+  }
+  out
+}
+
+/// Which of a message's files its text or decision card contexts place: `m.text` keeps `placed_names_typed` rules,
+/// while card contexts (`options`/`questions`/`text`) strictly match local Markdown image syntax for image attachments only.
+pub fn placed_names_with_card_typed(text : String, card : Option[core_bus::TypedMessageCard], files : Array[core_bus::TypedChatAttachment]) -> Array[String] {
+  let out : Array[String] = []
+  if files.length() == 0 {
+    return out
+  }
+  for name in placed_names_typed(text, files) {
+    if !tg_in(out, name) { out.push(name) }
+  }
+  let has_file = fn(name : String) -> Bool {
+    for f in files {
+      if f.name == name { return true }
+    }
+    false
+  }
+  match card {
+    Some(c) if is_card_context_type(c.card_type) => {
+      if c.context is Some(ctx) {
+        for name in card_md_image_names(ctx, has_file) {
+          if !tg_in(out, name) { out.push(name) }
+        }
+      }
+      if c.card_type == "questions" {
+        match c.questions {
+          Some(qs) => {
+            for q in qs.items {
+              if q.context is Some(qctx) {
+                for name in card_md_image_names(qctx, has_file) {
+                  if !tg_in(out, name) { out.push(name) }
+                }
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// JSON variant of `placed_names_with_card_typed`.
+pub fn placed_names_with_card(text : String, card : base_codec::Json, files : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  if files.length() == 0 {
+    return out
+  }
+  for name in placed_names(text, files) {
+    if !tg_in(out, name) { out.push(name) }
+  }
+  let has_file = fn(name : String) -> Bool {
+    for f in files {
+      if cj_text(f, "name") == Some(name) { return true }
+    }
+    false
+  }
+  if cj_is_obj(card) {
+    let ct = cj_text(card, "type").unwrap_or("")
+    if is_card_context_type(ct) {
+      match cj_text(card, "context") {
+        Some(ctx) => {
+          for name in card_md_image_names(ctx, has_file) {
+            if !tg_in(out, name) { out.push(name) }
+          }
+        }
+        None => ()
+      }
+      if ct == "questions" {
+        for q in cj_arr(card, "questions") {
+          match cj_text(q, "context") {
+            Some(qctx) => {
+              for name in card_md_image_names(qctx, has_file) {
+                if !tg_in(out, name) { out.push(name) }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Which of a message's files its text places, by the names its links and images give, in the order named
+/// (`placeFiles`' `placed`).
+pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
+    return out
+  }
+  for c in g_pl_link.captures_iter(pl_prose(text)) {
+    let url = match c.get(1) {
+      Some(m) => m.as_str()
+      None => continue
+    }
+    let name = placed_name_of(url)
+    let mut has = false
+    for f in files {
+      if cj_text(f, "name") == Some(name) {
+        has = true
+        break
+      }
+    }
+    if has && !tg_in(out, name) {
+      out.push(name)
+    }
+  }
+  out
+}

@@ -39,7 +39,7 @@ fn resolved_ask_message(m : core_bus::TypedChatMessage, updated : core_bus::Type
   settled.push(m.seq)
   let decision = match m.decision {
     Some(d) => core_bus::TypedMessageDecision::{ ..d, resolved: true }
-    None => core_bus::TypedMessageDecision::{ resolved: true, dismissed: None, chosen: None, chosen_options: None, chosen_answers: None, text: None }
+    None => core_bus::TypedMessageDecision::{ resolved: true, dismissed: None, chosen: None, chosen_options: None, chosen_answers: None, chosen_notes: None, text: None }
   }
   core_bus::TypedChatMessage::{ ..m, asked: None, card: Some(updated), decision: Some(decision) }
 }
