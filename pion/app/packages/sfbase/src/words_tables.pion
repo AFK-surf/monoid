@@ -1670,7 +1670,6 @@ let words_keys : String =
 "web-main.noel.recallOnly\u{1e}" +
 "web-main.noel.returnWork\u{1e}" +
 "web-main.noel.starLabel\u{1e}" +
-"web-main.onboarding.addToSlack\u{1e}" +
 "web-main.onboarding.channelsEmpty\u{1e}" +
 "web-main.onboarding.channelsLead\u{1e}" +
 "web-main.onboarding.channelsLimit\u{1e}" +
@@ -1678,21 +1677,53 @@ let words_keys : String =
 "web-main.onboarding.channelsPrivate\u{1e}" +
 "web-main.onboarding.channelsReload\u{1e}" +
 "web-main.onboarding.channelsTitle\u{1e}" +
-"web-main.onboarding.connectOwnMachine\u{1e}" +
+"web-main.onboarding.connectSlack\u{1e}" +
 "web-main.onboarding.customBotAction\u{1e}" +
 "web-main.onboarding.customBotQuiet\u{1e}" +
 "web-main.onboarding.defaultName\u{1e}" +
+"web-main.onboarding.demo.answer\u{1e}" +
+"web-main.onboarding.demo.ask\u{1e}" +
+"web-main.onboarding.demo.asking\u{1e}" +
+"web-main.onboarding.demo.brief\u{1e}" +
+"web-main.onboarding.demo.colleague\u{1e}" +
+"web-main.onboarding.demo.dm\u{1e}" +
+"web-main.onboarding.demo.give\u{1e}" +
+"web-main.onboarding.demo.ledger\u{1e}" +
+"web-main.onboarding.demo.noteDinner\u{1e}" +
+"web-main.onboarding.demo.noteLaunch\u{1e}" +
+"web-main.onboarding.demo.noteOwner\u{1e}" +
+"web-main.onboarding.demo.pick\u{1e}" +
+"web-main.onboarding.demo.quiet\u{1e}" +
+"web-main.onboarding.demo.ready\u{1e}" +
+"web-main.onboarding.demo.running\u{1e}" +
+"web-main.onboarding.demo.sample\u{1e}" +
+"web-main.onboarding.demo.slotBusy\u{1e}" +
+"web-main.onboarding.demo.slotOpen\u{1e}" +
+"web-main.onboarding.demo.slotOwner\u{1e}" +
+"web-main.onboarding.demo.taken\u{1e}" +
+"web-main.onboarding.demo.task1\u{1e}" +
+"web-main.onboarding.demo.task2\u{1e}" +
+"web-main.onboarding.demo.task3\u{1e}" +
+"web-main.onboarding.demo.unanswered\u{1e}" +
+"web-main.onboarding.demo.waiting\u{1e}" +
+"web-main.onboarding.enter\u{1e}" +
 "web-main.onboarding.handoffBody\u{1e}" +
-"web-main.onboarding.handoffDone\u{1e}" +
 "web-main.onboarding.handoffTitle\u{1e}" +
 "web-main.onboarding.joinAndStart\u{1e}" +
+"web-main.onboarding.joining\u{1e}" +
+"web-main.onboarding.later\u{1e}" +
+"web-main.onboarding.lead\u{1e}" +
 "web-main.onboarding.nameLabel\u{1e}" +
+"web-main.onboarding.next\u{1e}" +
 "web-main.onboarding.notConfigured\u{1e}" +
 "web-main.onboarding.oauthOpened\u{1e}" +
-"web-main.onboarding.retryStation\u{1e}" +
+"web-main.onboarding.pickFirst\u{1e}" +
+"web-main.onboarding.reopen\u{1e}" +
 "web-main.onboarding.skip\u{1e}" +
-"web-main.onboarding.stationBooting\u{1e}" +
+"web-main.onboarding.slackReady\u{1e}" +
+"web-main.onboarding.slackWaiting\u{1e}" +
 "web-main.onboarding.stationFailed\u{1e}" +
+"web-main.onboarding.stepOf\u{1e}" +
 "web-main.onboarding.title\u{1e}" +
 "web-main.outline.back\u{1e}" +
 "web-main.outline.bringing\u{1e}" +
@@ -7579,30 +7610,61 @@ let zh_packed : String =
 "按 Esc 退出历史消息，再单独输入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "圣诞小星\u{1e}" +
-"一键添加到 Slack\u{1e}" +
-"暂未读取到可加入的频道\u{1e}" +
-"AI 同事会加入所选频道阅读近期讨论，帮团队整理背景\u{1e}" +
-"最多选择 2 个常驻频道\u{1e}" +
+"还没读到频道，在 Slack 里建一个再来。\u{1e}" +
+"没人接的事，它才开口。\u{1e}" +
+"最多选两个，取消一个再换。\u{1e}" +
 "正在读取 Slack 频道…\u{1e}" +
-"私有\u{1e}" +
-"重新获取频道\u{1e}" +
-"选择 1–2 个常驻频道\u{1e}" +
-"改连自己的机器\u{1e}" +
-"用配置码一键建专属名字机器人\u{1e}" +
-"改用配置码建专属名字机器人\u{1e}" +
+"私密\u{1e}" +
+"重新读取频道\u{1e}" +
+"挑一两个频道，\n让它先旁听。\u{1e}" +
+"连接 Slack\u{1e}" +
+"用配置码连接\u{1e}" +
+"用配置码建专属机器人\u{1e}" +
 "团队 AI 同事\u{1e}" +
-"已进入所选频道开始阅读近期讨论，现在可以关掉网页回 Slack 忙正事了；约 10–15 分钟后会在 Slack 私信给你发真实摸底复盘与可点单任务，同一场对话也会实时同步到这里。\u{1e}" +
-"先在这里聊几句\u{1e}" +
-"已进入所选频道，可以回 Slack 了\u{1e}" +
-"进入频道并开始摸底\u{1e}" +
+"查到了：昨晚换过签名密钥，回调服务还在用旧的。要我提修复吗？\u{1e}" +
+"支付回调从早上卡到现在，谁能看一眼？\u{1e}" +
+"等 Slack 授权\u{1e}" +
+"我读完了 {channels} 最近的讨论，支付上线是本周头等事。这三件我现在就能做：\u{1e}" +
+"AI 同事\u{1e}" +
+"私信\u{1e}" +
+"交给它\u{1e}" +
+"团队账本\u{1e}" +
+"周四聚餐，Kai 在订位\u{1e}" +
+"支付上线是本周头等事\u{1e}" +
+"支付回调归 Lin 管\u{1e}" +
+"先查支付回调。\u{1e}" +
+"订餐闲聊，只记不回\u{1e}" +
+"已经到岗\u{1e}" +
+"正在比对昨晚的日志\u{1e}" +
+"示例\u{1e}" +
+"大家在忙什么\u{1e}" +
+"哪些事没人接\u{1e}" +
+"谁在负责什么\u{1e}" +
+"好，从昨晚的日志查起。\u{1e}" +
+"查清支付回调为什么失败\u{1e}" +
+"补齐上线检查清单\u{1e}" +
+"整理客户最常问的问题\u{1e}" +
+"两小时没人接\u{1e}" +
+"等你连上\u{1e}" +
+"进入工作区\u{1e}" +
+"摸完底，它会私信你。\u{1e}" +
+"回 Slack 忙吧，\n这边一直同步。\u{1e}" +
+"进频道，开始摸底\u{1e}" +
+"正在进频道…\u{1e}" +
+"先不等，继续\u{1e}" +
+"起个名字，连上就能开工。\u{1e}" +
 "AI 同事名字\u{1e}" +
-"当前环境尚未配置平台共享 Slack 应用，可用配置码一键建专属名字机器人\u{1e}" +
-"已在浏览器打开 Slack 授权页，完成后将自动进入下一步\u{1e}" +
-"重试启动云站\u{1e}" +
-"暂不配置\u{1e}" +
-"云端工作站正在后台准备，可先连接 Slack\u{1e}" +
-"平台云站暂未就绪，仍可先连接 Slack\u{1e}" +
-"把 AI 同事请进 Slack\u{1e}" +
+"继续\u{1e}" +
+"这里还没开通一键连接，用配置码也能接上。\u{1e}" +
+"在浏览器里点允许，这里会自动继续。\u{1e}" +
+"先选一个频道\u{1e}" +
+"重新打开\u{1e}" +
+"跳过\u{1e}" +
+"已连上\u{1e}" +
+"等你授权\u{1e}" +
+"云站还没准备好，过一会儿再按一次。\u{1e}" +
+"第 {n} 步，共 {all} 步\u{1e}" +
+"把 AI 同事\n请进 Slack。\u{1e}" +
 "回到刚才的位置\u{1e}" +
 "正在读取其余消息\u{1e}" +
 "{n} 条\u{1e}" +
@@ -13488,30 +13550,61 @@ let zh_tw_packed : String =
 "按 Esc 退出歷史訊息，再單獨輸入 /noel。\u{1e}" +
 "回到工作  ↩\u{1e}" +
 "聖誕小星\u{1e}" +
-"一鍵新增至 Slack\u{1e}" +
-"暫未讀取到可加入的頻道\u{1e}" +
-"AI 同事會加入所選頻道閱讀近期討論，幫團隊整理背景\u{1e}" +
-"最多選擇 2 個常駐頻道\u{1e}" +
+"還沒讀到頻道，在 Slack 裡建一個再來。\u{1e}" +
+"沒人接的事，它才開口。\u{1e}" +
+"最多選兩個，取消一個再換。\u{1e}" +
 "正在讀取 Slack 頻道…\u{1e}" +
-"私有\u{1e}" +
-"重新取得頻道\u{1e}" +
-"選擇 1–2 個常駐頻道\u{1e}" +
-"改連自己的機器\u{1e}" +
-"用設定碼一鍵建專屬名稱機器人\u{1e}" +
-"改用設定碼建專屬名稱機器人\u{1e}" +
+"私密\u{1e}" +
+"重新讀取頻道\u{1e}" +
+"挑一兩個頻道，\n讓它先旁聽。\u{1e}" +
+"連接 Slack\u{1e}" +
+"用設定碼連接\u{1e}" +
+"用設定碼建專屬機器人\u{1e}" +
 "團隊 AI 同事\u{1e}" +
-"已進入所選頻道開始閱讀近期討論，現在可以關掉網頁回 Slack 忙正事了；約 10–15 分鐘後會在 Slack 私訊給你發真實摸底復盤與可點單任務，同一場對話也會即時同步到這裡。\u{1e}" +
-"先在這裡聊幾句\u{1e}" +
-"已進入所選頻道，可以回 Slack 了\u{1e}" +
-"進入頻道並開始摸底\u{1e}" +
+"查到了：昨晚換過簽名金鑰，回呼服務還在用舊的。要我提修復嗎？\u{1e}" +
+"付款回呼從早上卡到現在，誰能看一眼？\u{1e}" +
+"等 Slack 授權\u{1e}" +
+"我讀完了 {channels} 最近的討論，付款上線是本週頭等事。這三件我現在就能做：\u{1e}" +
+"AI 同事\u{1e}" +
+"私訊\u{1e}" +
+"交給它\u{1e}" +
+"團隊帳本\u{1e}" +
+"週四聚餐，Kai 在訂位\u{1e}" +
+"付款上線是本週頭等事\u{1e}" +
+"付款回呼歸 Lin 管\u{1e}" +
+"先查付款回呼。\u{1e}" +
+"訂餐閒聊，只記不回\u{1e}" +
+"已經到崗\u{1e}" +
+"正在比對昨晚的日誌\u{1e}" +
+"範例\u{1e}" +
+"大家在忙什麼\u{1e}" +
+"哪些事沒人接\u{1e}" +
+"誰在負責什麼\u{1e}" +
+"好，從昨晚的日誌查起。\u{1e}" +
+"查清付款回呼為什麼失敗\u{1e}" +
+"補齊上線檢查清單\u{1e}" +
+"整理客戶最常問的問題\u{1e}" +
+"兩小時沒人接\u{1e}" +
+"等你連上\u{1e}" +
+"進入工作區\u{1e}" +
+"摸完底，它會私訊你。\u{1e}" +
+"回 Slack 忙吧，\n這邊一直同步。\u{1e}" +
+"進頻道，開始摸底\u{1e}" +
+"正在進頻道…\u{1e}" +
+"先不等，繼續\u{1e}" +
+"取個名字，連上就能開工。\u{1e}" +
 "AI 同事名稱\u{1e}" +
-"目前環境尚未設定平台共享 Slack 應用，可用設定碼一鍵建立專屬名稱機器人\u{1e}" +
-"已在瀏覽器開啟 Slack 授權頁，完成後將自動進入下一步\u{1e}" +
-"重試啟動雲站\u{1e}" +
-"暫不設定\u{1e}" +
-"雲端工作站正在背景準備，可先連接 Slack\u{1e}" +
-"平台雲站暫未就緒，仍可先連接 Slack\u{1e}" +
-"邀請 AI 同事加入 Slack\u{1e}" +
+"繼續\u{1e}" +
+"這裡還沒開通一鍵連接，用設定碼也能接上。\u{1e}" +
+"在瀏覽器裡點允許，這裡會自動繼續。\u{1e}" +
+"先選一個頻道\u{1e}" +
+"重新開啟\u{1e}" +
+"略過\u{1e}" +
+"已連上\u{1e}" +
+"等你授權\u{1e}" +
+"雲站還沒準備好，過一會兒再按一次。\u{1e}" +
+"第 {n} 步，共 {all} 步\u{1e}" +
+"把 AI 同事\n請進 Slack。\u{1e}" +
 "回到剛才的位置\u{1e}" +
 "正在讀取其餘訊息\u{1e}" +
 "{n} 則\u{1e}" +
@@ -19397,30 +19490,61 @@ let en_packed : String =
 "Press Esc to leave message history, then enter /noel alone.\u{1e}" +
 "Back to work  ↩\u{1e}" +
 "Christmas star\u{1e}" +
-"Add to Slack\u{1e}" +
-"No channels found yet\u{1e}" +
-"Your AI colleague will join these channels to read recent context (up to 2).\u{1e}" +
-"Select up to 2 channels\u{1e}" +
-"Loading Slack channels…\u{1e}" +
+"No channels yet. Create one in Slack, then read again.\u{1e}" +
+"It speaks up when no one else does.\u{1e}" +
+"Two at most. Clear one to switch.\u{1e}" +
+"Reading Slack channels…\u{1e}" +
 "Private\u{1e}" +
-"Reload channels\u{1e}" +
-"Pick 1–2 home channels\u{1e}" +
-"Connect your own machine\u{1e}" +
-"Create dedicated bot with config token\u{1e}" +
-"Or create a dedicated bot with a config token\u{1e}" +
-"Team AI Colleague\u{1e}" +
-"Your AI colleague is reading recent channel history. You can close this tab and get back to Slack — in about 10–15 minutes it will DM you a grounded briefing with actionable tasks, and the same thread syncs here live.\u{1e}" +
-"Start a chat here\u{1e}" +
-"Joined channels — you can head back to Slack\u{1e}" +
-"Join channels and start briefing\u{1e}" +
+"Read channels again\u{1e}" +
+"Pick a channel\nor two.\u{1e}" +
+"Connect Slack\u{1e}" +
+"Use a config token\u{1e}" +
+"Create a bot with a config token\u{1e}" +
+"Team AI\u{1e}" +
+"Found it: the signing key changed last night and the callback service still uses the old one. Shall I open a fix?\u{1e}" +
+"Payment callbacks have been stuck since morning. Can anyone look?\u{1e}" +
+"Waiting for Slack\u{1e}" +
+"I read the latest in {channels}. Payments launch comes first this week. I can start on these now:\u{1e}" +
+"AI colleague\u{1e}" +
+"DM\u{1e}" +
+"Assign\u{1e}" +
+"Team ledger\u{1e}" +
+"Team dinner Thursday, Kai is booking\u{1e}" +
+"Payments launch comes first this week\u{1e}" +
+"Lin owns payment callbacks\u{1e}" +
+"Start with the callbacks.\u{1e}" +
+"Lunch talk, noted only\u{1e}" +
+"On the team\u{1e}" +
+"Comparing last night’s logs\u{1e}" +
+"Example\u{1e}" +
+"What everyone is on\u{1e}" +
+"What no one has taken\u{1e}" +
+"Who owns what\u{1e}" +
+"On it. I will start with last night’s logs.\u{1e}" +
+"Find why payment callbacks fail\u{1e}" +
+"Complete the launch checklist\u{1e}" +
+"Sort the top customer questions\u{1e}" +
+"No reply for two hours\u{1e}" +
+"Ready to connect\u{1e}" +
+"Enter workspace\u{1e}" +
+"It will DM you when it is ready.\u{1e}" +
+"Back to Slack.\nIt all syncs here.\u{1e}" +
+"Join and get up to speed\u{1e}" +
+"Joining…\u{1e}" +
+"Continue for now\u{1e}" +
+"Name it, connect, and go.\u{1e}" +
 "AI colleague name\u{1e}" +
-"Shared Slack app is not configured here. Create a dedicated named bot with a config token instead.\u{1e}" +
-"Opened Slack authorization in your browser — continuing automatically once approved\u{1e}" +
-"Retry cloud station\u{1e}" +
-"Skip for now\u{1e}" +
-"Cloud station is starting in the background — you can connect Slack now\u{1e}" +
-"Cloud station is not ready yet — you can still connect Slack first\u{1e}" +
-"Bring your AI colleague into Slack\u{1e}" +
+"Continue\u{1e}" +
+"One-click connect is not set up here. A config token works too.\u{1e}" +
+"Allow it in your browser. This page moves on by itself.\u{1e}" +
+"Pick a channel first\u{1e}" +
+"Open again\u{1e}" +
+"Skip\u{1e}" +
+"Connected\u{1e}" +
+"Waiting for you\u{1e}" +
+"The cloud station is not ready yet. Press again in a moment.\u{1e}" +
+"Step {n} of {all}\u{1e}" +
+"Bring your AI\ninto Slack.\u{1e}" +
 "Back to where you were\u{1e}" +
 "Loading the rest of the chat\u{1e}" +
 "{n} found\u{1e}" +
@@ -25306,30 +25430,61 @@ let ja_packed : String =
 "Esc で履歴表示を終了してから /noel を単独で入力してください。\u{1e}" +
 "仕事に戻る  ↩\u{1e}" +
 "クリスマスの星\u{1e}" +
-"Slackに追加\u{1e}" +
-"参加可能なチャンネルが見つかりません\u{1e}" +
-"AI同僚が選択したチャンネルに参加し、最近の議論を読み込みます（最大2件）。\u{1e}" +
-"チャンネルは最大2件まで選択できます\u{1e}" +
-"Slackチャンネルを読み込み中…\u{1e}" +
+"チャンネルがありません。Slack で作ってから再読み込みしてください。\u{1e}" +
+"誰も答えないときだけ話します。\u{1e}" +
+"2 つまでです。1 つ外してから選んでください。\u{1e}" +
+"Slack チャンネルを読み込み中…\u{1e}" +
 "非公開\u{1e}" +
 "チャンネルを再読み込み\u{1e}" +
-"常駐チャンネルを1〜2件選択\u{1e}" +
-"自分のマシンを接続\u{1e}" +
-"設定トークンで専用ボットを作成\u{1e}" +
-"設定トークンで専用ボットを作成\u{1e}" +
-"チームAI同僚\u{1e}" +
-"選択したチャンネルの最近の議論を読み始めています。この画面を閉じてSlackに戻って大丈夫です。約10〜15分後にSlackのDMで現状まとめと実行可能なタスクをお送りし、同じ会話がここにもリアルタイム同期されます。\u{1e}" +
-"ここで少し話す\u{1e}" +
-"チャンネルに参加しました。Slackに戻れます\u{1e}" +
-"チャンネルに参加して調査開始\u{1e}" +
-"AI同僚の名前\u{1e}" +
-"この環境では共有Slackアプリが未設定です。設定トークンで専用ボットを作成できます。\u{1e}" +
-"ブラウザでSlack認証を開きました。承認後、自動的に次へ進みます\u{1e}" +
-"クラウドステーションを再試行\u{1e}" +
-"あとで設定\u{1e}" +
-"クラウドステーションをバックグラウンドで起動中です。先にSlackを接続できます\u{1e}" +
-"クラウドステーションの準備が完了していません。先にSlackを接続できます\u{1e}" +
-"AI同僚をSlackに招待\u{1e}" +
+"チャンネルを\n1 つか 2 つ\u{1e}" +
+"Slack をつなぐ\u{1e}" +
+"設定トークンでつなぐ\u{1e}" +
+"設定トークンで専用ボットを作る\u{1e}" +
+"チームの AI\u{1e}" +
+"原因は昨夜の署名鍵の変更です。コールバック側が古い鍵のままでした。修正を出しましょうか？\u{1e}" +
+"朝から決済コールバックが止まっています。誰か見られますか？\u{1e}" +
+"Slack の承認待ち\u{1e}" +
+"{channels} の最近の話を読みました。今週は決済の公開が最優先ですね。すぐできるのはこの 3 つです。\u{1e}" +
+"AI の同僚\u{1e}" +
+"DM\u{1e}" +
+"任せる\u{1e}" +
+"チームの記録\u{1e}" +
+"木曜の食事会は Kai が予約中\u{1e}" +
+"今週は決済の公開が最優先\u{1e}" +
+"決済コールバックは Lin の担当\u{1e}" +
+"まずコールバックからお願い。\u{1e}" +
+"ランチの話は記録だけ\u{1e}" +
+"参加しました\u{1e}" +
+"昨夜のログを照合中\u{1e}" +
+"例\u{1e}" +
+"みんなの仕事\u{1e}" +
+"手つかずのこと\u{1e}" +
+"誰が何を担当\u{1e}" +
+"了解です。昨夜のログから見ます。\u{1e}" +
+"決済コールバック失敗の原因調査\u{1e}" +
+"公開チェックリストの仕上げ\u{1e}" +
+"よくある質問の整理\u{1e}" +
+"2 時間返信なし\u{1e}" +
+"接続を待っています\u{1e}" +
+"ワークスペースへ\u{1e}" +
+"準備ができたら DM が届きます。\u{1e}" +
+"Slack へ戻ろう\nここも同じ会話\u{1e}" +
+"参加して把握を始める\u{1e}" +
+"参加しています…\u{1e}" +
+"待たずに続ける\u{1e}" +
+"名前をつけて、つなぐだけ。\u{1e}" +
+"AI 同僚の名前\u{1e}" +
+"続ける\u{1e}" +
+"ワンクリック接続は未設定です。設定トークンでもつなげます。\u{1e}" +
+"ブラウザで許可すると、自動で次へ進みます。\u{1e}" +
+"チャンネルを選択\u{1e}" +
+"もう一度開く\u{1e}" +
+"スキップ\u{1e}" +
+"接続済み\u{1e}" +
+"承認待ち\u{1e}" +
+"クラウドステーションの準備中です。少し待ってもう一度押してください。\u{1e}" +
+"{all} ステップ中 {n}\u{1e}" +
+"AI の同僚を\nSlack に招く\u{1e}" +
 "元の位置に戻る\u{1e}" +
 "残りのメッセージを読み込み中\u{1e}" +
 "{n} 件\u{1e}" +
@@ -31215,30 +31370,61 @@ let ko_packed : String =
 "Esc 를 눌러 메시지 기록에서 나온 뒤 /noel 을 단독으로 입력해 주세요.\u{1e}" +
 "작업으로 돌아가기  ↩\u{1e}" +
 "크리스마스 별\u{1e}" +
-"Slack에 추가\u{1e}" +
-"참여할 수 있는 채널이 아직 없습니다\u{1e}" +
-"AI 동료가 선택한 채널에 참여해 최근 논의를 읽고 맥락을 정리합니다(최대 2개).\u{1e}" +
-"채널은 최대 2개까지 선택할 수 있습니다\u{1e}" +
-"Slack 채널 불러오는 중…\u{1e}" +
+"채널이 없습니다. Slack에서 만든 뒤 다시 읽어 주세요.\u{1e}" +
+"아무도 답하지 않을 때만 말합니다.\u{1e}" +
+"최대 두 개입니다. 하나를 해제하고 고르세요.\u{1e}" +
+"Slack 채널을 읽는 중…\u{1e}" +
 "비공개\u{1e}" +
-"채널 다시 불러오기\u{1e}" +
-"상주 채널 1–2개 선택\u{1e}" +
-"내 기기 연결\u{1e}" +
+"채널 다시 읽기\u{1e}" +
+"채널을 한두 개\n골라 주세요\u{1e}" +
+"Slack 연결\u{1e}" +
+"설정 토큰으로 연결\u{1e}" +
 "설정 토큰으로 전용 봇 만들기\u{1e}" +
-"또는 설정 토큰으로 전용 봇 만들기\u{1e}" +
 "팀 AI 동료\u{1e}" +
-"선택한 채널의 최근 논의를 읽기 시작했습니다. 이제 창을 닫고 Slack으로 돌아가셔도 됩니다. 약 10~15분 후 Slack DM으로 실제 현황 정리와 바로 실행할 작업을 보내드리며, 같은 대화가 여기에도 실시간 동기화됩니다.\u{1e}" +
-"여기서 대화 시작하기\u{1e}" +
-"선택한 채널에 참여했습니다. 이제 Slack으로 돌아가세요\u{1e}" +
-"채널 참여 및 파악 시작\u{1e}" +
+"어젯밤 서명 키가 바뀌었는데 콜백 서비스가 옛 키를 쓰고 있어요. 수정안을 올릴까요?\u{1e}" +
+"아침부터 결제 콜백이 막혔어요. 봐 주실 분?\u{1e}" +
+"Slack 승인 대기\u{1e}" +
+"{channels}의 최근 대화를 읽었어요. 이번 주 최우선은 결제 출시네요. 바로 할 수 있는 일입니다:\u{1e}" +
+"AI 동료\u{1e}" +
+"DM\u{1e}" +
+"맡기기\u{1e}" +
+"팀 기록\u{1e}" +
+"목요일 회식, Kai가 예약 중\u{1e}" +
+"이번 주 최우선은 결제 출시\u{1e}" +
+"결제 콜백은 Lin 담당\u{1e}" +
+"결제 콜백부터 봐 주세요.\u{1e}" +
+"점심 이야기는 기록만\u{1e}" +
+"합류했습니다\u{1e}" +
+"어젯밤 로그를 비교하는 중\u{1e}" +
+"예시\u{1e}" +
+"모두가 하는 일\u{1e}" +
+"아무도 맡지 않은 일\u{1e}" +
+"누가 무엇을 맡는지\u{1e}" +
+"네, 어젯밤 로그부터 볼게요.\u{1e}" +
+"결제 콜백 실패 원인 찾기\u{1e}" +
+"출시 체크리스트 완성\u{1e}" +
+"고객 질문 정리\u{1e}" +
+"두 시간째 답 없음\u{1e}" +
+"연결을 기다리는 중\u{1e}" +
+"워크스페이스로\u{1e}" +
+"준비되면 DM을 보냅니다.\u{1e}" +
+"Slack으로 돌아가\n일하세요\u{1e}" +
+"참여하고 파악 시작\u{1e}" +
+"참여하는 중…\u{1e}" +
+"기다리지 않고 계속\u{1e}" +
+"이름만 짓고 연결하세요.\u{1e}" +
 "AI 동료 이름\u{1e}" +
-"이 환경에는 공유 Slack 앱이 설정되어 있지 않습니다. 설정 토큰으로 전용 봇을 만들 수 있습니다.\u{1e}" +
-"브라우저에서 Slack 인증 페이지를 열었습니다. 완료되면 다음 단계로 자동 이동합니다\u{1e}" +
-"클라우드 스테이션 다시 시도\u{1e}" +
-"나중에 설정\u{1e}" +
-"클라우드 스테이션이 백그라운드에서 준비 중입니다. 먼저 Slack을 연결할 수 있습니다\u{1e}" +
-"클라우드 스테이션이 아직 준비되지 않았지만 먼저 Slack을 연결할 수 있습니다\u{1e}" +
-"AI 동료를 Slack에 초대하기\u{1e}" +
+"계속\u{1e}" +
+"원클릭 연결이 아직 없습니다. 설정 토큰으로 연결할 수 있습니다.\u{1e}" +
+"브라우저에서 허용하면 자동으로 이어집니다.\u{1e}" +
+"채널을 먼저 선택\u{1e}" +
+"다시 열기\u{1e}" +
+"건너뛰기\u{1e}" +
+"연결됨\u{1e}" +
+"승인 대기\u{1e}" +
+"클라우드 스테이션을 준비 중입니다. 잠시 후 다시 눌러 주세요.\u{1e}" +
+"{all}단계 중 {n}단계\u{1e}" +
+"AI 동료를\nSlack으로\u{1e}" +
 "이전 위치로 돌아가기\u{1e}" +
 "나머지 메시지를 불러오는 중\u{1e}" +
 "{n}개\u{1e}" +

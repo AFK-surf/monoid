@@ -284,18 +284,18 @@ fn main(world : World) -> Unit {
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
-    } else if native_env("STILLFAIL_FIXTURE") == "team-onboarding-a" || native_env("STILLFAIL_FIXTURE") == "team-onboarding-b" || native_env("STILLFAIL_FIXTURE") == "team-onboarding-c" {
+    } else if native_env("STILLFAIL_FIXTURE").starts_with("team-onboarding-") {
       let fix = native_env("STILLFAIL_FIXTURE")
-      let stage = if fix == "team-onboarding-b" { "b" } else if fix == "team-onboarding-c" { "c" } else { "a" }
+      let stage = if fix == "team-onboarding-b" { "b" } else if fix == "team-onboarding-c" { "c" } else if fix == "team-onboarding-waiting" { "waiting" } else { "a" }
       sfapp::app_looks_told(root, src)
       sf::set_words(sfbase::fill)
       ui::set_tree_theme(sf::ui_theme_now)
       sfpages::team_onboarding_preview_seed("ws1", stage)
-      let hub_items : Array[codec::Json] = if stage == "a" {
+      let hub_items : Array[codec::Json] = if stage == "a" || stage == "waiting" {
         []
       } else {
         [settings::obj([
-          ("station", settings::str("ws1/hub")),
+          ("station", settings::str("hub")),
           ("stationName", settings::str("Monoid Hub")),
           ("hubHosted", codec::Json::True),
           ("connect", settings::obj([
@@ -335,11 +335,8 @@ fn main(world : World) -> Unit {
       root
       .grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sffilm/main.pion@stillfail")
-      .lies_along(.Is(.Middle), loc="src/sffilm/main.pion@stillfail")
-      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sffilm/main.pion@stillfail")
       |> ignore
-      sfpages::team_onboarding_card_node(root, preview_src, core, ws)
+      sfpages::team_onboarding_stage_node(root, preview_src, core, ws, fn() { root.window_w() }, fn(_) { sf::theme().p.bg })
     } else if at > 0 {
       let r = sfbase::chat_ref(lone.slice(0, at), lone.slice(at + 1, lone.length()))
       // (its looks and words as a window beside the first has them: sfapp's lone_window_tree)
