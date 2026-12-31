@@ -353,18 +353,10 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let ev = if topic.name == "rigs" {
-    match self.rigs_opt(ws) {
-      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Rigs(v))
-      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
-    }
-  } else {
-    match self.devices_opt(ws) {
-      Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Devices(v))
-      None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
-    }
+  if topic.name == "rigs" {
+    return Some(if self.rigs_opt(ws) is Some(v) { protocol::CoreEvent::View(id, core_bus::TypedView::Rigs(v)) } else { protocol::CoreEvent::Value(id, base_codec::json_null(), None) })
   }
-  Some(ev)
+  Some(if self.devices_opt(ws) is Some(v) { protocol::CoreEvent::View(id, core_bus::TypedView::Devices(v)) } else { protocol::CoreEvent::Value(id, base_codec::json_null(), None) })
 }
 
 fn ClientCore::rigs_said_of(self : ClientCore, ws : String) -> Array[present::RigsSaid] {
@@ -380,10 +372,7 @@ fn ClientCore::rigs_opt(self : ClientCore, ws : String) -> Option[core_bus::Type
 }
 
 fn ClientCore::rigs_value(self : ClientCore, ws : String) -> core_bus::TypedRigsView {
-  match self.rigs_opt(ws) {
-    Some(v) => v
-    None => core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: false, personal: "none", rigs: core_bus::Rows::of([]) }
-  }
+  self.rigs_opt(ws).unwrap_or(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: false, personal: "none", rigs: core_bus::Rows::of([]) })
 }
 
 fn ClientCore::devices_opt(self : ClientCore, ws : String) -> Option[core_bus::TypedDevicesView] {
@@ -395,8 +384,5 @@ fn ClientCore::devices_opt(self : ClientCore, ws : String) -> Option[core_bus::T
 }
 
 fn ClientCore::devices_value(self : ClientCore, ws : String) -> core_bus::TypedDevicesView {
-  match self.devices_opt(ws) {
-    Some(v) => v
-    None => core_bus::TypedDevicesView::{ app: false, devices: core_bus::Rows::of([]) }
-  }
+  self.devices_opt(ws).unwrap_or(core_bus::TypedDevicesView::{ app: false, devices: core_bus::Rows::of([]) })
 }

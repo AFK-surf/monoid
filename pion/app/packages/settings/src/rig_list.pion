@@ -50,13 +50,17 @@ pub fn rig_or(r : Option[core_bus::TypedRigRow]) -> core_bus::TypedRigRow {
 }
 
 pub fn rig_decide_req(core : Core, rig_id : String, rig_name : String, q : core_bus::TypedRigRequestRow, allow : Bool) -> Unit {
+  let args : Array[(String, codec::Json)] = [("station", str(q.station)), ("request", str(q.id)), ("allow", if allow { codec::Json::True } else { codec::Json::False })]
   if !allow {
-    act(core, sf::t("web-pages.rigs.deny"), "rig.decide", obj([("station", str(q.station)), ("request", str(q.id)), ("allow", codec::Json::False)]))
+    act(core, sf::t("web-pages.rigs.deny"), "rig.decide", obj(args))
     return
   }
   let ask : Array[(String, codec::Json)] = [("rig", str(rig_id)), ("name", str(rig_name)), ("session", str(q.session)), ("chat", str(q.chat)), ("title", str(q.title)), ("by", str(q.by))]
-  match q.target_station { Some(ts) => if ts != "" { ask.push(("station", str(ts))) }; None => () }
-  act(core, sf::t("web-pages.rigs.allow"), "rig.decide", obj([("station", str(q.station)), ("request", str(q.id)), ("allow", codec::Json::True), ("timeoutKind", str(q.timeout_kind)), ("timeoutSeconds", codec::Json::Number(q.timeout_seconds.unwrap_or(0L).to_double(), None)), ("ask", obj(ask))]))
+  if q.target_station is Some(ts) && ts != "" { ask.push(("station", str(ts))) }
+  args.push(("timeoutKind", str(q.timeout_kind)))
+  args.push(("timeoutSeconds", codec::Json::Number(q.timeout_seconds.unwrap_or(0L).to_double(), None)))
+  args.push(("ask", obj(ask)))
+  act(core, sf::t("web-pages.rigs.allow"), "rig.decide", obj(args))
 }
 
 pub fn rig_said(r : core_bus::TypedRigRow) -> String {

@@ -101,7 +101,7 @@ fn so_station_state(st : Option[codec::Json]) -> String {
 ///|
 /// How rig `r` is reached, as its stations said it alone: `up` (reached), `offline` (not), `unknown` (no station said).
 fn so_rig_reach(r : Option[core_bus::TypedRigRow]) -> String {
-  match r { Some(x) => match x.reached { Some(true) => "up"; Some(false) => "offline"; _ => "unknown" }; _ => "unknown" }
+  if r is Some(x) { if x.reached == Some(true) { "up" } else if x.reached == Some(false) { "offline" } else { "unknown" } } else { "unknown" }
 }
 
 ///|

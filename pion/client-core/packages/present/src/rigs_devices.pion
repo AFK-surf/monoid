@@ -36,7 +36,7 @@ fn rd_i64_num(n : Double, r : String) -> Option[Int64] {
 }
 
 fn rd_u32_of(x : Option[Int64]) -> Option[Int64] {
-  match x { Some(n) => if n >= 0L && n <= 4294967295L { Some(n) } else { None }; None => None }
+  if x is Some(n) && n >= 0L && n <= 4294967295L { x } else { None }
 }
 
 fn rd_i64(v : Option[base_codec::Json]) -> Option[Int64] {
@@ -44,21 +44,19 @@ fn rd_i64(v : Option[base_codec::Json]) -> Option[Int64] {
     None | Some(base_codec::Json::Null) => Some(0L)
     Some(base_codec::Json::Num(n, r)) => rd_i64_num(n, r)
     Some(base_codec::Json::Bool(b)) => Some(if b { 1L } else { 0L })
-    Some(base_codec::Json::Str(s)) => match js_number(s) { Some(d) => rd_i64_d(d); None => None }
+    Some(base_codec::Json::Str(s)) => if js_number(s) is Some(d) { rd_i64_d(d) } else { None }
     Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { Some(0L) } else { None }
     Some(_) => None
   }
 }
 
 fn rd_opt_u32(v : Option[base_codec::Json]) -> Option[Option[Int64]] {
-  match v {
-    Some(base_codec::Json::Num(n, r)) => match rd_u32_of(rd_i64_num(n, r)) { Some(u) => Some(Some(u)); None => None }
-    _ => Some(None)
-  }
+  guard v is Some(base_codec::Json::Num(n, r)) else { return Some(None) }
+  if rd_u32_of(rd_i64_num(n, r)) is Some(u) { Some(Some(u)) } else { None }
 }
 
 fn rd_req_i64(j : base_codec::Json, k : String) -> Option[Int64] {
-  match cj_get(j, k) { Some(base_codec::Json::Num(n, r)) => rd_i64_num(n, r); _ => None }
+  if cj_get(j, k) is Some(base_codec::Json::Num(n, r)) { rd_i64_num(n, r) } else { None }
 }
 
 fn rd_same(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
@@ -115,35 +113,23 @@ fn rd_request_row(q : base_codec::Json, address : String) -> Option[core_bus::Ty
 struct RdSaidIndex {
   by_str_id : Map[String, Array[(String, base_codec::Json)]]
   latest_by_str_id : Map[String, base_codec::Json]
-  non_str : Array[(String, base_codec::Json)]
 }
 
 fn rd_index_said(said : Array[RigsSaid]) -> RdSaidIndex {
   let by_str_id : Map[String, Array[(String, base_codec::Json)]] = Map::new()
   let latest_by_str_id : Map[String, base_codec::Json] = Map::new()
-  let non_str : Array[(String, base_codec::Json)] = []
   for s in said {
     for r in s.rigs {
-      match cj_string(r, "id") {
-        Some(sid) => {
-          match by_str_id.get(sid) {
-            Some(xs) => xs.push((s.address, r))
-            None => by_str_id.set(sid, [(s.address, r)])
-          }
-          match latest_by_str_id.get(sid) {
-            None => latest_by_str_id.set(sid, r)
-            Some(best) => if cj_num(r, "at").unwrap_or(0.0) > cj_num(best, "at").unwrap_or(0.0) { latest_by_str_id.set(sid, r) }
-          }
+      if cj_string(r, "id") is Some(sid) {
+        if by_str_id.get(sid) is Some(xs) { xs.push((s.address, r)) } else { by_str_id.set(sid, [(s.address, r)]) }
+        match latest_by_str_id.get(sid) {
+          None => latest_by_str_id.set(sid, r)
+          Some(best) => if cj_num(r, "at").unwrap_or(0.0) > cj_num(best, "at").unwrap_or(0.0) { latest_by_str_id.set(sid, r) }
         }
-        None => non_str.push((s.address, r))
       }
     }
   }
-  RdSaidIndex::{ by_str_id, latest_by_str_id, non_str }
-}
-
-fn rd_index_entries(idx : RdSaidIndex, id : String) -> Array[(String, base_codec::Json)] {
-  idx.by_str_id.get(id).unwrap_or([])
+  RdSaidIndex::{ by_str_id, latest_by_str_id }
 }
 
 fn rd_rig_rows_with(
@@ -168,7 +154,7 @@ fn rd_rig_rows_with(
     let latest = idx.latest_by_str_id.get(id)
     let mut vouched = !viewer.locked
     let requests : Array[core_bus::TypedRigRequestRow] = []
-    for item in rd_index_entries(idx, id) {
+    for item in idx.by_str_id.get(id).unwrap_or([]) {
       let (addr, r) = item
       if cj_true(r, "vouched") { vouched = true }
       if words.is_some() {
@@ -178,52 +164,28 @@ fn rd_rig_rows_with(
       }
     }
     let is_org = rd_str(l, "managed") == "org"
-    let mine = match viewer.sub { Some(sub) => !is_org && cj_string(l, "owner") == Some(sub); None => false }
-    let reached : Option[Bool] = match latest {
-      Some(r) => if cj_none(cj_at(r, "reached")) { None } else { Some(cj_true(r, "reached")) }
-      None => None
-    }
-    let (open, known) = match latest {
-      Some(r) => match cj_bool(r, "open") { Some(b) => (b, true); None => (false, false) }
-      None => (false, false)
-    }
-    let offline = match latest { Some(r) => cj_bool(r, "offline"); None => None }
+    let mine = if viewer.sub is Some(sub) { !is_org && cj_string(l, "owner") == Some(sub) } else { false }
+    let reached : Option[Bool] = if latest is Some(r) && !cj_none(cj_at(r, "reached")) { Some(cj_true(r, "reached")) } else { None }
+    let (open, known) = if latest is Some(r) && cj_bool(r, "open") is Some(b) { (b, true) } else { (false, false) }
+    let offline = if latest is Some(r) { cj_bool(r, "offline") } else { None }
     let grants : Array[core_bus::TypedDeviceGrant] = []
-    if words.is_some() {
-      match latest {
-        Some(r) => {
-          for g in cj_arr(r, "grants") {
-            if !cj_in(g, "device") { grants.push(rd_grant_row(g, names)?) }
-          }
-        }
-        None => ()
+    if words.is_some() && latest is Some(r) {
+      for g in cj_arr(r, "grants") { if !cj_in(g, "device") { grants.push(rd_grant_row(g, names)?) } }
+    }
+    let mut host : Option[core_bus::TypedHostRow] = None
+    let mut software : Option[core_bus::TypedSoftwareVersion] = None
+    if (latest, words) is (Some(r), Some((lang, name))) {
+      host = rig_host_row_typed(cj_at(r, "load"), lang, name)
+      if cj_get(r, "software") is Some(sw) && cj_is_obj(sw) {
+        let copy = cj_fields(sw).copy()
+        base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
+        software = Some(software_shown(base_codec::json_obj(copy), lang))
       }
     }
-    let host = match (latest, words) {
-      (Some(r), Some((lang, name))) => rig_host_row_typed(cj_at(r, "load"), lang, name)
-      _ => None
-    }
-    let software = match (latest, words) {
-      (Some(r), Some((lang, _))) => match cj_get(r, "software") {
-        Some(sw) => if cj_is_obj(sw) {
-          let copy = cj_fields(sw).copy()
-          base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
-          Some(software_shown(base_codec::json_obj(copy), lang))
-        } else { None }
-        _ => None
-      }
-      _ => None
-    }
-    let network = match latest {
-      Some(r) => {
-        let net = cj_at(r, "network")
-        match cj_bool(net, "dht") {
-          Some(dht) => Some(core_bus::TypedRigNetwork::{ dht, dht_default: cj_bool(net, "dhtDefault"), dht_env_off: cj_bool(net, "dhtEnvOff") })
-          None => None
-        }
-      }
-      None => None
-    }
+    let network = if latest is Some(r) {
+      let net = cj_at(r, "network")
+      if cj_bool(net, "dht") is Some(dht) { Some(core_bus::TypedRigNetwork::{ dht, dht_default: cj_bool(net, "dhtDefault"), dht_env_off: cj_bool(net, "dhtEnvOff") }) } else { None }
+    } else { None }
     rows.push(core_bus::TypedRigRow::{
       id, name: rd_str(l, "name"), owner: rd_str(l, "owner"), owner_email: rd_str(l, "owner_email"),
       owner_name: rd_str(l, "owner_name"),
@@ -251,7 +213,7 @@ pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
   let rigs = rd_rig_rows_with(viewer, view, said, names, Some((lang, name)))?
   Some(core_bus::TypedRigsView::{
     own_device_count: count, locked: viewer.locked, app: viewer.app,
-    personal: match viewer.sub { Some(_) => viewer.personal; None => "none" },
+    personal: if viewer.sub.is_some() { viewer.personal } else { "none" },
     rigs: core_bus::Rows::of(rigs),
   })
 }
@@ -264,17 +226,18 @@ fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Arra
   let out : Array[core_bus::TypedDeviceRow] = []
   for rig in rd_rig_rows_with(viewer, view, said, names, None, listed_idx=Some(listed_idx))? {
     let latest = idx.latest_by_str_id.get(rig.id)
-    let ds = match latest { Some(r) => cj_arr(r, "devices"); None => [] }
+    let ds = if latest is Some(r) { cj_arr(r, "devices") } else { [] }
     if ds.length() == 0 { continue }
-    let gs = match latest { Some(r) => cj_arr(r, "grants"); None => [] }
+    let gs = if latest is Some(r) { cj_arr(r, "grants") } else { [] }
     let req_by_dev : Map[String, Array[(String, base_codec::Json)]] = Map::new()
     let req_non_str : Array[(Option[base_codec::Json], String, base_codec::Json)] = []
-    for item in rd_index_entries(idx, rig.id) {
+    for item in idx.by_str_id.get(rig.id).unwrap_or([]) {
       let (addr, r) = item
       for q in cj_arr(r, "requests") {
-        match cj_string(q, "device") {
-          Some(did) => match req_by_dev.get(did) { Some(xs) => xs.push((addr, q)); None => req_by_dev.set(did, [(addr, q)]) }
-          None => req_non_str.push((cj_get(q, "device"), addr, q))
+        if cj_string(q, "device") is Some(did) {
+          if req_by_dev.get(did) is Some(xs) { xs.push((addr, q)) } else { req_by_dev.set(did, [(addr, q)]) }
+        } else {
+          req_non_str.push((cj_get(q, "device"), addr, q))
         }
       }
     }
@@ -313,12 +276,7 @@ fn rd_whole_device(d : base_codec::Json, id : String, station_name : String, sub
   let protocols = match cj_get(d, "protocols") {
     Some(base_codec::Json::Arr(ps)) => {
       let kept : Array[String] = []
-      for p in ps {
-        match p {
-          base_codec::Json::Str(s) => kept.push(s)
-          _ => ()
-        }
-      }
+      for p in ps { if p is base_codec::Json::Str(s) { kept.push(s) } }
       Some(core_bus::Rows::of(kept))
     }
     _ => None
@@ -329,7 +287,7 @@ fn rd_whole_device(d : base_codec::Json, id : String, station_name : String, sub
     baud, model: cj_text(d, "model"), protocols, paired: cj_bool(d, "paired"),
     via: "station", station: id, station_name, owner: rd_str(d, "owner"), owner_email: rd_str(d, "owner_email"),
     owner_name: rd_str(d, "owner_name"),
-    mine: match sub { Some(s) => cj_string(d, "owner") == Some(s); None => false },
+    mine: if sub is Some(s) { cj_string(d, "owner") == Some(s) } else { false },
     online: Some(true), open: true, own_open: false,
     grants: core_bus::Rows::of([]), requests: core_bus::Rows::of([]),
   })

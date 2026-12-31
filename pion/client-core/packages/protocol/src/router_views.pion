@@ -97,18 +97,22 @@ fn rv_share_by_key[T](
   out
 }
 
-fn rv_share_items(
-  old_items : core_bus::Rows[core_bus::TypedChatItem],
-  pj_items : Array[base_codec::Json],
-  new_items : core_bus::Rows[core_bus::TypedChatItem],
-) -> base_codec::Json {
-  base_codec::Json::Arr(rv_share_by_key(
-    old_items.items, pj_items, new_items.items,
-    fn(x) { x.station + "\u{0}" + x.id },
-    fn(o, n) { physical_equal(o, n) },
-    fn(_o, _oj, _n) { None },
-    fn(n) { parse_json_or_str(core_bus::chat_item_to_json(n)) },
-  ))
+fn rv_share_field[T](
+  pj : base_codec::Json,
+  key : String,
+  old : ImmArray[T],
+  now : ImmArray[T],
+  kfn : (T) -> String,
+  eq : (T, T) -> Bool,
+  patch : (T, base_codec::Json, T) -> Option[base_codec::Json],
+  fresh : (T) -> String,
+) -> Option[base_codec::Json] {
+  guard pj is base_codec::Json::Obj(pf) else { return None }
+  let i = obj_find_key(pf, key)
+  guard i >= 0 && pf[i].1 is base_codec::Json::Arr(pa) && pa.length() == old.length() else { return None }
+  let out = pf.copy()
+  out[i] = (key, base_codec::Json::Arr(rv_share_by_key(old, pa, now, kfn, eq, patch, fn(b) { parse_json_or_str(fresh(b)) })))
+  Some(base_codec::Json::Obj(out))
 }
 
 fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, nv : core_bus::TypedChatsView) -> base_codec::Json {
@@ -119,6 +123,9 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
   pv.glyph == nv.glyph && pv.note == nv.note && pv.syncing == nv.syncing && pv.interrupted == nv.interrupted &&
   pv.folders == nv.folders && pv.projects == nv.projects && pv.projects_writable == nv.projects_writable
   if !meta_same { return view_as_json(core_bus::TypedView::Chats(nv)) }
+  let ck = fn(x : core_bus::TypedChatItem) { x.station + "\u{0}" + x.id }
+  let ceq = fn(a : core_bus::TypedChatItem, b : core_bus::TypedChatItem) { physical_equal(a, b) }
+  let no_patch = fn(_a : core_bus::TypedChatItem, _j : base_codec::Json, _b : core_bus::TypedChatItem) { None }
   let out = pfields.copy()
   if !physical_equal(pv.days.items, nv.days.items) {
     let di = obj_find_key(out, "days")
@@ -133,16 +140,11 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
         next_days.push(pj_days[i])
         continue
       }
-      guard pd.days_ago == nd.days_ago && pd.label == nd.label && pj_days[i] is base_codec::Json::Obj(df) else {
+      guard pd.days_ago == nd.days_ago && pd.label == nd.label else { return view_as_json(core_bus::TypedView::Chats(nv)) }
+      guard rv_share_field(pj_days[i], "items", pd.items.items, nd.items.items, ck, ceq, no_patch, core_bus::chat_item_to_json) is Some(dj) else {
         return view_as_json(core_bus::TypedView::Chats(nv))
       }
-      let ii = obj_find_key(df, "items")
-      guard ii >= 0 && df[ii].1 is base_codec::Json::Arr(pj_items) && pj_items.length() == pd.items.length() else {
-        return view_as_json(core_bus::TypedView::Chats(nv))
-      }
-      let df2 = df.copy()
-      df2[ii] = ("items", rv_share_items(pd.items, pj_items, nd.items))
-      next_days.push(base_codec::Json::Obj(df2))
+      next_days.push(dj)
     }
     out[di] = ("days", base_codec::Json::Arr(next_days))
   }
@@ -166,14 +168,11 @@ fn rv_chats_as_json_from(pv : core_bus::TypedChatsView, pj : base_codec::Json, n
       a.chat_count == b.chat_count && a.running_count == b.running_count && a.alert_count == b.alert_count &&
       a.asking_count == b.asking_count && a.unread_count == b.unread_count && a.latest_active_at == b.latest_active_at &&
       a.collapsed == b.collapsed && a.day_breaks == b.day_breaks && a.has_info == b.has_info && a.icon == b.icon
-      guard gm && pj_groups[i] is base_codec::Json::Obj(gf) else { return view_as_json(core_bus::TypedView::Chats(nv)) }
-      let ii = obj_find_key(gf, "items")
-      guard ii >= 0 && gf[ii].1 is base_codec::Json::Arr(pj_items) && pj_items.length() == a.items.length() else {
+      guard gm else { return view_as_json(core_bus::TypedView::Chats(nv)) }
+      guard rv_share_field(pj_groups[i], "items", a.items.items, b.items.items, ck, ceq, no_patch, core_bus::chat_item_to_json) is Some(gj) else {
         return view_as_json(core_bus::TypedView::Chats(nv))
       }
-      let gf2 = gf.copy()
-      gf2[ii] = ("items", rv_share_items(a.items, pj_items, b.items))
-      next_groups.push(base_codec::Json::Obj(gf2))
+      next_groups.push(gj)
     }
     out[gi] = ("groups", base_codec::Json::Arr(next_groups))
   }
@@ -270,60 +269,7 @@ fn rv_workspace_marks_as_json_from(
   base_codec::Json::Obj(res)
 }
 
-fn rv_rig_row_from(o : core_bus::TypedRigRow, oj : base_codec::Json, n : core_bus::TypedRigRow) -> Option[base_codec::Json] {
-  guard o.requests != n.requests && oj is base_codec::Json::Obj(pf) else { return None }
-  let meta = o.id == n.id && o.name == n.name && o.owner == n.owner && o.owner_email == n.owner_email &&
-  o.owner_name == n.owner_name && o.managed == n.managed && o.pool_id == n.pool_id &&
-  o.pool_name == n.pool_name && o.isolation_mode == n.isolation_mode && o.vault_allow == n.vault_allow &&
-  o.mine == n.mine && o.code == n.code && o.vouched == n.vouched && o.reached == n.reached &&
-  o.known == n.known && o.open == n.open && o.offline == n.offline && o.grants == n.grants &&
-  o.host == n.host && o.software == n.software && o.network == n.network
-  if !meta { return None }
-  let ri = obj_find_key(pf, "requests")
-  guard ri >= 0 && pf[ri].1 is base_codec::Json::Arr(pr) && pr.length() == o.requests.length() else { return None }
-  let out = pf.copy()
-  out[ri] = ("requests", base_codec::Json::Arr(rv_share_by_key(
-    o.requests.items, pr, n.requests.items,
-    fn(q) { q.station + "\u{0}" + q.id },
-    fn(a, b) { physical_equal(a, b) || a == b },
-    fn(_a, _aj, _b) { None },
-    fn(b) { parse_json_or_str(core_bus::rig_req_to_json(b)) },
-  )))
-  Some(base_codec::Json::Obj(out))
-}
-
-fn rv_rigs_as_json_from(pv : core_bus::TypedRigsView, pj : base_codec::Json, nv : core_bus::TypedRigsView) -> base_codec::Json {
-  let fresh = fn() { view_as_json(core_bus::TypedView::Rigs(nv)) }
-  let meta = pv.own_device_count == nv.own_device_count && pv.locked == nv.locked && pv.app == nv.app && pv.personal == nv.personal
-  guard meta && pj is base_codec::Json::Obj(pf) else { return fresh() }
-  let ri = obj_find_key(pf, "rigs")
-  guard ri >= 0 && pf[ri].1 is base_codec::Json::Arr(pr) && pr.length() == pv.rigs.length() else { return fresh() }
-  let out = pf.copy()
-  out[ri] = ("rigs", base_codec::Json::Arr(rv_share_by_key(
-    pv.rigs.items, pr, nv.rigs.items,
-    fn(r) { r.id },
-    fn(a, b) { physical_equal(a, b) || a == b },
-    rv_rig_row_from,
-    fn(b) { parse_json_or_str(core_bus::rig_row_to_json(b)) },
-  )))
-  base_codec::Json::Obj(out)
-}
-
-fn rv_devices_as_json_from(pv : core_bus::TypedDevicesView, pj : base_codec::Json, nv : core_bus::TypedDevicesView) -> base_codec::Json {
-  let fresh = fn() { view_as_json(core_bus::TypedView::Devices(nv)) }
-  guard pv.app == nv.app && pj is base_codec::Json::Obj(pf) else { return fresh() }
-  let di = obj_find_key(pf, "devices")
-  guard di >= 0 && pf[di].1 is base_codec::Json::Arr(pd) && pd.length() == pv.devices.length() else { return fresh() }
-  let out = pf.copy()
-  out[di] = ("devices", base_codec::Json::Arr(rv_share_by_key(
-    pv.devices.items, pd, nv.devices.items,
-    fn(d) { d.via + "\u{0}" + d.station + "\u{0}" + d.id },
-    fn(a, b) { physical_equal(a, b) || a == b },
-    fn(_a, _aj, _b) { None },
-    fn(b) { parse_json_or_str(core_bus::device_row_to_json(b)) },
-  )))
-  base_codec::Json::Obj(out)
-}
+fn rv_eq[T : Eq](a : T, b : T) -> Bool { physical_equal(a, b) || a == b }
 
 /// Convert `now` to JSON reusing unchanged `base_codec::Json` subtrees from `prev` (returning `pj` directly
 /// when `same_view` holds, and sharing unchanged rows for `Chats`, `WorkspaceMarks`, `Rigs`, and `Devices`).
@@ -334,8 +280,23 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
       match (pv, now) {
         (core_bus::TypedView::Chats(pc), core_bus::TypedView::Chats(nc)) => rv_chats_as_json_from(pc, pj, nc)
         (core_bus::TypedView::WorkspaceMarks(pm), core_bus::TypedView::WorkspaceMarks(nm)) => rv_workspace_marks_as_json_from(pm, pj, nm)
-        (core_bus::TypedView::Rigs(pr), core_bus::TypedView::Rigs(nr)) => rv_rigs_as_json_from(pr, pj, nr)
-        (core_bus::TypedView::Devices(pd), core_bus::TypedView::Devices(nd)) => rv_devices_as_json_from(pd, pj, nd)
+        (core_bus::TypedView::Rigs(pr), core_bus::TypedView::Rigs(nr)) => {
+          let ok = pr.own_device_count == nr.own_device_count && pr.locked == nr.locked && pr.app == nr.app && pr.personal == nr.personal
+          if ok && rv_share_field(
+            pj, "rigs", pr.rigs.items, nr.rigs.items, fn(r) { r.id }, rv_eq,
+            fn(o, oj, n) {
+              if o.requests == n.requests || !(o == core_bus::TypedRigRow::{ ..n, requests: o.requests }) { return None }
+              rv_share_field(oj, "requests", o.requests.items, n.requests.items, fn(q) { q.station + "\u{0}" + q.id }, rv_eq, fn(_a, _j, _b) { None }, core_bus::rig_req_to_json)
+            },
+            core_bus::rig_row_to_json,
+          ) is Some(j) { j } else { view_as_json(now) }
+        }
+        (core_bus::TypedView::Devices(pd), core_bus::TypedView::Devices(nd)) => {
+          let dk = fn(d : core_bus::TypedDeviceRow) { d.via + "\u{0}" + d.station + "\u{0}" + d.id }
+          if pd.app == nd.app && rv_share_field(pj, "devices", pd.devices.items, nd.devices.items, dk, rv_eq, fn(_a, _j, _b) { None }, core_bus::device_row_to_json) is Some(j) {
+            j
+          } else { view_as_json(now) }
+        }
         _ => view_as_json(now)
       }
     }

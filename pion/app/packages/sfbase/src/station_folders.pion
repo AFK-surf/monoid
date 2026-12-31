@@ -92,7 +92,7 @@ pub struct StationMember {
 }
 
 pub fn StationMember::id(self : StationMember) -> String {
-  match self.rig_row { Some(r) => r.id; None => match self.row { Some(j) => station_bare_id(j); None => "" } }
+  if self.rig_row is Some(r) { r.id } else if self.row is Some(j) { station_bare_id(j) } else { "" }
 }
 
 #derive(Eq)
