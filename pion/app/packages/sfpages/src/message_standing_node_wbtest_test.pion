@@ -913,35 +913,58 @@ fn st_card() -> Option[(Double, Double)] {
 }
 
 ///|
-test "a row is a card in the chat's middle, as wide as a chat opened from it, while it stands still till a person has it go on and while that is under way; one that goes on by itself is none" {
+test "a row that stands still till a person has it go on, or while that is under way, is a card where the agent's messages are, as wide at most as a chat opened from it; one that goes on by itself is none" {
   let going = signals::signal(false)
   let lacks = fn() { nt_msg(words="没有 Codex", failed=true, state="stopped", install=if going.get() { st_install("installing", "正在安装 Codex", "", percent=42) } else { st_install("missing", "Willow 上没有 Codex", "安装") }, again=true) }
-  // (its picture stands in it on a large screen too, its ring clear of the card's edge: its words begin as far in at
-  // every width)
-  let begins = 12.0 + ring_side - 2.0 * ring_room + 8.0
-  for w in [320.0, 390.0, 768.0, 1280.0] {
+  for w in [320.0, 390.0, 640.0, 768.0, 1280.0] {
     for comma in [false, true] {
       going.set(false)
-      let platform = if w < 700.0 { 2 } else { 0 }
-      let wide = sf::dmin(opened_card_max_w, w - 2.0 * row_side(w))
-      let card = fn(what : String) {
-        if st_card() != Some(((w - wide) / 2.0, wide)) {
+      let narrow = w <= chat_narrow_w
+      let platform = if narrow { 2 } else { 0 }
+      let from = row_side(w)
+      let wide = sf::dmin(opened_card_max_w, w - 2.0 * from)
+      // (its mark in line with the pictures of the agent's messages, out in the margin, the card its words' alone; where
+      // the list has no margin, the mark in the card, its ring clear of the card's edge)
+      let mark = if narrow { from + 12.0 - ring_room } else { from - sf::message_avatar_reach - ring_room }
+      let begins = from + 12.0 + (if narrow { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
+      let card = fn(t : ui::Tester, words : String) {
+        let at = words + " at \{w}, comma \{comma}: "
+        if st_card() != Some((from, wide)) {
           let (x, had) = st_card().unwrap_or((0.0, 0.0))
-          panic("\{what} at \{w}, comma \{comma}: from \{x}, \{had} wide, not \{wide} in the middle")
+          panic(at + "a card from \{x}, \{had} wide, not from \{from}, \{wide} wide")
         }
+        let x = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+        if (x - begins).abs() > 1.0 { panic(at + "its words from \{x}, not \{begins}") }
       }
       let stopped = nt_new(w, nt_src(), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", again=true, note="16:40 恢复") }, platform~, comma~)
-      card("stopped")
-      let in_by = stopped.rect_of("额度用完了").unwrap_or((0.0, 0.0, 0.0, 0.0)).0 - (w - wide) / 2.0
-      if (in_by - begins).abs() > 1.0 { panic("at \{w}, comma \{comma}: its words begin \{in_by} in, not \{begins}") }
+      card(stopped, "额度用完了")
+      let rings = collections::arr_filter(stopped.drawn_rects(), fn(r) { (r.2 - ring_side).abs() < 0.1 && (r.3 - ring_side).abs() < 0.1 })
+      if rings.is_empty() || (rings[0].0 - mark).abs() > 0.5 { panic("at \{w}, comma \{comma}: its ring not from \{mark}: \{rings.length()}, the first from \{if rings.is_empty() { 0.0 } else { rings[0].0 }}") }
       let t = nt_new(w, nt_src(), lacks, platform~, comma~)
-      card("lacks its runtime")
+      card(t, "没有 Codex")
       going.set(true)
       t.run_for(ui::move_most_ms)
-      card("its runtime being installed")
+      card(t, "正在安装 Codex")
       nt_new(w, nt_src(), fn() { nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true) }, platform~, comma~) |> ignore
       if st_card() is Some(_) { panic("a card for one that goes on by itself, at \{w}, comma \{comma}") }
     }
+  }
+}
+
+///|
+test "a stopped row's card takes its mark in as the list is made narrow, and lets it out as it is wide again" {
+  let room = signals::signal(1280.0)
+  let m = nt_msg(words="额度用完了", failed=true, state="stopped", again=true)
+  let t = nt_frame(1280.0, fn(f, here) {
+    notice_said_node(f, nt_src(), MessageNodeHere::{ ..here, width: fn() { room.get() } }, fn() { "m:" + m.ts }, fn() { 200.0 }, fn() { 0.0 }, fn() { m }, sf::LiveMap::new(), sf::LiveMap::new()) |> ignore
+  })
+  for w in [1280.0, 640.0, 1280.0] {
+    room.set(w)
+    t.run_for(ui::move_most_ms)
+    let (x, wide) = st_card().unwrap_or((0.0, 0.0))
+    let from = t.rect_of("额度用完了").unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+    let begins = 212.0 + (if w <= chat_narrow_w { ring_side - 2.0 * ring_room + 8.0 } else { 0.0 })
+    if x != 200.0 || wide != opened_card_max_w || (from - begins).abs() > 1.0 || st_button(t, "重试") != "on" { panic("at \{w}: a card from \{x}, \{wide} wide, its words from \{from}, not \{begins}") }
   }
 }
 
