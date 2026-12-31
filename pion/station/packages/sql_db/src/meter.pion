@@ -171,7 +171,6 @@ fn spent_at_start(b : Budget) -> Int {
 
 fn Db::arm(self : Db, b : Budget) -> Unit {
   let _ = self.raw.budget_arm(b.steps, b.ms, b.give_way)
-  if self.stop_word is None && (b.ms >= 0L || b.give_way) { self.busy_held = self.busy_ms }
   self.armed = true
 }
 
@@ -179,9 +178,7 @@ fn Db::arm(self : Db, b : Budget) -> Unit {
 fn Db::disarm(self : Db) -> Int {
   self.armed = false
   self.sticky = false
-  let by = self.raw.budget_disarm()
-  if self.stop_word is None { self.busy_back() }
-  by
+  self.raw.budget_disarm()
 }
 
 fn Db::preempted_by(self : Db, by : Int, t0 : Int64, fp : String) -> Preempted {

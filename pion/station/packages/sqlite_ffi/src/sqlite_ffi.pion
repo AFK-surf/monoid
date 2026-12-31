@@ -319,6 +319,7 @@ extern "C" fn stq_budget_disarm(db : Int64) -> Int
 extern "C" fn stq_budget_by(db : Int64) -> Int
 extern "C" fn stq_budget_steps(db : Int64) -> Int64
 extern "C" fn stq_stop_on(db : Int64, word : Ptr) -> Int
+extern "C" fn stq_set_busy_timeout(db : Int64, ms : Int) -> Int
 extern "C" fn stq_word_store(word : Ptr, v : Int64) -> Unit
 extern "C" fn stq_word_load(word : Ptr) -> Int64
 extern "C" fn stq_set_waiting(word : Ptr) -> Unit
@@ -597,6 +598,12 @@ pub fn Db::budget_steps(self : Db) -> Int64 {
 /// Called by the connection's thread with no budget armed; the word is set from any thread (`word_store`).
 pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Int {
   stq_stop_on(self.handle, word)
+}
+
+/// Waits for another's lock up to `ms` from now on (0: not at all). No statement, as `PRAGMA busy_timeout` is: a stop word
+/// or a budget goes on looking at the waits, and it is set where the word was said too.
+pub fn Db::set_busy_timeout(self : Db, ms : Int) -> Bool {
+  unsafe { stq_set_busy_timeout(self.handle, ms) } == 0
 }
 
 /// `word` set to `v`, atomically (any thread).

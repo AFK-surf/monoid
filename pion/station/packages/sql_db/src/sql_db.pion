@@ -354,9 +354,6 @@ pub struct Db {
   /// How long (ms) this connection waits for another's lock, as `open_db` and `set_busy_timeout_ms` left it: known here,
   /// for a statement asking SQLite would be one more on every connection it is asked on.
   mut busy_ms : Int
-  /// What SQLite's layer puts back as a stop word or a budget that waits is let go of (`stq_stop_on`,
-  /// `stq_budget_arm`), -1 with neither.
-  mut busy_held : Int
   /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
   schema : SchemaKnown
   /// Whether a table has a column (`has_column`, keyed `table.column`), kept as `schema` is, under `cols_cookie`.
@@ -1067,7 +1064,6 @@ fn open_db(
     lock_from: None,
     lock_began_us: 0L,
     busy_ms: wait_ms,
-    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -1253,53 +1249,6 @@ fn run_wal_checkpoint_truncate_steps(
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
-fn run_wal_checkpoint_truncate_nowait_steps(
-  closed : Bool,
-  pre_stopped : Bool,
-  bad_tx_state : Bool,
-  prev_ms : Int,
-  has_stop : Bool,
-  is_stopped : () -> Bool,
-  switch_zero : () -> Bool,
-  run_tracked : (() -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult,
-  run_native : () -> sqlite_ffi::CheckpointResult,
-  restore_busy : () -> Unit,
-  restore_stop : () -> Unit,
-) -> (Int, Int, Int) {
-  if closed {
-    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
-  }
-  if pre_stopped {
-    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
-  }
-  if bad_tx_state {
-    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
-  }
-  let need_switch = prev_ms != 0 || has_stop
-  if need_switch && !switch_zero() {
-    return (sqlite_ffi::SQLITE_BUSY, -1, -1)
-  }
-  let res = run_tracked(fn() -> sqlite_ffi::CheckpointResult {
-    if is_stopped() {
-      return sqlite_ffi::CheckpointResult::{
-        rc: sqlite_ffi::SQLITE_INTERRUPT,
-        log_frames: -1,
-        checkpointed_frames: -1,
-      }
-    }
-    run_native()
-  })
-  if need_switch {
-    if prev_ms != 0 {
-      restore_busy()
-    }
-    if has_stop {
-      restore_stop()
-    }
-  }
-  (res.rc, res.log_frames, res.checkpointed_frames)
-}
-
 /// Checkpoints and truncates the WAL file (`SQLITE_CHECKPOINT_TRUNCATE`).
 /// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`
 /// while concurrent or external changes fail closed without reopening replaced paths.
@@ -1318,35 +1267,20 @@ pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
   )
 }
 
-/// Checkpoints and truncates the WAL file without waiting for busy locks (`busy_timeout = 0`).
-/// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`.
-/// Switches `busy_timeout` directly on `self.raw` because `stq_wal_checkpoint_hard` clamps
-/// non-positive timeouts to `1000` ms, without mutating `self.brief` or notifying `observer`.
+/// `wal_checkpoint_truncate` waiting for no other's lock, outside any transaction or budget: no setting of the
+/// connection's (`brief` and the observer as they were).
 pub fn Db::wal_checkpoint_truncate_nowait(self : Db) -> (Int, Int, Int) {
   if self.closed {
     return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
   }
-  let prev_ms = self.busy_ms
-  let saved_stop = self.stop_word
-  run_wal_checkpoint_truncate_nowait_steps(
-    false,
-    self.sticky || self.stop_said(),
-    self.armed || self.strict_armed || !self.autocommit(),
-    prev_ms,
-    saved_stop.is_some(),
-    fn() -> Bool { self.stop_said() },
-    fn() -> Bool { self.raw.exec(busy_pragma(0)).is_ok() },
-    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
-      self.with_tracked_wal_truncate(body)
-    },
-    fn() -> sqlite_ffi::CheckpointResult { self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE) },
-    fn() -> Unit { let _ = self.raw.exec(busy_pragma(self.lock_most(prev_ms))) },
-    fn() -> Unit {
-      if let Some(w) = saved_stop {
-        let _ = unsafe { self.raw.stop_on(w) }
-      }
-    },
-  )
+  if !self.sticky && !self.stop_said() && (self.armed || self.strict_armed || !self.autocommit()) {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  let before = self.busy_ms
+  self.waits(0)
+  let out = self.wal_checkpoint_truncate()
+  self.waits(before)
+  out
 }
 
 /// Brackets `body` with handle-bound stamp reads for a tracked WAL truncate on this open handle.
@@ -1584,7 +1518,6 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     lock_from: None,
     lock_began_us: 0L,
     busy_ms: 0,
-    busy_held: -1,
     schema: SchemaKnown::new(),
     cols: Map::new(),
     cols_cookie: -1L,
@@ -2042,7 +1975,6 @@ pub unsafe fn stop_word_said(word : Ptr) -> Bool {
 /// `*_within` call ends `Out`, `by` "stop"). Called by the connection's thread outside any `*_within` call.
 pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
   if self.raw.stop_on(word) != 0 { return false }
-  if self.stop_word is None { self.busy_held = self.busy_ms }
   self.stop_word = Some(word)
   true
 }
@@ -2052,7 +1984,6 @@ pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
 pub fn Db::stop_off(self : Db) -> Bool {
   if !self.raw.stop_off() { return false }
   self.stop_word = None
-  self.busy_back()
   true
 }
 
@@ -2601,6 +2532,16 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
 /// table, so neither a table's generation nor the process's shared write generations move (`Db::exec` takes a statement
 /// naming no table as a write to every one, and every cache of the process kept by them would be let go).
 fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
+  self.setting(sql)?
+  match self.raw.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
+  }
+}
+
+/// What a setting of this connection (`sql`) is before SQLite has it: refused once closed or stopped, no longer one to
+/// keep for another job, told the query observer.
+fn Db::setting(self : Db, sql : String) -> Result[Unit, SqlError] {
   if self.closed {
     return Err(sql_error(21, "pragma on a closed connection"))
   }
@@ -2614,10 +2555,7 @@ fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
   }
-  match self.raw.exec(sql) {
-    Ok(_) => Ok(())
-    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
-  }
+  Ok(())
 }
 
 /// A long-lived read connection's page cache and temporary b-trees (`READ_CONN_PRAGMAS`), and with `query_only` its
@@ -2664,29 +2602,24 @@ pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
   ok
 }
 
-/// How long (ms) this connection waits for another's lock, as `open_db` or `set_busy_timeout_ms` left it: what a step that
-/// waits for less puts back. SQLite says 0 of a connection stopped on a word, whose wait is that word's.
-pub fn Db::busy_timeout_ms(self : Db) -> Int { self.busy_ms }
-
 /// Waits for another's lock up to `ms` (`PRAGMA busy_timeout`, 0 none), moving no write generation.
 pub fn Db::set_busy_timeout_ms(self : Db, ms : Int) -> Result[Unit, SqlError] {
   if ms < 0 {
     return Err(sql_error(1, "busy timeout must not be below 0 ms"))
   }
-  // (nor longer than is left of `lock_waits_most`: a step that waited for less puts back what it found)
-  let most = self.lock_most(ms)
-  // (SQLite waits in one way alone, and this setting puts its own in place of a stop word's, which would then cut no wait
-  // short any more: the word is let go of meanwhile, and takes on this wait)
-  let word = if self.armed { None } else { self.stop_word }
-  if word is Some(_) { let _ = self.raw.stop_off() }
-  let set = self.conn_pragmas(busy_pragma(most))
-  if let Some(w) = word {
-    let _ = unsafe { self.raw.stop_on(w) }
-    if set is Ok(_) { self.busy_held = most }
-  }
-  set?
-  self.busy_ms = most
+  self.setting(busy_pragma(self.lock_most(ms)))?
+  self.waits(ms)
   Ok(())
+}
+
+/// Runs `body` waiting for another's lock up to `ms`, then waits as before, whatever came meanwhile: a stop word said
+/// refuses `body`'s statements, never the wait put back. An error where `body` was not run: closed, or stopped already.
+pub fn Db::waiting_ms[T](self : Db, ms : Int, body : () -> T) -> Result[T, SqlError] {
+  let before = self.busy_ms
+  self.set_busy_timeout_ms(ms)?
+  let res = body()
+  self.waits(before)
+  Ok(res)
 }
 
 /// The file's journal a write-ahead log (`PRAGMA journal_mode = WAL`, kept in the file), moving no write generation.

@@ -1106,6 +1106,9 @@ static void test_budgets(void) {
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
     REQUIRE(stq_budget_arm(waits, -1, 60000, 0) == 0);
     REQUIRE(wconn->busy(wconn->busy_arg, 0) == 1);
+    // (another wait set meanwhile: the budget goes on bounding it)
+    REQUIRE(stq_set_busy_timeout(waits, 0) == 0 && wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 0);
+    REQUIRE(stq_set_busy_timeout(waits, 250) == 0 && wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 1);
     REQUIRE(stq_budget_disarm(waits) == 0);
     REQUIRE(stq_budget_arm(waits, 100, -1, 0) == 0);
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
@@ -1267,13 +1270,22 @@ static void test_stop_word(void) {
     // (the busy timeout the word read kept through a budget of time: a wait not given up still waits)
     stq_word_store(&word, 0);
     REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 1);
-    // No word: the connection as it was, its own busy timeout back.
+    // Another wait set meanwhile, the word said or not: the word goes on looking at the waits, and it is the wait it has.
+    REQUIRE(stq_set_busy_timeout(db, 0) == 0);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 0);
+    stq_word_store(&word, 1);
+    REQUIRE(stq_set_busy_timeout(db, 400) == 0);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 0);
+    stq_word_store(&word, 0);
+    REQUIRE(conn->busy(conn->busy_arg, 0) == 1);
+    // No word: the connection as it was, the busy timeout it was given last.
     REQUIRE(stq_stop_on(db, NULL) == 0);
-    REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 250);
+    REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 400);
+    REQUIRE(stq_set_busy_timeout(db, 250) == 0 && conn->busy == NULL && conn->busy_timeout == 250);
     REQUIRE(run_steps(conn, 100000) == -1);
     // Closed: a stale handle takes no word.
     REQUIRE(stq_close(db) == 0);
-    REQUIRE(stq_stop_on(db, &word) == 21);
+    REQUIRE(stq_stop_on(db, &word) == 21 && stq_set_busy_timeout(db, 1) == 21);
 }
 
 // The allocator's bytes and its most, the whole process's, and one connection's clean pages let go on its thread: a

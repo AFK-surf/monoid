@@ -81,6 +81,9 @@ int64_t stq_budget_steps(int64_t db);
 // SQLITE_INTERRUPT and every wait for another's lock gives up, armed or not (`disarm`/`by` say 4). The word is read
 // atomically, written by any thread with `stq_word_store`, and lives as long as the connection.
 int32_t stq_stop_on(int64_t db, const int64_t *word);
+// How long (ms, 0: not at all) this connection waits for another's lock from now on (owner thread). No statement: a word
+// or a budget goes on looking at its waits, and it holds where the word was said.
+int32_t stq_set_busy_timeout(int64_t db, int32_t ms);
 void stq_word_store(int64_t *word, int64_t v);
 int64_t stq_word_load(const int64_t *word);
 // Where the process counts what waits for it (an aligned 64-bit word read atomically, alive while any budget is).

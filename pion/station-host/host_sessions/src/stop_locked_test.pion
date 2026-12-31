@@ -121,29 +121,81 @@ test "stop_locked: a stop word or a budget let go of puts back no longer wait th
   db.close()
 }
 
+// How long `db` waits (ms) for a store locked for as long as the write lasts.
+fn sl_waited(db : sql_db::Db) -> Int64 {
+  let at = clock_monotonic_us()
+  debug_assert(!sl_write(db), "locked")
+  (clock_monotonic_us() - at) / 1000L
+}
+
 test "stop_locked: a connection stopped on a word waits for others' locks as before, by that word, after a step that waited for less" (w : World) {
   station_sys::set_world(w)
   let db = wt_setup_db(scratch("lock-word"))
   let word = sql_db::stop_word()
   debug_assert(db.set_busy_timeout_ms(60).is_ok() && unsafe { db.stop_on(word) })
-  let waits = fn(ms : Int) -> Bool {
-    let at = clock_monotonic_us()
-    // (SQLite says 0 of one whose wait is another's than its own)
-    let says = db.busy_timeout_ms() == ms && sl_timeout(db) == 0L
-    says && !sl_write(db) && clock_monotonic_us() - at >= ms.to_int64() * 1000L
-  }
   owe_locked(db, fn() -> Unit {
-    let step = fn() -> Result[Unit, sql_db::SqlError] {
-      debug_assert(db.busy_timeout_ms() == 0 && sl_timeout(db) == 0L, "it waits for nothing")
-      db.exec("UPDATE sessions SET created_at=created_at")
-    }
+    let step = fn() -> Result[Unit, sql_db::SqlError] { db.exec("UPDATE sessions SET created_at=created_at") }
     debug_assert(station_store::try_now_db(db, step) is Err(e) && sql_db::is_busy(e), "locked")
-    debug_assert(waits(60), "as before that step")
-    debug_assert(db.set_busy_timeout_ms(80).is_ok() && waits(80), "as it was set since")
+    debug_assert(sl_waited(db) >= 60L, "as before that step")
+    debug_assert(db.set_busy_timeout_ms(80).is_ok() && sl_waited(db) >= 80L, "as it was set since")
   })
   debug_assert(db.stop_off() && sl_timeout(db) == 80L, "as the word is let go of: " + sl_timeout(db).to_string())
   debug_assert(station_store::try_now_db(db, fn() -> Result[Int64, sql_db::SqlError] { Ok(sl_timeout(db)) }) is Ok(0L) && sl_timeout(db) == 80L, "and with no word")
   db.close()
+}
+
+test "stop_locked: a stop said while a step waits for less leaves the connection the wait it had" (w : World) {
+  station_sys::set_world(w)
+  // (said as the step runs its statement, as it is done, in a step of its own, before it)
+  for how in ["runs", "done", "within", "before"] {
+    for ms in [0, 25] {
+      let db = wt_setup_db(scratch("lock-stop-said"))
+      let word = sql_db::stop_word()
+      let say = fn() -> Result[Unit, sql_db::SqlError] { unsafe { sql_db::stop_word_say(word) }; Ok(()) }
+      debug_assert(db.set_busy_timeout_ms(60).is_ok() && unsafe { db.stop_on(word) })
+      if how == "before" { let _ = say() }
+      let ran = [false]
+      let r = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+        ran[0] = true
+        if how == "within" { station_store::try_now_db(db, say, wait_ms=11)? } else { say()? }
+        if how == "done" { Ok(()) } else { db.exec("SELECT 1") }
+      }, wait_ms=ms)
+      let what = how + " " + ms.to_string() + ": "
+      debug_assert(r.is_ok() == (how == "done") && ran[0] == (how != "before"), what + "the step")
+      debug_assert(db.set_busy_timeout_ms(5).is_err() && db.exec("SELECT 1").is_err(), what + "nothing is begun once stopped")
+      debug_assert(db.stop_off() && sl_timeout(db) == 60L, what + sl_timeout(db).to_string())
+      db.close()
+    }
+  }
+}
+
+test "stop_locked: a step that waits for less in a read's budget leaves the budget its bound" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lock-budget")
+  let file = dir + "/budget.db"
+  let own = match sql_db::Db::create(file, 0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(own.exec("CREATE TABLE held(i INTEGER); INSERT INTO held VALUES(1)").is_ok(), "made")
+  let db = match sql_db::Db::attach(file, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rows = fn() -> Bool { db.first("SELECT i FROM held", []) is Ok(Some(_)) }
+  debug_assert(rows(), "read")
+  let locker = match sqlite_ffi::Db::open(file, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  for stopped in [false, true] {
+    let word = sql_db::stop_word()
+    if stopped { debug_assert(unsafe { db.stop_on(word) }) }
+    let out = db.read_snapshot_within(sql_db::Budget::{ steps: -1L, ms: 15L, give_way: false }, fn() -> Bool {
+      debug_assert(station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] { Ok(()) }).is_ok(), "a step in it")
+      debug_assert(locker.exec("BEGIN EXCLUSIVE").is_ok(), "locked")
+      let read = rows()
+      debug_assert(locker.exec("ROLLBACK").is_ok(), "let go")
+      read
+    })
+    debug_assert(out is sql_db::Within::Out(_), "out of its time, not of the connection's")
+    if stopped { debug_assert(db.stop_off()) }
+    debug_assert(sl_timeout(db) == 5000L && rows(), "as before it: " + sl_timeout(db).to_string())
+  }
+  db.close()
+  own.close()
+  let _ = locker.close()
 }
 
 test "stop_locked: what is waited is counted beside the connection's own statements" (w : World) {

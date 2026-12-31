@@ -110,11 +110,9 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
       self.since = at
     }
     None => {
-      let prev_timeout = db.busy_timeout_ms()
-      let _ = db.set_busy_timeout_ms(1000)
-      let write_res : Result[Unit, String] = match ensure_builds_tables(db) {
-        Err(e) => Err(e)
-        Ok(_) => match db.tx_err(
+      let write_res = match db.waiting_ms(1000, fn() -> Result[Unit, String] {
+        ensure_builds_tables(db)?
+        db.tx_err(
           fn(tx : sql_db::Db) -> Result[Unit, String] {
             match tx.run("INSERT OR IGNORE INTO device_builds_since (one, at) VALUES (1, ?1)", [base_codec::json_int64(now_s)]) {
               Ok(_) => Ok(())
@@ -122,12 +120,11 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
             }
           },
           fn(e : sql_db::SqlError) -> String { builds_sql_err(e) },
-        ) {
-          Ok(_) => Ok(())
-          Err(e) => Err(e)
-        }
+        )
+      }) {
+        Ok(wrote) => wrote
+        Err(e) => Err(builds_sql_err(e))
       }
-      let _ = db.set_busy_timeout_ms(prev_timeout)
       match write_res {
         Err(e) => {
           db.close()
