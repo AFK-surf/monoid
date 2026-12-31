@@ -4,7 +4,7 @@
 // `host_connects::builtin_weixin_wasm.pion`.
 //
 // Covers every state transition in `builtin_weixin.pion`:
-// 1. Toggle default off + SHA-256 verified embedded Wasm load
+// 1. Toggle default on (`0`/`false` rolls back to native) + SHA-256 verified embedded Wasm load + built-in allowPrivateIp
 // 2. Normal text recv/send (context_token echo + Markdown filter + split + 200 validation)
 // 3. Voice transcript inbound parity
 // 4. Quoted reply (`ref_msg`) inbound parity
@@ -137,6 +137,11 @@ fn wxdiff_standin_new() -> WxStandinState {
     fail_upload_after: AtomicInt::new(0),
     slow_download_hits: AtomicInt::new(0),
   }
+}
+
+fn wxdiff_write_cfg(data : String, id : String) -> Unit {
+  let body = "{\"connects\":[{\"id\":\"" + id + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"wx-secret-token-123\",\"botId\":\"bot@im.wechat\",\"userId\":\"user@im.wechat\",\"bindingId\":\"bind-1\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+  wxdiff_ck(station_sys::write_file_atomic(data + "/config.json", body.to_bytes(), mode=384), "write config.json")
 }
 
 fn wxdiff_set_env(key : String, v : String) -> Unit {
@@ -327,7 +332,21 @@ fn wxdiff_hex_decode(hex : String) -> Bytes {
 test "builtin_weixin_embedded_wasm_and_kv_hot_toggle" (w : World) {
   station_sys::set_world(w)
   wxdiff_clear_env()
-  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "plugin toggle default off")
+  wxdiff_ck(host_connects::weixin_plugin_enabled(), "plugin toggle default on")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "0")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=0 disables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "false")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=false disables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "FALSE")
+  wxdiff_ck(!host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=FALSE disables plugin")
+  wxdiff_set_env("STILLFAIL_WEIXIN_PLUGIN", "1")
+  wxdiff_ck(host_connects::weixin_plugin_enabled(), "STILLFAIL_WEIXIN_PLUGIN=1 enables plugin")
+  wxdiff_clear_env()
+
+  match builtin_wx_manifest_for(wxdiff_cfg("ws-1", "wx-1")) {
+    Ok(m) => wxdiff_ck(m.capabilities.http.allow_private_ip, "builtin manifest enables allowPrivateIp")
+    Err(e) => panic("builtin_wx_manifest_for failed: " + e)
+  }
 
   let wasm = match load_builtin_weixin_wasm() {
     Ok(b) => b
@@ -506,6 +525,7 @@ test "builtin_weixin_driver_end_to_end_parity" (w : World) {
     Err(e) => panic("load wasm: " + e)
   }
   let data = wxdiff_tmpdir("e2e")
+  wxdiff_write_cfg(data, "wx-e2e")
   let cfg = wxdiff_cfg("ws-1", "wx-e2e")
   let media_dir = data + "/media"
   wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
@@ -897,6 +917,7 @@ test "builtin_weixin_partial_multifile_outcome" (w : World) {
   }
   let data = wxdiff_tmpdir("partial")
   let cid = "wx-partial"
+  wxdiff_write_cfg(data, cid)
   let media_dir = data + "/media"
   wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
   let f1 = data + "/one.txt"
@@ -1194,6 +1215,7 @@ test "builtin_weixin_post_concurrent_during_inbound_ack_wait" (w : World) {
   }
   let data = wxdiff_tmpdir("concurr")
   let cid = "wx-concurr"
+  wxdiff_write_cfg(data, cid)
   let media_dir = data + "/media"
   wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
   let standin = wxdiff_standin_new()
@@ -1250,6 +1272,100 @@ test "builtin_weixin_post_concurrent_during_inbound_ack_wait" (w : World) {
     wxdiff_stop_standin(w, stop, port)
     inbox.nudge()
     let _ = done_driver.recv_timeout(3000L)
+  })
+  wxdiff_clear_env()
+}
+
+test "builtin_weixin_rebind_guards_post_media_and_send" (w : World) {
+  station_sys::set_world(w)
+  let data = wxdiff_tmpdir("rebindguard")
+  let cid = "wx-rb"
+  let media_dir = data + "/media"
+  wxdiff_ck(station_sys::mkdir_p(media_dir), "mkdir media")
+  let cfg_path = data + "/config.json"
+  let cfg_old = wxdiff_cfg("ws-1", cid)
+  let write_cfg = fn(binding_id : String, bot_id : String, tok : String) {
+    let body = "{\"connects\":[{\"id\":\"" + cid + "\",\"kind\":\"weixin\",\"workspace\":\"ws-1\",\"enabled\":true,\"weixin\":{\"token\":\"" + tok + "\",\"botId\":\"" + bot_id + "\",\"userId\":\"user@im.wechat\",\"bindingId\":\"" + binding_id + "\",\"baseUrl\":\"https://ilinkai.weixin.qq.com\"}}]}"
+    wxdiff_ck(station_sys::write_file_atomic(cfg_path, body.to_bytes(), mode=384), "write config.json")
+  }
+  let f1 = data + "/one.txt"
+  wxdiff_ck(station_sys::write_file_atomic(f1, "payload-1".to_bytes(), mode=384), "write f1")
+  wxdiff_ck(station_sys::write_file_atomic(media_dir + "/up-rb.txt", "payload-1".to_bytes(), mode=384), "write staged f1")
+
+  let standin = wxdiff_standin_new()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let port = wxdiff_start_standin(w, s, standin, stop)
+    let base = "http://127.0.0.1:" + port.to_string()
+    let cdn = base + "/c2c"
+    wxdiff_setup_env(base, cdn)
+
+    // Simulate hot rebind completing on disk before old worker's stop token is observed.
+    write_cfg("bind-2", "bot-2@im.bot", "wx-new-token")
+
+    // 1. Multi-file post outcome fails immediately with "binding was replaced".
+    let specs = [
+      host_connects::WeixinSendFileSpec::{ name: "one.txt", path: f1 },
+      host_connects::WeixinSendFileSpec::{ name: "two.txt", path: f1 },
+    ]
+    let out = weixin_plugin_post_outcome(cid, "user@im.wechat", "hello", specs, [f1, f1], data=data, cfg=Some(cfg_old), thread_ts="user@im.wechat.bind-1")
+    wxdiff_ck(!out.ok, "rebound post must fail")
+    wxdiff_ck(out.error.contains("binding was replaced"), "post error mentions binding replaced: " + out.error)
+    wxdiff_ck(!out.delivered_text && out.delivered_paths.length() == 0, "0 deliveries after rebind")
+
+    // 2. media_hook refuses outbound upload immediately when config.json was rebound.
+    let hooks = host_plugins::disk_media_hooks(media_dir)
+    let mhook = builtin_wx_media_hook(cfg_old, hooks, data=data)
+    let up_req = proto::ConnectHttpReq::{
+      method: "POST",
+      url: "https://novac2c.cdn.weixin.qq.com/c2c/upload",
+      headers: [
+        proto::Header::{ name: "X-Weixin-To", value: "user@im.wechat" },
+        proto::Header::{ name: "X-Weixin-Filename", value: "one.txt" },
+      ],
+      body: "",
+      secret_ref: "",
+      body_encoding: proto::BODY_UTF8,
+      timeout_ms: 15000L,
+      body_file: Some(proto::HttpBodyFile::{
+        kind: "file",
+        file_id: "up-rb.txt",
+        field_name: "file",
+        filename: "one.txt",
+        content_type: "text/plain",
+        fields: [],
+      }),
+      response_mode: "text",
+    }
+    let far_dl = clock_monotonic_us() / 1000L + 30000L
+    match mhook(7L, up_req, 1024L * 1024L, far_dl, stop) {
+      Some(proto::AsyncResult::Failed(7L, "cancelled", msg)) => wxdiff_ck(msg.contains("binding was replaced"), "media_hook error mentions binding replaced: " + msg)
+      _ => wxdiff_ck(false, "media_hook must reject rebound upload")
+    }
+    wxdiff_ck(standin.upload_count.load() == 0, "0 CDN uploads hit standin after rebind")
+
+    // 3. builtin_wx_net refuses /ilink/bot/sendmessage immediately when config.json was rebound.
+    let wake = host_runtime::subscribe(stop)
+    let net = match builtin_wx_net(wake, fn(_u) { "" }, data=data, cfg=Some(cfg_old), stop=Some(stop)) {
+      Ok(n) => n
+      Err(e) => panic("builtin_wx_net: " + e)
+    }
+    let ask = host_plugins::HttpAsk::{
+      method: "POST",
+      url: "https://ilinkai.weixin.qq.com/ilink/bot/sendmessage",
+      ips: ["101.226.134.1"],
+      proxy: "",
+      headers: [],
+      body: Some("{}".to_bytes()),
+    }
+    match (net.send)(ask, 5000) {
+      Err(e) => wxdiff_ck(e.contains("binding was replaced"), "net.send error mentions binding replaced: " + e)
+      Ok(_) => wxdiff_ck(false, "net.send must block sendmessage after rebind")
+    }
+    if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
+    wxdiff_ck(standin.sent_bodies.with_lock(fn(xs) { xs.length() == 0 }), "0 sendmessage calls hit standin after rebind")
+
+    wxdiff_stop_standin(w, stop, port)
   })
   wxdiff_clear_env()
 }

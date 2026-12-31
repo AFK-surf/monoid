@@ -1,4 +1,4 @@
-// Built-in Weixin (iLink) connect bridge (`STILLFAIL_WEIXIN_PLUGIN=1`, default off):
+// Built-in Weixin (iLink) connect bridge (default on; `STILLFAIL_WEIXIN_PLUGIN=0` rolls back to native):
 // runs the embedded `connect_weixin.wasm` module (`builtin_weixin_wasm.pion`, SHA-256 verified)
 // under `ConnectDriver v2` while keeping native routing keys (`kind: "weixin"`, `connect_id: cfg.id`,
 // `surface: "weixin:" + cfg.id`, `thread_ts: <user>.<bindingId>`), sharing `<data>/weixin-state.json`
@@ -6,9 +6,9 @@
 // 100% outside Wasm linear memory via `media_hook`.
 //
 // State transition table (built-in Weixin plugin mode):
-// 1. Stopped -> Starting: `STILLFAIL_WEIXIN_PLUGIN=1` + verified embedded Wasm skips `run_weixin_worker`
-//    in `live_connects.pion`. Driver starts with `enforce_emit_rate_limit: false`, `kv_hook` bound to
-//    `weixin_state.pion`, `media_hook` bound to `weixin_media.pion` / `station_connects::weixin_crypto`,
+// 1. Stopped -> Starting: default on (unless `STILLFAIL_WEIXIN_PLUGIN=0`/`false`) + verified embedded Wasm
+//    skips `run_weixin_worker` in `live_connects.pion`. Driver starts with `enforce_emit_rate_limit: false`,
+//    `kv_hook` bound to `weixin_state.pion`, `media_hook` bound to `weixin_media.pion` / `station_connects::weixin_crypto`,
 //    and `secret` injecting `cfg.weixin_bot_token` as `Authorization: Bearer <token>`.
 //    Missing/mismatched Wasm falls back to the native worker.
 // 2. Normal text recv/send: bound user message -> `ConnectInboundEvent{kind:"weixin", is_mention:true}`;
@@ -56,7 +56,7 @@ let BUILTIN_WX_MANIFEST : String =
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_WX_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"weixin\",\"identityMode\":\"claimed\",\"label\":\"Weixin\"," +
 "\"transports\":[\"http_poll\"],\"capabilities\":[\"cards.options\",\"cards.text\",\"attachments_in\",\"attachments_out\",\"typing\"]}}," +
-"\"capabilities\":{\"http\":{\"outbound\":[\"https://ilinkai.weixin.qq.com/*\",\"https://*.ilinkai.weixin.qq.com/*\",\"https://ilink.weixin.qq.com/*\",\"https://*.ilink.weixin.qq.com/*\",\"https://*.weixin.qq.com/*\",\"https://*.cdn.weixin.qq.com/*\",\"https://qpic.cn/*\",\"https://*.qpic.cn/*\"],\"allowPrivateIp\":false}," +
+"\"capabilities\":{\"http\":{\"outbound\":[\"https://ilinkai.weixin.qq.com/*\",\"https://*.ilinkai.weixin.qq.com/*\",\"https://ilink.weixin.qq.com/*\",\"https://*.ilink.weixin.qq.com/*\",\"https://*.weixin.qq.com/*\",\"https://*.cdn.weixin.qq.com/*\",\"https://qpic.cn/*\",\"https://*.qpic.cn/*\"],\"allowPrivateIp\":true}," +
 "\"kv\":{\"scope\":\"workspace\",\"maxBytes\":65536},\"identityClaim\":true," +
 "\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Weixin bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"ilinkai.weixin.qq.com\",\"ilink.weixin.qq.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}," +
 "\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":100000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":12}}"
@@ -178,7 +178,7 @@ pub fn run_builtin_weixin_driver(
     Err(e) => { io_eprintln(w, "builtin weixin: " + e); return }
   }
   let wake = host_runtime::subscribe(stop)
-  let net = match builtin_wx_net(wake, plugin_way_out) {
+  let net = match builtin_wx_net(wake, plugin_way_out, data=data, cfg=Some(cfg), stop=Some(stop)) {
     Ok(n) => n
     Err(e) => {
       if wake >= 0 { host_runtime::unsubscribe(w, stop, wake) }
@@ -296,7 +296,7 @@ pub fn run_builtin_weixin_driver(
     media_dir=media_dir,
     enforce_emit_rate_limit=false,
     kv_hook=Some(builtin_wx_kv_hook(data, cfg)),
-    media_hook=Some(builtin_wx_media_hook(cfg, media_hooks)),
+    media_hook=Some(builtin_wx_media_hook(cfg, media_hooks, data=data)),
   )
   driver.said = fn(s) { io_eprintln(w, "builtin weixin " + cfg.id + ": " + s) }
   let drained : Channel[String] = Channel::new(1)

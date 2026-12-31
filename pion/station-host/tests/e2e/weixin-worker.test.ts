@@ -103,7 +103,7 @@ function aesEcbDecrypt(key16: Buffer, cipher: Buffer): Buffer {
   return Buffer.concat([d.update(cipher), d.final()]);
 }
 
-test("WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)", { skip, timeout: 90_000 }, async () => {
+async function runWeixinWorkerE2E(extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "pion-weixin-e2e-"));
   const data = join(dir, "data");
   const fakeBin = join(dir, "fakebin");
@@ -361,6 +361,7 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
       STILLFAIL_WEIXIN_BASE_URL: ilinkOrigin,
       STILLFAIL_WEIXIN_CDN_BASE_URL: cdnOrigin,
+      ...extraEnv,
     });
     const base = `http://127.0.0.1:${host.mcpPort}`;
 
@@ -588,4 +589,12 @@ setTimeout(() => { if (!handled) process.exit(0); }, 10000);
       rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     }
   }
+}
+
+test("WeChat live worker E2E on compiled Pion host_main (inbound/outbound AES media, on-demand fetch + snapshot durability, hot rebind in-flight abort)", { skip, timeout: 90_000 }, async () => {
+  await runWeixinWorkerE2E({});
+});
+
+test("WeChat live worker E2E on compiled Pion host_main (native rollback STILLFAIL_WEIXIN_PLUGIN=0)", { skip, timeout: 90_000 }, async () => {
+  await runWeixinWorkerE2E({ STILLFAIL_WEIXIN_PLUGIN: "0" });
 });

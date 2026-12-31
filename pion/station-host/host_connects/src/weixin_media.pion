@@ -102,18 +102,12 @@ pub fn weixin_assert_thread_binding(
   }
 }
 
-// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to guarantee an in-flight
-// outbound send aborts before committing if the connect was deleted, disabled, or rebound mid-flight.
-pub fn weixin_recheck_live_binding(
+// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to verify that the
+// connect is still enabled and keeps the same bindingId, botId, and botToken.
+pub fn weixin_config_still_current(
   data : String,
   cfg : LiveConnectConfig,
-  channel : String,
-  thread_ts : String,
 ) -> Result[Unit, String] {
-  match weixin_assert_thread_binding(cfg, channel, thread_ts) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
   if data.trim() == "" || cfg.id.trim() == "" {
     return Ok(())
   }
@@ -126,10 +120,25 @@ pub fn weixin_recheck_live_binding(
       c.weixin_bot_token.trim() != cfg.weixin_bot_token.trim() {
         return Err("WeChat connect binding was replaced; cannot send to old thread")
       }
-      return weixin_assert_thread_binding(c, channel, thread_ts)
+      return Ok(())
     }
   }
   Err("WeChat connect binding was replaced; cannot send to old thread")
+}
+
+// Re-reads `config.json` from disk (when `data` and `cfg.id` are provided) to guarantee an in-flight
+// outbound send aborts before committing if the connect was deleted, disabled, or rebound mid-flight.
+pub fn weixin_recheck_live_binding(
+  data : String,
+  cfg : LiveConnectConfig,
+  channel : String,
+  thread_ts : String,
+) -> Result[Unit, String] {
+  match weixin_assert_thread_binding(cfg, channel, thread_ts) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  weixin_config_still_current(data, cfg)
 }
 
 // Returns true if `path` is absolute on POSIX (`/…`) or Windows (`C:\…`, `C:/…`, `\\…`,
