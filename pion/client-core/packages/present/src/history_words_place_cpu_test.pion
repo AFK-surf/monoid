@@ -1,0 +1,645 @@
+import "base_codec"
+import "regex"
+
+fn hwpt_u(hex4 : String) -> String {
+  match base_codec::json_parse("\"\\u" + hex4 + "\"") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Str(s)) => s
+    _ => panic("bad unicode escape: " + hex4)
+  }
+}
+
+fn hwpt_bytes(bs : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in bs {
+    sb.write_byte(b.to_byte())
+  }
+  sb.to_string()
+}
+
+fn hwpt_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic(label + ": got=[" + got + "] want=[" + want + "]")
+  }
+}
+
+fn hwpt_eq_int(label : String, got : Int, want : Int) -> Unit {
+  if got != want {
+    panic(label + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+}
+
+fn hwpt_eq_bool(label : String, got : Bool, want : Bool) -> Unit {
+  if got != want {
+    panic(label + ": got=" + got.to_string() + " want=" + want.to_string())
+  }
+}
+
+fn hwpt_eq_opt(label : String, got : Option[String], want : Option[String]) -> Unit {
+  let ok = match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a == b
+    _ => false
+  }
+  if !ok {
+    let gs = match got { Some(v) => "Some(" + v + ")"; None => "None" }
+    let ws = match want { Some(v) => "Some(" + v + ")"; None => "None" }
+    panic(label + ": got=" + gs + " want=" + ws)
+  }
+}
+
+fn hwpt_cap(c : regex::Captures, i : Int) -> Option[String] {
+  match c.get(i) {
+    Some(m) => Some(m.as_str())
+    None => None
+  }
+}
+
+fn hwpt_bad_utf8_samples() -> Array[String] {
+  [
+    hwpt_bytes([0x80]),
+    hwpt_bytes([0xBF]),
+    hwpt_bytes([0xC0, 0xAF]),
+    hwpt_bytes([0xC1, 0xBF]),
+    hwpt_bytes([0xC2]),
+    hwpt_bytes([0xE0, 0x80, 0x80]),
+    hwpt_bytes([0xE0, 0x9F, 0xBF]),
+    hwpt_bytes([0xE1, 0x80]),
+    hwpt_bytes([0xED, 0xA0, 0x80]),
+    hwpt_bytes([0xED, 0xBF, 0xBF]),
+    hwpt_bytes([0xF0, 0x80, 0x80, 0x80]),
+    hwpt_bytes([0xF0, 0x8F, 0xBF, 0xBF]),
+    hwpt_bytes([0xF0, 0x90, 0x80]),
+    hwpt_bytes([0xF4, 0x90, 0x80, 0x80]),
+    hwpt_bytes([0xF5, 0x80, 0x80, 0x80]),
+    hwpt_bytes([0xFF]),
+  ]
+}
+
+fn hwpt_oracle_remote(re : regex::Regex, s : String) -> Option[(String, String, String)] {
+  match re.captures(s) {
+    Some(c) => Some((hwpt_cap(c, 1).unwrap_or(""), hwpt_cap(c, 2).unwrap_or(""), hwpt_cap(c, 3).unwrap_or("")))
+    None => None
+  }
+}
+
+fn hwpt_oracle_chat(re : regex::Regex, s : String) -> Option[(String, String, Option[String])] {
+  match re.captures(s) {
+    Some(c) => Some((hwpt_cap(c, 1).unwrap_or(""), hwpt_cap(c, 2).unwrap_or(""), hwpt_cap(c, 3)))
+    None => None
+  }
+}
+
+fn hwpt_oracle_ended(re : regex::Regex, s : String) -> Option[(Option[String], Bool, Option[String])] {
+  match re.captures(s) {
+    Some(c) => Some((hwpt_cap(c, 1), hwpt_cap(c, 2).is_some(), hwpt_cap(c, 3)))
+    None => None
+  }
+}
+
+fn hwpt_oracle_task_said(re : regex::Regex, s : String) -> Option[(Bool, String)] {
+  match re.captures(s) {
+    Some(c) => Some((hwpt_cap(c, 1) == Some("Agent"), hwpt_cap(c, 2).unwrap_or("")))
+    None => None
+  }
+}
+
+fn hwpt_oracle_bare(re_quoted : regex::Regex, re_spaces : regex::Regex, attrs : String, name : String) -> Bool {
+  for p in re_spaces.split(re_quoted.replace_all(attrs, "\"\"")) {
+    if p == name { return true }
+  }
+  false
+}
+
+fn hwpt_eq_t3(label : String, got : Option[(String, String, String)], want : Option[(String, String, String)]) -> Unit {
+  let ok = match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+    _ => false
+  }
+  if !ok {
+    panic(label + ": tuple3 mismatch")
+  }
+}
+
+fn hwpt_eq_chat(label : String, got : Option[(String, String, Option[String])], want : Option[(String, String, Option[String])]) -> Unit {
+  let ok = match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+    _ => false
+  }
+  if !ok {
+    panic(label + ": chat mismatch")
+  }
+}
+
+fn hwpt_eq_ended(label : String, got : Option[(Option[String], Bool, Option[String])], want : Option[(Option[String], Bool, Option[String])]) -> Unit {
+  let ok = match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+    _ => false
+  }
+  if !ok {
+    panic(label + ": ended mismatch")
+  }
+}
+
+fn hwpt_eq_task(label : String, got : Option[(Bool, String)], want : Option[(Bool, String)]) -> Unit {
+  let ok = match (got, want) {
+    (None, None) => true
+    (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
+    _ => false
+  }
+  if !ok {
+    panic(label + ": task_said mismatch")
+  }
+}
+
+test "history-cpu: shared utf8 and whitespace scanners match regex oracle" {
+  let re_dot = ts_re("^" + TS_DOT + "$")
+  let re_any = ts_re("^(?s:.)$")
+  let re_ns = ts_re("^" + TS_NS + "+$")
+  let re_hp_ws = ts_re("[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+")
+  let re_hp_trim = ts_re(
+    "^[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+|[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+$",
+  )
+  let re_ws_in_link = ts_re(TS_S)
+
+  let nel = hwpt_u("0085")
+  let bom = hwpt_u("feff")
+  let nbsp = hwpt_u("00a0")
+  let ogham = hwpt_u("1680")
+  let ensp = hwpt_u("2000")
+  let emsp = hwpt_u("200a")
+  let lsep = hwpt_u("2028")
+  let psep = hwpt_u("2029")
+  let nnbsp = hwpt_u("202f")
+  let mmsp = hwpt_u("205f")
+  let ideosp = hwpt_u("3000")
+  let vt = hwpt_u("000b")
+  let ff = hwpt_u("000c")
+  let valid_chars = ["a", "\n", "\r", "\t", " ", vt, ff, nel, nbsp, ogham, ensp, emsp, lsep, psep, nnbsp, mmsp, ideosp, bom, "中", "😀", hwpt_bytes([0xE0, 0xA0, 0x80]), hwpt_bytes([0xED, 0x9F, 0xBF]), hwpt_bytes([0xF0, 0x90, 0x80, 0x80]), hwpt_bytes([0xF4, 0x8F, 0xBF, 0xBF])]
+
+  for s in valid_chars {
+    let n = s.length()
+    hwpt_eq_bool("hw_utf8_len valid", hw_utf8_len(s, 0, n) == n, re_any.is_match(s))
+    hwpt_eq_bool("hw_all_utf8 valid", hw_all_utf8(s, 0, n), re_any.is_match(s))
+    hwpt_eq_bool("hw_dot_len valid", hw_dot_len(s, 0, n) == n, re_dot.is_match(s))
+    hwpt_eq_bool("hw_skip_ns valid", hw_skip_ns(s, 0, n) == n, re_ns.is_match(s))
+    hwpt_eq_bool("hw_has_ts_ws", hw_has_ts_ws(s), re_ws_in_link.is_match(s))
+  }
+  for bad in hwpt_bad_utf8_samples() {
+    let n = bad.length()
+    hwpt_eq_int("hw_utf8_len bad", hw_utf8_len(bad, 0, n), 0)
+    hwpt_eq_bool("hw_all_utf8 bad", hw_all_utf8(bad, 0, n), false)
+    hwpt_eq_int("hw_dot_len bad", hw_dot_len(bad, 0, n), 0)
+    hwpt_eq_int("hw_skip_ns bad", hw_skip_ns(bad, 0, n), 0)
+    hwpt_eq_bool("hw_has_ts_ws bad", hw_has_ts_ws(bad), re_ws_in_link.is_match(bad))
+  }
+  hwpt_eq_bool("ws U+0085 in hp_ws not TS_S", re_hp_ws.is_match(nel) && !re_ws_in_link.is_match(nel), true)
+  hwpt_eq_bool("ws U+FEFF in TS_S not hp_ws", !re_hp_ws.is_match(bom) && re_ws_in_link.is_match(bom), true)
+  hwpt_eq_bool("hw_has_ts_ws nel false", hw_has_ts_ws(nel), false)
+  hwpt_eq_bool("hw_has_ts_ws bom true", hw_has_ts_ws(bom), true)
+
+  let trim_cases = [
+    "",
+    "abc",
+    nel + "abc" + nel,
+    bom + "abc" + bom,
+    nbsp + ogham + ensp + emsp + "hi" + lsep + psep + nnbsp + mmsp + ideosp,
+    vt + ff + "\r\n\t x \t\r\n" + vt + ff,
+    nel + bom + "mid" + bom + nel,
+    hwpt_bytes([0xC2]) + "x" + hwpt_bytes([0x85]),
+    hwpt_bytes([0xE2, 0x80]) + "x" + hwpt_bytes([0x80, 0xA8]),
+    nel + nbsp + ideosp,
+  ]
+  for s in trim_cases {
+    hwpt_eq("ws_trim", ws_trim(s), re_hp_trim.replace_all(s, ""))
+    let mut a = 0
+    while a < s.length() {
+      let k = hp_space_at(s, a, s.length())
+      if k == 0 { break }
+      a += k
+    }
+    hwpt_eq_bool("hp_space_at matches oracle", a > 0, re_hp_ws.is_match(s.slice(0, a)) && a > 0)
+  }
+}
+
+test "history-cpu: all 19 history_words regex oracles and boundaries" {
+  let re_remote = ts_re("^Remote task (" + TS_NS + "+) on (" + TS_NS + "+): ((?s:.)*)$")
+  let re_chat = ts_re(
+    "^The chat you opened, \"(" + TS_DOT + "+?)\"(?: \\(" + TS_NS + "+\\))?, (ended its turn all_done|needs a person|stopped with an error|was stopped by a person)(?:: ((?s:.)*?))?(?:\\. They are asked there; help if you can, or wait)?\\. Read it with chat_read; write to its agent with session_send to its link\\.$",
+  )
+  let re_job = ts_re("^(Job|Service) \"(" + TS_DOT + "+?)\" \\([^()," + TS_S_IN + "]+(?:, port [0-9]+)?\\) ((?s:.)*)$")
+  let re_unstarted = ts_re("^could not be started again: ((?s:.)*)$")
+  let re_stopped = ts_re("^was stopped by (" + TS_DOT + "+) from still\\.fail's page\\.$")
+  let re_ended = ts_re(
+    "^ended with (?:exit code (-?[0-9]+)|a signal)(; the station starts it again(?: in [0-9.]+ s)?)?\\.(?:\\nIts last lines:\\n```\\n((?s:.)*)\\n```)?$",
+  )
+  let re_clipped = ts_re("\\n… \\([0-9]+ more characters\\)$")
+  let re_lost = ts_re(" is no longer followed\\.")
+  let re_trailing_nl = ts_re("\\n+$")
+  let re_quoted = ts_re("\"[^\"]*\"")
+  let re_spaces = ts_re(TS_S + "+")
+  let re_id_chars = ts_re("[() ]")
+  let re_card_state = ts_re("<card-state(?-u:\\b)[^>]*>(?s:.)*?(?:</card-state>|$)")
+  let re_wp = ts_re(
+    "(?:^|\\n)<workspace-projects>(?:(?:\\n(?s:.)*?)?\\n</workspace-projects>|[^\\n]*</workspace-projects>|\\n(?s:.)*\\n… \\([0-9]+ more characters\\)$)(\\n|$)",
+  )
+  let re_delivered = ts_re("(?m)^\\[Delivered at [^\\n]+\\]\\n?")
+  let re_task_said = ts_re("^(Background command|Agent) \"((?s:.)*)\" (?:completed|failed|finished|was stopped)")
+  let re_task_code = ts_re("exit code ([0-9]+)\\)?$")
+  let re_thought = ts_re(
+    "(?i)^(?:I'm thinking(?: through how to approach this)?\\.?|I am thinking(?: through how to approach this)?\\.?|Let's think(?:" + TS_S +
+    "+through" + TS_S + "+this|" + TS_S + "+about" + TS_S + "+this)?\\.?|Thinking(?:" + TS_S +
+    "+process)?(?:\\.{3}|…|:)?|Thought" + TS_S +
+    "+process:?|Process:?|Reasoning:?|(?:[0-9]+\\." + TS_S +
+    "*)?(?:\\*\\*)?(?:Analyze the Request|Analysis|Summary|Plan|Context|Goal|Steps|Next Steps|Approach|Findings|Observations):(?:\\*\\*)?|`?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z`?[),.;:]*)$",
+  )
+
+  let nel = hwpt_u("0085")
+  let bom = hwpt_u("feff")
+  let nbsp = hwpt_u("00a0")
+  let lsep = hwpt_u("2028")
+  let psep = hwpt_u("2029")
+  let longs = hwpt_u("017f")
+  let kelvin = hwpt_u("212a")
+  let bad = hwpt_bytes([0xFF])
+  let surr = hwpt_bytes([0xED, 0xA0, 0x80])
+
+  // 1. remote
+  for s in [
+    "Remote task k1 on a:b: hi\nline2",
+    "Remote task k1 on host: ",
+    "Remote task k1 on host: " + bad,
+    "Remote task k1 on a" + nbsp + "b: x",
+    "Remote task k1 on a" + nel + "b: x",
+    "Remote task : on : x",
+    "Remote task k1 on : x",
+    "Remote task k1 on h:x: ",
+  ] {
+    hwpt_eq_t3("remote: " + s, hw_match_remote(s), hwpt_oracle_remote(re_remote, s))
+  }
+
+  // 2. chat
+  let csuf = ". Read it with chat_read; write to its agent with session_send to its link."
+  let copt = ". They are asked there; help if you can, or wait"
+  for s in [
+    "The chat you opened, \"Demo\", ended its turn all_done" + csuf,
+    "The chat you opened, \"Demo\" (c-1), needs a person: ok" + copt + csuf,
+    "The chat you opened, \"a\" (b), ended its turn all_done: x\" (c), stopped with an error: y" + csuf,
+    "The chat you opened, \"a\" (b)(c), was stopped by a person" + copt + csuf,
+    "The chat you opened, \"\", ended its turn all_done" + csuf,
+    "The chat you opened, \"x\ny\", ended its turn all_done" + csuf,
+    "The chat you opened, \"x" + lsep + "y\", ended its turn all_done" + csuf,
+    "The chat you opened, \"x\", ended its turn all_done: bad" + bad + copt + csuf,
+    "The chat you opened, \"x\", ended its turn all_done: ok" + copt + csuf,
+    "The chat you opened, \"x\", needs a person" + copt + csuf,
+    "The chat you opened, \"x\", needs a person: " + csuf,
+    "The chat you opened, \"x\" (" + bad + "), needs a person" + csuf,
+    "The chat you opened, \"x\" (), needs a person" + csuf,
+    "The chat you opened, \"x\" (a" + nel + "b), needs a person" + csuf,
+    "The chat you opened, \"x\" (a" + bom + "b), needs a person" + csuf,
+    "The chat you opened, \"x\", needs a person: " + copt + csuf,
+    "The chat you opened, \"x\", needs a person: hi" + copt + copt + csuf,
+    "The chat you opened, \"a\" (b" + bad + "), needs a person: x\" (c), needs a person: y" + csuf,
+    "The chat you opened, \"x\" (a,b), needs a person" + csuf,
+  ] {
+    hwpt_eq_chat("chat: " + s, hw_match_chat(s), hwpt_oracle_chat(re_chat, s))
+  }
+
+  // 3. job
+  for s in [
+    "Job \"build\" (j1) says: hi",
+    "Service \"api\" (s1, port 8080) ended with exit code 0.",
+    "Service \"a\" (x) says: \"b\" (y, port 9) ok\n2",
+    "Job \"\" (j1) says: x",
+    "Job \"a\" (j1, port ) says: x",
+    "Job \"a\" (j1" + bom + "2) says: x",
+    "Job \"a\" (j1" + nel + "2) says: x",
+    "Job \"a\" (j1) " + bad,
+    "Job \"a" + psep + "b\" (j1) says: x",
+    "Job \"a\" (j1, port 12a) says: x",
+  ] {
+    hwpt_eq_t3("job: " + s, hw_match_job(s), hwpt_oracle_remote(re_job, s))
+  }
+
+  // 4. unstarted, 5. stopped, 6. ended, 7. clipped, 8. lost, 9. trailing_nl
+  for s in ["could not be started again: ", "could not be started again: boom\n2", "could not be started again: " + bad, "nope"] {
+    hwpt_eq_opt("unstarted", hw_match_unstarted(s), match re_unstarted.captures(s) { Some(c) => hwpt_cap(c, 1); None => None })
+  }
+  for s in ["was stopped by alice from still.fail's page.", "was stopped by  from still.fail's page.", "was stopped by a\nb from still.fail's page.", "was stopped by a" + lsep + "b from still.fail's page.", "was stopped by " + bad + " from still.fail's page."] {
+    hwpt_eq_opt("stopped", hw_match_stopped(s), match re_stopped.captures(s) { Some(c) => hwpt_cap(c, 1); None => None })
+  }
+  for s in [
+    "ended with exit code 0.",
+    "ended with exit code -1; the station starts it again in 1.5 s.",
+    "ended with exit code 2; the station starts it again in .2 s.\nIts last lines:\n```\nline1\nline2\n```",
+    "ended with exit code 2; the station starts it again in 1a2 s.",
+    "ended with a signal; the station starts it again.",
+    "ended with a signal.\nIts last lines:\n```\n" + bad + "\n```",
+    "ended with exit code .",
+    "ended with exit code -.",
+    "ended with a signal.\nIts last lines:\n```\n\n```",
+  ] {
+    hwpt_eq_ended("ended: " + s, hw_match_ended(s), hwpt_oracle_ended(re_ended, s))
+  }
+  for s in [
+    "",
+    "\n… (1 more characters)",
+    "\n… (12345 more characters)",
+    "\n… ( more characters)",
+    "\n… (1 more characters)x",
+    "x\n… (0 more characters)",
+    "a\n\n… (9 more characters)",
+  ] {
+    hwpt_eq_bool("clipped", hw_clipped_at(s) >= 0, re_clipped.is_match(s))
+  }
+  for s in ["x is no longer followed.", " is no longer followed.y", " is no longer followed", "is no longer followed."] {
+    hwpt_eq_bool("lost", s.contains(" is no longer followed."), re_lost.is_match(s))
+  }
+  for s in ["", "\n", "\n\n\n", "a\nb\n\n", "a\r\n"] {
+    hwpt_eq("trailing_nl", hw_trim_trailing_nl(s), re_trailing_nl.replace_all(s, ""))
+  }
+
+  // 10-11. quoted & spaces (`hw_bare`), 12. id_chars
+  for attrs in [
+    "",
+    "bot",
+    " bot ",
+    "bot=\"1\" foo",
+    "via=\"bot\"",
+    "a=\"b\"bot",
+    "bot" + nbsp + "x",
+    "bot" + bom,
+    "bot" + nel,
+    "\"a" + bad + "\" bot",
+    "\"a" + bad + "\"bot\" c",
+    "\"\" bot",
+    "a=\"\"bot",
+    "bot" + bad,
+    "\"unclosed bot",
+    "a=\"x\"\"y\" bot",
+  ] {
+    for nm in ["bot", "", "\"\""] {
+      hwpt_eq_bool("bare(" + attrs + "," + nm + ")", hw_bare(attrs, nm), hwpt_oracle_bare(re_quoted, re_spaces, attrs, nm))
+    }
+  }
+  for s in ["", "abc", "a b", "a(b)", "a)b", "(", ")", " "] {
+    hwpt_eq_bool("id_chars", hw_has_id_char(s), re_id_chars.is_match(s))
+  }
+
+  // 13. card_state
+  for s in [
+    "",
+    "<card-state>hi</card-state>",
+    "<card-state id=\"1\">a</card-state>mid<card-state>b</card-state>tail",
+    "<card-statex>keep</card-state>",
+    "<card-state_>keep</card-state>",
+    "<card-state-x>drop</card-state>",
+    "<card-state>unclosed to eof",
+    "<card-state a=\x00>x",
+    "<card-state>a\nb</card-state><card-state>c",
+    "<card-state><card-state>inner</card-state>rest",
+    "<card-state x=" + bad + "><card-state>ok</card-state>",
+    "<card-state>" + surr + "</card-state><card-state>ok</card-state>",
+    "<card-state unclosed",
+    "<card-state>" + bad + "<card-state>a</card-state>",
+    "<card-state>a" + bad + "b</card-state>",
+    "<card-stateé>ok</card-state>",
+    "<card-state>x</card-state><card-state>y</card-state>",
+  ] {
+    hwpt_eq("card_state", hw_strip_card_state(s), re_card_state.replace_all(s, ""))
+  }
+
+  // 14. workspace_projects
+  for s in [
+    "",
+    "<workspace-projects></workspace-projects>",
+    "<workspace-projects>one</workspace-projects>\nnext",
+    "<workspace-projects></workspace-projects>\n<workspace-projects></workspace-projects>",
+    "a\n<workspace-projects>\n</workspace-projects>\nmid\n</workspace-projects>\nend",
+    "<workspace-projects>\n</workspace-projects>\n</workspace-projects>x",
+    "<workspace-projects>\n\n</workspace-projects>\nnext",
+    "<workspace-projects>\n\n\n</workspace-projects>",
+    "a\n<workspace-projects>\nb\n</workspace-projects>",
+    "<workspace-projects>foo\n</workspace-projects>",
+    "<workspace-projects>\n</workspace-projects>foo",
+    "<workspace-projects>\n</workspace-projects>\n… (12 more characters)",
+    "<workspace-projects>\nbody\n… (12 more characters)",
+    "<workspace-projects>\nbody" + bad + "\n… (12 more characters)",
+    "<workspace-projects>\nb" + bad + "\n</workspace-projects>\n<workspace-projects>\nc\n</workspace-projects>",
+    "<workspace-projects>a" + bad + "</workspace-projects>\n",
+    "x<workspace-projects></workspace-projects>",
+    "<workspace-projects>\nunclosed1\n<workspace-projects>\nunclosed2",
+  ] {
+    hwpt_eq("workspace_projects", hw_strip_workspace_projects(s), re_wp.replace_all(s, "$1"))
+  }
+
+  // 15. delivered
+  for s in [
+    "",
+    "[Delivered at 2026-12-31T00:00:00Z]\n[Delivered at 2026-12-31T00:00:01Z]\nkeep",
+    "[Delivered at a]b]c\nnext",
+    "x[Delivered at 1]\nkeep",
+    "[Delivered at ]\nkeep",
+    "[Delivered at 1" + bad + "]x\nkeep",
+    "[Delivered at 1]x" + bad + "]y\n[Delivered at 2]\nkeep",
+    "[Delivered at 1]",
+    "line1\n[Delivered at 2]\n[Delivered at 3]",
+  ] {
+    hwpt_eq("delivered", hw_strip_delivered(s), re_delivered.replace_all(s, ""))
+  }
+
+  // 16. task_said, 17. task_code
+  for s in [
+    "Background command \"echo hi\" completed",
+    "Agent \"a\" failed \"b\" finished",
+    "Agent \"\" was stopped",
+    "Agent \"x\ny\" completed (exit code 0)",
+    "Agent \"x\" " + bad + " completed",
+    "Background command \"x" + bad + "\" failed",
+    "Other \"x\" completed",
+  ] {
+    hwpt_eq_task("task_said", hw_match_task_said(s), hwpt_oracle_task_said(re_task_said, s))
+  }
+  for s in ["exit code 0", "exit code 42)", "foo (exit code 127)", "exit code )", "exit code 12)x", "exit code 99))"] {
+    hwpt_eq_opt("task_code", hw_match_task_code(s), match re_task_code.captures(s) { Some(c) => hwpt_cap(c, 1); None => None })
+  }
+
+  // 18. thought_boilerplate (incl. U+017F, U+212A, U+2026, TS_S)
+  for s in [
+    "",
+    "I'm thinking",
+    "i'm thin" + kelvin + "ing through how to approach this.",
+    "I AM THINKING.",
+    "I am thinking through how to approach this",
+    "Let'" + longs + " think",
+    "Let's thin" + kelvin + nbsp + "through" + bom + "this.",
+    "Let's think about" + nel + "this",
+    "Let's think  about  this.",
+    "Thinking",
+    "Thinking...",
+    "Thinking…",
+    "Thinking:",
+    "Thin" + kelvin + "ing" + bom + "proce" + longs + longs + ":",
+    "Thinking  foo",
+    "Thinking :",
+    "Thought" + nbsp + "process:",
+    "Thought" + nel + "process",
+    "Proce" + longs + longs + ":",
+    "Rea" + longs + "oning",
+    "1. **Analyze the Reque" + longs + "t:**",
+    "12." + bom + longs + "ummary:",
+    longs + "teps:**",
+    "**Analy" + longs + "is:",
+    "Next " + longs + "teps:",
+    "Observation" + longs + ":",
+    "Finding" + longs + ":",
+    "Plan:",
+    "Context:",
+    "Goal:",
+    "Approach:",
+    "`2026-12-31t12:34:56.789z`),.;:",
+    "2026-12-31T00:00:00Z",
+    "2026-12-31T00:00:00",
+    "Real answer line",
+  ] {
+    let trimmed = js_trim(s)
+    hwpt_eq_bool("thought_boilerplate: " + s, hw_is_thought_boilerplate(trimmed, 0, trimmed.length()), re_thought.is_match(trimmed))
+  }
+  hwpt_eq("clean_thought_text crlf", clean_thought_text("Thinking...\r\n\r\n  hello\r\n  world\r\n"), "hello\n  world")
+  hwpt_eq("clean_thought_text bare cr", clean_thought_text("Let's think\nfoo\rbar"), "foo\rbar")
+  hwpt_eq("clean_thought_text all boilerplate", clean_thought_text("  " + longs + "ummary:\n\n2026-12-31T01:02:03Z"), "")
+  hwpt_eq("clean_thought_text keeps cr when no skip", clean_thought_text("alpha\rbeta"), "alpha\rbeta")
+
+  // Hot helpers
+  hwpt_eq("hw_replace empty needle", hw_replace("abc", "", "x"), "abc")
+  hwpt_eq("hw_replace miss", hw_replace("abc", "z", "x"), "abc")
+  hwpt_eq("hw_replace multi", hw_replace("ababa", "aba", "X"), "Xba")
+  hwpt_eq_int("hw_index_from neg", hw_index_from("abc", "b", -5), 1)
+  hwpt_eq_int("hw_index_from empty", hw_index_from("abc", "", 2), 2)
+  hwpt_eq_int("hw_index_from past", hw_index_from("abc", "", 9), -1)
+  hwpt_eq_int("hw_last_index empty", hw_last_index("abc", ""), 3)
+  hwpt_eq_int("hw_last_index hit", hw_last_index("ababa", "aba"), 2)
+  hwpt_eq("hw_line nl", hw_line("hello\nworld", 20), "hello")
+  hwpt_eq("hw_line cap utf8", hw_line("你好世界", 2), "你好")
+  hwpt_eq_opt("hw_attr", hw_attr("a=\"x\" bot=\"1\" id=\"c-1\"", "id"), Some("c-1"))
+  hwpt_eq_opt("hw_attr boundary", hw_attr("myid=\"nope\" id=\"yes\"", "id"), Some("yes"))
+  hwpt_eq_bool("sent_head rejects bom in link", sent_head("From [T](https://x" + bom + "y):\n\nbody").is_none(), true)
+  hwpt_eq_bool("sent_head allows nel in link", sent_head("From [T](https://x" + nel + "y):\n\nbody").is_some(), true)
+  let (msgs, note) = parse_prompt("<message via=\"slack\" from=\"Alice (U1)\" ts=\"1\" bot>\nhi\n</message>\n<card-state>x</card-state>\n[Delivered at 1]\n[Delivered at 2]\nkeep")
+  hwpt_eq_int("parse_prompt msg count", msgs.length(), 1)
+  hwpt_eq_bool("parse_prompt bot", msgs[0].agent, true)
+  hwpt_eq("parse_prompt note", note, "keep")
+}
+
+test "history-cpu: all 11 history_place regex oracles and end-to-end" {
+  let re_feishu_ts = ts_re("^[A-Za-z0-9_-]+$")
+  let re_weixin_ts = ts_re("^[A-Za-z0-9._-]+$")
+  let re_tg_topic = ts_re("^[0-9]{1,12}$")
+  let re_channel = ts_re("^[A-Z0-9]+$")
+  let re_digits = ts_re("^[0-9]+$")
+  let re_slack_team = ts_re("^[TE][A-Z0-9]{6,}$")
+  let re_comma_web = ts_re("^https://[A-Za-z0-9._-]+(?::[0-9]{1,5})?(?:[/?#][^" + TS_S_IN + "\\x00-\\x1f]*)?$")
+  let re_comma_app = ts_re("^comma(?:-[a-z0-9-]+)?://task/?\\?[^" + TS_S_IN + "#\\x00-\\x1f]+$")
+  let re_trailing_slashes = ts_re("/+$")
+
+  let nel = hwpt_u("0085")
+  let bom = hwpt_u("feff")
+  let nbsp = hwpt_u("00a0")
+  let bad = hwpt_bytes([0xFF])
+  let ctl = hwpt_bytes([0x1F])
+
+  for s in ["", "om_123-abc", "om_1.2", "A_z-09", "om " + bad] {
+    hwpt_eq_bool("feishu_ts", hp_is_feishu_ts(s, 0, s.length()), re_feishu_ts.is_match(s))
+    hwpt_eq_bool("weixin_ts", hp_is_weixin_ts(s, 0, s.length()), re_weixin_ts.is_match(s))
+    hwpt_eq_bool("channel", hp_is_channel(s, 0, s.length()), re_channel.is_match(s))
+    hwpt_eq_bool("digits", hp_is_digits(s, 0, s.length()), re_digits.is_match(s))
+    hwpt_eq_bool("tg_topic", hp_is_telegram_topic(s, 0, s.length()), re_tg_topic.is_match(s))
+  }
+  for s in ["0", "123456789012", "1234567890123", "12a"] {
+    hwpt_eq_bool("tg_topic edge", hp_is_telegram_topic(s, 0, s.length()), re_tg_topic.is_match(s))
+  }
+  for s in ["", "T12345", "T123456", "E0ABC12", "C123456", "T12345a", "T0123456789"] {
+    hwpt_eq_bool("slack_team", hp_is_slack_team(s), re_slack_team.is_match(s))
+  }
+  for s in [
+    "",
+    "https://a",
+    "https://a.b_c-1:443/path?x=1#h",
+    "https://a:12345/",
+    "https://a:123456/",
+    "https://a:/x",
+    "https://a?x=" + nel,
+    "https://a?x=" + bom,
+    "https://a?x=" + nbsp,
+    "https://a?x=" + ctl,
+    "https://a?x=" + bad,
+    "https://a#",
+    "http://a",
+    "https://a/x y",
+  ] {
+    hwpt_eq_bool("comma_web: " + s, hp_is_comma_web(s), re_comma_web.is_match(s))
+  }
+  for s in [
+    "",
+    "comma://task?a",
+    "comma://task/?id=1",
+    "comma-dev-1://task?id=1",
+    "comma-://task?id=1",
+    "comma-A://task?id=1",
+    "comma://task?",
+    "comma://task?a#b",
+    "comma://task?a" + nel,
+    "comma://task?a" + bom,
+    "comma://task?a" + ctl,
+    "comma://task?a" + bad,
+  ] {
+    hwpt_eq_bool("comma_app: " + s, hp_is_comma_app(s), re_comma_app.is_match(s))
+  }
+  for s in ["", "/", "///", "https://a.slack.com///", "https://a.slack.com"] {
+    hwpt_eq("trailing_slashes", hp_trim_trailing_slashes(s), re_trailing_slashes.replace(s, ""))
+  }
+
+  // split_thread across all surfaces
+  hwpt_eq_bool("split slack", split_thread("C0OPS/1727.0001") == Some(("C0OPS", "1727.0001")), true)
+  hwpt_eq_bool("split slack bad", split_thread("c0ops/1727.0001").is_none(), true)
+  hwpt_eq_bool("split feishu", split_thread("oc_123/om_456-7") == Some(("oc_123", "om_456-7")), true)
+  hwpt_eq_bool("split tg base", split_thread("tg_-100/tg_-100") == Some(("tg_-100", "tg_-100")), true)
+  hwpt_eq_bool("split tg topic", split_thread("tg_-100/tg_-100.t123456789012") == Some(("tg_-100", "tg_-100.t123456789012")), true)
+  hwpt_eq_bool("split tg bad topic", split_thread("tg_-100/tg_-100.t1234567890123").is_none(), true)
+  hwpt_eq_bool("split wx self", split_thread("wxid_ab/wxid_ab") == Some(("wxid_ab", "wxid_ab")), true)
+  hwpt_eq_bool("split wx dot", split_thread("wxid_ab/wxid_ab.1_2") == Some(("wxid_ab", "wxid_ab.1_2")), true)
+  hwpt_eq_bool("split wx empty dot", split_thread("wxid_ab/wxid_ab.").is_none(), true)
+  hwpt_eq_bool("split wx msg", split_thread("wxid_ab/123.45") == Some(("wxid_ab", "123.45")), true)
+  hwpt_eq_bool("split wx reject wxid ts", split_thread("wxid_ab/wxid_cd").is_none(), true)
+
+  // hist_place trailing slash trim and slack team fallback
+  let threads = [
+    base_codec::json_obj([
+      ("channel", base_codec::json_str("C0OPS")),
+      ("threadTs", base_codec::json_str("1727.0001")),
+      ("surface", base_codec::json_str("slack:T123456")),
+      ("channelName", base_codec::json_str("ops")),
+    ]),
+  ]
+  let ws = [("T123456", SlackWorkspace::{ name: "Acme", url: Some("https://acme.slack.com///") })]
+  match hist_place(threads, "C0OPS/1727.0001", ws, None, "en") {
+    Some(p) => hwpt_eq_opt("hist_place url", p.url, Some("https://acme.slack.com/archives/C0OPS/p17270001"))
+    None => panic("hist_place returned None")
+  }
+  match hist_place(threads, "C0OPS/1727.0001", [], None, "en") {
+    Some(p) => hwpt_eq_opt("hist_place fallback team url", p.url, Some("https://app.slack.com/client/T123456/C0OPS/thread/C0OPS-1727.0001"))
+    None => panic("hist_place fallback returned None")
+  }
+
+  // md_line_of / md_line_of_raw
+  let raw_md = "[[\"p\",[\"   \"]],[\"table\",[[\"tr\",[[\"th\",[\" A \"]],[\"th\",[\" B \"]]]]]],[\"p\",[\"later\"]]]"
+  match base_codec::json_parse(raw_md) {
+    base_codec::JsonParseResult::Ok(v) => {
+      hwpt_eq("md_line_of table", md_line_of(v, ""), "A | B")
+      hwpt_eq_opt("md_line_of_raw table", md_line_of_raw(raw_md, ""), Some("A | B"))
+    }
+    base_codec::JsonParseResult::Err(_) => panic("bad raw_md")
+  }
+}
